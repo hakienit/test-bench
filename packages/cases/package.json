@@ -1,0 +1,27 @@
+{
+  "name": "@test-bench/cases",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "node --test \"src/**/*.test.ts\""
+  },
+  "dependencies": {
+    "csv": "6.6.4",
+    "docx": "9.8.1",
+    "mammoth": "1.13.0",
+    "pdfjs-dist": "5.4.394",
+    "pdfkit": "0.20.2",
+    "read-excel-file": "9.3.10",
+    "write-excel-file": "4.1.1",
+    "yauzl": "3.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "^6.0.3"
+  }
+}

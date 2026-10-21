@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { needOf } from "./access.ts";
+import { routes } from "./api.ts";
+import { accountRoutes } from "./routes-accounts.ts";
+import { agentRoutes } from "./routes-agent.ts";
+import { dashboardRoutes } from "./routes-dashboard.ts";
+import { managementRoutes } from "./routes-management.ts";
+import { reportRoutes } from "./routes-reports.ts";
+
+// One concrete path per route pattern, so every route the server has is checked against the policy.
+function sample(pattern: RegExp): string {
+  return pattern.source
+    .replace(/^\^|\$$/g, "")
+    .replaceAll("([0-9a-f-]{36})", "00000000-0000-4000-8000-000000000000")
+    .replaceAll("(RUN-[0-9TZ]+-[A-F0-9]{8})", "RUN-20261021T000000Z-ABCDEF12")
+    .replaceAll("([A-Za-z0-9-]{1,60})", "L01")
+    .replaceAll("([0-9]{1,3})", "1")
+    .replaceAll("([a-z-]{1,40})", "claude-text")
+    .replaceAll("([0-9a-z-]{1,36})", "member")
+    .replace(/\(([a-z-]+)\|[^)]*\)/g, "$1")
+    .replaceAll("\\/", "/")
+    .replace(/^\/api\/v1\//, "");
+}
+
+// Routes only admins may call. Everything else must be listed in access.ts explicitly.
+const ADMIN = new Set([
+  "POST projects",
+  "DELETE projects/:id",
+  "GET users",
+  "POST users",
+  "PATCH users/:id",
+  "PUT users/:id/password",
+  "POST roles",
+  "PATCH roles/member",
+  "DELETE roles/member",
+  "GET audit",
+  "PUT agent/settings",
+  "POST agent/providers/claude-text/verify",
+]);
+
+// Spot checks of the permission matrix in docs/architecture.md.
+const EXPECTED: Record<string, string> = {
+  "GET projects": "user",
+  "GET roles": "internal",
+  "GET projects/:id": "view",
+  "GET projects/:id/members": "view-internal",
+  "PUT projects/:id/members": "members.manage",
+  "GET projects/:id/secrets": "secrets.manage",
+  "GET projects/:id/repositories": "view-internal",
+  "GET projects/:id/ingest-tokens": "integrations.manage",
+  "PATCH projects/:id": "settings.manage",
+  "POST projects/:id/suites": "suites.manage",
+  "POST suites/:id/runs": "runs.start",
+  "POST runs/RUN/cancel": "runs.start",
+  "GET runs/RUN/report": "view",
+  "POST projects/:id/cases/import": "cases.write",
+  "POST cycles/:id/results": "manual.execute",
+  "PUT projects/:id/quarantine": "quarantine.manage",
+  "POST projects/:id/defects/create": "defects.write",
+  "GET projects/:id/jobs": "ai.use",
+  "POST jobs/:id/push": "ai.deliver",
+};
+
+test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {
+  const seen: string[] = [];
+  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes]) {
+    const path = sample(pattern);
+    const name = method + " " + path.replaceAll("00000000-0000-4000-8000-000000000000", ":id").replace(/RUN-\w+-\w+/, "RUN");
+    const need = needOf(method, path);
+    seen.push(name);
+    if (ADMIN.has(name)) assert.equal(need, "admin", name);
+    else assert.notEqual(need, "admin", name + " falls through to admin-only: add a rule in access.ts");
+    if (EXPECTED[name]) assert.equal(need, EXPECTED[name], name);
+  }
+  for (const name of [...ADMIN, ...Object.keys(EXPECTED)]) assert.ok(seen.includes(name), name + " is not a route any more");
+});

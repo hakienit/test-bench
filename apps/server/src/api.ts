@@ -1,0 +1,321 @@
+import { readFile } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  createEnvironment,
+  createSuite,
+  deleteSuite,
+  flakyCases,
+  getRun,
+  getSuite,
+  InputError,
+  listEvents,
+  listResults,
+  listRuns,
+  listSuites,
+  updateSuite,
+  createProject,
+  createRepository,
+  type Db,
+  deleteEnvironment,
+  deleteProject,
+  deleteRepository,
+  getProject,
+  listAudit,
+  listEnvironments,
+  listProjects,
+  listRepositories,
+  updateEnvironment,
+  updateProject,
+  LEAD,
+  setMember,
+  transaction,
+  type User,
+} from "@test-bench/core";
+import type { Vault } from "@test-bench/vault";
+import { authorize, visibleProjects } from "./access.ts";
+import { HttpError, json, readJson } from "./http.ts";
+import { accountRoutes } from "./routes-accounts.ts";
+import type { AgentManager } from "./agent.ts";
+import { agentRoutes } from "./routes-agent.ts";
+import { dashboardRoutes } from "./routes-dashboard.ts";
+import { reportRoutes } from "./routes-reports.ts";
+import { managementRoutes } from "./routes-management.ts";
+import type { RunManager } from "./runs.ts";
+
+export interface ApiContext {
+  db: Db;
+  vault: Vault;
+  runs: RunManager;
+  agent: AgentManager;
+  dataDir: string;
+  version: string;
+  /** Hosted instances: the signed-in account and its session token; unset on a local instance. */
+  user?: User;
+  session?: string;
+}
+
+/** A binary answer (run screenshots) instead of JSON. */
+export class FileReply {
+  readonly path: string;
+  readonly type: string;
+  constructor(path: string, type: string) {
+    this.path = path;
+    this.type = type;
+  }
+}
+
+/** A generated download (exports and reports). */
+export class Download {
+  readonly buffer: Buffer;
+  readonly type: string;
+  readonly filename: string;
+  constructor(buffer: Buffer, type: string, filename: string) {
+    this.buffer = buffer;
+    this.type = type;
+    this.filename = filename.replace(/[^\w.-]+/g, "-");
+  }
+}
+
+export function query(request: IncomingMessage) {
+  return new URL(request.url ?? "", "http://local").searchParams;
+}
+
+export function number(value: string | null): number | undefined {
+  return value === null || !/^\d{1,6}$/.test(value) ? undefined : Number(value);
+}
+
+/** A `YYYY-MM-DD` date or a UTC timestamp, as an ISO string; empty means none, anything else is refused. */
+export function isoDate(value: string | null, field: string): string | undefined {
+  if (value === null || value === "") return undefined;
+  if (!/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{3})?)?Z)?$/.test(value) || Number.isNaN(Date.parse(value))) throw new InputError(field, "invalid");
+  return new Date(value).toISOString();
+}
+
+function overview(db: Db, visible: Set<string> | null) {
+  const latest = db
+    .prepare(
+      `SELECT r.* FROM runs r
+        WHERE r.suite_id IS NOT NULL AND r.created_at = (SELECT MAX(created_at) FROM runs WHERE suite_id = r.suite_id)`,
+    )
+    .all() as Array<Record<string, unknown>>;
+  return listProjects(db)
+    .filter((project) => !visible || visible.has(project.id))
+    .map((project) => ({
+    project,
+    suites: listSuites(db, project.id).map((suite) => {
+      const run = latest.find((row) => row.suite_id === suite.id);
+      return { suite: { id: suite.id, name: suite.name, kind: suite.kind }, latestRun: run ? getRun(db, run.id as string) : null };
+    }),
+  }));
+}
+
+export type Handler = (
+  context: ApiContext,
+  params: string[],
+  request: IncomingMessage,
+) => unknown | Promise<unknown>;
+
+const ID = "([0-9a-f-]{36})";
+const RUN = "(RUN-[0-9TZ]+-[A-F0-9]{8})";
+export type Route = [method: string, pattern: RegExp, handler: Handler, status?: number];
+
+export const routes: Route[] = [
+  [
+    "GET",
+    /^\/api\/v1\/health$/,
+    // Where the data lives and how it is keyed is for the local user and hosted admins only.
+    (c) => (c.user && !c.user.admin ? { ok: true, version: c.version } : { ok: true, version: c.version, dataDir: c.dataDir, vault: c.vault.provider }),
+  ],
+  [
+    "GET",
+    /^\/api\/v1\/projects$/,
+    (c) => {
+      const visible = visibleProjects(c);
+      return listProjects(c.db).filter((project) => !visible || visible.has(project.id));
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/v1\/projects$/,
+    async (c, _, r) => {
+      const body = await readJson(r);
+      if (!c.user) return createProject(c.db, body);
+      // Every hosted project starts with a lead: the account named, or the admin who creates it.
+      const lead = typeof body.lead === "string" && body.lead ? body.lead : c.user.username;
+      return transaction(c.db, () => {
+        const project = createProject(c.db, body);
+        setMember(c.db, project.id, { username: lead, roleId: LEAD });
+        return project;
+      });
+    },
+    201,
+  ],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}$`), (c, [id]) => getProject(c.db, id!)],
+  ["PATCH", new RegExp(`^/api/v1/projects/${ID}$`), async (c, [id], r) => updateProject(c.db, id!, await readJson(r))],
+  ["DELETE", new RegExp(`^/api/v1/projects/${ID}$`), (c, [id]) => deleteProject(c.db, id!), 204],
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/export$`),
+    // Secret-free by construction: names and scopes only.
+    (c, [id]) => ({
+      format: "test-bench.project.v1",
+      project: getProject(c.db, id!),
+      environments: listEnvironments(c.db, id!),
+      repositories: listRepositories(c.db, id!),
+      secrets: c.vault.list(id!).map(({ name, kind, environmentId }) => ({ name, kind, environmentId })),
+    }),
+  ],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/environments$`), (c, [id]) => listEnvironments(c.db, id!)],
+  [
+    "POST",
+    new RegExp(`^/api/v1/projects/${ID}/environments$`),
+    async (c, [id], r) => createEnvironment(c.db, id!, await readJson(r)),
+    201,
+  ],
+  [
+    "PATCH",
+    new RegExp(`^/api/v1/environments/${ID}$`),
+    async (c, [id], r) => updateEnvironment(c.db, id!, await readJson(r)),
+  ],
+  ["DELETE", new RegExp(`^/api/v1/environments/${ID}$`), (c, [id]) => deleteEnvironment(c.db, id!), 204],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/repositories$`), (c, [id]) => listRepositories(c.db, id!)],
+  [
+    "POST",
+    new RegExp(`^/api/v1/projects/${ID}/repositories$`),
+    async (c, [id], r) => createRepository(c.db, id!, await readJson(r)),
+    201,
+  ],
+  ["DELETE", new RegExp(`^/api/v1/repositories/${ID}$`), (c, [id]) => deleteRepository(c.db, id!), 204],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/secrets$`), (c, [id]) => c.vault.list(id!)],
+  [
+    "PUT",
+    new RegExp(`^/api/v1/projects/${ID}/secrets$`),
+    async (c, [id], r) => {
+      const body = await readJson(r);
+      return c.vault.set({
+        projectId: id!,
+        environmentId: typeof body.environmentId === "string" ? body.environmentId : null,
+        name: body.name,
+        kind: body.kind,
+        value: body.value,
+      });
+    },
+  ],
+  ["DELETE", new RegExp(`^/api/v1/secrets/${ID}$`), (c, [id]) => c.vault.delete(id!), 204],
+  ["GET", /^\/api\/v1\/overview$/, (c) => overview(c.db, visibleProjects(c))],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/suites$`), (c, [id]) => listSuites(c.db, id!)],
+  ["POST", new RegExp(`^/api/v1/projects/${ID}/suites$`), async (c, [id], r) => createSuite(c.db, id!, await readJson(r)), 201],
+  ["GET", new RegExp(`^/api/v1/suites/${ID}$`), (c, [id]) => getSuite(c.db, id!)],
+  ["PATCH", new RegExp(`^/api/v1/suites/${ID}$`), async (c, [id], r) => updateSuite(c.db, id!, await readJson(r))],
+  ["DELETE", new RegExp(`^/api/v1/suites/${ID}$`), (c, [id]) => deleteSuite(c.db, id!), 204],
+  ["GET", new RegExp(`^/api/v1/suites/${ID}/flaky$`), (c, [id]) => (getSuite(c.db, id!), flakyCases(c.db, id!))],
+  [
+    "POST",
+    new RegExp(`^/api/v1/suites/${ID}/runs$`),
+    async (c, [id], r) => {
+      const body = await readJson(r);
+      const input = {
+        suiteId: id!,
+        target: typeof body.target === "string" ? body.target : undefined,
+        environmentId: typeof body.environmentId === "string" ? body.environmentId : body.environmentId === null ? null : undefined,
+        options: { workers: body.workers, retries: body.retries },
+      };
+      return body.caseIds === undefined ? c.runs.enqueue(input) : c.runs.runCases({ ...input, caseIds: body.caseIds });
+    },
+    201,
+  ],
+  [
+    "GET",
+    /^\/api\/v1\/runs$/,
+    (c, _, r) => {
+      const q = query(r);
+      const visible = visibleProjects(c);
+      return listRuns(c.db, {
+        projectIds: visible ? [...visible] : undefined,
+        projectId: q.get("projectId") ?? undefined,
+        suiteId: q.get("suiteId") ?? undefined,
+        status: q.get("status") ?? undefined,
+        from: isoDate(q.get("from"), "from"),
+        to: isoDate(q.get("to"), "to"),
+        limit: number(q.get("limit")),
+        offset: number(q.get("offset")),
+      });
+    },
+  ],
+  [
+    "GET",
+    /^\/api\/v1\/queue$/,
+    (c) => {
+      const visible = visibleProjects(c);
+      return { queued: c.runs.queued().filter((id) => !visible || visible.has(getRun(c.db, id).projectId)) };
+    },
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/runs/${RUN}$`),
+    (c, [id]) => ({ ...getRun(c.db, id!), progress: c.runs.progress(id!), queuePosition: c.runs.queued().indexOf(id!) }),
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/runs/${RUN}/results$`),
+    (c, [id], r) => {
+      const q = query(r);
+      const status = q.get("status");
+      return listResults(c.db, id!, {
+        status: status && ["passed", "flaky", "failed", "skipped"].includes(status) ? status : undefined,
+        search: q.get("search")?.slice(0, 100) || undefined,
+        limit: number(q.get("limit")),
+        offset: number(q.get("offset")),
+      });
+    },
+  ],
+  ["GET", new RegExp(`^/api/v1/runs/${RUN}/events$`), (c, [id], r) => (getRun(c.db, id!), listEvents(c.db, id!, number(query(r).get("since")) ?? -1))],
+  ["POST", new RegExp(`^/api/v1/runs/${RUN}/cancel$`), (c, [id]) => c.runs.cancel(id!), 204],
+  ["POST", new RegExp(`^/api/v1/runs/${RUN}/rerun-failed$`), (c, [id]) => c.runs.rerunFailed(id!), 201],
+  [
+    "GET",
+    new RegExp(`^/api/v1/runs/${RUN}/images$`),
+    async (c, [id]) => (await c.runs.images(id!)).map(({ index, name, size }) => ({ index, name, size })),
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/runs/${RUN}/images/([0-9]{1,3})$`),
+    async (c, [id, index]) => {
+      const image = (await c.runs.images(id!))[Number(index)];
+      if (!image) throw new HttpError(404, "not-found");
+      return new FileReply(image.path, "image/png");
+    },
+  ],
+  [
+    "GET",
+    /^\/api\/v1\/audit$/,
+    (c, _, r) => listAudit(c.db, Number(new URL(r.url ?? "", "http://x").searchParams.get("limit") ?? 100) || 100),
+  ],
+];
+
+export async function handleApi(context: ApiContext, request: IncomingMessage, response: ServerResponse, path: string) {
+  let pathMatched = false;
+  for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes]) {
+    const match = pattern.exec(path);
+    if (!match) continue;
+    pathMatched = true;
+    if (method !== request.method) continue;
+    authorize(context, method, path);
+    const result = await handler(context, match.slice(1), request);
+    if (result instanceof FileReply) {
+      response.writeHead(200, { "Content-Type": result.type });
+      response.end(await readFile(result.path));
+    } else if (result instanceof Download) {
+      response.writeHead(200, {
+        "Content-Type": result.type,
+        "Content-Disposition": `attachment; filename="${result.filename}"`,
+      });
+      response.end(result.buffer);
+    } else if (status === 204) {
+      response.writeHead(204);
+      response.end();
+    } else json(response, status, result);
+    return;
+  }
+  throw new HttpError(pathMatched ? 405 : 404, pathMatched ? "method-not-allowed" : "not-found");
+}

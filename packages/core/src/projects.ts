@@ -1,0 +1,223 @@
+import { randomUUID } from "node:crypto";
+import { audit } from "./audit.ts";
+import type { Db } from "./db.ts";
+import { branch, branches, httpUrl, InputError, multilineText, origins, repositoryLocation, text } from "./validate.ts";
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Environment {
+  id: string;
+  projectId: string;
+  name: string;
+  baseUrl: string;
+  allowedOrigins: string[];
+}
+
+export interface Repository {
+  id: string;
+  projectId: string;
+  name: string;
+  location: string;
+  defaultBranch: string;
+  protectedBranches: string[];
+}
+
+export class NotFoundError extends Error {}
+
+type Row = Record<string, string>;
+
+const project = (row: Row): Project => ({
+  id: row.id!,
+  name: row.name!,
+  description: row.description!,
+  createdAt: row.created_at!,
+  updatedAt: row.updated_at!,
+});
+
+const environment = (row: Row): Environment => ({
+  id: row.id!,
+  projectId: row.project_id!,
+  name: row.name!,
+  baseUrl: row.base_url!,
+  allowedOrigins: JSON.parse(row.allowed_origins!),
+});
+
+const repository = (row: Row): Repository => ({
+  id: row.id!,
+  projectId: row.project_id!,
+  name: row.name!,
+  location: row.location!,
+  defaultBranch: row.default_branch!,
+  protectedBranches: JSON.parse(row.protected_branches!),
+});
+
+function unique<T>(work: () => T, field: string): T {
+  try {
+    return work();
+  } catch (error) {
+    if (error instanceof Error && /UNIQUE constraint/.test(error.message)) throw new InputError(field, "taken");
+    throw error;
+  }
+}
+
+export function listProjects(db: Db): Project[] {
+  return (db.prepare("SELECT * FROM projects ORDER BY name COLLATE NOCASE").all() as Row[]).map(project);
+}
+
+export function getProject(db: Db, id: string): Project {
+  const row = db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as Row | undefined;
+  if (!row) throw new NotFoundError("project");
+  return project(row);
+}
+
+export function createProject(db: Db, input: { name?: unknown; description?: unknown }): Project {
+  const now = new Date().toISOString();
+  const id = randomUUID();
+  const name = text(input.name, "name", 80);
+  const description = multilineText(input.description, "description", 500, false);
+  unique(
+    () =>
+      db
+        .prepare("INSERT INTO projects (id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+        .run(id, name, description, now, now),
+    "name",
+  );
+  audit(db, "project.create", id, { name });
+  return getProject(db, id);
+}
+
+export function updateProject(db: Db, id: string, input: { name?: unknown; description?: unknown }): Project {
+  const current = getProject(db, id);
+  const name = input.name === undefined ? current.name : text(input.name, "name", 80);
+  const description =
+    input.description === undefined ? current.description : multilineText(input.description, "description", 500, false);
+  unique(
+    () =>
+      db
+        .prepare("UPDATE projects SET name = ?, description = ?, updated_at = ? WHERE id = ?")
+        .run(name, description, new Date().toISOString(), id),
+    "name",
+  );
+  audit(db, "project.update", id, { name });
+  return getProject(db, id);
+}
+
+export function deleteProject(db: Db, id: string) {
+  const { name } = getProject(db, id);
+  // Queued or running work still writes to rows the delete would cascade away.
+  const busy = db
+    .prepare("SELECT 1 FROM runs WHERE project_id = ? AND status IN ('queued', 'running') UNION ALL SELECT 1 FROM agent_jobs WHERE project_id = ? AND status = 'running'")
+    .get(id, id);
+  if (busy) throw new InputError("project", "project-busy");
+  db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+  audit(db, "project.delete", id, { name });
+}
+
+export function listEnvironments(db: Db, projectId: string): Environment[] {
+  getProject(db, projectId);
+  return (
+    db.prepare("SELECT * FROM environments WHERE project_id = ? ORDER BY name COLLATE NOCASE").all(projectId) as Row[]
+  ).map(environment);
+}
+
+export function getEnvironment(db: Db, id: string): Environment {
+  const row = db.prepare("SELECT * FROM environments WHERE id = ?").get(id) as Row | undefined;
+  if (!row) throw new NotFoundError("environment");
+  return environment(row);
+}
+
+function environmentFields(input: Record<string, unknown>) {
+  const baseUrl = httpUrl(input.baseUrl, "baseUrl");
+  const allowed = origins(input.allowedOrigins ?? [], "allowedOrigins");
+  // The base URL's own origin is always allowed; other origins must be listed explicitly.
+  const origin = new URL(baseUrl).origin;
+  return {
+    name: text(input.name, "name", 40),
+    baseUrl,
+    allowedOrigins: allowed.includes(origin) ? allowed : [origin, ...allowed],
+  };
+}
+
+export function createEnvironment(db: Db, projectId: string, input: Record<string, unknown>): Environment {
+  getProject(db, projectId);
+  const fields = environmentFields(input);
+  const id = randomUUID();
+  unique(
+    () =>
+      db
+        .prepare(
+          "INSERT INTO environments (id, project_id, name, base_url, allowed_origins, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run(id, projectId, fields.name, fields.baseUrl, JSON.stringify(fields.allowedOrigins), new Date().toISOString()),
+    "name",
+  );
+  audit(db, "environment.create", id, { projectId, name: fields.name });
+  return getEnvironment(db, id);
+}
+
+export function updateEnvironment(db: Db, id: string, input: Record<string, unknown>): Environment {
+  const current = getEnvironment(db, id);
+  const fields = environmentFields({ ...current, ...input });
+  unique(
+    () =>
+      db
+        .prepare("UPDATE environments SET name = ?, base_url = ?, allowed_origins = ? WHERE id = ?")
+        .run(fields.name, fields.baseUrl, JSON.stringify(fields.allowedOrigins), id),
+    "name",
+  );
+  audit(db, "environment.update", id, { projectId: current.projectId, name: fields.name });
+  return getEnvironment(db, id);
+}
+
+export function deleteEnvironment(db: Db, id: string) {
+  const current = getEnvironment(db, id);
+  db.prepare("DELETE FROM environments WHERE id = ?").run(id);
+  audit(db, "environment.delete", id, { projectId: current.projectId, name: current.name });
+}
+
+export function listRepositories(db: Db, projectId: string): Repository[] {
+  getProject(db, projectId);
+  return (
+    db.prepare("SELECT * FROM repositories WHERE project_id = ? ORDER BY name COLLATE NOCASE").all(projectId) as Row[]
+  ).map(repository);
+}
+
+export function getRepository(db: Db, id: string): Repository {
+  const row = db.prepare("SELECT * FROM repositories WHERE id = ?").get(id) as Row | undefined;
+  if (!row) throw new NotFoundError("repository");
+  return repository(row);
+}
+
+export function createRepository(db: Db, projectId: string, input: Record<string, unknown>): Repository {
+  getProject(db, projectId);
+  const id = randomUUID();
+  const name = text(input.name, "name", 80);
+  const location = repositoryLocation(input.location, "location");
+  const defaultBranch = branch(input.defaultBranch ?? "main", "defaultBranch");
+  const protectedBranches = branches(input.protectedBranches ?? [defaultBranch], "protectedBranches");
+  // Agents push only to their own branches; the default branch is always protected.
+  if (!protectedBranches.includes(defaultBranch)) protectedBranches.unshift(defaultBranch);
+  unique(
+    () =>
+      db
+        .prepare(
+          "INSERT INTO repositories (id, project_id, name, location, default_branch, protected_branches, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(id, projectId, name, location, defaultBranch, JSON.stringify(protectedBranches), new Date().toISOString()),
+    "name",
+  );
+  audit(db, "repository.create", id, { projectId, name });
+  return getRepository(db, id);
+}
+
+export function deleteRepository(db: Db, id: string) {
+  const current = getRepository(db, id);
+  db.prepare("DELETE FROM repositories WHERE id = ?").run(id);
+  audit(db, "repository.delete", id, { projectId: current.projectId, name: current.name });
+}

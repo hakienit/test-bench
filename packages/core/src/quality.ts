@@ -1,0 +1,345 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { audit } from "./audit.ts";
+import type { Db } from "./db.ts";
+import { getProject, NotFoundError } from "./projects.ts";
+import { allResults, createRun, getRun, type Result, type Run, saveResults, updateRunStatus } from "./runs.ts";
+import { httpUrl, InputError, multilineText, secretName, text } from "./validate.ts";
+
+type Row = Record<string, string | number | null>;
+
+// ---------------------------------------------------------------- quarantine
+
+export interface Quarantine {
+  caseKey: string;
+  reason: string;
+  owner: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+/** Quarantined cases still run; their failures do not fail the gate until the entry expires. */
+export function setQuarantine(db: Db, projectId: string, input: Record<string, unknown>): Quarantine {
+  getProject(db, projectId);
+  const caseKey = text(input.caseKey, "caseKey", 60);
+  const days = Number(input.days ?? 14);
+  if (!Number.isInteger(days) || days < 1 || days > 90) throw new InputError("days", "invalid");
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + days * 86_400_000).toISOString();
+  db.prepare(
+    "INSERT INTO quarantine (project_id, case_key, reason, owner, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id, case_key) DO UPDATE SET reason = excluded.reason, owner = excluded.owner, expires_at = excluded.expires_at",
+  ).run(projectId, caseKey, multilineText(input.reason, "reason", 500), text(input.owner, "owner", 80), expiresAt, now.toISOString());
+  audit(db, "quarantine.set", projectId, { caseKey, days });
+  return listQuarantine(db, projectId).find((item) => item.caseKey === caseKey)!;
+}
+
+export function listQuarantine(db: Db, projectId: string, activeOnly = false): Quarantine[] {
+  const rows = db
+    .prepare("SELECT * FROM quarantine WHERE project_id = ?" + (activeOnly ? " AND expires_at > ?" : "") + " ORDER BY case_key")
+    .all(...(activeOnly ? [projectId, new Date().toISOString()] : [projectId])) as Row[];
+  return rows.map((row) => ({
+    caseKey: row.case_key as string,
+    reason: row.reason as string,
+    owner: row.owner as string,
+    expiresAt: row.expires_at as string,
+    createdAt: row.created_at as string,
+  }));
+}
+
+export function removeQuarantine(db: Db, projectId: string, caseKey: string) {
+  db.prepare("DELETE FROM quarantine WHERE project_id = ? AND case_key = ?").run(projectId, caseKey);
+  audit(db, "quarantine.remove", projectId, { caseKey });
+}
+
+const baseKey = (caseId: string) => caseId.replace(/-[A-F0-9]{6}$/, "");
+
+/** Gate result: failures of cases under active quarantine are reported but do not fail it. */
+export function runGate(db: Db, runId: string) {
+  const run = getRun(db, runId);
+  const quarantined = new Set(listQuarantine(db, run.projectId, true).map((item) => item.caseKey));
+  const failed = allResults(db, runId, "failed");
+  const blocking = failed.filter((item) => !quarantined.has(item.caseId) && !quarantined.has(baseKey(item.caseId)));
+  return {
+    passed: run.status === "passed" || (run.status === "failed" && blocking.length === 0),
+    blockingFailures: blocking.length,
+    quarantinedFailures: failed.length - blocking.length,
+    quarantined: [...quarantined],
+  };
+}
+
+// ---------------------------------------------------------------- run comparison
+
+/** The previous finished run of the same suite and target, if any. */
+export function previousRun(db: Db, run: Run): Run | null {
+  if (!run.suiteId) return null;
+  const row = db
+    .prepare(
+      "SELECT id FROM runs WHERE suite_id = ? AND target = ? AND created_at < ? AND status IN ('passed', 'failed') AND case_filter IS NULL ORDER BY created_at DESC LIMIT 1",
+    )
+    .get(run.suiteId, run.target, run.createdAt) as { id: string } | undefined;
+  return row ? getRun(db, row.id) : null;
+}
+
+/** Normalised failure text: numbers, IDs and quoted values replaced, so one cause groups together. */
+export function failureSignature(result: Pick<Result, "errorCode" | "message">): string {
+  const message = (result.message ?? "")
+    .replace(/\b[0-9a-f]{8,}\b/gi, "#")
+    .replace(/\d+(\.\d+)?/g, "#")
+    .replace(/(["'`]).*?\1/g, "…")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+  return (result.errorCode ?? "failed") + (message ? ": " + message : "");
+}
+
+export function compareRun(db: Db, runId: string) {
+  const run = getRun(db, runId);
+  const previous = previousRun(db, run);
+  const current = allResults(db, runId);
+  const before = new Map(previous ? allResults(db, previous.id).map((item) => [item.caseId, item.status]) : []);
+  const everFailed = new Set(
+    run.suiteId
+      ? (
+          db
+            .prepare(
+              "SELECT DISTINCT r.case_id AS caseId FROM results r JOIN runs u ON u.id = r.run_id WHERE u.suite_id = ? AND u.created_at < ? AND r.status = 'failed'",
+            )
+            .all(run.suiteId, run.createdAt) as Array<{ caseId: string }>
+        ).map((row) => row.caseId)
+      : [],
+  );
+  const pick = (item: Result) => ({ caseId: item.caseId, title: item.title });
+  const failed = current.filter((item) => item.status === "failed");
+  const groups = new Map<string, Array<{ caseId: string; title: string }>>();
+  for (const item of failed) groups.set(failureSignature(item), [...(groups.get(failureSignature(item)) ?? []), pick(item)]);
+  return {
+    previousRunId: previous?.id ?? null,
+    newFailures: failed.filter((item) => before.get(item.caseId) !== "failed").map(pick),
+    stillFailing: failed.filter((item) => before.get(item.caseId) === "failed").map(pick),
+    recovered: current.filter((item) => item.status === "passed" && before.get(item.caseId) === "failed").map(pick),
+    firstTimeFailures: failed.filter((item) => !everFailed.has(item.caseId)).map(pick),
+    groups: [...groups].map(([signature, cases]) => ({ signature, cases })).sort((a, b) => b.cases.length - a.cases.length),
+  };
+}
+
+// ---------------------------------------------------------------- defects and trackers
+
+export interface Defect {
+  id: string;
+  projectId: string;
+  key: string;
+  url: string | null;
+  title: string;
+  caseKey: string | null;
+  runId: string | null;
+  createdAt: string;
+}
+
+const toDefect = (row: Row): Defect => ({
+  id: row.id as string,
+  projectId: row.project_id as string,
+  key: row.key as string,
+  url: row.url as string | null,
+  title: row.title as string,
+  caseKey: row.case_key as string | null,
+  runId: row.run_id as string | null,
+  createdAt: row.created_at as string,
+});
+
+export function linkDefect(db: Db, projectId: string, input: Record<string, unknown>): Defect {
+  getProject(db, projectId);
+  const id = randomUUID();
+  const key = text(input.key, "key", 60);
+  const runId = typeof input.runId === "string" && input.runId ? input.runId : null;
+  if (runId && getRun(db, runId).projectId !== projectId) throw new InputError("runId", "invalid");
+  db.prepare("INSERT INTO defects (id, project_id, key, url, title, case_key, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+    id,
+    projectId,
+    key,
+    input.url ? httpUrl(input.url, "url") : null,
+    text(input.title ?? key, "title", 300),
+    input.caseKey ? text(input.caseKey, "caseKey", 60) : null,
+    runId,
+    new Date().toISOString(),
+  );
+  audit(db, "defect.link", id, { projectId, key });
+  return toDefect(db.prepare("SELECT * FROM defects WHERE id = ?").get(id) as Row);
+}
+
+export function listDefects(db: Db, projectId: string, filters: { caseKey?: string; runId?: string } = {}): Defect[] {
+  getProject(db, projectId);
+  const where = ["project_id = ?"];
+  const values = [projectId];
+  if (filters.caseKey) (where.push("case_key = ?"), values.push(filters.caseKey));
+  if (filters.runId) (where.push("run_id = ?"), values.push(filters.runId));
+  return (db.prepare("SELECT * FROM defects WHERE " + where.join(" AND ") + " ORDER BY created_at DESC").all(...values) as Row[]).map(toDefect);
+}
+
+export function deleteDefect(db: Db, id: string) {
+  const row = db.prepare("SELECT project_id, key FROM defects WHERE id = ?").get(id) as Row | undefined;
+  if (!row) throw new NotFoundError("defect");
+  db.prepare("DELETE FROM defects WHERE id = ?").run(id);
+  audit(db, "defect.unlink", id, { projectId: row.project_id as string, key: row.key as string });
+}
+
+export interface Tracker {
+  kind: "gitlab" | "jira";
+  baseUrl: string;
+  projectKey: string;
+  /** Vault secret holding the API token; `userSecret` holds the Jira account e-mail. */
+  tokenSecret: string;
+  userSecret: string | null;
+}
+
+export function getTracker(db: Db, projectId: string): Tracker | null {
+  const row = db.prepare("SELECT * FROM trackers WHERE project_id = ?").get(projectId) as Row | undefined;
+  return row
+    ? {
+        kind: row.kind as Tracker["kind"],
+        baseUrl: row.base_url as string,
+        projectKey: row.project_key as string,
+        tokenSecret: row.token_secret as string,
+        userSecret: row.user_secret as string | null,
+      }
+    : null;
+}
+
+export function setTracker(db: Db, projectId: string, input: Record<string, unknown> | null): Tracker | null {
+  getProject(db, projectId);
+  if (!input) {
+    db.prepare("DELETE FROM trackers WHERE project_id = ?").run(projectId);
+    audit(db, "tracker.remove", projectId);
+    return null;
+  }
+  if (input.kind !== "gitlab" && input.kind !== "jira") throw new InputError("kind", "invalid");
+  const baseUrl = new URL(httpUrl(input.baseUrl, "baseUrl")).origin;
+  if (!baseUrl.startsWith("https://")) throw new InputError("baseUrl", "https-required");
+  const userSecret = input.userSecret ? secretName(input.userSecret, "userSecret") : null;
+  if (input.kind === "jira" && !userSecret) throw new InputError("userSecret", "required");
+  db.prepare(
+    "INSERT INTO trackers (project_id, kind, base_url, project_key, token_secret, user_secret) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id) DO UPDATE SET kind = excluded.kind, base_url = excluded.base_url, project_key = excluded.project_key, token_secret = excluded.token_secret, user_secret = excluded.user_secret",
+  ).run(projectId, input.kind, baseUrl, text(input.projectKey, "projectKey", 200), secretName(input.tokenSecret, "tokenSecret"), userSecret);
+  audit(db, "tracker.set", projectId, { kind: input.kind, baseUrl });
+  return getTracker(db, projectId);
+}
+
+// ---------------------------------------------------------------- traceability
+
+/** Requirement → cases → latest automated result → latest manual result → linked defects. */
+export function traceability(db: Db, projectId: string) {
+  getProject(db, projectId);
+  const automated = new Map(
+    (
+      db
+        .prepare(
+          `SELECT r.case_id AS caseKey, r.status, u.id AS runId, u.created_at AS at FROM results r JOIN runs u ON u.id = r.run_id
+            WHERE u.project_id = ? AND u.created_at = (SELECT MAX(u2.created_at) FROM results r2 JOIN runs u2 ON u2.id = r2.run_id WHERE u2.project_id = u.project_id AND r2.case_id = r.case_id)`,
+        )
+        .all(projectId) as Array<{ caseKey: string; status: string; runId: string; at: string }>
+    ).map((row) => [row.caseKey, row]),
+  );
+  const manual = new Map(
+    (
+      db
+        .prepare(
+          `SELECT c.key AS caseKey, i.status, i.executed_at AS at, i.cycle_id AS cycleId FROM cycle_items i JOIN cases c ON c.id = i.case_id
+            WHERE c.project_id = ? AND i.executed_at IS NOT NULL AND i.executed_at = (SELECT MAX(i2.executed_at) FROM cycle_items i2 WHERE i2.case_id = i.case_id)`,
+        )
+        .all(projectId) as Array<{ caseKey: string; status: string; at: string; cycleId: string }>
+    ).map((row) => [row.caseKey, row]),
+  );
+  const defects = listDefects(db, projectId);
+  const cases = db.prepare("SELECT id, key, title, status FROM cases WHERE project_id = ? ORDER BY key").all(projectId) as Array<{
+    id: string;
+    key: string;
+    title: string;
+    status: string;
+  }>;
+  const links = db
+    .prepare("SELECT cr.case_id AS caseId, r.key FROM case_requirements cr JOIN requirements r ON r.id = cr.requirement_id WHERE r.project_id = ?")
+    .all(projectId) as Array<{ caseId: string; key: string }>;
+  const requirements = db.prepare("SELECT id, key, title, url FROM requirements WHERE project_id = ? ORDER BY key").all(projectId) as Array<{
+    id: string;
+    key: string;
+    title: string;
+    url: string | null;
+  }>;
+  const caseRow = (item: (typeof cases)[number]) => ({
+    key: item.key,
+    title: item.title,
+    status: item.status,
+    automated: automated.get(item.key) ?? null,
+    manual: manual.get(item.key) ?? null,
+    defects: defects.filter((defect) => defect.caseKey === item.key).map((defect) => ({ key: defect.key, url: defect.url })),
+  });
+  const linked = new Set(links.map((link) => link.caseId));
+  return {
+    requirements: requirements.map((requirement) => {
+      const ids = new Set(links.filter((link) => link.key === requirement.key).map((link) => link.caseId));
+      const rows = cases.filter((item) => ids.has(item.id)).map(caseRow);
+      return { ...requirement, covered: rows.length > 0, cases: rows };
+    }),
+    unlinkedCases: cases.filter((item) => !linked.has(item.id)).map(caseRow),
+  };
+}
+
+// ---------------------------------------------------------------- ingest
+
+const hash = (token: string) => createHash("sha256").update(token).digest("hex");
+
+/** Creates a project-scoped token for CI uploads. The token is shown once; only its hash is kept. */
+export function createIngestToken(db: Db, projectId: string, name: unknown) {
+  getProject(db, projectId);
+  const token = "tbi_" + randomBytes(24).toString("base64url");
+  const id = randomUUID();
+  db.prepare("INSERT INTO ingest_tokens (id, project_id, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)").run(
+    id,
+    projectId,
+    text(name, "name", 60),
+    hash(token),
+    new Date().toISOString(),
+  );
+  audit(db, "ingest-token.create", id, { projectId });
+  return { id, token };
+}
+
+export function listIngestTokens(db: Db, projectId: string) {
+  getProject(db, projectId);
+  return db
+    .prepare("SELECT id, name, created_at AS createdAt, last_used_at AS lastUsedAt FROM ingest_tokens WHERE project_id = ? ORDER BY created_at")
+    .all(projectId) as Array<{ id: string; name: string; createdAt: string; lastUsedAt: string | null }>;
+}
+
+export function deleteIngestToken(db: Db, id: string) {
+  const row = db.prepare("SELECT project_id FROM ingest_tokens WHERE id = ?").get(id) as Row | undefined;
+  if (!row) throw new NotFoundError("token");
+  db.prepare("DELETE FROM ingest_tokens WHERE id = ?").run(id);
+  audit(db, "ingest-token.delete", id, { projectId: row.project_id as string });
+}
+
+/** The project a token belongs to, or null. */
+export function projectForToken(db: Db, token: string): string | null {
+  if (!/^tbi_[A-Za-z0-9_-]{32}$/.test(token)) return null;
+  const row = db.prepare("SELECT id, project_id FROM ingest_tokens WHERE token_hash = ?").get(hash(token)) as Row | undefined;
+  if (!row) return null;
+  db.prepare("UPDATE ingest_tokens SET last_used_at = ? WHERE id = ?").run(new Date().toISOString(), row.id as string);
+  return row.project_id as string;
+}
+
+/** Stores results produced elsewhere (CI, another tool) as a finished run. */
+export function ingestResults(
+  db: Db,
+  projectId: string,
+  input: { label: string; suiteId?: string | null; results: Array<Omit<Result, "seq">>; durationMs?: number },
+): Run {
+  getProject(db, projectId);
+  if (input.suiteId) {
+    const suite = db.prepare("SELECT project_id FROM suites WHERE id = ?").get(input.suiteId) as Row | undefined;
+    if (suite?.project_id !== projectId) throw new InputError("suiteId", "invalid");
+  }
+  const run = createRun(db, { projectId, suiteId: input.suiteId ?? null, label: text(input.label, "label", 80), status: "running", source: "ingest" });
+  saveResults(db, run.id, input.results);
+  updateRunStatus(db, run.id, input.results.some((item) => item.status === "failed") ? "failed" : "passed");
+  db.prepare("UPDATE runs SET started_at = created_at, duration_ms = ? WHERE id = ?").run(Math.max(0, Math.round(input.durationMs ?? 0)), run.id);
+  audit(db, "run.ingest", run.id, { projectId, results: input.results.length });
+  return getRun(db, run.id);
+}

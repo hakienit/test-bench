@@ -1,0 +1,114 @@
+# TEST_BENCH_DENYLIST (CI/CD variable, one pattern per line) holds the client and vendor names the
+# coupling guard blocks; it is kept out of the repository.
+
+stages: [test, image, deploy]
+
+# Clean history: every commit of the merge request, its branch name and its description.
+# Hooks run locally too, but `--no-verify` skips them; this job does not.
+policy:
+  image: node:24
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - node scripts/check-commit-msg.mjs --range "$CI_MERGE_REQUEST_DIFF_BASE_SHA..$CI_COMMIT_SHA"
+    - node scripts/check-branch-name.mjs --name "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"
+    - node scripts/check-mr-description.mjs
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+check:
+  image: node:24
+  script:
+    - corepack enable
+    - pnpm install --frozen-lockfile
+    - pnpm check
+
+# Screenshot baselines are recorded per platform; add a Linux baseline before enabling on CI runners.
+visual:
+  image: mcr.microsoft.com/playwright:v1.63.0-noble
+  when: manual
+  script:
+    - corepack enable
+    - pnpm install --frozen-lockfile
+    - pnpm test:visual
+
+# Release flow (docs/architecture.md, "CI/CD"): one image per commit, built once and run unchanged in
+# every environment. The default branch deploys to dev; a tag vX.Y.Z-rc.N offers staging; a tag vX.Y.Z
+# offers staging and production. Staging and production deploy by hand.
+build-image:
+  stage: image
+  image: docker:27.3.1
+  services: [docker:27.3.1-dind]
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+  needs: [check]
+  script:
+    - echo "$ACR_PASSWORD" | docker login "$ACR_LOGIN_SERVER" -u "$ACR_USERNAME" --password-stdin
+    - IMAGE="$ACR_LOGIN_SERVER/test-bench"
+    # A release tag on a commit the default branch already built reuses that image.
+    - if docker manifest inspect "$IMAGE:$CI_COMMIT_SHORT_SHA" >/dev/null 2>&1; then exit 0; fi
+    - docker pull "$IMAGE:cache" || true
+    - DOCKER_BUILDKIT=1 docker build --cache-from "$IMAGE:cache" --build-arg BUILDKIT_INLINE_CACHE=1 --tag "$IMAGE:$CI_COMMIT_SHORT_SHA" --tag "$IMAGE:cache" .
+    - docker push "$IMAGE:$CI_COMMIT_SHORT_SHA"
+    - docker push "$IMAGE:cache"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-rc\.\d+)?$/
+
+# Each environment is one VM; deploy/deploy.sh on it pulls the image and restarts the stack.
+# CI/CD variables per environment: <ENV>_AZURE_CLIENT_ID, <ENV>_AZURE_CLIENT_SECRET, <ENV>_AZURE_TENANT_ID,
+# <ENV>_VM_RESOURCE_GROUP, <ENV>_VM_NAME and <ENV>_URL with ENV = DEV, STG, PROD.
+.deploy:
+  stage: deploy
+  image: mcr.microsoft.com/azure-cli:2.90.0
+  needs: [build-image]
+  script:
+    - az login --service-principal -u "$AZURE_CLIENT_ID" -p "$AZURE_CLIENT_SECRET" --tenant "$AZURE_TENANT_ID" >/dev/null
+    - >-
+      az vm run-command invoke --resource-group "$VM_RESOURCE_GROUP" --name "$VM_NAME" --command-id RunShellScript
+      --scripts "/opt/test-bench/deploy.sh $ACR_LOGIN_SERVER/test-bench:$CI_COMMIT_SHORT_SHA"
+      --query "value[0].message" --output tsv | tee deploy.log
+    # run-command reports success even when the script fails, so the job reads the script's last line.
+    - grep -q "DEPLOY OK" deploy.log
+
+deploy-dev:
+  extends: .deploy
+  resource_group: test-bench-dev
+  environment: { name: dev, url: $DEV_URL }
+  variables:
+    AZURE_CLIENT_ID: $DEV_AZURE_CLIENT_ID
+    AZURE_CLIENT_SECRET: $DEV_AZURE_CLIENT_SECRET
+    AZURE_TENANT_ID: $DEV_AZURE_TENANT_ID
+    VM_RESOURCE_GROUP: $DEV_VM_RESOURCE_GROUP
+    VM_NAME: $DEV_VM_NAME
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+deploy-staging:
+  extends: .deploy
+  resource_group: test-bench-staging
+  environment: { name: staging, url: $STG_URL }
+  variables:
+    AZURE_CLIENT_ID: $STG_AZURE_CLIENT_ID
+    AZURE_CLIENT_SECRET: $STG_AZURE_CLIENT_SECRET
+    AZURE_TENANT_ID: $STG_AZURE_TENANT_ID
+    VM_RESOURCE_GROUP: $STG_VM_RESOURCE_GROUP
+    VM_NAME: $STG_VM_NAME
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-rc\.\d+)?$/
+      when: manual
+
+deploy-production:
+  extends: .deploy
+  resource_group: test-bench-production
+  environment: { name: production, url: $PROD_URL }
+  variables:
+    AZURE_CLIENT_ID: $PROD_AZURE_CLIENT_ID
+    AZURE_CLIENT_SECRET: $PROD_AZURE_CLIENT_SECRET
+    AZURE_TENANT_ID: $PROD_AZURE_TENANT_ID
+    VM_RESOURCE_GROUP: $PROD_VM_RESOURCE_GROUP
+    VM_NAME: $PROD_VM_NAME
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+      when: manual

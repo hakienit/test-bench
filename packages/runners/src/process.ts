@@ -1,0 +1,101 @@
+import { spawn } from "node:child_process";
+import { join } from "node:path";
+
+export interface ProcessResult {
+  exitCode: number | null;
+  timedOut: boolean;
+  cancelled: boolean;
+  outputLimited: boolean;
+}
+
+/**
+ * Runs a process tree without a shell, streams its lines, and ends the whole tree on timeout,
+ * cancel or output overflow (Playwright web servers would outlive a plain kill).
+ */
+export function runProcess(options: {
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+  timeoutMs: number;
+  maxOutputBytes: number;
+  signal: AbortSignal;
+  onLine: (line: string, stream: "stdout" | "stderr") => void;
+}): Promise<ProcessResult> {
+  return new Promise((resolve) => {
+    if (options.signal.aborted) return resolve({ exitCode: null, timedOut: false, cancelled: true, outputLimited: false });
+    const [command, ...args] = options.argv;
+    const child = spawn(command!, args, {
+      cwd: options.cwd,
+      env: options.env,
+      shell: false,
+      windowsHide: true,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const state = { timedOut: false, cancelled: false, outputLimited: false, bytes: 0, settled: false };
+
+    const killTree = () => {
+      try {
+        if (process.platform === "win32" && child.pid)
+          spawn(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(child.pid), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          }).once("error", () => child.kill("SIGKILL"));
+        else if (child.pid) {
+          const group = -child.pid;
+          process.kill(group, "SIGTERM");
+          // A child that ignores SIGTERM would keep its pipes, and this run, open forever.
+          setTimeout(() => {
+            try {
+              process.kill(group, "SIGKILL");
+            } catch {
+              // Already stopped.
+            }
+          }, 5000).unref();
+        }
+      } catch {
+        // Already stopped.
+      }
+    };
+
+    const timer = setTimeout(() => {
+      state.timedOut = true;
+      killTree();
+    }, options.timeoutMs);
+    const onAbort = () => {
+      state.cancelled = true;
+      killTree();
+    };
+    options.signal.addEventListener("abort", onAbort, { once: true });
+
+    for (const stream of ["stdout", "stderr"] as const) {
+      let buffer = "";
+      child[stream].setEncoding("utf8");
+      child[stream].on("data", (chunk: string) => {
+        state.bytes += Buffer.byteLength(chunk);
+        if (state.bytes > options.maxOutputBytes) {
+          if (!state.outputLimited) {
+            state.outputLimited = true;
+            killTree();
+          }
+          return;
+        }
+        buffer += chunk;
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+        for (const line of lines) options.onLine(line, stream);
+      });
+      child[stream].on("end", () => buffer && options.onLine(buffer, stream));
+    }
+
+    const finish = (exitCode: number | null) => {
+      if (state.settled) return;
+      state.settled = true;
+      clearTimeout(timer);
+      options.signal.removeEventListener("abort", onAbort);
+      resolve({ exitCode, timedOut: state.timedOut, cancelled: state.cancelled, outputLimited: state.outputLimited });
+    };
+    child.once("error", () => finish(null));
+    child.once("close", (code) => finish(code));
+  });
+}

@@ -1,0 +1,332 @@
+import { useCallback, useEffect, useState } from "react";
+import { ChevronsUpDown, CircleUser, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu as MenuIcon, Moon, MoreHorizontal, Radio, Search, Sparkles, Sun } from "lucide-react";
+import { Button, cx, Dialog, Kbd, Menu, MenuItem, MenuTrigger } from "@test-bench/ui";
+import { dashboardApi } from "./api";
+import { accountsApi } from "./api-accounts";
+import { useResource } from "./hooks";
+import { MeProvider, useMe } from "./me-context";
+import { CasesPage } from "./pages/cases";
+import { HistoryPage } from "./pages/history";
+import { ImportPage } from "./pages/import";
+import { ManualPage } from "./pages/manual";
+import { OverviewPage } from "./pages/overview";
+import { ProjectPage } from "./pages/project";
+import { ProjectsPage } from "./pages/projects";
+import { ReportsPage } from "./pages/reports";
+import { RunPage } from "./pages/run";
+import { RunSuitesPage } from "./pages/run-suites";
+import { RunsPage } from "./pages/runs";
+import { SettingsPage } from "./pages/settings";
+import { ChangePasswordDialog, ChangePasswordPage, SignInPage } from "./pages/sign-in";
+import { WorkbenchPage } from "./pages/workbench";
+import { ProjectProvider, useProject } from "./project-context";
+import { href, type Location, navigate, useLocation } from "./router";
+import { usePolling } from "./run-ui";
+import { crumbs, navGroups, type NavGroup } from "./shell/nav";
+import { RunBar } from "./shell/run-bar";
+import { SearchPalette } from "./shell/search";
+import { ShortcutSheet, useGlobalShortcuts } from "./shell/shortcuts";
+import { saveTheme, type Theme } from "./theme";
+
+function PageContent({ location }: { location: Location }) {
+  const [section, id, sub] = location.path;
+  switch (section) {
+    case "run":
+      return <RunSuitesPage />;
+    case "runs":
+      return id ? <RunPage runId={id} query={location.query} /> : <RunsPage />;
+    case "manual":
+      return <ManualPage cycleId={id} />;
+    case "cases":
+      return <CasesPage location={location} />;
+    case "import":
+      return <ImportPage />;
+    case "ai":
+      return <WorkbenchPage view={id} jobId={id === "jobs" ? sub : undefined} />;
+    case "workbench":
+      return <WorkbenchPage jobId={id} />;
+    case "history":
+      return <HistoryPage location={location} />;
+    case "reports":
+      return <ReportsPage />;
+    case "projects":
+      return id ? <ProjectPage projectId={id} /> : <ProjectsPage />;
+    case "settings":
+      return <SettingsPage />;
+    default:
+      return <OverviewPage />;
+  }
+}
+
+export function App() {
+  return (
+    <MeProvider>
+      <Gate />
+    </MeProvider>
+  );
+}
+
+/** Hosted: sign in and replace a temporary password before the app. Local: straight to the app. */
+function Gate() {
+  const { me, user, signIn, loading } = useMe();
+  if (signIn) return <SignInPage />;
+  if (!me && loading) return null;
+  if (user?.mustChangePassword) return <ChangePasswordPage />;
+  return (
+    <ProjectProvider>
+      <Shell />
+    </ProjectProvider>
+  );
+}
+
+function Shell() {
+  const location = useLocation();
+  const { projectId } = useProject();
+  const { can, hosted } = useMe();
+  const summary = useResource(() => (projectId ? dashboardApi.summary(projectId) : Promise.resolve(undefined)), "summary:" + projectId);
+  usePolling(Boolean(projectId), summary.reload, 5000);
+  const groups = navGroups(summary.data)
+    .map((group) => ({ ...group, items: group.items.filter((item) => !item.need || can(projectId, item.need)) }))
+    .filter((group) => group.items.length);
+  const trail = crumbs(location);
+  const [theme, setTheme] = useState<Theme>(() => (document.documentElement.classList.contains("dark") ? "dark" : "light"));
+  const [searching, setSearching] = useState(false);
+  const [help, setHelp] = useState(false);
+  const [menu, setMenu] = useState(false);
+
+  const toggleTheme = useCallback(() => {
+    const next = document.documentElement.classList.contains("dark") ? "light" : "dark";
+    saveTheme(next);
+    setTheme(next);
+  }, []);
+  useGlobalShortcuts({ onSearch: useCallback(() => setSearching(true), []), onHelp: useCallback(() => setHelp(true), []) });
+
+  // Move focus to the new page title so keyboard and screen reader users land on it.
+  const routeKey = location.path.join("/");
+  useEffect(() => {
+    document.title = trail.at(-1) + " · Test Bench";
+    document.querySelector<HTMLElement>("main h1")?.focus();
+    setMenu(false);
+  }, [routeKey]);
+
+  return (
+    <div className="flex h-dvh flex-col bg-canvas text-fg">
+      <a
+        href="#main"
+        onClick={(event) => (event.preventDefault(), document.querySelector<HTMLElement>("main h1")?.focus())}
+        className="sr-only z-50 rounded-md bg-surface px-3 py-2 font-bold focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:ring-2 focus:ring-focus"
+      >
+        Skip to content
+      </a>
+      <header className="flex h-[52px] shrink-0 items-center gap-3.5 border-b border-border bg-surface px-3.5 lg:px-5">
+        <Button variant="secondary" size="icon" className="size-9 lg:hidden" aria-label="Menu" onPress={() => setMenu(true)}>
+          <MenuIcon aria-hidden="true" />
+        </Button>
+        <a href={href("overview")} className="hidden items-center gap-2 rounded-md text-[13px] font-extrabold tracking-[0.08em] text-heading outline-none focus-visible:ring-2 focus-visible:ring-focus lg:flex">
+          <BrandMark />
+          TEST BENCH
+        </a>
+        <ProjectSwitcher />
+        <nav aria-label="Breadcrumb" className="hidden min-w-0 md:block">
+          <ol className="flex items-center text-xs text-fg-muted">
+            {trail.map((entry, index) => (
+              <li key={index} className="flex items-center truncate">
+                {index > 0 && (
+                  <span aria-hidden="true" className="mx-1.5 text-border-strong">
+                    ›
+                  </span>
+                )}
+                {index === trail.length - 1 ? (
+                  <b aria-current="page" className="truncate text-fg">
+                    {entry}
+                  </b>
+                ) : (
+                  entry
+                )}
+              </li>
+            ))}
+          </ol>
+        </nav>
+        <span className="flex-1" />
+        <button
+          type="button"
+          onClick={() => setSearching(true)}
+          className="hidden h-8 min-w-[250px] items-center gap-2 rounded-lg border border-border bg-canvas px-2.5 text-xs text-fg-muted outline-none hover:border-border-strong focus-visible:ring-2 focus-visible:ring-focus md:flex"
+        >
+          <Search aria-hidden="true" className="size-3.5" />
+          Search cases, runs, errors
+          <span className="ml-auto">
+            <Kbd>/</Kbd>
+          </span>
+        </button>
+        <Button variant="secondary" size="icon" className="md:hidden" aria-label="Search" onPress={() => setSearching(true)}>
+          <Search aria-hidden="true" />
+        </Button>
+        <Button variant="secondary" size="icon" aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"} onPress={toggleTheme}>
+          {theme === "dark" ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
+        </Button>
+        {hosted ? (
+          <UserMenu />
+        ) : (
+          <span
+            title="Test Bench listens on this computer only"
+            className="hidden items-center gap-1.5 rounded-full border border-border bg-accent-subtle px-[9px] py-[3px] text-[11px] font-bold whitespace-nowrap text-fg-muted sm:inline-flex"
+          >
+            <span aria-hidden="true">●</span> Local only
+          </span>
+        )}
+      </header>
+
+      <div className="flex min-h-0 flex-1">
+        <nav aria-label="Primary" className="hidden w-[232px] shrink-0 overflow-y-auto border-r border-border bg-surface px-2.5 py-3.5 lg:flex lg:flex-col">
+          <SideNav groups={groups} location={location} />
+        </nav>
+        <main id="main" className="flex min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 py-4 lg:px-[22px] lg:py-[18px]">
+          <PageContent key={location.path.join("/") + "|" + projectId} location={location} />
+        </main>
+      </div>
+
+      <RunBar location={location} />
+      <MobileTabs location={location} onMore={() => setMenu(true)} ai={can(projectId, "ai.use")} />
+
+      <Dialog title="Menu" placement="start" isOpen={menu} onOpenChange={setMenu}>
+        <nav aria-label="Primary" className="-mx-2.5 flex flex-col">
+          <SideNav groups={groups} location={location} />
+        </nav>
+      </Dialog>
+      <SearchPalette isOpen={searching} onOpenChange={setSearching} projectId={projectId} groups={groups} onToggleTheme={toggleTheme} />
+      <ShortcutSheet isOpen={help} onOpenChange={setHelp} location={location} />
+    </div>
+  );
+}
+
+function BrandMark() {
+  return (
+    <span aria-hidden="true" className="grid -rotate-[8deg] grid-cols-[repeat(2,7px)] gap-0.5">
+      {["bg-accent", "bg-accent-subtle", "bg-accent-subtle", "bg-accent"].map((tone, index) => (
+        <i key={index} className={cx("size-[7px] rounded-[2px]", tone)} />
+      ))}
+    </span>
+  );
+}
+
+/** Hosted: who is signed in, with Change password and Sign out. */
+function UserMenu() {
+  const { user, reload } = useMe();
+  const [changing, setChanging] = useState(false);
+  if (!user) return null;
+  return (
+    <>
+      <MenuTrigger>
+        <Button variant="ghost" className="max-w-48 text-fg">
+          <CircleUser aria-hidden="true" />
+          <span className="truncate">{user.name || user.username}</span>
+        </Button>
+        <Menu aria-label={"Account " + user.username} onAction={(key) => (key === "password" ? setChanging(true) : void accountsApi.logout().then(reload, reload))}>
+          <MenuItem id="password">
+            <KeyRound aria-hidden="true" />
+            Change password
+          </MenuItem>
+          <MenuItem id="sign-out">
+            <LogOut aria-hidden="true" />
+            Sign out
+          </MenuItem>
+        </Menu>
+      </MenuTrigger>
+      <ChangePasswordDialog isOpen={changing} onOpenChange={setChanging} />
+    </>
+  );
+}
+
+function ProjectSwitcher() {
+  const { projects, projectId, choose } = useProject();
+  const current = projects?.find((project) => project.id === projectId);
+  if (!projects) return null;
+  return (
+    <MenuTrigger>
+      <Button variant="ghost" className="max-w-48 text-fg" aria-label={"Project: " + (current?.name ?? "none")}>
+        <span className="truncate">{current?.name ?? "No project"}</span>
+        <ChevronsUpDown aria-hidden="true" />
+      </Button>
+      <Menu
+        aria-label="Projects"
+        selectionMode="single"
+        selectedKeys={projectId ? [projectId] : []}
+        onAction={(key) => (key === "manage" ? navigate("projects") : choose(String(key)))}
+      >
+        {[
+          ...projects.map((project) => (
+            <MenuItem key={project.id} id={project.id}>
+              {project.name}
+            </MenuItem>
+          )),
+          <MenuItem key="manage" id="manage" className="border-t border-border">
+            Manage projects…
+          </MenuItem>,
+        ]}
+      </Menu>
+    </MenuTrigger>
+  );
+}
+
+function SideNav({ groups, location }: { groups: NavGroup[]; location: Location }) {
+  return (
+    <>
+      {groups.map((group) => (
+        <div key={group.label} className={cx("flex flex-col gap-0.5", group.bottom && "mt-auto")}>
+          <h2 className="mx-2 mt-3.5 mb-1 text-[11px] font-bold tracking-[0.08em] text-fg-muted uppercase">{group.label}</h2>
+          {group.items.map((item) => {
+            const current = item.current(location);
+            return (
+              <a
+                key={item.to}
+                href={item.to}
+                aria-current={current ? "page" : undefined}
+                className={cx(
+                  "flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                  item.sub ? "pl-[30px] text-xs" : "text-[13px]",
+                  current ? "bg-accent-subtle font-bold text-accent-fg" : cx("hover:bg-surface-muted", item.sub ? "text-fg-muted" : "text-fg"),
+                )}
+              >
+                <item.icon aria-hidden="true" className={cx("shrink-0", item.sub ? "size-3" : "size-4")} />
+                <span className="truncate">{item.label}</span>
+                {item.count !== undefined && (
+                  <span className={cx("ml-auto text-[11px] tabular-nums", item.warn ? "font-bold text-danger-fg" : "text-fg-muted")}>
+                    <span className="sr-only">, </span>
+                    {item.count}
+                  </span>
+                )}
+              </a>
+            );
+          })}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** Phones: the same five groups as bottom tabs; Insights and System fold into More. */
+function MobileTabs({ location, onMore, ai }: { location: Location; onMore: () => void; ai: boolean }) {
+  const section = location.path[0] ?? "overview";
+  const tabs = [
+    { label: "Overview", to: href("overview"), icon: LayoutDashboard, on: section === "overview" },
+    { label: "Runs", to: href("runs"), icon: Radio, on: section === "runs" || section === "run" || section === "manual" },
+    { label: "Cases", to: href("cases"), icon: ListChecks, on: section === "cases" || section === "import" },
+    ...(ai ? [{ label: "AI", to: href("ai/new"), icon: Sparkles, on: section === "ai" || section === "workbench" }] : []),
+  ];
+  const tab = "flex min-h-11 flex-1 flex-col items-center justify-center gap-0.5 pt-2 pb-2.5 text-[11px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset";
+  return (
+    <nav aria-label="Primary (compact)" className="flex border-t border-border bg-surface lg:hidden">
+      {tabs.map((item) => (
+        <a key={item.label} href={item.to} aria-current={item.on ? "page" : undefined} className={cx(tab, item.on ? "text-accent-fg" : "text-fg-muted")}>
+          <item.icon aria-hidden="true" className="size-4" />
+          {item.label}
+        </a>
+      ))}
+      <button type="button" onClick={onMore} className={cx(tab, "text-fg-muted")}>
+        <MoreHorizontal aria-hidden="true" className="size-4" />
+        More
+      </button>
+    </nav>
+  );
+}

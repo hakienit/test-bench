@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import type { Provider } from "@test-bench/agent";
+import {
+  createProject,
+  createRepository,
+  createSuite,
+  type Db,
+  getJob,
+  getRun,
+  InputError,
+  listCases,
+  openDb,
+  prepareDataDir,
+  setAiEnabled,
+  updateJob,
+} from "@test-bench/core";
+import { MemoryProvider, Vault } from "@test-bench/vault";
+import { AgentManager } from "./agent.ts";
+import { RunManager } from "./runs.ts";
+
+const SAMPLE = resolve(dirname(fileURLToPath(import.meta.url)), "../../../examples/sample-project");
+let base: string;
+let db: Db;
+let agent: AgentManager;
+let runs: RunManager;
+let projectId: string;
+let suiteId: string;
+let repositoryId: string;
+let remote: string;
+
+async function script(name: string, body: string) {
+  const path = join(base, name + ".mjs");
+  await writeFile(path, body);
+  return path;
+}
+
+async function settled(id: string) {
+  for (let i = 0; i < 300; i++) {
+    const job = getJob(db, id);
+    if (job.status !== "running") return job;
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  throw new Error("job did not finish");
+}
+
+before(async () => {
+  base = await mkdtemp(join(tmpdir(), "tb-agent-api-"));
+  const dataDir = await prepareDataDir(join(base, "data"));
+  db = openDb(dataDir);
+  const vault = Vault.open(db, new MemoryProvider());
+  runs = new RunManager(db, vault, dataDir);
+  agent = new AgentManager(db, vault, runs, dataDir);
+
+  const text = await script(
+    "text-agent",
+    `let prompt = "";
+process.stdin.on("data", (c) => (prompt += c));
+process.stdin.on("end", () => {
+  const step = { action: "Open the page", expected: "It loads" };
+  const item = (key) => ({ key, title: key + " proposed", folder: "AI", priority: "medium", category: "functional", preconditions: [], steps: [step], tags: [], requirementKeys: [] });
+  if (prompt.includes("Write manual test cases")) console.log(JSON.stringify({ cases: [item("AI01"), item("SUM01")] }));
+  else console.log(JSON.stringify({ items: [] }));
+});`,
+  );
+  const writer = await script(
+    "write-agent",
+    `import { writeFileSync } from "node:fs";
+let prompt = "";
+process.stdin.on("data", (c) => (prompt += c));
+process.stdin.on("end", () => {
+  writeFileSync("tests/ai.test.mjs", 'import { it, expect } from "vitest";\\nit("AI01 added by the agent", () => expect(2 + 2).toBe(4));\\n');
+  if (prompt.includes("TWO-FILES")) writeFileSync("tests/extra.test.mjs", 'import { it } from "vitest";\\nit("extra", () => {});\\n');
+  if (prompt.includes("FAIL-RERUN")) process.exit(3);
+  if (prompt.includes("Reviewer feedback")) writeFileSync("tests/fixed.test.mjs", 'import { it } from "vitest";\\nit("fixed", () => {});\\n');
+  console.log("Added tests for AI01");
+});`,
+  );
+  const fake = (id: string, capability: "text" | "write", path: string): Provider => ({
+    id,
+    label: id,
+    agent: "script",
+    capability,
+    isolation: "os" as const,
+    available: true,
+    version: "test",
+    verified: true,
+    detail: "",
+    command: [process.execPath, path],
+  });
+  agent.providerSource = async () => [fake("script-write", "write", writer), fake("script-text", "text", text)];
+
+  // A git copy of the sample project, its packages linked from the original, and a bare remote.
+  const repo = join(base, "repo");
+  remote = join(base, "remote.git");
+  await cp(SAMPLE, repo, { recursive: true, filter: (source) => !source.includes("node_modules") });
+  await symlink(join(SAMPLE, "node_modules"), join(repo, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+  await writeFile(join(repo, ".gitignore"), "node_modules\n");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git(base, "init", "-q", "--bare", "-b", "main", remote);
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "add", ".");
+  git(repo, "-c", "user.name=T", "-c", "user.email=t@example.test", "commit", "-qm", "init");
+  git(repo, "remote", "add", "origin", remote);
+
+  projectId = createProject(db, { name: "Agent" }).id;
+  repositoryId = createRepository(db, projectId, { name: "sample", location: repo, defaultBranch: "main" }).id;
+  suiteId = createSuite(db, projectId, { name: "Unit", kind: "vitest", repositoryId }).id;
+});
+
+after(async () => {
+  await runs.stop();
+  db.close();
+  await rm(base, { recursive: true, force: true });
+});
+
+test("cases from a requirement come back as proposals; only accepted ones become AI cases", async () => {
+  const job = await agent.start(projectId, { scenario: "cases-from-requirements", requirement: "3.1 Sum\n\nUsers sum two numbers.\n- Negative numbers are allowed." });
+  const done = await settled(job.id);
+  assert.equal(done.status, "review");
+  assert.equal((done.output!.cases as unknown[]).length, 2);
+  assert.equal(listCases(db, projectId).length, 0, "nothing is created before a person accepts");
+  const result = agent.accept(job.id, [0]);
+  assert.deepEqual(result.created, ["AI01"]);
+  const created = listCases(db, projectId)[0]!;
+  assert.equal(created.source, "ai");
+  assert.throws(() => agent.accept(job.id, [1]), (e: unknown) => e instanceof InputError && e.code === "wrong-state");
+});
+
+test("the AI switch stops new jobs", async () => {
+  setAiEnabled(db, false);
+  try {
+    await assert.rejects(agent.start(projectId, { scenario: "coverage-gaps" }), (e: unknown) => e instanceof InputError && e.code === "ai-disabled");
+  } finally {
+    setAiEnabled(db, true);
+  }
+});
+
+test("a write job works in its worktree and moves on only through verify, commit, push and merge request", async () => {
+  const [aiCase] = listCases(db, projectId);
+  const job = await agent.start(projectId, { scenario: "automate-cases", title: "Automate AI01", suiteId, caseIds: [aiCase!.id] });
+  const done = await settled(job.id);
+  assert.equal(done.status, "review", JSON.stringify(done));
+  assert.match(done.branch!, /^test\/ai-automate-ai01-/);
+  assert.deepEqual((done.output!.files as Array<{ path: string }>).map((file) => file.path), ["tests/ai.test.mjs"]);
+  assert.match((await agent.diff(job.id)).patch, /AI01 added by the agent/);
+
+  await assert.rejects(agent.commit(job.id, "test: add AI01"), (e: unknown) => e instanceof InputError && e.code === "verify-first");
+  const run = await agent.verify(job.id);
+  assert.equal(run.worktree, done.worktree);
+  await runs.whenIdle();
+  assert.equal(getRun(db, run.id).status, "passed");
+  assert.ok(getRun(db, run.id).total >= 5);
+
+  // The remote API is a local stand-in; pushing goes to the bare repository.
+  let mergeRequest: Record<string, unknown> = {};
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      mergeRequest = JSON.parse(body);
+      res.end(JSON.stringify({ web_url: "https://gitlab.example.test/g/p/-/merge_requests/9" }));
+    });
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  try {
+    db.prepare(
+      "INSERT INTO repo_remotes (repository_id, provider, base_url, project_path, remote_name, token_secret, commit_author, branch_prefix) VALUES (?, 'gitlab', ?, 'g/p', 'origin', 'GITLAB_TOKEN', 'Test Bench <bench@example.test>', 'test/ai-')",
+    ).run(repositoryId, `http://127.0.0.1:${(server.address() as { port: number }).port}`);
+    await assert.rejects(agent.push(job.id), (e: unknown) => e instanceof InputError && e.code === "wrong-state");
+    await assert.rejects(agent.commit(job.id, "test: automate AI01\n\nCo-Authored-By: Claude <noreply@anthropic.com>"), (e: unknown) => e instanceof InputError && e.code === "commit-message-policy");
+    const committed = await agent.commit(job.id, "test: automate AI01");
+    assert.match(committed.commitSha!, /^[0-9a-f]{40}$/);
+    await agent.push(job.id);
+    assert.match(execFileSync("git", ["branch"], { cwd: remote, encoding: "utf8" }), /test\/ai-automate-ai01-/);
+    await assert.rejects(agent.mergeRequest(job.id, {}), (e: unknown) => e instanceof InputError && e.code === "secret-missing");
+    (agent as unknown as { vault: Vault }).vault.set({ projectId, name: "GITLAB_TOKEN", value: "glpat-test" });
+    await assert.rejects(agent.mergeRequest(job.id, { title: "Automate AI01", description: "Generated with Claude Code" }), (e: unknown) => e instanceof InputError && e.code === "mr-description-policy");
+    const final = await agent.mergeRequest(job.id, { title: "Automate AI01", description: "## Summary\n\nAdds AI01.\n\n## Verification\n\n- run " + run.id });
+    assert.equal(final.status, "merge-request");
+    assert.equal(final.mergeRequestUrl, "https://gitlab.example.test/g/p/-/merge_requests/9");
+    assert.equal(mergeRequest.target_branch, "main");
+    assert.match(String(mergeRequest.description), /## Contributors\n\n- Test Bench: automated job/);
+  } finally {
+    await new Promise((closed) => server.close(closed));
+  }
+});
+
+test("rejecting a write job removes its worktree and branch but keeps the main checkout's packages", async () => {
+  const [aiCase] = listCases(db, projectId);
+  const job = await agent.start(projectId, { scenario: "automate-cases", title: "Discard me", suiteId, caseIds: [aiCase!.id] });
+  const done = await settled(job.id);
+  await agent.reject(job.id);
+  assert.equal(await stat(done.worktree!).then(() => true, () => false), false);
+  assert.ok(await stat(join(SAMPLE, "node_modules", "vitest")).then(() => true, () => false));
+  assert.equal(getJob(db, job.id).status, "rejected");
+});
+
+test("a reviewer rejects one hunk and asks for changes; the agent works on in the same worktree", async () => {
+  const [aiCase] = listCases(db, projectId);
+  const job = await agent.start(projectId, { scenario: "automate-cases", title: "Partial", suiteId, caseIds: [aiCase!.id], instructions: "TWO-FILES", budgetUsd: 1 });
+  const done = await settled(job.id);
+  assert.deepEqual((done.output!.files as Array<{ path: string }>).map((file) => file.path).sort(), ["tests/ai.test.mjs", "tests/extra.test.mjs"]);
+
+  // Stale or malformed hunks are input errors the page can explain.
+  await assert.rejects(agent.revertHunks(job.id, [{ file: "tests/extra.test.mjs", hunk: 5 }]), (e: unknown) => e instanceof InputError && e.code === "no-such-hunk");
+  await assert.rejects(agent.revertHunks(job.id, [{ file: 1, hunk: 0 }]), (e: unknown) => e instanceof InputError && e.code === "invalid");
+  const after = await agent.revertHunks(job.id, [{ file: "tests/extra.test.mjs", hunk: 0 }]);
+  assert.deepEqual(after.files.map((file) => file.path), ["tests/ai.test.mjs"]);
+  assert.equal(await stat(join(done.worktree!, "tests", "extra.test.mjs")).then(() => true, () => false), false);
+
+  // While a verification run uses the worktree nothing may change it, a second verification included.
+  const verifying = agent.verify(job.id);
+  await assert.rejects(agent.verify(job.id), (e: unknown) => e instanceof InputError && e.code === "wrong-state");
+  await assert.rejects(agent.requestChanges(job.id, "Wait"), (e: unknown) => e instanceof InputError && e.code === "wrong-state");
+  const run = await verifying;
+  await assert.rejects(agent.requestChanges(job.id, "Wait"), (e: unknown) => e instanceof InputError && e.code === "verify-running");
+  await assert.rejects(agent.verify(job.id), (e: unknown) => e instanceof InputError && e.code === "verify-running");
+  await assert.rejects(agent.reject(job.id), (e: unknown) => e instanceof InputError && e.code === "verify-running");
+  await runs.whenIdle();
+  assert.equal(getRun(db, run.id).status, "passed");
+  // Output a secret-bearing run could leave behind, and a tracked file it changed.
+  await mkdir(join(done.worktree!, "test-results"), { recursive: true });
+  await writeFile(join(done.worktree!, "test-results", "storage-state.json"), "{\"token\":\"secret\"}");
+  await writeFile(join(done.worktree!, "package.json"), "{}");
+
+  // The same gates as a new job; an empty note is refused before anything changes.
+  await assert.rejects(agent.requestChanges(job.id, "", [{ file: "tests/ai.test.mjs", hunk: 0 }]), (e: unknown) => e instanceof InputError && e.code === "required");
+  assert.ok(await stat(join(done.worktree!, "tests", "ai.test.mjs")).then(() => true, () => false), "no hunk reverted on a refused request");
+  setAiEnabled(db, false);
+  await assert.rejects(agent.requestChanges(job.id, "Add more"), (e: unknown) => e instanceof InputError && e.code === "ai-disabled");
+  setAiEnabled(db, true);
+  updateJob(db, job.id, { costUsd: 1 });
+  await assert.rejects(agent.requestChanges(job.id, "Add more"), (e: unknown) => e instanceof InputError && e.code === "agent-budget-exceeded");
+  updateJob(db, job.id, { costUsd: 0 });
+
+  const again = await agent.requestChanges(job.id, "Also add a fixed test.");
+  assert.equal(again.status, "running");
+  assert.equal(again.verifyRunId, null, "a run of the old change no longer counts");
+  await assert.rejects(agent.requestChanges(job.id, "Twice"), (e: unknown) => e instanceof InputError && e.code === "wrong-state");
+  const reviewed = await settled(job.id);
+  assert.equal(reviewed.status, "review");
+  assert.equal(reviewed.worktree, done.worktree);
+  // The stand-in agent follows its original prompt (TWO-FILES) again and adds the fix.
+  assert.deepEqual((await agent.diff(job.id)).files.map((file) => file.path).sort(), ["tests/ai.test.mjs", "tests/extra.test.mjs", "tests/fixed.test.mjs"]);
+  // The agent's second pass ran without the run output, the changed tracked file or the node_modules link.
+  assert.equal(await stat(join(done.worktree!, "test-results")).then(() => true, () => false), false);
+  assert.notEqual(await readFile(join(done.worktree!, "package.json"), "utf8"), "{}");
+  assert.equal(await stat(join(done.worktree!, "node_modules")).then(() => true, () => false), false);
+  assert.ok(await stat(join(SAMPLE, "node_modules", "vitest")).then(() => true, () => false));
+
+  // A failed rework keeps the reviewed change and returns to review.
+  await agent.requestChanges(job.id, "FAIL-RERUN please");
+  const kept = await settled(job.id);
+  assert.equal(kept.status, "review");
+  assert.ok(kept.errorCode);
+  assert.deepEqual((await agent.diff(job.id)).files.map((file) => file.path).sort(), ["tests/ai.test.mjs", "tests/extra.test.mjs", "tests/fixed.test.mjs"]);
+  await agent.reject(job.id);
+});
+
+test("parallel starts cannot exceed the active limit", async () => {
+  const results = await Promise.allSettled([1, 2, 3].map(() => agent.start(projectId, { scenario: "coverage-gaps" })));
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 2);
+  const refused = results.find((result) => result.status === "rejected") as PromiseRejectedResult;
+  assert.equal((refused.reason as InputError).code, "agent-busy");
+  for (const result of results) if (result.status === "fulfilled") await settled(result.value.id);
+});
+
+test("a restart returns a cut-off rework to review and fails a first pass, which reject then cleans up", async () => {
+  const [aiCase] = listCases(db, projectId);
+  const rework = await settled((await agent.start(projectId, { scenario: "automate-cases", title: "Rework", suiteId, caseIds: [aiCase!.id] })).id);
+  const first = await settled((await agent.start(projectId, { scenario: "automate-cases", title: "First", suiteId, caseIds: [aiCase!.id] })).id);
+  db.prepare("UPDATE agent_jobs SET status = 'running' WHERE id = ?").run(rework.id);
+  db.prepare("UPDATE agent_jobs SET status = 'running', output = NULL WHERE id = ?").run(first.id);
+  new AgentManager(db, (agent as unknown as { vault: Vault }).vault, runs, join(base, "data"));
+  assert.equal(getJob(db, rework.id).status, "review");
+  assert.equal(getJob(db, first.id).status, "failed");
+  await agent.reject(first.id);
+  assert.equal(getJob(db, first.id).status, "rejected");
+  assert.equal(await stat(first.worktree!).then(() => true, () => false), false);
+  await agent.reject(rework.id);
+});
+
+test("stop cancels every running agent", async () => {
+  const slow = await script("slow-agent", `process.stdin.resume(); setTimeout(() => {}, 600_000);`);
+  const original = agent.providerSource;
+  agent.providerSource = async () => [{ ...(await original()).find((item) => item.id === "script-text")!, command: [process.execPath, slow] }];
+  await agent.providers(true);
+  try {
+    const job = await agent.start(projectId, { scenario: "coverage-gaps" });
+    // Let the agent process start, so stop has a process tree to end.
+    await new Promise((done) => setTimeout(done, 1000));
+    await agent.stop();
+    assert.equal(getJob(db, job.id).status, "cancelled");
+  } finally {
+    agent.providerSource = original;
+    await agent.providers(true);
+  }
+});

@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { bootstrapAdmin, openDb, prepareDataDir, type Db } from "@test-bench/core";
+import { MemoryProvider, Vault } from "@test-bench/vault";
+import { AgentManager } from "./agent.ts";
+import { RunManager } from "./runs.ts";
+import { createBenchServer } from "./server.ts";
+
+function managers(db: Db, vault: Vault, dataDir: string) {
+  const runs = new RunManager(db, vault, dataDir);
+  return { runs, agent: new AgentManager(db, vault, runs, dataDir) };
+}
+
+const CANARY = "canary-51d0c4aa-do-not-leak";
+let base: string;
+let dataDir: string;
+let db: Db;
+let port: number;
+let token: string;
+let vault: Vault;
+let close: () => Promise<void>;
+
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
+  const { port } = probe.address() as { port: number };
+  await new Promise((done) => probe.close(done));
+  return port;
+}
+
+interface Reply {
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: string;
+}
+
+function call(
+  method: string,
+  path: string,
+  options: { body?: unknown; headers?: Record<string, string>; session?: boolean; port?: number } = {},
+): Promise<Reply> {
+  const target = options.port ?? port;
+  const origin = `http://127.0.0.1:${target}`;
+  const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+  const headers: Record<string, string> = {
+    Host: `127.0.0.1:${target}`,
+    ...(method !== "GET" ? { Origin: origin } : {}),
+    ...(body ? { "Content-Type": "application/json" } : {}),
+    ...(options.session === false ? {} : { Cookie: `other=1; test_bench_session=${token}` }),
+    ...options.headers,
+  };
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port: target, method, path, headers }, (res) => {
+      let data = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => (data += chunk));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: data }));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+before(async () => {
+  base = await mkdtemp(join(tmpdir(), "tb-server-"));
+  dataDir = await prepareDataDir(join(base, "data"));
+  db = openDb(dataDir);
+  vault = Vault.open(db, new MemoryProvider());
+  const webDist = join(base, "web");
+  await mkdir(webDist);
+  await writeFile(join(webDist, "index.html"), "<!doctype html><title>t</title>");
+  await writeFile(join(base, "outside.html"), "secret file");
+  port = await freePort();
+  const bench = createBenchServer({ db, vault, ...managers(db, vault, dataDir), dataDir, version: "test", port, webDist });
+  token = bench.token;
+  await new Promise<void>((done) => bench.server.listen(port, "127.0.0.1", done));
+  close = () => new Promise((done) => bench.server.close(() => done()));
+});
+
+after(async () => {
+  await close();
+  db.close();
+  await rm(base, { recursive: true, force: true });
+});
+
+test("the sign-in link sets an HttpOnly SameSite=Strict cookie and a wrong token does not", async () => {
+  const ok = await call("GET", "/?token=" + token, { session: false });
+  assert.equal(ok.status, 302);
+  assert.match(String(ok.headers["set-cookie"]), /test_bench_session=.+; HttpOnly; SameSite=Strict; Path=\//);
+  const wrong = await call("GET", "/?token=nope", { session: false });
+  assert.equal(wrong.headers["set-cookie"], undefined);
+});
+
+test("API needs the session cookie", async () => {
+  assert.equal((await call("GET", "/api/v1/projects", { session: false })).status, 401);
+  assert.equal((await call("GET", "/api/v1/projects", { headers: { Cookie: "test_bench_session=x" } })).status, 401);
+  assert.equal((await call("GET", "/api/v1/projects")).status, 200);
+});
+
+test("rejects foreign Host, cross-origin writes and cross-site fetches", async () => {
+  assert.equal((await call("GET", "/api/v1/projects", { headers: { Host: "evil.test:" + port } })).status, 403);
+  assert.equal((await call("GET", "/", { headers: { Host: "localhost:" + port } })).status, 302);
+  assert.equal(
+    (await call("POST", "/api/v1/projects", { body: { name: "X" }, headers: { Origin: "http://evil.test" } })).status,
+    403,
+  );
+  assert.equal(
+    (await call("POST", "/api/v1/projects", { body: { name: "X" }, headers: { Origin: "" } })).status,
+    403,
+  );
+  assert.equal(
+    (await call("GET", "/api/v1/projects", { headers: { "Sec-Fetch-Site": "cross-site" } })).status,
+    403,
+  );
+});
+
+test("hosted: accounts sign in, roles decide what each one may do, and external accounts only view", async () => {
+  const hostedBase = await mkdtemp(join(tmpdir(), "tb-hosted-"));
+  const hostedDir = await prepareDataDir(join(hostedBase, "data"));
+  const hostedDb = openDb(hostedDir);
+  const hostedVault = Vault.open(hostedDb, new MemoryProvider());
+  const hostedPort = await freePort();
+  const hosted = createBenchServer({
+    db: hostedDb, vault: hostedVault, ...managers(hostedDb, hostedVault, hostedDir), dataDir: hostedDir, version: "test", port: hostedPort,
+    publicOrigin: "https://bench.example.test",
+  });
+  await new Promise<void>((done) => hosted.server.listen(hostedPort, "127.0.0.1", done));
+  const as = (cookie: string) => ({ port: hostedPort, session: false, headers: { Cookie: cookie } });
+  const login = async (username: string, password = PASSWORD) => {
+    const reply = await call("POST", "/api/v1/auth/login", { port: hostedPort, session: false, body: { username, password } });
+    return { reply, cookie: String(reply.headers["set-cookie"] ?? "").split(";")[0]! };
+  };
+  const PASSWORD = "temporary password 1";
+  try {
+    assert.equal((await call("GET", "/healthz", { port: hostedPort, session: false })).status, 200);
+    assert.equal((await call("GET", "/api/v1/projects", { port: hostedPort, session: false })).status, 401);
+    const link = await call("GET", "/?token=" + hosted.token, { port: hostedPort, session: false });
+    assert.equal(link.headers["set-cookie"], undefined, "the per-start link does not sign in on a hosted instance");
+
+    bootstrapAdmin(hostedDb, "admin", PASSWORD);
+    assert.equal((await login("admin", "wrong password!!")).reply.status, 400);
+    const admin = await login("admin");
+    assert.match(String(admin.reply.headers["set-cookie"]), /HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=43200/);
+    assert.equal((await call("GET", "/api/v1/projects", as(admin.cookie))).status, 403, "a temporary password must be changed first");
+    assert.equal(JSON.parse((await call("GET", "/api/v1/me", as(admin.cookie))).body).user.mustChangePassword, true);
+    assert.equal((await call("PUT", "/api/v1/me/password", { ...as(admin.cookie), body: { current: PASSWORD, password: "the admin's own password" } })).status, 204);
+
+    // The admin creates accounts, a custom role and a project with its lead.
+    const week = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+    for (const body of [
+      { username: "lead.one", password: PASSWORD },
+      { username: "tester", password: PASSWORD },
+      { username: "outsider", password: PASSWORD },
+      { username: "client.qa", password: PASSWORD, kind: "external", expiresAt: week },
+    ])
+      assert.equal((await call("POST", "/api/v1/users", { ...as(admin.cookie), body })).status, 201);
+    hostedDb.exec("UPDATE users SET must_change_password = 0");
+    const role = JSON.parse((await call("POST", "/api/v1/roles", { ...as(admin.cookie), body: { name: "QA", permissions: ["cases.write"] } })).body);
+    const created = await call("POST", "/api/v1/projects", { ...as(admin.cookie), body: { name: "Shop", lead: "lead.one" } });
+    assert.equal(created.status, 201);
+    const project = JSON.parse(created.body);
+
+    const lead = await login("lead.one");
+    assert.equal((await call("POST", "/api/v1/projects", { ...as(lead.cookie), body: { name: "Mine" } })).status, 403, "only admins create projects");
+    assert.equal((await call("PUT", `/api/v1/projects/${project.id}/members`, { ...as(lead.cookie), body: { username: "tester", roleId: role.id } })).status, 200);
+    const external = await call("PUT", `/api/v1/projects/${project.id}/members`, { ...as(lead.cookie), body: { username: "client.qa", roleId: role.id } });
+    assert.deepEqual([external.status, JSON.parse(external.body).error], [400, "external-viewer-only"]);
+    assert.equal((await call("PUT", `/api/v1/projects/${project.id}/members`, { ...as(lead.cookie), body: { username: "client.qa", roleId: "viewer" } })).status, 200);
+    assert.equal((await call("PUT", `/api/v1/projects/${project.id}/secrets`, { ...as(lead.cookie), body: { name: "API_TOKEN", value: "x" } })).status, 200);
+
+    const tester = await login("tester");
+    assert.deepEqual(JSON.parse((await call("GET", "/api/v1/projects", as(tester.cookie))).body).map((p: { name: string }) => p.name), ["Shop"]);
+    assert.equal((await call("GET", `/api/v1/projects/${project.id}/secrets`, as(tester.cookie))).status, 403);
+    assert.equal((await call("PUT", `/api/v1/projects/${project.id}/members`, { ...as(tester.cookie), body: { username: "outsider", roleId: "viewer" } })).status, 403);
+    const item = await call("POST", `/api/v1/projects/${project.id}/cases`, { ...as(tester.cookie), body: { key: "L01", title: "Sign in" } });
+    assert.equal(item.status, 201, "the custom role grants cases.write");
+
+    const client = await login("client.qa");
+    assert.equal((await call("GET", `/api/v1/projects/${project.id}/cases`, as(client.cookie))).status, 200);
+    assert.equal((await call("GET", `/api/v1/projects/${project.id}/repositories`, as(client.cookie))).status, 403, "external accounts never see repositories");
+    assert.equal((await call("GET", `/api/v1/projects/${project.id}/members`, as(client.cookie))).status, 403, "nor who works on the project");
+    assert.equal((await call("GET", `/api/v1/projects/${project.id}/jobs`, as(client.cookie))).status, 403);
+    assert.equal((await call("PATCH", `/api/v1/cases/${JSON.parse(item.body).id}`, { ...as(client.cookie), body: { title: "x" } })).status, 403);
+    assert.equal((await call("GET", "/api/v1/users", as(client.cookie))).status, 403);
+
+    const outsider = await login("outsider");
+    assert.deepEqual(JSON.parse((await call("GET", "/api/v1/projects", as(outsider.cookie))).body), []);
+    assert.equal((await call("GET", `/api/v1/projects/${project.id}`, as(outsider.cookie))).status, 404, "other projects stay hidden");
+    assert.equal((await call("GET", `/api/v1/cases/${JSON.parse(item.body).id}`, as(outsider.cookie))).status, 404);
+
+    const foreign = { ...as(admin.cookie), headers: { Cookie: admin.cookie, Origin: "https://evil.test" }, body: { name: "X" } };
+    assert.equal((await call("POST", "/api/v1/projects", foreign)).status, 403);
+    const publicOrigin = { ...as(admin.cookie), headers: { Cookie: admin.cookie, Host: "bench.example.test", Origin: "https://bench.example.test" }, body: { name: "Public" } };
+    assert.equal((await call("POST", "/api/v1/projects", publicOrigin)).status, 201);
+
+    assert.equal((await call("POST", "/api/v1/auth/logout", as(tester.cookie))).status, 204);
+    assert.equal((await call("GET", "/api/v1/projects", as(tester.cookie))).status, 401, "signing out ends the session");
+  } finally {
+    await new Promise((done) => hosted.server.close(done));
+    hostedDb.close();
+    await rm(hostedBase, { recursive: true, force: true });
+  }
+});
+
+test("sends security headers", async () => {
+  const reply = await call("GET", "/");
+  assert.match(String(reply.headers["content-security-policy"]), /default-src 'self'.*frame-ancestors 'none'/);
+  assert.equal(reply.headers["x-frame-options"], "DENY");
+  assert.equal(reply.headers["cache-control"], "no-store");
+});
+
+test("serves only files inside the web build", async () => {
+  assert.equal((await call("GET", "/")).status, 200);
+  assert.equal((await call("GET", "/../outside.html")).status, 404);
+  assert.equal((await call("GET", "/%2e%2e/outside.html")).status, 404);
+  assert.equal((await call("GET", "/%E0%A4%A")).status, 404);
+});
+
+test("rejects non-JSON and oversized bodies", async () => {
+  const text = await call("POST", "/api/v1/projects", { headers: { "Content-Type": "text/plain" }, body: { name: "x" } });
+  assert.equal(text.status, 415);
+  const big = await call("POST", "/api/v1/projects", { body: { name: "x".repeat(200 * 1024) } });
+  assert.equal(big.status, 413);
+});
+
+test("project lifecycle with validation errors that name the field, not the value", async () => {
+  const created = await call("POST", "/api/v1/projects", { body: { name: "Shop", description: "demo" } });
+  assert.equal(created.status, 201);
+  const project = JSON.parse(created.body);
+  const bad = await call("POST", `/api/v1/projects/${project.id}/environments`, {
+    body: { name: "dev", baseUrl: "https://user:" + CANARY + "@dev.example.test" },
+  });
+  assert.equal(bad.status, 400);
+  assert.deepEqual(JSON.parse(bad.body), { error: "credentials-in-url", field: "baseUrl" });
+  const env = await call("POST", `/api/v1/projects/${project.id}/environments`, {
+    body: { name: "dev", baseUrl: "https://dev.example.test" },
+  });
+  assert.equal(env.status, 201);
+  assert.equal((await call("PATCH", `/api/v1/projects/${project.id}`, { body: { name: "Shop 2" } })).status, 200);
+  assert.equal((await call("DELETE", `/api/v1/projects/${project.id}/environments`)).status, 405);
+  assert.equal((await call("GET", "/api/v1/projects/00000000-0000-0000-0000-000000000000")).status, 404);
+});
+
+test("secrets are write-only: no response, export, audit or file ever contains the value", async () => {
+  const project = JSON.parse((await call("POST", "/api/v1/projects", { body: { name: "Vaulted" } })).body);
+  const set = await call("PUT", `/api/v1/projects/${project.id}/secrets`, {
+    body: { name: "API_TOKEN", value: CANARY },
+  });
+  assert.equal(set.status, 200);
+  const replies = [
+    set,
+    await call("GET", `/api/v1/projects/${project.id}/secrets`),
+    await call("GET", `/api/v1/projects/${project.id}/export`),
+    await call("GET", "/api/v1/audit?limit=500"),
+  ];
+  for (const reply of replies) assert.ok(!reply.body.includes(CANARY), reply.body);
+  const exported = JSON.parse(replies[2]!.body);
+  assert.deepEqual(exported.secrets, [{ name: "API_TOKEN", kind: "env", environmentId: null }]);
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  for (const file of await readdir(dataDir)) {
+    const bytes = await readFile(join(dataDir, file));
+    assert.ok(!bytes.includes(Buffer.from(CANARY)), file);
+  }
+  const secret = JSON.parse(set.body);
+  assert.equal((await call("DELETE", `/api/v1/secrets/${secret.id}`)).status, 204);
+});

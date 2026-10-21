@@ -1,0 +1,285 @@
+import { lstat, readdir, readFile } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  appendEvent,
+  audit,
+  createRun,
+  type Db,
+  getEnvironment,
+  getRepository,
+  getRun,
+  getSuite,
+  InputError,
+  listResults,
+  type Run,
+  type RunOptions,
+  runOptions,
+  saveResults,
+  updateRunStatus,
+} from "@test-bench/core";
+import { executeRun, type ProgressEvent } from "@test-bench/runners";
+import type { Vault } from "@test-bench/vault";
+
+export const MAX_QUEUE = 20;
+
+interface Active {
+  runId: string;
+  controller: AbortController;
+  progress: { completed: number; total: number | null; currentCaseId: string | null; passed: number; failed: number; flaky: number };
+}
+
+/** The run plan's workers and retries in each tool's own flags; Lighthouse has neither. */
+export function optionArgs(kind: string, options: RunOptions): string[] {
+  const args: string[] = [];
+  if (kind === "playwright") {
+    if (options.workers) args.push("--workers=" + options.workers);
+    if (options.retries !== undefined) args.push("--retries=" + options.retries);
+  } else if (kind === "vitest") {
+    if (options.workers) args.push("--maxWorkers=" + options.workers);
+    if (options.retries !== undefined) args.push("--retry=" + options.retries);
+  }
+  return args;
+}
+
+/** Thrown before a run starts; the run ends with this code. */
+class Refusal extends Error {}
+
+/**
+ * One run at a time, the rest wait in order. The queue lives in the database: a restart marks
+ * running runs `server-restarted` and drops queued ones.
+ */
+export class RunManager {
+  private readonly db: Db;
+  private readonly vault: Vault;
+  private readonly dataDir: string;
+  private active: Active | null = null;
+  private queue: string[] = [];
+  private idle: Promise<void> = Promise.resolve();
+
+  constructor(db: Db, vault: Vault, dataDir: string) {
+    this.db = db;
+    this.vault = vault;
+    this.dataDir = dataDir;
+    db.prepare("UPDATE runs SET status = 'error', error_code = 'server-restarted', finished_at = ? WHERE status = 'running'").run(
+      new Date().toISOString(),
+    );
+    db.prepare("UPDATE runs SET status = 'cancelled', error_code = 'server-restarted' WHERE status = 'queued'").run();
+  }
+
+  progress(runId: string) {
+    return this.active?.runId === runId ? this.active.progress : null;
+  }
+
+  queued(): string[] {
+    return [...this.queue];
+  }
+
+  /** Resolves when no run is active and the queue is empty (tests and shutdown). */
+  async whenIdle(): Promise<void> {
+    while (this.active || this.queue.length) await this.idle;
+  }
+
+  enqueue(input: {
+    suiteId: string;
+    target?: string;
+    environmentId?: string | null;
+    caseFilter?: string[];
+    rerunOf?: string;
+    /** An AI job's worktree, inside the data directory, to run instead of the repository folder. */
+    worktree?: string;
+    label?: string;
+    /** Workers and retries from the run plan, validated by runOptions. */
+    options?: { workers?: unknown; retries?: unknown };
+  }): Run {
+    const suite = getSuite(this.db, input.suiteId);
+    const target = suite.targets.find((item) => item.id === (input.target ?? suite.targets[0]!.id));
+    if (!target) throw new InputError("target", "invalid");
+    const environmentId = input.environmentId === undefined ? suite.environmentId : input.environmentId;
+    if (environmentId && getEnvironment(this.db, environmentId).projectId !== suite.projectId)
+      throw new InputError("environmentId", "invalid");
+    if (this.queue.length >= MAX_QUEUE) throw new InputError("queue", "queue-full");
+    if (input.worktree && !resolve(input.worktree).startsWith(join(this.dataDir, "worktrees") + sep))
+      throw new InputError("worktree", "invalid");
+    const run = createRun(this.db, {
+      projectId: suite.projectId,
+      suiteId: suite.id,
+      label: input.label ?? suite.name + (suite.targets.length > 1 ? " · " + target.label : "") + (input.caseFilter ? " · rerun" : ""),
+      worktree: input.worktree ?? null,
+      target: target.id,
+      environmentId,
+      caseFilter: input.caseFilter ?? null,
+      rerunOf: input.rerunOf ?? null,
+      options: runOptions(input.options ?? {}),
+    });
+    this.queue.push(run.id);
+    this.pump();
+    return run;
+  }
+
+  /** A run of chosen cases only (Draft 1 "Run this case"); their title IDs become one Playwright --grep. */
+  runCases(input: { suiteId: string; caseIds: unknown; target?: string; environmentId?: string | null; options?: { workers?: unknown; retries?: unknown } }): Run {
+    const suite = getSuite(this.db, input.suiteId);
+    if (suite.kind !== "playwright") throw new InputError("run", "rerun-not-supported");
+    const ids = Array.isArray(input.caseIds) ? input.caseIds : [];
+    // The IDs end up inside a regular expression, so only plain title IDs pass.
+    if (!ids.length || ids.length > 200 || !ids.every((id) => typeof id === "string" && /^[A-Z][A-Z0-9]{0,9}(?:-[A-Z0-9]{1,12}){0,2}[a-z]?$/.test(id)))
+      throw new InputError("caseIds", "invalid");
+    const unique = [...new Set(ids as string[])];
+    return this.enqueue({
+      suiteId: suite.id,
+      target: input.target,
+      environmentId: input.environmentId,
+      caseFilter: unique,
+      options: input.options,
+      label: suite.name + " · " + (unique.length === 1 ? unique[0] : unique.length + " cases"),
+    });
+  }
+
+  /** A new run of only the failed cases; their title IDs become one Playwright --grep. */
+  rerunFailed(runId: string): Run {
+    const previous = getRun(this.db, runId);
+    if (!previous.suiteId || getSuite(this.db, previous.suiteId).kind !== "playwright")
+      throw new InputError("run", "rerun-not-supported");
+    const ids = [
+      ...new Set(
+        // shortcut: at most 500 failed cases, since every ID goes into one --grep on the command line (32 KB on Windows); split into several reruns if suites fail more.
+        listResults(this.db, runId, { status: "failed", limit: 500 })
+          .items.map((item) => item.caseId.replace(/-[A-F0-9]{6}$/, ""))
+          .filter((id) => !id.startsWith("CASE-")),
+      ),
+    ];
+    if (!ids.length) throw new InputError("run", "nothing-to-rerun");
+    return this.enqueue({
+      suiteId: previous.suiteId,
+      target: previous.target,
+      environmentId: previous.environmentId,
+      caseFilter: ids.slice(0, 200),
+      rerunOf: runId,
+    });
+  }
+
+  /** Drops the queue and cancels the active run; resolves once its process tree has ended. */
+  stop(): Promise<void> {
+    for (const id of this.queue) updateRunStatus(this.db, id, "cancelled", "server-stopped");
+    this.queue = [];
+    this.active?.controller.abort();
+    return this.whenIdle();
+  }
+
+  cancel(runId: string) {
+    const run = getRun(this.db, runId);
+    if (run.status === "queued") {
+      this.queue = this.queue.filter((id) => id !== runId);
+      updateRunStatus(this.db, runId, "cancelled", "cancelled");
+    } else if (this.active?.runId === runId) this.active.controller.abort();
+    else throw new InputError("run", "not-active");
+  }
+
+  private pump() {
+    if (this.active || !this.queue.length) return;
+    const runId = this.queue.shift()!;
+    const controller = new AbortController();
+    this.active = { runId, controller, progress: { completed: 0, total: null, currentCaseId: null, passed: 0, failed: 0, flaky: 0 } };
+    this.idle = this.execute(runId, controller).finally(() => {
+      this.active = null;
+      this.pump();
+    });
+  }
+
+  private async execute(runId: string, controller: AbortController) {
+    let seq = 0;
+    try {
+      updateRunStatus(this.db, runId, "running");
+      const run = getRun(this.db, runId);
+      const suite = getSuite(this.db, run.suiteId!);
+      const target = suite.targets.find((item) => item.id === run.target) ?? suite.targets[0]!;
+      if (!suite.repositoryId) throw new Refusal("repository-required");
+      const repository = getRepository(this.db, suite.repositoryId);
+      if (!isAbsolute(repository.location)) throw new Refusal("repository-not-local");
+      const root = run.worktree ?? repository.location;
+      const cwd = resolve(root, suite.workingDir);
+      const rel = relative(root, cwd);
+      if (rel.startsWith("..") || isAbsolute(rel)) throw new Refusal("working-dir-outside-repository");
+
+      // The checked-in script must still be what the suite was set up for.
+      if (suite.scriptPin) {
+        const manifest = JSON.parse(await readFile(join(cwd, "package.json"), "utf8").catch(() => "{}"));
+        if (manifest.scripts?.[suite.scriptPin.script] !== suite.scriptPin.expected) throw new Refusal("project-script-changed");
+      }
+
+      const environment = run.environmentId ? getEnvironment(this.db, run.environmentId) : null;
+      const secrets = this.vault.resolve(suite.projectId, environment?.id ?? null, suite.secretNames);
+      const missing = suite.secretNames.filter((name) => !secrets.has(name));
+      if (missing.length) throw new Refusal("secret-missing");
+
+      // Credentials go only to allowed origins: every URL-valued key the suite names must point to one.
+      for (const key of suite.originKeys) {
+        if (!environment) throw new Refusal("environment-required");
+        const value = secrets.get(key)?.value ?? suite.env[key];
+        let origin: string | null = null;
+        try {
+          origin = new URL(value ?? "").origin;
+        } catch {
+          origin = null;
+        }
+        if (!origin || !environment.allowedOrigins.includes(origin)) throw new Refusal("origin-not-allowed");
+      }
+
+      audit(this.db, "run.start", runId, {
+        projectId: suite.projectId,
+        suite: suite.name,
+        target: target.id,
+        secrets: [...secrets.keys()].join(","),
+      });
+
+      const outcome = await executeRun({
+        kind: suite.kind,
+        cwd,
+        args: [...target.args, ...optionArgs(suite.kind, run.options)],
+        grep: run.caseFilter ? "\\b(?:" + run.caseFilter.join("|") + ")\\b" : undefined,
+        env: { ...suite.env, ...(environment ? { TEST_BENCH_BASE_URL: environment.baseUrl } : {}) },
+        secrets: [...secrets].map(([name, secret]) => ({ name, ...secret })),
+        artifactsDir: this.artifactsDir(runId),
+        scratchDir: join(this.dataDir, "tmp", runId),
+        timeoutMs: suite.timeoutMinutes * 60_000,
+        signal: controller.signal,
+        onEvent: (event: ProgressEvent) => {
+          const progress = this.active!.progress;
+          if (event.total !== undefined && event.total !== null) progress.total = event.total;
+          if (event.code === "test-started") progress.currentCaseId = event.caseId ?? null;
+          if (event.code === "test-finished" && !event.retrying) {
+            progress.completed = event.completed ?? progress.completed + 1;
+            // Counts for the run bar's "passing so far"; a pass after a retry is flaky.
+            if (event.status === "passed") progress[event.attempt ? "flaky" : "passed"]++;
+            else if (event.status === "failed") progress.failed++;
+          }
+          appendEvent(this.db, runId, seq++, event);
+        },
+      });
+      secrets.clear();
+      saveResults(this.db, runId, outcome.results);
+      updateRunStatus(this.db, runId, outcome.status, outcome.errorCode);
+    } catch (error) {
+      updateRunStatus(this.db, runId, "error", error instanceof Refusal ? error.message : "runner-failed");
+    }
+  }
+
+  artifactsDir(runId: string) {
+    return join(this.dataDir, "artifacts", runId);
+  }
+
+  /** PNG files the run left behind, by position; the browser asks for an index, never a path. */
+  async images(runId: string): Promise<Array<{ index: number; name: string; size: number; path: string }>> {
+    getRun(this.db, runId);
+    const root = this.artifactsDir(runId);
+    const files = await readdir(root, { recursive: true }).catch(() => [] as string[]);
+    const images = [];
+    for (const name of files.filter((file) => file.toLowerCase().endsWith(".png")).sort().slice(0, 500)) {
+      const path = join(root, name);
+      // lstat: a symlinked x.png is not a regular file, so a test cannot point the images endpoint at any readable file.
+      const info = await lstat(path).catch(() => null);
+      if (info?.isFile() && path.startsWith(root + sep)) images.push({ name: name.replaceAll("\\", "/"), size: info.size, path });
+    }
+    return images.map((image, index) => ({ index, ...image }));
+  }
+}

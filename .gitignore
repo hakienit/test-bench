@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+storybook-static/
+test-results/
+playwright-report/
+*.log
+.env*
+.worktrees/
+# Local development data; the real data directory lives outside the repo.
+.test-bench/
+# Private notes linked in by pnpm private:link; never committed.
+/private

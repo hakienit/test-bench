@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  caseVersions,
+  closeCycle,
+  compareRun,
+  createCase,
+  createCycle,
+  createIngestToken,
+  createProject,
+  createRequirement,
+  createRun,
+  createSuite,
+  cycleItems,
+  failureSignature,
+  importCanonicalCases,
+  ingestResults,
+  InputError,
+  linkDefect,
+  listCases,
+  openDb,
+  prepareDataDir,
+  projectForToken,
+  recordResults,
+  runGate,
+  saveResults,
+  setQuarantine,
+  traceability,
+  updateCase,
+  updateRunStatus,
+} from "./index.ts";
+
+async function setup() {
+  const base = await mkdtemp(join(tmpdir(), "tb-mgmt-"));
+  const db = openDb(await prepareDataDir(join(base, "data")));
+  return { base, db, project: createProject(db, { name: "P" }) };
+}
+
+const step = { action: "Open the page", expected: "It loads" };
+
+test("cases keep versions, link requirements and import idempotently", async () => {
+  const { base, db, project } = await setup();
+  try {
+    createRequirement(db, project.id, { key: "FRD-1", title: "Sign in" });
+    assert.throws(() => createCase(db, project.id, { key: "bad key", title: "x" }), (e: unknown) => e instanceof InputError);
+    assert.throws(
+      () => createCase(db, project.id, { key: "L01", title: "x", requirementKeys: ["NOPE"] }),
+      (e: unknown) => e instanceof InputError && e.code === "unknown-requirement",
+    );
+    const item = createCase(db, project.id, { key: "L01", title: "Sign in", steps: [step], requirementKeys: ["FRD-1"] });
+    assert.equal(updateCase(db, item.id, { title: "Sign in" }).version, 1);
+    const edited = updateCase(db, item.id, { title: "Sign in with SSO" });
+    assert.equal(edited.version, 2);
+    assert.deepEqual(caseVersions(db, item.id).map((v) => [v.version, v.title]), [
+      [2, "Sign in with SSO"],
+      [1, "Sign in"],
+    ]);
+    const canonical = [
+      { id: "L01", module: "Auth", title: "Sign in with SSO", category: "functional", priority: "medium", preconditions: [], steps: [step], tags: [] },
+      { id: "L02", module: "Auth", title: "Sign out", category: "functional", priority: "high", preconditions: [], steps: [step], tags: ["smoke"] },
+    ];
+    assert.deepEqual(importCanonicalCases(db, project.id, canonical), { created: 1, updated: 1, unchanged: 0 });
+    assert.deepEqual(importCanonicalCases(db, project.id, canonical), { created: 0, updated: 0, unchanged: 2 });
+    // Re-importing the same file keeps a case's status and version.
+    const deprecated = updateCase(db, item.id, { status: "deprecated" });
+    assert.deepEqual(importCanonicalCases(db, project.id, canonical), { created: 0, updated: 0, unchanged: 2 });
+    const reimported = listCases(db, project.id).find((c) => c.key === "L01")!;
+    assert.deepEqual([reimported.status, reimported.version], ["deprecated", deprecated.version]);
+    const partlyBad = [
+      { ...canonical[0]!, id: "L03" },
+      { ...canonical[0]!, id: "L04", title: "x".repeat(400) },
+    ];
+    assert.throws(() => importCanonicalCases(db, project.id, partlyBad), (e: unknown) => e instanceof InputError);
+    assert.equal(listCases(db, project.id).length, 2, "a failed import saves none of its cases");
+    assert.deepEqual(listCases(db, project.id, { tag: "smoke" }).map((c) => c.key), ["L02"]);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("cycles pin case versions and record manual results in bulk", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const a = createCase(db, project.id, { key: "M01", title: "First", steps: [step] });
+    createCase(db, project.id, { key: "M02", title: "Second", steps: [step] });
+    const cycle = createCycle(db, project.id, { name: "Release 1", tester: "QC" });
+    updateCase(db, a.id, { title: "First, edited" });
+    assert.equal(updateCase(db, a.id, { owner: "QC lead" }).owner, "QC lead");
+    assert.throws(() => updateCase(db, a.id, { owner: "x".repeat(81) }), (e: unknown) => e instanceof InputError && e.code === "too-long");
+    const items = cycleItems(db, cycle.id);
+    assert.equal(items[0]!.case.title, "First");
+    const after = recordResults(db, cycle.id, items.map((item) => ({ caseId: item.caseId, status: "passed" })));
+    assert.equal(after.counts.passed, 2);
+    recordResults(db, cycle.id, [{ caseId: a.id, status: "failed", note: "Button missing", defectKey: "BUG-1" }]);
+    assert.equal(cycleItems(db, cycle.id)[0]!.defectKey, "BUG-1");
+    // Step results: kept when a later save sends none, validated when sent.
+    recordResults(db, cycle.id, [{ caseId: a.id, status: "failed", steps: [{ status: "failed", actual: "Badge shows 14\r\nlist shows 12" }] }]);
+    recordResults(db, cycle.id, [{ caseId: a.id, status: "failed", note: "again" }]);
+    assert.deepEqual(cycleItems(db, cycle.id)[0]!.stepResults, [{ status: "failed", actual: "Badge shows 14\nlist shows 12" }]);
+    for (const steps of ["x", [{ status: "maybe", actual: "" }], [{ status: "passed", actual: "a".repeat(2001) }]])
+      assert.throws(() => recordResults(db, cycle.id, [{ caseId: a.id, status: "passed", steps }]), (e: unknown) => e instanceof InputError);
+    closeCycle(db, cycle.id);
+    assert.throws(() => recordResults(db, cycle.id, [{ caseId: a.id, status: "passed" }]), (e: unknown) => e instanceof InputError && e.code === "cycle-closed");
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("run comparison, failure groups and the quarantine gate", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const suite = createSuite(db, project.id, { name: "UI", kind: "playwright" });
+    const result = (caseId: string, status: "passed" | "failed", message: string | null = null) => ({
+      caseId,
+      title: caseId,
+      file: null,
+      status,
+      durationMs: 1,
+      retries: 0,
+      flaky: false,
+      errorCode: status === "failed" ? "assertion-failed" : null,
+      message,
+    });
+    const run = (items: ReturnType<typeof result>[]) => {
+      const r = createRun(db, { projectId: project.id, suiteId: suite.id, label: "UI" });
+      updateRunStatus(db, r.id, "running");
+      saveResults(db, r.id, items);
+      updateRunStatus(db, r.id, items.some((i) => i.status === "failed") ? "failed" : "passed");
+      return r;
+    };
+    run([result("A01", "failed", "x"), result("B01", "passed"), result("C01", "passed")]);
+    const second = run([
+      result("A01", "passed"),
+      result("B01", "failed", 'Timeout 5000ms waiting for "Save"'),
+      result("C01", "failed", 'Timeout 3000ms waiting for "Cancel"'),
+    ]);
+    const diff = compareRun(db, second.id);
+    assert.deepEqual(diff.recovered.map((c) => c.caseId), ["A01"]);
+    assert.deepEqual(diff.newFailures.map((c) => c.caseId), ["B01", "C01"]);
+    assert.deepEqual(diff.firstTimeFailures.map((c) => c.caseId), ["B01", "C01"]);
+    assert.equal(diff.groups.length, 1);
+    assert.equal(failureSignature({ errorCode: "assertion-failed", message: 'Timeout 5000ms waiting for "Save"' }), "assertion-failed: Timeout #ms waiting for …");
+
+    assert.equal(runGate(db, second.id).passed, false);
+    setQuarantine(db, project.id, { caseKey: "B01", reason: "Flaky selector", owner: "QA", days: 7 });
+    setQuarantine(db, project.id, { caseKey: "C01", reason: "Known bug", owner: "QA" });
+    const gate = runGate(db, second.id);
+    assert.deepEqual([gate.passed, gate.blockingFailures, gate.quarantinedFailures], [true, 0, 2]);
+    // A blocking failure after 500 quarantined ones (past one listResults page) still fails the gate.
+    const big = run([...Array.from({ length: 500 }, (_, i) => result("B01-" + i.toString(16).toUpperCase().padStart(6, "0"), "failed")), result("D01", "failed")]);
+    const bigGate = runGate(db, big.id);
+    assert.deepEqual([bigGate.passed, bigGate.blockingFailures, bigGate.quarantinedFailures], [false, 1, 500]);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("traceability joins requirements, cases, automation, manual results and defects", async () => {
+  const { base, db, project } = await setup();
+  try {
+    createRequirement(db, project.id, { key: "FRD-2", title: "Leave" });
+    createRequirement(db, project.id, { key: "FRD-3", title: "Uncovered" });
+    const item = createCase(db, project.id, { key: "LV01", title: "Request leave", steps: [step], requirementKeys: ["FRD-2"] });
+    createCase(db, project.id, { key: "LV02", title: "No requirement", steps: [step] });
+    ingestResults(db, project.id, { label: "CI", results: [{ caseId: "LV01", title: "LV01", file: null, status: "failed", durationMs: 1, retries: 0, flaky: false, errorCode: "assertion-failed", message: null }] });
+    const cycle = createCycle(db, project.id, { name: "C", caseIds: [item.id] });
+    recordResults(db, cycle.id, [{ caseId: item.id, status: "passed" }]);
+    linkDefect(db, project.id, { key: "HB-9", url: "https://tracker.example.test/HB-9", caseKey: "LV01" });
+    const matrix = traceability(db, project.id);
+    const frd2 = matrix.requirements.find((r) => r.key === "FRD-2")!;
+    assert.equal(frd2.covered, true);
+    assert.equal(frd2.cases[0]!.automated?.status, "failed");
+    assert.equal(frd2.cases[0]!.manual?.status, "passed");
+    assert.deepEqual(frd2.cases[0]!.defects, [{ key: "HB-9", url: "https://tracker.example.test/HB-9" }]);
+    assert.equal(matrix.requirements.find((r) => r.key === "FRD-3")!.covered, false);
+    assert.deepEqual(matrix.unlinkedCases.map((c) => c.key), ["LV02"]);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("ingest tokens are stored hashed and map to their project", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const { token } = createIngestToken(db, project.id, "GitLab CI");
+    assert.equal(projectForToken(db, token), project.id);
+    assert.equal(projectForToken(db, token.slice(0, -1) + (token.endsWith("x") ? "y" : "x")), null);
+    assert.ok(!JSON.stringify(db.prepare("SELECT * FROM ingest_tokens").all()).includes(token));
+    const run = ingestResults(db, project.id, { label: "CI", results: [] });
+    assert.equal(run.source, "ingest");
+    assert.equal(run.status, "passed");
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});

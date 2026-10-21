@@ -1,0 +1,8 @@
+# TLS in front of Test Bench. With public DNS and port 80 open, Caddy gets a certificate itself;
+# for a company certificate put fullchain.pem and key.pem in $TB_ROOT/certs and uncomment the tls line.
+{$TB_HOSTNAME} {
+	# tls /certs/fullchain.pem /certs/key.pem
+	encode zstd gzip
+	# The app shares this container's network namespace and listens on loopback only.
+	reverse_proxy 127.0.0.1:4319
+}

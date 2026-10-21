@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { runSandboxed } from "../import/worker-process.mjs";
+import { caseTemplate, EXPORT_FORMATS, exportCases, extractText, importCases, runReport } from "./index.ts";
+
+test("extracts plain text from PDF and DOCX requirement files", async () => {
+  for (const format of ["pdf", "docx"] as const) {
+    const result = await extractText(format, (await caseTemplate(format)).buffer);
+    assert.equal(result.ok, true, format);
+    assert.match(result.ok ? result.text : "", /LOGIN-01/);
+  }
+  assert.equal((await extractText("exe", Buffer.from(""))).ok, false);
+});
+
+test("every template imports, and JSON, CSV and XLSX exports import again unchanged", async () => {
+  for (const format of EXPORT_FORMATS) {
+    const imported = await importCases(format, (await caseTemplate(format)).buffer);
+    assert.equal(imported.ok, true, format + ": " + JSON.stringify(imported));
+    if (!imported.ok) continue;
+    assert.equal(imported.result.cases[0]?.id, "LOGIN-01");
+    if (format === "json" || format === "csv" || format === "xlsx") {
+      // CSV export puts ' before formula-like cells; import must take it off again.
+      const cases = [...imported.result.cases, { ...imported.result.cases[0]!, id: "LOGIN-02", module: "=Auth", title: "-1 day expiry" }];
+      const again = await importCases(format, (await exportCases(format, cases)).buffer);
+      assert.deepEqual(again.ok && again.result.cases, cases, format);
+    }
+  }
+});
+
+test("exports more cases than one import accepts", async () => {
+  const one = { module: "M", title: "T", category: "functional", priority: "high", preconditions: [], steps: [{ action: "a", expected: "e" }], tags: [] };
+  const cases = Array.from({ length: 501 }, (_, index) => ({ ...one, id: "CASE-" + index }));
+  const file = await exportCases("json", cases);
+  assert.equal(JSON.parse(file.buffer.toString("utf8")).cases.length, 501);
+});
+
+test("rejects unknown formats, bad schemas, deep JSON and oversized uploads with a code", async () => {
+  assert.equal((await importCases("exe", Buffer.from(""))).ok, false);
+  const code = async (format: string, body: string | Buffer) => {
+    const result = await importCases(format, Buffer.isBuffer(body) ? body : Buffer.from(body));
+    return result.ok ? "ok" : result.code;
+  };
+  assert.equal(await code("json", '{"schemaVersion":1,"cases":[]}'), "CASE_COUNT");
+  assert.equal(await code("json", "[".repeat(40) + "]".repeat(40)), "JSON_DEPTH");
+  assert.equal(await code("json", Buffer.alloc(11 * 1024 * 1024, 32)), "UPLOAD_TOO_LARGE");
+  assert.equal(await code("csv", "a,b\n1,2\n"), "TEMPLATE_INVALID");
+  assert.equal(await code("xlsx", "not a zip"), "ZIP_INVALID");
+});
+
+test("the sandbox gets only safe variables and stops at its deadline", async () => {
+  process.env.TEST_BENCH_PROBE_SECRET = "synthetic";
+  try {
+    const probe = await runSandboxed("sandbox-probe.fixture.mjs", [], Buffer.alloc(0));
+    assert.ok(!(probe.keys as string[]).includes("TEST_BENCH_PROBE_SECRET"));
+    assert.deepEqual(await runSandboxed("sandbox-probe.fixture.mjs", ["hang"], Buffer.alloc(0), { timeoutMs: 300 }), {
+      ok: false,
+      code: "TIMEOUT",
+    });
+  } finally {
+    delete process.env.TEST_BENCH_PROBE_SECRET;
+  }
+});
+
+test("the sandbox cannot write, start processes or workers, or read outside its folders", async (t) => {
+  if (!process.allowedNodeEnvironmentFlags.has("--permission")) return t.skip("this Node has no permission model");
+  assert.deepEqual(await runSandboxed("sandbox-probe.fixture.mjs", ["escape"], Buffer.alloc(0)), {
+    write: false,
+    spawn: false,
+    worker: false,
+    read: false,
+  });
+});
+
+test("run reports exist in every format and neutralise spreadsheet formulas", async () => {
+  const run = {
+    id: "RUN-20261021T000000000Z-AAAAAAAA",
+    label: "Unit",
+    status: "failed",
+    createdAt: "2026-10-21T00:00:00.000Z",
+    durationMs: 1000,
+    total: 1,
+    passed: 0,
+    failed: 1,
+    skipped: 0,
+    results: [{ caseId: "A01", title: "=HYPERLINK(1)", status: "failed", durationMs: 5, errorCode: "assertion-failed", message: "boom" }],
+  };
+  for (const format of EXPORT_FORMATS) {
+    const report = await runReport(format, "Demo", [run]);
+    assert.ok(report.buffer.length > 0, format);
+  }
+  const csv = (await runReport("csv", "Demo", [run])).buffer.toString("utf8");
+  assert.match(csv, /'=HYPERLINK\(1\)/);
+});

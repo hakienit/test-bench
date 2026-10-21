@@ -1,0 +1,126 @@
+/*
+ * Test Bench design tokens (Draft 1 visual language: navy ink, teal accent, soft status tints).
+ * Semantic colours are the only colours components use, so light and dark differ only here.
+ * Pairs are chosen for WCAG 2.2 AA: text 4.5:1 on its surface, control borders and focus 3:1.
+ */
+@import "tailwindcss" theme(static);
+
+@source "./";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Avenir Next", Avenir, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+@theme inline {
+  --color-canvas: var(--tb-canvas);
+  --color-surface: var(--tb-surface);
+  --color-surface-muted: var(--tb-surface-muted);
+  --color-border: var(--tb-border);
+  --color-border-strong: var(--tb-border-strong);
+  --color-fg: var(--tb-fg);
+  --color-fg-muted: var(--tb-fg-muted);
+  --color-fg-subtle: var(--tb-fg-subtle);
+  --color-heading: var(--tb-heading);
+  --color-accent: var(--tb-accent);
+  --color-accent-hover: var(--tb-accent-hover);
+  --color-accent-fg: var(--tb-accent-fg);
+  --color-accent-subtle: var(--tb-accent-subtle);
+  --color-on-accent: var(--tb-on-accent);
+  --color-focus: var(--tb-focus);
+  --color-success: var(--tb-success);
+  --color-success-fg: var(--tb-success-fg);
+  --color-success-subtle: var(--tb-success-subtle);
+  --color-warning: var(--tb-warning);
+  --color-warning-fg: var(--tb-warning-fg);
+  --color-warning-subtle: var(--tb-warning-subtle);
+  --color-danger: var(--tb-danger);
+  --color-danger-hover: var(--tb-danger-hover);
+  --color-danger-fg: var(--tb-danger-fg);
+  --color-danger-subtle: var(--tb-danger-subtle);
+  --color-info-subtle: var(--tb-info-subtle);
+  --color-ai: var(--tb-ai);
+  --color-ai-subtle: var(--tb-ai-subtle);
+  --color-overlay: var(--tb-overlay);
+}
+
+:root {
+  color-scheme: light;
+  --tb-canvas: #f3f7fa;
+  --tb-surface: #ffffff;
+  --tb-surface-muted: #edf2f6;
+  --tb-border: #dce5ed;
+  --tb-border-strong: #8496ab;
+  --tb-fg: #122744;
+  --tb-fg-muted: #52637a;
+  --tb-fg-subtle: #52637a;
+  --tb-heading: #123456;
+  --tb-accent: #087f83;
+  --tb-accent-hover: #066b70;
+  --tb-accent-fg: #066b70;
+  --tb-accent-subtle: #e5f5f3;
+  --tb-on-accent: #ffffff;
+  --tb-focus: #087f83;
+  --tb-success: #15734e;
+  --tb-success-fg: #15734e;
+  --tb-success-subtle: #e5f5ed;
+  --tb-warning: #8a4f08;
+  --tb-warning-fg: #8a4f08;
+  --tb-warning-subtle: #fff3df;
+  --tb-danger: #b03a40;
+  --tb-danger-hover: #962f35;
+  --tb-danger-fg: #b03a40;
+  --tb-danger-subtle: #fff0ef;
+  --tb-info-subtle: #eaf2fb;
+  --tb-ai: #6d3fc0;
+  --tb-ai-subtle: #f1ebfc;
+  --tb-overlay: rgb(13 21 32 / 0.45);
+}
+
+:root.dark {
+  color-scheme: dark;
+  --tb-canvas: #0d1520;
+  --tb-surface: #152030;
+  --tb-surface-muted: #1b293b;
+  --tb-border: #2b3a4c;
+  --tb-border-strong: #6b7f96;
+  --tb-fg: #e3ebf4;
+  --tb-fg-muted: #a3b1c2;
+  --tb-fg-subtle: #a3b1c2;
+  --tb-heading: #d7e6f6;
+  /* Solid accent stays dark teal so white labels keep 4.5:1. */
+  --tb-accent: #087f83;
+  --tb-accent-hover: #066b70;
+  --tb-accent-fg: #6fd6d1;
+  --tb-accent-subtle: #12363a;
+  --tb-on-accent: #ffffff;
+  --tb-focus: #5fd3ce;
+  --tb-success: #6fd8a3;
+  --tb-success-fg: #6fd8a3;
+  --tb-success-subtle: #133524;
+  --tb-warning: #f2b766;
+  --tb-warning-fg: #f2b766;
+  --tb-warning-subtle: #3a2a12;
+  --tb-danger: #b03a40;
+  --tb-danger-hover: #962f35;
+  --tb-danger-fg: #ff9aa0;
+  --tb-danger-subtle: #3d1d21;
+  --tb-info-subtle: #172b42;
+  --tb-ai: #c9b2ff;
+  --tb-ai-subtle: #2a2040;
+  --tb-overlay: rgb(0 0 0 / 0.6);
+}
+
+body {
+  @apply bg-canvas font-sans text-sm text-fg antialiased;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

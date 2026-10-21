@@ -1,0 +1,47 @@
+import { catalog, getProject, InputError, getRun, isFlaky, neverRun, projectDashboard, projectSummary, type Run, search } from "@test-bench/core";
+import { visibleProjects } from "./access.ts";
+import { query, type Route } from "./api.ts";
+
+const ID = "([0-9a-f-]{36})";
+
+export const dashboardRoutes: Route[] = [
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/summary$`), (c, [id]) => projectSummary(c.db, id!)],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/dashboard$`), (c, [id]) => projectDashboard(c.db, id!)],
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/catalog$`),
+    (c, [id], r) => {
+      const q = query(r);
+      const view = q.get("view");
+      if (view && !["failing", "passing", "never-run", "flaky"].includes(view)) throw new InputError("view", "invalid");
+      const text = q.get("search")?.toLowerCase().slice(0, 100);
+      const folder = q.get("folder");
+      return catalog(c.db, id!).filter(
+        (entry) =>
+          (!view ||
+            (view === "failing" && entry.latest === "failed") ||
+            (view === "passing" && entry.latest === "passed") ||
+            (view === "never-run" && neverRun(entry)) ||
+            (view === "flaky" && isFlaky(entry))) &&
+          (!folder || entry.folder === folder || entry.suite === folder) &&
+          (!text || entry.key.toLowerCase().includes(text) || entry.title.toLowerCase().includes(text)),
+      );
+    },
+  ],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/search$`), (c, [id], r) => (getProject(c.db, id!), search(c.db, id!, query(r).get("q") ?? ""))],
+  [
+    "GET",
+    /^\/api\/v1\/live$/,
+    // The run bar and Live runs: the active run with its progress, then the queue in order.
+    (c) => {
+      const visible = visibleProjects(c);
+      const shown = (run: Run) => !visible || visible.has(run.projectId);
+      const row = c.db.prepare("SELECT id FROM runs WHERE status = 'running' ORDER BY started_at DESC LIMIT 1").get() as { id: string } | undefined;
+      const active = row ? getRun(c.db, row.id) : null;
+      return {
+        active: active && shown(active) ? { ...active, progress: c.runs.progress(active.id) } : null,
+        queued: c.runs.queued().map((id) => getRun(c.db, id)).filter(shown),
+      };
+    },
+  ],
+];

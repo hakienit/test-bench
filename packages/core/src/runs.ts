@@ -1,0 +1,285 @@
+import { randomBytes } from "node:crypto";
+import type { Db } from "./db.ts";
+import { transaction } from "./db.ts";
+import { NotFoundError } from "./projects.ts";
+import { InputError } from "./validate.ts";
+
+export type RunStatus = "queued" | "running" | "passed" | "failed" | "error" | "cancelled";
+
+export interface Run {
+  id: string;
+  projectId: string;
+  suiteId: string | null;
+  label: string;
+  target: string;
+  environmentId: string | null;
+  status: RunStatus;
+  errorCode: string | null;
+  rerunOf: string | null;
+  caseFilter: string[] | null;
+  source: "native" | "legacy" | "ingest";
+  /** Set when the run verifies an AI job: the job's worktree replaces the repository folder. */
+  worktree: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  flaky: number;
+  durationMs: number;
+  /** Run plan settings passed to the test tool. */
+  options: RunOptions;
+}
+
+export interface RunOptions {
+  workers?: number;
+  retries?: number;
+}
+
+/** Workers 1-16 and retries 0-5; anything else is refused before the run is queued. */
+export function runOptions(input: { workers?: unknown; retries?: unknown }): RunOptions {
+  const options: RunOptions = {};
+  if (input.workers !== undefined && input.workers !== null) {
+    if (!Number.isInteger(input.workers) || (input.workers as number) < 1 || (input.workers as number) > 16) throw new InputError("workers", "invalid");
+    options.workers = input.workers as number;
+  }
+  if (input.retries !== undefined && input.retries !== null) {
+    if (!Number.isInteger(input.retries) || (input.retries as number) < 0 || (input.retries as number) > 5) throw new InputError("retries", "invalid");
+    options.retries = input.retries as number;
+  }
+  return options;
+}
+
+export interface Result {
+  seq: number;
+  caseId: string;
+  title: string;
+  file: string | null;
+  status: "passed" | "failed" | "skipped";
+  durationMs: number;
+  retries: number;
+  flaky: boolean;
+  errorCode: string | null;
+  message: string | null;
+}
+
+export const MAX_RUN_EVENTS = 1000;
+
+type Row = Record<string, string | number | null>;
+
+const run = (row: Row): Run => ({
+  id: row.id as string,
+  projectId: row.project_id as string,
+  suiteId: row.suite_id as string | null,
+  label: row.label as string,
+  target: row.target as string,
+  environmentId: row.environment_id as string | null,
+  status: row.status as RunStatus,
+  errorCode: row.error_code as string | null,
+  rerunOf: row.rerun_of as string | null,
+  caseFilter: row.case_filter ? JSON.parse(row.case_filter as string) : null,
+  source: row.source as Run["source"],
+  worktree: (row.worktree as string | null) ?? null,
+  createdAt: row.created_at as string,
+  startedAt: row.started_at as string | null,
+  finishedAt: row.finished_at as string | null,
+  total: row.total as number,
+  passed: row.passed as number,
+  failed: row.failed as number,
+  skipped: row.skipped as number,
+  flaky: row.flaky as number,
+  durationMs: row.duration_ms as number,
+  options: JSON.parse((row.options as string | null) ?? "{}") as RunOptions,
+});
+
+/** RUN-<UTC timestamp>-<8 hex>: sortable and readable in folder names. */
+export function newRunId(now = new Date()): string {
+  return "RUN-" + now.toISOString().replace(/[-:.]/g, "") + "-" + randomBytes(4).toString("hex").toUpperCase();
+}
+
+export function createRun(
+  db: Db,
+  input: {
+    id?: string;
+    projectId: string;
+    suiteId: string | null;
+    label: string;
+    target?: string;
+    environmentId?: string | null;
+    status?: RunStatus;
+    rerunOf?: string | null;
+    caseFilter?: string[] | null;
+    source?: Run["source"];
+    createdAt?: string;
+    worktree?: string | null;
+    options?: RunOptions;
+  },
+): Run {
+  const id = input.id ?? newRunId();
+  db.prepare(
+    "INSERT INTO runs (id, project_id, suite_id, label, target, environment_id, status, rerun_of, case_filter, source, created_at, worktree, options) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).run(
+    id,
+    input.projectId,
+    input.suiteId,
+    input.label,
+    input.target ?? "",
+    input.environmentId ?? null,
+    input.status ?? "queued",
+    input.rerunOf ?? null,
+    input.caseFilter ? JSON.stringify(input.caseFilter) : null,
+    input.source ?? "native",
+    input.createdAt ?? new Date().toISOString(),
+    input.worktree ?? null,
+    JSON.stringify(input.options ?? {}),
+  );
+  return getRun(db, id);
+}
+
+export function getRun(db: Db, id: string): Run {
+  const row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as Row | undefined;
+  if (!row) throw new NotFoundError("run");
+  return run(row);
+}
+
+export function listRuns(
+  db: Db,
+  filters: { projectIds?: string[]; projectId?: string; suiteId?: string; status?: string; from?: string; to?: string; limit?: number; offset?: number } = {},
+): { total: number; items: Run[] } {
+  const where: string[] = [];
+  const values: string[] = [];
+  // A hosted account sees only the runs of its projects.
+  if (filters.projectIds) (where.push(filters.projectIds.length ? `project_id IN (${filters.projectIds.map(() => "?").join(", ")})` : "0"), values.push(...filters.projectIds));
+  if (filters.projectId) (where.push("project_id = ?"), values.push(filters.projectId));
+  if (filters.suiteId) (where.push("suite_id = ?"), values.push(filters.suiteId));
+  // "flaky": runs where at least one case passed only on a retry (Run history's status filter).
+  if (filters.status === "flaky") where.push("flaky > 0");
+  else if (filters.status) (where.push("status = ?"), values.push(filters.status));
+  if (filters.from) (where.push("created_at >= ?"), values.push(filters.from));
+  if (filters.to) (where.push("created_at < ?"), values.push(filters.to));
+  const clause = where.length ? " WHERE " + where.join(" AND ") : "";
+  const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
+  const offset = Math.max(filters.offset ?? 0, 0);
+  const { n } = db.prepare("SELECT COUNT(*) AS n FROM runs" + clause).get(...values) as { n: number };
+  const rows = db
+    .prepare("SELECT * FROM runs" + clause + " ORDER BY created_at DESC LIMIT ? OFFSET ?")
+    .all(...values, limit, offset) as Row[];
+  return { total: n, items: rows.map(run) };
+}
+
+export function updateRunStatus(db: Db, id: string, status: RunStatus, errorCode: string | null = null) {
+  const now = new Date().toISOString();
+  if (status === "running") db.prepare("UPDATE runs SET status = ?, started_at = ? WHERE id = ?").run(status, now, id);
+  else
+    db.prepare(
+      "UPDATE runs SET status = ?, error_code = ?, finished_at = ?, duration_ms = CASE WHEN started_at IS NULL THEN 0 ELSE CAST((julianday(?) - julianday(started_at)) * 86400000 AS INTEGER) END WHERE id = ?",
+    ).run(status, errorCode, now, now, id);
+}
+
+/** Stores the final results and summary in one transaction. */
+export function saveResults(db: Db, id: string, results: Omit<Result, "seq">[]) {
+  transaction(db, () => {
+    db.prepare("DELETE FROM results WHERE run_id = ?").run(id);
+    const insert = db.prepare(
+      "INSERT INTO results (run_id, seq, case_id, title, file, status, duration_ms, retries, flaky, error_code, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    results.forEach((item, seq) =>
+      insert.run(id, seq, item.caseId, item.title, item.file, item.status, item.durationMs, item.retries, item.flaky ? 1 : 0, item.errorCode, item.message),
+    );
+    const count = (status: string) => results.filter((item) => item.status === status).length;
+    db.prepare("UPDATE runs SET total = ?, passed = ?, failed = ?, skipped = ?, flaky = ? WHERE id = ?").run(
+      results.length,
+      count("passed"),
+      count("failed"),
+      count("skipped"),
+      results.filter((item) => item.flaky).length,
+      id,
+    );
+  });
+}
+
+export function listResults(
+  db: Db,
+  id: string,
+  filters: { status?: string; search?: string; limit?: number; offset?: number } = {},
+): { total: number; items: Result[] } {
+  getRun(db, id);
+  const where = ["run_id = ?"];
+  const values: Array<string | number> = [id];
+  // "passed" and "flaky" split the passed cases, so the run page's counts add up to the total.
+  if (filters.status === "flaky") where.push("status = 'passed' AND flaky = 1");
+  else if (filters.status === "passed") where.push("status = 'passed' AND flaky = 0");
+  else if (filters.status) (where.push("status = ?"), values.push(filters.status));
+  if (filters.search) {
+    where.push("(case_id LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\')");
+    const like = "%" + filters.search.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+    values.push(like, like);
+  }
+  const clause = " WHERE " + where.join(" AND ");
+  const { n } = db.prepare("SELECT COUNT(*) AS n FROM results" + clause).get(...values) as { n: number };
+  const limit = Math.min(Math.max(filters.limit ?? 50, 1), 500);
+  const rows = db
+    .prepare("SELECT * FROM results" + clause + " ORDER BY CASE status WHEN 'failed' THEN 0 ELSE 1 END, seq LIMIT ? OFFSET ?")
+    .all(...values, limit, Math.max(filters.offset ?? 0, 0)) as Row[];
+  return {
+    total: n,
+    items: rows.map((row) => ({
+      seq: row.seq as number,
+      caseId: row.case_id as string,
+      title: row.title as string,
+      file: row.file as string | null,
+      status: row.status as Result["status"],
+      durationMs: row.duration_ms as number,
+      retries: row.retries as number,
+      flaky: row.flaky === 1,
+      errorCode: row.error_code as string | null,
+      message: row.message as string | null,
+    })),
+  };
+}
+
+/** Every result of a run, for gates, comparisons and exports (listResults pages at 500). */
+export function allResults(db: Db, runId: string, status?: string) {
+  const items: Result[] = [];
+  for (let offset = 0; ; offset += 500) {
+    const page = listResults(db, runId, { status, limit: 500, offset });
+    items.push(...page.items);
+    if (items.length >= page.total || !page.items.length) return items;
+  }
+}
+
+/** Keeps the newest MAX_RUN_EVENTS events of a run. */
+export function appendEvent(db: Db, id: string, seq: number, data: object) {
+  db.prepare("INSERT INTO run_events (run_id, seq, at, data) VALUES (?, ?, ?, ?)").run(id, seq, new Date().toISOString(), JSON.stringify(data));
+  if (seq >= MAX_RUN_EVENTS) db.prepare("DELETE FROM run_events WHERE run_id = ? AND seq <= ?").run(id, seq - MAX_RUN_EVENTS);
+}
+
+export function listEvents(db: Db, id: string, since = -1, limit = 200) {
+  return (
+    db
+      .prepare("SELECT seq, at, data FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?")
+      .all(id, since, Math.min(limit, 1000)) as Array<{ seq: number; at: string; data: string }>
+  ).map((row) => ({ seq: row.seq, at: row.at, ...JSON.parse(row.data) }));
+}
+
+/**
+ * Cases whose outcome changed between passed and failed within the suite's last `window` finished
+ * runs, or that passed only after a retry.
+ */
+export function flakyCases(db: Db, suiteId: string, window = 20) {
+  const rows = db
+    .prepare(
+      `SELECT r.case_id AS caseId, MAX(r.title) AS title,
+              SUM(r.status = 'passed') AS passed, SUM(r.status = 'failed') AS failed, SUM(r.flaky) AS retried
+         FROM results r
+         JOIN (SELECT id FROM runs WHERE suite_id = ? AND status IN ('passed', 'failed') ORDER BY created_at DESC LIMIT ?) recent
+           ON recent.id = r.run_id
+        GROUP BY r.case_id
+       HAVING (SUM(r.status = 'passed') > 0 AND SUM(r.status = 'failed') > 0) OR SUM(r.flaky) > 0
+        ORDER BY failed DESC, caseId`,
+    )
+    .all(suiteId, window) as Array<{ caseId: string; title: string; passed: number; failed: number; retried: number }>;
+  return rows;
+}

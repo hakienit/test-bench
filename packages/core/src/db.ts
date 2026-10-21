@@ -1,0 +1,397 @@
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+// node:sqlite is a release candidate in Node 24 and renames DatabaseSync later (DEP0210):
+// keep every direct use of the module in this file.
+export type Db = DatabaseSync;
+
+/** Schema steps in order; `PRAGMA user_version` counts the ones applied. Exported for upgrade tests. */
+export const MIGRATIONS: readonly string[] = [
+  `
+  CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE projects (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL DEFAULT 'local',
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (workspace_id, name)
+  );
+  CREATE TABLE environments (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    allowed_origins TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (project_id, name)
+  );
+  CREATE TABLE repositories (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    location TEXT NOT NULL,
+    default_branch TEXT NOT NULL,
+    protected_branches TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (project_id, name)
+  );
+  CREATE TABLE secrets (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    environment_id TEXT REFERENCES environments(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('env', 'file')),
+    version INTEGER NOT NULL,
+    sealed BLOB NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX secrets_scope ON secrets (project_id, IFNULL(environment_id, ''), name);
+  CREATE TABLE audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}'
+  );
+  `,
+  `
+  CREATE TABLE suites (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    repository_id TEXT REFERENCES repositories(id) ON DELETE SET NULL,
+    working_dir TEXT NOT NULL DEFAULT '',
+    environment_id TEXT REFERENCES environments(id) ON DELETE SET NULL,
+    targets TEXT NOT NULL,
+    env TEXT NOT NULL DEFAULT '{}',
+    secret_names TEXT NOT NULL DEFAULT '[]',
+    origin_keys TEXT NOT NULL DEFAULT '[]',
+    script_pin TEXT,
+    timeout_minutes INTEGER NOT NULL DEFAULT 60,
+    created_at TEXT NOT NULL,
+    UNIQUE (project_id, name)
+  );
+  CREATE TABLE runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    suite_id TEXT REFERENCES suites(id) ON DELETE SET NULL,
+    label TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    environment_id TEXT REFERENCES environments(id) ON DELETE SET NULL,
+    status TEXT NOT NULL,
+    error_code TEXT,
+    rerun_of TEXT,
+    case_filter TEXT,
+    source TEXT NOT NULL DEFAULT 'native',
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    total INTEGER NOT NULL DEFAULT 0,
+    passed INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    flaky INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX runs_project ON runs (project_id, created_at DESC);
+  CREATE INDEX runs_suite ON runs (suite_id, created_at DESC);
+  CREATE TABLE results (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    case_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    file TEXT,
+    status TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    retries INTEGER NOT NULL DEFAULT 0,
+    flaky INTEGER NOT NULL DEFAULT 0,
+    error_code TEXT,
+    message TEXT,
+    PRIMARY KEY (run_id, seq)
+  );
+  CREATE INDEX results_case ON results (case_id);
+  CREATE TABLE run_events (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (run_id, seq)
+  );
+  `,
+  `
+  CREATE TABLE cases (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    folder TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'functional',
+    priority TEXT NOT NULL DEFAULT 'medium',
+    preconditions TEXT NOT NULL DEFAULT '[]',
+    steps TEXT NOT NULL DEFAULT '[]',
+    tags TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'ready',
+    source TEXT NOT NULL DEFAULT 'manual',
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (project_id, key)
+  );
+  CREATE TABLE case_versions (
+    case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (case_id, version)
+  );
+  CREATE TABLE requirements (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (project_id, key)
+  );
+  CREATE TABLE case_requirements (
+    case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    requirement_id TEXT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    PRIMARY KEY (case_id, requirement_id)
+  );
+  CREATE TABLE plans (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE (project_id, name)
+  );
+  CREATE TABLE cycles (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    plan_id TEXT REFERENCES plans(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    environment_id TEXT REFERENCES environments(id) ON DELETE SET NULL,
+    tester TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL,
+    closed_at TEXT
+  );
+  CREATE TABLE cycle_items (
+    cycle_id TEXT NOT NULL REFERENCES cycles(id) ON DELETE CASCADE,
+    case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    case_version INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'untested',
+    note TEXT NOT NULL DEFAULT '',
+    defect_key TEXT,
+    executed_at TEXT,
+    PRIMARY KEY (cycle_id, case_id)
+  );
+  CREATE TABLE quarantine (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    case_key TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, case_key)
+  );
+  CREATE TABLE defects (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    url TEXT,
+    title TEXT NOT NULL,
+    case_key TEXT,
+    run_id TEXT REFERENCES runs(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX defects_case ON defects (project_id, case_key);
+  CREATE TABLE ingest_tokens (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT
+  );
+  CREATE TABLE trackers (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    project_key TEXT NOT NULL,
+    token_secret TEXT NOT NULL,
+    user_secret TEXT
+  );
+  `,
+  `
+  CREATE TABLE repo_remotes (
+    repository_id TEXT PRIMARY KEY REFERENCES repositories(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    remote_name TEXT NOT NULL DEFAULT 'origin',
+    token_secret TEXT NOT NULL,
+    commit_author TEXT NOT NULL,
+    commit_trailer TEXT NOT NULL DEFAULT ''
+  );
+  CREATE TABLE agent_jobs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    scenario TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    input TEXT NOT NULL,
+    output TEXT,
+    error_code TEXT,
+    repository_id TEXT REFERENCES repositories(id) ON DELETE SET NULL,
+    suite_id TEXT REFERENCES suites(id) ON DELETE SET NULL,
+    base_branch TEXT,
+    branch TEXT,
+    worktree TEXT,
+    verify_run_id TEXT,
+    commit_sha TEXT,
+    merge_request_url TEXT,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX agent_jobs_project ON agent_jobs (project_id, created_at DESC);
+  ALTER TABLE runs ADD COLUMN worktree TEXT;
+  CREATE TABLE agent_events (
+    job_id TEXT NOT NULL REFERENCES agent_jobs(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    code TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (job_id, seq)
+  );
+  `,
+  `
+  ALTER TABLE repo_remotes DROP COLUMN commit_trailer;
+  ALTER TABLE repo_remotes ADD COLUMN branch_prefix TEXT NOT NULL DEFAULT 'test/ai-';
+  `,
+  // Manual QC records each step's status and the actual result the tester saw.
+  `
+  ALTER TABLE cycle_items ADD COLUMN step_results TEXT NOT NULL DEFAULT '[]';
+  `,
+  // Case owners (catalog column and filter) and per-run workers and retries from the run plan.
+  `
+  ALTER TABLE cases ADD COLUMN owner TEXT NOT NULL DEFAULT '';
+  ALTER TABLE runs ADD COLUMN options TEXT NOT NULL DEFAULT '{}';
+  `,
+  // Hosted accounts: users (internal or external), sessions, roles with permissions, project members.
+  // Lead and Viewer are built in and locked; Member is a starting point admins may change.
+  `
+  CREATE TABLE users (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL DEFAULT 'local',
+    username TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'internal' CHECK (kind IN ('internal', 'external')),
+    password_hash TEXT NOT NULL,
+    admin INTEGER NOT NULL DEFAULT 0,
+    disabled INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT,
+    must_change_password INTEGER NOT NULL DEFAULT 1,
+    failed_logins INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT,
+    UNIQUE (workspace_id, username)
+  );
+  CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+  CREATE TABLE roles (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL DEFAULT 'local',
+    name TEXT NOT NULL,
+    permissions TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+  );
+  INSERT INTO roles (id, name, permissions, created_at) VALUES
+    ('lead', 'Lead', '[]', '2026-10-21T00:00:00.000Z'),
+    ('member', 'Member', '["cases.write","manual.execute","runs.start","defects.write","ai.use"]', '2026-10-21T00:00:00.000Z'),
+    ('viewer', 'Viewer', '[]', '2026-10-21T00:00:00.000Z');
+  CREATE TABLE project_members (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role_id TEXT NOT NULL REFERENCES roles(id),
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, user_id)
+  );
+  CREATE INDEX project_members_user ON project_members (user_id);
+  `,
+];
+
+/** Read-only handles (the MCP server) skip migrations and cannot change anything. */
+export function openDb(dataDir: string, file = "bench.db", options: { readOnly?: boolean } = {}): Db {
+  if (options.readOnly) return new DatabaseSync(join(dataDir, file), { readOnly: true });
+  // The CLI and the server share the file: wait for the other's write lock instead of failing with "database is locked".
+  const db = new DatabaseSync(join(dataDir, file), { timeout: 5000 });
+  db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON;");
+  const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+  if (version > MIGRATIONS.length) {
+    // Written by a newer Test Bench: changing it with older code could lose data.
+    db.close();
+    throw new Error("database-newer-than-app");
+  }
+  if (version > 0 && version < MIGRATIONS.length) {
+    // A copy of the database as it was, before the first pending migration changes it.
+    mkdirSync(join(dataDir, "backups"), { recursive: true });
+    const backup = join(dataDir, "backups", `${file}.v${version}-${new Date().toISOString().replace(/\D/g, "").slice(0, 14)}.bak`);
+    db.exec(`VACUUM INTO '${backup.replaceAll("'", "''")}'`);
+  }
+  for (let index = version; index < MIGRATIONS.length; index++) {
+    // IMMEDIATE takes the write lock up front; another process may have applied this step while we waited for it.
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if ((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version <= index) {
+        db.exec(MIGRATIONS[index]!);
+        db.exec("PRAGMA user_version = " + (index + 1));
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  return db;
+}
+
+export function transaction<T>(db: Db, work: () => T): T {
+  // Nested work joins the outer transaction, which commits or rolls back all of it.
+  if (db.isTransaction) return work();
+  db.exec("BEGIN");
+  try {
+    const result = work();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+export function getMeta(db: Db, key: string): string | undefined {
+  return (db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | undefined)?.value;
+}
+
+export function setMeta(db: Db, key: string, value: string) {
+  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(
+    key,
+    value,
+  );
+}

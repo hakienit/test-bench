@@ -1,0 +1,173 @@
+// Server entry. Start it through `test-bench start`, which spawns it with a credential-free environment.
+import { readFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import {
+  bootstrapAdmin,
+  countUsers,
+  DataDirError,
+  InputError,
+  defaultDataDir,
+  isTemporaryDir,
+  openDb,
+  prepareDataDir,
+  safeEnvironment,
+} from "@test-bench/core";
+import {
+  type KeyProvider,
+  KeyringProvider,
+  MemoryProvider,
+  PassphraseProvider,
+  passphraseSalt,
+  Vault,
+  VaultError,
+} from "@test-bench/vault";
+import { AgentManager } from "./agent.ts";
+import { RunManager } from "./runs.ts";
+import { createBenchServer, HOST } from "./server.ts";
+
+export const VERSION = "0.1.0";
+
+function fail(message: string): never {
+  process.stderr.write(message + "\n");
+  process.exit(1);
+}
+
+// Defence in depth: whatever started this process, nothing but the safe variables stays visible.
+const safe = safeEnvironment(process.env);
+for (const key of Object.keys(process.env)) if (!(key in safe)) delete process.env[key];
+
+const { values } = parseArgs({
+  options: {
+    "data-dir": { type: "string" },
+    port: { type: "string", default: "4319" },
+    "web-dist": { type: "string" },
+    "passphrase-stdin": { type: "boolean", default: false },
+    // Hosted (docs/architecture.md): the public HTTPS origin, and the admin account created on first start.
+    "public-origin": { type: "string" },
+    "bootstrap-admin": { type: "string" },
+    "bootstrap-password-file": { type: "string" },
+    "insecure-memory-key": { type: "boolean", default: false },
+    "insecure-token": { type: "string" },
+    // Tests: text-agent.mjs and write-agent.mjs in this folder stand in for real agent CLIs.
+    "insecure-agent-scripts": { type: "string" },
+  },
+});
+
+const port = Number(values.port);
+if (!Number.isInteger(port) || port < 1024 || port > 65535) fail("--port must be between 1024 and 65535.");
+const publicOrigin = values["public-origin"];
+if (publicOrigin !== undefined && (!URL.canParse(publicOrigin) || new URL(publicOrigin).protocol !== "https:" || new URL(publicOrigin).origin !== publicOrigin))
+  fail("--public-origin must be an HTTPS origin such as https://test-bench.example.com, without a path.");
+if (publicOrigin === undefined && (values["bootstrap-admin"] !== undefined || values["bootstrap-password-file"] !== undefined))
+  fail("--bootstrap-admin is for hosted instances: it needs --public-origin.");
+
+let dataDir: string;
+try {
+  dataDir = await prepareDataDir(values["data-dir"] ?? defaultDataDir());
+} catch (error) {
+  fail(error instanceof DataDirError ? error.message : "Cannot prepare the data directory.");
+}
+const insecure = values["insecure-memory-key"] || values["insecure-token"] !== undefined || values["insecure-agent-scripts"] !== undefined;
+if (insecure && !isTemporaryDir(dataDir))
+  fail("--insecure-* options are for tests and only work with a data directory inside the OS temp folder.");
+
+const db = openDb(dataDir);
+
+// A hosted instance without accounts creates its first admin; the password must be changed at first sign-in.
+if (publicOrigin && countUsers(db) === 0) {
+  const name = values["bootstrap-admin"];
+  const file = values["bootstrap-password-file"];
+  if (!name || !file) fail("This hosted instance has no accounts yet: start it with --bootstrap-admin <username> --bootstrap-password-file <file>.");
+  const secret = (await readFile(file, "utf8").catch(() => fail("Cannot read " + file + "."))).trim();
+  try {
+    bootstrapAdmin(db, name, secret);
+  } catch (error) {
+    fail(error instanceof InputError ? `The first admin's ${error.field} is not valid (${error.code}).` : "Cannot create the first admin.");
+  }
+}
+
+async function readPassphrase(): Promise<string> {
+  const lines = createInterface({ input: process.stdin, terminal: false });
+  // stdin can close without a line; fail then instead of waiting forever.
+  const line = await new Promise<string>((done) => {
+    lines.once("line", done);
+    lines.once("close", () => done(""));
+  });
+  lines.close();
+  return line;
+}
+
+let keys: KeyProvider;
+if (values["insecure-memory-key"]) keys = new MemoryProvider();
+else if (values["passphrase-stdin"]) {
+  try {
+    keys = new PassphraseProvider(await readPassphrase(), passphraseSalt(db));
+  } catch {
+    fail("The passphrase must have at least 12 characters.");
+  }
+} else if (KeyringProvider.available()) keys = new KeyringProvider(dataDir);
+else fail("No OS keystore is available. Start with --passphrase-stdin and pipe the passphrase in.");
+
+let vault: Vault;
+try {
+  vault = Vault.open(db, keys);
+} catch (error) {
+  fail(
+    error instanceof VaultError && error.message === "VAULT_KEY_MISSING"
+      ? "The vault key for this data directory is missing from the OS keystore; secrets cannot be read."
+      : "The vault key does not match this data directory.",
+  );
+}
+
+const here = dirname(fileURLToPath(import.meta.url));
+const runs = new RunManager(db, vault, dataDir);
+const agent = new AgentManager(db, vault, runs, dataDir);
+if (values["insecure-agent-scripts"]) {
+  const dir = resolve(values["insecure-agent-scripts"]);
+  const script = (id: string, capability: "text" | "write", file: string) => ({
+    id,
+    label: "Test script (" + capability + ")",
+    agent: "script" as const,
+    capability,
+    isolation: "os" as const,
+    available: true,
+    version: "test",
+    verified: true,
+    detail: "Test stand-in for an agent CLI.",
+    command: [process.execPath, join(dir, file)],
+  });
+  agent.providerSource = async () => [script("script-write", "write", "write-agent.mjs"), script("script-text", "text", "text-agent.mjs")];
+}
+const { server, token, origin } = createBenchServer({
+  db,
+  vault,
+  runs,
+  agent,
+  dataDir,
+  version: VERSION,
+  port,
+  webDist: values["web-dist"] ? resolve(values["web-dist"]) : resolve(here, "../../web/dist"),
+  token: values["insecure-token"],
+  publicOrigin,
+});
+
+server.on("error", () => fail(`Port ${port} is busy or unavailable.`));
+server.listen(port, HOST, () => {
+  const open = publicOrigin ? publicOrigin + " (sign in with a Test Bench account)" : `${origin}/?token=${token}`;
+  process.stdout.write(`Test Bench ${VERSION}\nData: ${dataDir}\nOpen: ${open}\n`);
+});
+
+function shutdown() {
+  // Cancel the active run and every agent first so their process trees end before Test Bench does.
+  void Promise.all([runs.stop(), agent.stop()]).then(() =>
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    }),
+  );
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

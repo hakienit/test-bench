@@ -1,0 +1,44 @@
+# One hosted environment on one VM: Caddy (TLS) -> Test Bench, which signs users in with its own accounts.
+# deploy.sh runs it as: docker compose --project-directory $TB_ROOT --env-file .env --env-file release/image.env
+#   -f release/compose.yaml up -d
+# See docs/architecture.md ("Deployment") and deploy/README.md.
+name: test-bench
+
+services:
+  caddy:
+    image: caddy:2.10
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      TB_HOSTNAME: ${TB_HOSTNAME:?}
+    volumes:
+      - ${TB_ROOT:-/opt/test-bench}/release/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${TB_ROOT:-/opt/test-bench}/certs:/certs:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  app:
+    image: ${TB_IMAGE:?}
+    restart: unless-stopped
+    # Test Bench listens on loopback in Caddy's network namespace: only Caddy reaches it.
+    network_mode: service:caddy
+    depends_on: [caddy]
+    environment:
+      TB_PUBLIC_ORIGIN: https://${TB_HOSTNAME}
+      TB_ADMIN_USERNAME: ${TB_ADMIN_USERNAME:?}
+    volumes:
+      - ${TB_DATA:-/srv/test-bench/data}:/data
+    secrets: [vault_passphrase, admin_password]
+    # Lets an active run and its process tree end before the container does.
+    stop_grace_period: 60s
+
+secrets:
+  vault_passphrase:
+    file: ${TB_ROOT:-/opt/test-bench}/secrets/vault_passphrase
+  # Used only on the first start, while there are no accounts; the admin must change it at first sign-in.
+  admin_password:
+    file: ${TB_ROOT:-/opt/test-bench}/secrets/admin_password
+
+volumes:
+  caddy-data:
+  caddy-config:

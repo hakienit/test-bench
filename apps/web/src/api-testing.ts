@@ -1,0 +1,209 @@
+import { ApiError, type Input, MESSAGES, params, request } from "./api";
+
+export interface Step {
+  action: string;
+  expected: string;
+}
+
+export interface TestCase {
+  id: string;
+  projectId: string;
+  key: string;
+  title: string;
+  folder: string;
+  category: string;
+  priority: string;
+  owner: string;
+  preconditions: string[];
+  steps: Step[];
+  tags: string[];
+  status: string;
+  source: "manual" | "import" | "ai";
+  version: number;
+  requirementKeys: string[];
+  updatedAt: string;
+}
+
+export interface Requirement {
+  id: string;
+  key: string;
+  title: string;
+  url: string | null;
+}
+
+export type ItemStatus = "untested" | "passed" | "failed" | "blocked" | "skipped";
+
+export interface Plan {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+}
+
+export interface Cycle {
+  id: string;
+  projectId: string;
+  planId: string | null;
+  name: string;
+  environmentId: string | null;
+  tester: string;
+  status: "open" | "closed";
+  createdAt: string;
+  counts: Record<ItemStatus, number>;
+}
+
+export interface CycleItem {
+  caseId: string;
+  seq: number;
+  caseVersion: number;
+  status: ItemStatus;
+  note: string;
+  defectKey: string | null;
+  executedAt: string | null;
+  stepResults: StepResult[];
+  case: { key: string; title: string; folder: string; priority: string; preconditions: string[]; steps: Step[] };
+}
+
+export interface StepResult {
+  status: ItemStatus;
+  actual: string;
+}
+
+export interface CaseRef {
+  caseId: string;
+  title: string;
+}
+
+export interface Comparison {
+  previousRunId: string | null;
+  newFailures: CaseRef[];
+  stillFailing: CaseRef[];
+  recovered: CaseRef[];
+  firstTimeFailures: CaseRef[];
+  groups: Array<{ signature: string; cases: CaseRef[] }>;
+}
+
+export interface Gate {
+  passed: boolean;
+  blockingFailures: number;
+  quarantinedFailures: number;
+  quarantined: string[];
+}
+
+export interface Quarantine {
+  caseKey: string;
+  reason: string;
+  owner: string;
+  expiresAt: string;
+}
+
+export interface Defect {
+  id: string;
+  key: string;
+  url: string | null;
+  title: string;
+  caseKey: string | null;
+  runId: string | null;
+}
+
+export interface Tracker {
+  kind: "gitlab" | "jira";
+  baseUrl: string;
+  projectKey: string;
+  tokenSecret: string;
+  userSecret: string | null;
+}
+
+export interface TraceCase {
+  key: string;
+  title: string;
+  status: string;
+  automated: { status: string; runId: string; at: string } | null;
+  manual: { status: string; cycleId: string; at: string } | null;
+  defects: Array<{ key: string; url: string | null }>;
+}
+
+export interface Traceability {
+  requirements: Array<{ id: string; key: string; title: string; url: string | null; covered: boolean; cases: TraceCase[] }>;
+  unlinkedCases: TraceCase[];
+}
+
+async function upload<T>(path: string, file: File): Promise<T> {
+  const response = await fetch("/api/v1" + path, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: file,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new ApiError(response.status, data.error ?? "request-failed", data.field);
+  return data as T;
+}
+
+export const testApi = {
+  cases: (projectId: string, filters: Record<string, string | undefined> = {}) =>
+    request<TestCase[]>("GET", `/projects/${projectId}/cases` + params(filters)),
+  createCase: (projectId: string, input: Input) => request<TestCase>("POST", `/projects/${projectId}/cases`, input),
+  updateCase: (id: string, input: Input) => request<TestCase>("PATCH", `/cases/${id}`, input),
+  deleteCase: (id: string) => request<void>("DELETE", `/cases/${id}`),
+  versions: (id: string) => request<Array<TestCase & { createdAt: string }>>("GET", `/cases/${id}/versions`),
+  importCases: (projectId: string, format: string, file: File) =>
+    upload<{ created: number; updated: number; unchanged: number }>(`/projects/${projectId}/cases/import?format=${format}`, file),
+  templateUrl: (format: string) => `/api/v1/case-template?format=${format}`,
+  requirements: (projectId: string) => request<Requirement[]>("GET", `/projects/${projectId}/requirements`),
+  createRequirement: (projectId: string, input: Input) => request<Requirement>("POST", `/projects/${projectId}/requirements`, input),
+  deleteRequirement: (id: string) => request<void>("DELETE", `/requirements/${id}`),
+  traceability: (projectId: string) => request<Traceability>("GET", `/projects/${projectId}/traceability`),
+  plans: (projectId: string) => request<Plan[]>("GET", `/projects/${projectId}/plans`),
+  createPlan: (projectId: string, input: Input) => request<Plan>("POST", `/projects/${projectId}/plans`, input),
+  cycles: (projectId: string) => request<Cycle[]>("GET", `/projects/${projectId}/cycles`),
+  createCycle: (projectId: string, input: Input) => request<Cycle>("POST", `/projects/${projectId}/cycles`, input),
+  cycle: (id: string) => request<Cycle & { items: CycleItem[] }>("GET", `/cycles/${id}`),
+  record: (id: string, results: Array<{ caseId: string; status: ItemStatus; note?: string; defectKey?: string | null; steps?: StepResult[] }>) =>
+    request<Cycle>("POST", `/cycles/${id}/results`, { results }),
+  closeCycle: (id: string) => request<Cycle>("POST", `/cycles/${id}/close`, {}),
+  deleteCycle: (id: string) => request<void>("DELETE", `/cycles/${id}`),
+  compare: (runId: string) => request<Comparison>("GET", `/runs/${runId}/compare`),
+  gate: (runId: string) => request<Gate>("GET", `/runs/${runId}/gate`),
+  quarantine: (projectId: string) => request<Quarantine[]>("GET", `/projects/${projectId}/quarantine`),
+  setQuarantine: (projectId: string, input: Input) => request<Quarantine>("PUT", `/projects/${projectId}/quarantine`, input),
+  removeQuarantine: (projectId: string, key: string) =>
+    request<void>("DELETE", `/projects/${projectId}/quarantine/${encodeURIComponent(key)}`),
+  defects: (projectId: string, filters: Record<string, string | undefined> = {}) =>
+    request<Defect[]>("GET", `/projects/${projectId}/defects` + params(filters)),
+  linkDefect: (projectId: string, input: Input) => request<Defect>("POST", `/projects/${projectId}/defects`, input),
+  createDefect: (projectId: string, input: Input) => request<Defect>("POST", `/projects/${projectId}/defects/create`, input),
+  tracker: (projectId: string) => request<Tracker | null>("GET", `/projects/${projectId}/tracker`),
+  setTracker: (projectId: string, input: Input) => request<Tracker>("PUT", `/projects/${projectId}/tracker`, input),
+  removeTracker: (projectId: string) => request<void>("DELETE", `/projects/${projectId}/tracker`),
+  ingestTokens: (projectId: string) =>
+    request<Array<{ id: string; name: string; createdAt: string; lastUsedAt: string | null }>>("GET", `/projects/${projectId}/ingest-tokens`),
+  createIngestToken: (projectId: string, name: string) =>
+    request<{ id: string; token: string }>("POST", `/projects/${projectId}/ingest-tokens`, { name }),
+  deleteIngestToken: (id: string) => request<void>("DELETE", `/ingest-tokens/${id}`),
+};
+
+Object.assign(MESSAGES, {
+  "invalid-case-key": "Use an ID like L01, AC02 or LOGIN-01, matching the test title's prefix.",
+  "unknown-requirement": "Add the requirement first on the Requirements tab.",
+  "no-cases": "No case matches; add cases or change the filter.",
+  "cycle-closed": "The cycle is closed.",
+  "not-in-cycle": "The case is not part of this cycle.",
+  "tracker-not-configured": "Set up the issue tracker on the project's Integrations tab.",
+  "tracker-unreachable": "The issue tracker could not be reached.",
+  "tracker-denied": "The issue tracker refused the token.",
+  "tracker-failed": "The issue tracker did not create the issue.",
+  "https-required": "Use an https URL.",
+  "import-case-invalid": "The file does not match the case format. Start from a template.",
+  "import-template-invalid": "The table does not match the template's columns.",
+  "import-case-id-invalid": "Case IDs must look like A01 or AUTH-01, each used once.",
+  "import-case-count": "A file must hold between 1 and 500 cases.",
+  "import-upload-too-large": "The file is larger than 10 MiB.",
+  "import-xlsx-active-content": "Spreadsheets with formulas, macros or external links are refused.",
+  "import-xlsx-template": "The spreadsheet needs one visible sheet named Cases.",
+  "import-docx-external-content": "Documents with links, embedded files or entities are refused.",
+  "import-pdf-scan": "Scanned PDFs without selectable text are not supported.",
+  "import-zip-invalid": "The file is damaged, encrypted or not an Office file.",
+  "import-timeout": "The file took too long to read.",
+  "import-format-invalid": "Choose a JSON, CSV, XLSX, PDF or DOCX file.",
+});

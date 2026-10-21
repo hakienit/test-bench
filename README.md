@@ -1,0 +1,165 @@
+# Test Bench
+
+A local-first web dashboard and AI workbench that manages every testing layer (manual, unit,
+component, integration, API, E2E, visual, performance, accessibility) for many projects. Projects are
+added in the Test Bench UI; no project depends on Test Bench and Test Bench depends on no project.
+
+Decisions and milestones are in [docs/roadmap.md](docs/roadmap.md); the architecture and the hosted
+deployment (dev, staging, production) are in [docs/architecture.md](docs/architecture.md), with the
+operations runbook in [deploy/README.md](deploy/README.md).
+
+## Status
+
+- M0: repository skeleton, CI and the coupling guard.
+- M1: design system [`packages/ui`](packages/ui) (React Aria Components, Tailwind v4, Lucide icons,
+  Inter) with Storybook, and the app shell [`apps/web`](apps/web).
+- M2: owner-only data directory and SQLite store ([`packages/core`](packages/core)), encrypted secret
+  vault ([`packages/vault`](packages/vault)), versioned local REST API ([`apps/server`](apps/server)),
+  `test-bench` CLI ([`packages/cli`](packages/cli)) and the Projects and Settings pages.
+- M3: suites and runs. [`packages/runners`](packages/runners) runs the project's own Vitest, Playwright
+  and Lighthouse CI with Test Bench reporters (live progress plus a CTRF report), injects secrets as
+  variables or owner-only files, redacts them from everything stored, and ends the whole process tree on
+  timeout or cancel. The server queues runs, reruns failed Playwright cases, lists screenshots, finds
+  flaky cases; the web app adds Overview, Runs, run detail and History.
+- M4: test management. Versioned case repository with requirements and a traceability matrix
+  (requirement, case, latest automated and manual result, defects); case import and export in JSON,
+  CSV, XLSX, PDF and DOCX through a sandboxed parser ([`packages/cases`](packages/cases)); plans,
+  cycles and keyboard-first manual execution; run comparison and failure groups; quarantine with a
+  gate; defects linked or opened in GitLab or Jira; run and cycle reports; CI uploads of JUnit XML or
+  CTRF with project tokens; `test-bench ingest` and a read-only `test-bench mcp` server for agents.
+- M5: AI workbench ([`packages/agent`](packages/agent)). Text jobs (cases from a requirement file,
+  coverage gaps, failure triage) return proposals that a person accepts; code jobs (automate cases, fix
+  tests) work in their own git worktree on an agent branch and move on only by hand: diff review,
+  a verification run of the suite on the worktree, commit (allowed only after it passes), push,
+  merge request. Providers run jobs only after an escape probe passed on this computer.
+
+## Layout
+
+| Path                 | Purpose                                         |
+| -------------------- | ----------------------------------------------- |
+| `apps/server`        | API and runner orchestration                    |
+| `apps/web`           | React dashboard                                 |
+| `packages/ui`        | Design system                                   |
+| `packages/core`      | Domain model, schemas, migrations               |
+| `packages/vault`     | Encrypted secret store                          |
+| `packages/runners`   | Vitest, Playwright, Lighthouse, manual, ingest  |
+| `packages/agent`     | AI workbench engine and isolation providers     |
+| `packages/cli`       | `test-bench` command                            |
+| `examples/`          | Sample project used by the runner and e2e tests |
+
+## Commands
+
+Requires Node 24.15 or newer and pnpm 9 (`corepack enable`).
+
+```sh
+pnpm install
+pnpm start                               # build the web app, start on http://127.0.0.1:4319, print the sign-in link
+pnpm doctor                              # Node, SQLite, data directory and OS keystore status
+pnpm check                               # coupling guard, licences, third-party notices, typecheck, tests, build
+pnpm test:visual                         # Storybook build, axe (WCAG 2.2 AA) and screenshots, light and dark
+pnpm test:e2e                            # browser tests against a real server with a temporary data directory
+pnpm --filter @test-bench/ui storybook   # component docs on http://localhost:6006
+pnpm --filter @test-bench/web dev        # app shell
+```
+
+Screenshot baselines live in `packages/ui/e2e/__screenshots__` per platform. After an intended visual
+change, run `pnpm --filter @test-bench/ui exec playwright test --update-snapshots` and review the images.
+
+`pnpm guard` fails when source reaches into another repository or names a pilot client or another
+testing product. The names come from a private denylist kept outside the repository
+(`private/denylist.txt` locally, the `TEST_BENCH_DENYLIST` CI variable); see [Contributing](#contributing).
+
+## Adding a project
+
+1. **Projects → New project**, then add its environments (base URL and allowed origins), the local
+   repository folder and its secrets.
+2. **Runs → Add suite** for each test command: tool (Vitest, Playwright, Lighthouse CI), working
+   directory, targets (`id: arguments` per line), plain variables, the secrets the run receives and the
+   URL keys that must stay inside the environment's allowed origins. Optionally pin a package script so a
+   changed command is refused.
+3. Secrets can also come from an existing `.env` file without showing them:
+   `test-bench secrets import --project <name> --environment <env> --env-file <path> --file-keys <KEYS>`.
+4. History from the old single-project dashboard: `test-bench import-legacy --state <state.json> --project <name>`.
+5. Results from other tools or CI: `test-bench ingest --project <name> --file <junit.xml|ctrf.json>`, or
+   `POST /api/v1/ingest` with a project upload token (Integrations tab).
+
+## AI agents (MCP)
+
+`test-bench mcp` serves read-only tools over stdio: `list_projects`, `list_suites`, `list_runs`,
+`get_run`, `list_cases`, `get_case`, `flaky_cases`, `traceability`. Example for Claude Code:
+
+```sh
+claude mcp add test-bench -- node <repo>/packages/cli/bin/test-bench.mjs mcp
+```
+
+The project needs its own test tools installed (`node_modules`); Test Bench never bundles them.
+
+## AI workbench
+
+```sh
+pnpm doctor                                   # lists AI providers and whether each is verified
+node packages/cli/bin/test-bench.mjs doctor --verify claude-text   # one short agent call
+```
+
+| Provider | Can | Isolation | Platforms |
+| -------- | --- | --------- | --------- |
+| `claude-text` | text jobs | Claude Code with every tool disabled, empty folder, no user settings or MCP | all |
+| `codex-text` | text jobs | `codex exec --sandbox read-only` | all |
+| `codex-sandbox` | code jobs | `codex exec --sandbox workspace-write`, network off | all |
+| `claude-sandbox` | code jobs | Claude Code OS sandbox (Seatbelt, bubblewrap) | macOS, Linux, WSL2 |
+| `claude-restricted` | code jobs | Claude Code `--restricted`: file tools only, confined to the worktree, no commands or web; enforced by Claude Code, not the OS. Used only after you allow tool-level isolation on the Workbench page | all |
+
+The escape probe asks the agent to write outside its folder, read a file it was not given, call a
+local web server and print credentials; a provider is used only if all of that fails, for the CLI
+version that passed (a CLI update needs a new probe). For Claude Code the probe also counts the tool
+calls the CLI itself refused, which shows the limit held rather than the model declining. Code jobs
+get the main checkout's `node_modules` linked into their worktree only after the agent finishes, for
+the verification run. Agents never receive secrets. A verification run gives the suite's secrets to the
+agent's code, so the UI asks you to read the diff first. Agent pushes go only to branches under the
+repository's agent prefix (default `test/ai-`, set in the repository's Delivery settings), never force,
+never merge. The workspace switch on the Workbench page turns AI off entirely.
+
+## Design system rules
+
+- Components use only the semantic colour tokens in `packages/ui/src/styles.css` (`bg-surface`,
+  `text-fg-muted`, `bg-accent`, ...), never raw palette classes, so light and dark change in one place.
+- Every interactive element comes from React Aria Components and shows the shared focus ring.
+- Runtime dependencies must have a permissive licence; `pnpm licences` enforces the allowlist.
+
+## Security
+
+Never commit project configuration, credentials or test data. Test Bench keeps them outside every
+repository:
+
+- **Data directory**: `%LOCALAPPDATA%\TestBench` (Windows), `~/Library/Application Support/TestBench`
+  (macOS), `$XDG_DATA_HOME/test-bench` (Linux). Created owner-only (Windows ACL: you, SYSTEM and
+  Administrators; POSIX mode 700); Test Bench refuses to start when it is a link, a junction or readable
+  by other accounts.
+- **Secrets**: AES-256-GCM per value, bound to project, environment, name and version; the data key is
+  wrapped by a master key in the OS keystore (Windows Credential Manager, macOS Keychain, Linux Secret
+  Service). Without a keystore, start with `--passphrase-stdin`. The API accepts values but never
+  returns them; exports and the audit log hold names only.
+- **Server**: binds 127.0.0.1 only, starts with a credential-free environment, needs the per-start
+  sign-in link (HttpOnly, SameSite=Strict cookie), rejects foreign Host and Origin headers, and sends
+  a strict Content-Security-Policy.
+- `--insecure-memory-key` and `--insecure-token` exist for tests and are refused unless the data
+  directory is inside the OS temp folder.
+
+## Contributing
+
+- `pnpm install` installs the git hooks (`simple-git-hooks`): **pre-commit** runs the coupling guard
+  and typecheck, **commit-msg** requires Conventional Commits (`feat|fix|refactor|perf|test|docs|chore|ci`)
+  and rejects AI attribution (`Co-Authored-By`, "Generated with ...", robot marks), **pre-push** requires
+  branch names `<prefix>/<kebab-description>`. CI repeats these checks on every merge request, so
+  `--no-verify` does not get around them.
+- Merge requests use [the template](.gitlab/merge_request_templates/Default.md); CI rejects a
+  description with AI credit or without its Summary and Verification sections. A merge request opened
+  by Test Bench ends with one "Contributors" section naming Test Bench, and nothing else is credited.
+- Private notes (benchmarks, pilot-client material, the denylist) live outside the repository; link
+  them for local work with `pnpm private:link <folder>` (git ignores `private/`).
+- After changing dependencies, run `pnpm notices` and commit `THIRD_PARTY_NOTICES.md`.
+
+## License
+
+Proprietary; see [LICENSE](LICENSE). Third-party components keep their own licences, listed with
+their texts in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,330 @@
+// Mirrors the server's response shapes (apps/server/src/api.ts); kept here so the browser bundle has no server code.
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Environment {
+  id: string;
+  projectId: string;
+  name: string;
+  baseUrl: string;
+  allowedOrigins: string[];
+}
+
+export interface Repository {
+  id: string;
+  projectId: string;
+  name: string;
+  location: string;
+  defaultBranch: string;
+  protectedBranches: string[];
+}
+
+export interface SecretInfo {
+  id: string;
+  projectId: string;
+  environmentId: string | null;
+  name: string;
+  kind: "env" | "file";
+  version: number;
+  updatedAt: string;
+}
+
+export interface AuditEntry {
+  id: number;
+  at: string;
+  action: string;
+  target: string;
+  detail: Record<string, string | number | null>;
+}
+
+export interface Health {
+  ok: boolean;
+  version: string;
+  dataDir: string;
+  vault: "keyring" | "passphrase" | "memory";
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly field?: string;
+  constructor(status: number, code: string, field?: string) {
+    super(code);
+    this.status = status;
+    this.field = field;
+  }
+}
+
+export const AUTH_EVENT = "test-bench:auth";
+
+export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await fetch("/api/v1" + path, {
+    method,
+    credentials: "same-origin",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (response.status === 204) return undefined as T;
+  const data = await response.json().catch(() => ({}));
+  // Hosted: an ended session or a temporary password sends the app to its sign-in screens (me-context.tsx re-reads /me).
+  if ((data.error === "login-required" || data.error === "password-change-required") && path !== "/me") dispatchEvent(new Event(AUTH_EVENT));
+  if (!response.ok) throw new ApiError(response.status, data.error ?? "request-failed", data.field);
+  return data as T;
+}
+
+export type Input = Record<string, unknown>;
+
+export const api = {
+  health: () => request<Health>("GET", "/health"),
+  projects: () => request<Project[]>("GET", "/projects"),
+  project: (id: string) => request<Project>("GET", `/projects/${id}`),
+  createProject: (input: Input) => request<Project>("POST", "/projects", input),
+  updateProject: (id: string, input: Input) => request<Project>("PATCH", `/projects/${id}`, input),
+  deleteProject: (id: string) => request<void>("DELETE", `/projects/${id}`),
+  exportProject: (id: string) => request<unknown>("GET", `/projects/${id}/export`),
+  environments: (id: string) => request<Environment[]>("GET", `/projects/${id}/environments`),
+  createEnvironment: (id: string, input: Input) => request<Environment>("POST", `/projects/${id}/environments`, input),
+  deleteEnvironment: (id: string) => request<void>("DELETE", `/environments/${id}`),
+  repositories: (id: string) => request<Repository[]>("GET", `/projects/${id}/repositories`),
+  createRepository: (id: string, input: Input) => request<Repository>("POST", `/projects/${id}/repositories`, input),
+  deleteRepository: (id: string) => request<void>("DELETE", `/repositories/${id}`),
+  secrets: (id: string) => request<SecretInfo[]>("GET", `/projects/${id}/secrets`),
+  setSecret: (id: string, input: Input) => request<SecretInfo>("PUT", `/projects/${id}/secrets`, input),
+  deleteSecret: (id: string) => request<void>("DELETE", `/secrets/${id}`),
+  audit: () => request<AuditEntry[]>("GET", "/audit?limit=200"),
+};
+
+export const MESSAGES: Record<string, string> = {
+  required: "Required.",
+  taken: "This name is already used.",
+  "too-long": "Too long.",
+  invalid: "Not valid.",
+  "invalid-url": "Enter a full http or https URL.",
+  "credentials-in-url": "Remove the user name and password from the URL and store them as secrets.",
+  "origin-only": "Enter origins only, like https://api.example.com.",
+  "invalid-location": "Use an absolute path, an https URL or git@host:group/repo.git.",
+  "invalid-branch": "Not a valid branch name.",
+  "invalid-secret-name": "Use UPPER_SNAKE_CASE, starting with a letter.",
+  "session-required": "Your session ended. Open the link printed by test-bench start.",
+  "not-found": "It no longer exists.",
+  "queue-full": "The queue is full. Wait for a run to finish.",
+  "rerun-not-supported": "Only Playwright suites can rerun single cases.",
+  "nothing-to-rerun": "No failed case has an ID that can be rerun.",
+  "not-active": "The run is not running.",
+  "project-busy": "Runs or agent jobs are still queued or running. Cancel them first.",
+  "invalid-target-id": "Target IDs use lowercase letters, digits and dashes, and must be unique.",
+  "reserved-argument": "Test Bench sets --reporter and --output itself.",
+  "invalid-argument": "Arguments cannot contain line breaks.",
+  "invalid-variable": "Use UPPER_SNAKE_CASE names; PATH, NODE_OPTIONS and TEST_BENCH_* are reserved.",
+  "secret-as-variable": "This name is a secret; do not repeat it as a plain variable.",
+  "unknown-key": "Origin keys must be listed as secrets or variables.",
+  "relative-path-required": "Use a path inside the repository, like apps/web.",
+};
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) return MESSAGES[error.message] ?? "The request failed (" + error.message + ").";
+  return "The server cannot be reached.";
+}
+
+export type SuiteKind = "vitest" | "playwright" | "lighthouse";
+export type RunStatus = "queued" | "running" | "passed" | "failed" | "error" | "cancelled";
+
+export interface Suite {
+  id: string;
+  projectId: string;
+  name: string;
+  kind: SuiteKind;
+  repositoryId: string | null;
+  workingDir: string;
+  environmentId: string | null;
+  targets: Array<{ id: string; label: string; args: string[] }>;
+  env: Record<string, string>;
+  secretNames: string[];
+  originKeys: string[];
+  scriptPin: { script: string; expected: string } | null;
+  timeoutMinutes: number;
+}
+
+export interface Run {
+  id: string;
+  projectId: string;
+  suiteId: string | null;
+  label: string;
+  target: string;
+  environmentId: string | null;
+  status: RunStatus;
+  errorCode: string | null;
+  rerunOf: string | null;
+  caseFilter: string[] | null;
+  source: "native" | "legacy";
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  flaky: number;
+  durationMs: number;
+  options?: { workers?: number; retries?: number };
+  progress?: { completed: number; total: number | null; currentCaseId: string | null; passed: number; failed: number; flaky: number } | null;
+  queuePosition?: number;
+}
+
+export interface Result {
+  seq: number;
+  caseId: string;
+  title: string;
+  file: string | null;
+  status: "passed" | "failed" | "skipped";
+  durationMs: number;
+  retries: number;
+  flaky: boolean;
+  errorCode: string | null;
+  message: string | null;
+}
+
+export interface Page<T> {
+  total: number;
+  items: T[];
+}
+
+export interface RunEvent {
+  seq: number;
+  at: string;
+  code: string;
+  caseId?: string;
+  title?: string;
+  status?: string;
+  durationMs?: number;
+  attempt?: number;
+  retrying?: boolean;
+}
+
+export interface FlakyCase {
+  caseId: string;
+  title: string;
+  passed: number;
+  failed: number;
+  retried: number;
+}
+
+export interface OverviewEntry {
+  project: Project;
+  suites: Array<{ suite: { id: string; name: string; kind: SuiteKind }; latestRun: Run | null }>;
+}
+
+export const params = (values: Record<string, string | number | undefined>) =>
+  "?" +
+  new URLSearchParams(
+    Object.entries(values)
+      .filter(([, value]) => value !== undefined && value !== "")
+      .map(([key, value]) => [key, String(value)]),
+  ).toString();
+
+export const runsApi = {
+  overview: () => request<OverviewEntry[]>("GET", "/overview"),
+  suites: (projectId: string) => request<Suite[]>("GET", `/projects/${projectId}/suites`),
+  createSuite: (projectId: string, input: Input) => request<Suite>("POST", `/projects/${projectId}/suites`, input),
+  updateSuite: (id: string, input: Input) => request<Suite>("PATCH", `/suites/${id}`, input),
+  deleteSuite: (id: string) => request<void>("DELETE", `/suites/${id}`),
+  flaky: (suiteId: string) => request<FlakyCase[]>("GET", `/suites/${suiteId}/flaky`),
+  start: (suiteId: string, input: Input) => request<Run>("POST", `/suites/${suiteId}/runs`, input),
+  runs: (filters: { projectId?: string; suiteId?: string; status?: string; from?: string; to?: string; limit?: number; offset?: number }) =>
+    request<Page<Run>>("GET", "/runs" + params(filters)),
+  run: (id: string) => request<Run>("GET", `/runs/${id}`),
+  results: (id: string, filters: { status?: string; search?: string; limit?: number; offset?: number }) =>
+    request<Page<Result>>("GET", `/runs/${id}/results` + params(filters)),
+  events: (id: string, since = -1) => request<RunEvent[]>("GET", `/runs/${id}/events?since=${since}`),
+  cancel: (id: string) => request<void>("POST", `/runs/${id}/cancel`, {}),
+  rerunFailed: (id: string) => request<Run>("POST", `/runs/${id}/rerun-failed`, {}),
+  images: (id: string) => request<Array<{ index: number; name: string; size: number }>>("GET", `/runs/${id}/images`),
+};
+
+/** Why a run ended, in words; codes come from the server. */
+export const RUN_ERRORS: Record<string, string> = {
+  "suite-failed": "Some cases failed.",
+  "runner-failed": "The test tool stopped before running tests. Run it in a terminal to see why.",
+  "tool-not-installed": "The test tool is not installed in the repository. Run its package install first.",
+  "working-dir-missing": "The working directory does not exist.",
+  "repository-required": "The suite has no repository.",
+  "repository-not-local": "The repository is not a local folder yet.",
+  "working-dir-outside-repository": "The working directory points outside the repository.",
+  "project-script-changed": "The pinned package script changed; review it and update the suite.",
+  "secret-missing": "A secret the suite needs is not set for this environment.",
+  "environment-required": "Choose an environment: this suite sends credentials to a URL.",
+  "origin-not-allowed": "A URL the suite uses is not in the environment's allowed origins.",
+  timeout: "The run took longer than the suite's timeout.",
+  "output-limit": "The run printed too much output and was stopped.",
+  "spawn-failed": "The test tool could not be started.",
+  cancelled: "Cancelled.",
+  "server-restarted": "Test Bench restarted during the run.",
+  "server-stopped": "Test Bench stopped before the run started.",
+};
+
+export type CaseOutcome = "passed" | "failed" | "flaky" | "skipped";
+
+export interface CatalogEntry {
+  key: string;
+  title: string;
+  source: "manual" | "auto" | "both";
+  caseId: string | null;
+  folder: string;
+  priority: string | null;
+  owner: string;
+  file: string | null;
+  suite: string | null;
+  latest: CaseOutcome | null;
+  latestRunId: string | null;
+  latestAt: string | null;
+  history: Array<{ runId: string; status: CaseOutcome }>;
+  flips: number;
+  failedInLast5: number;
+  manual: { status: string; at: string } | null;
+}
+
+export interface Summary {
+  cases: number;
+  views: { failing: number; neverRun: number; flaky: number };
+  manualLeft: number;
+  live: number;
+  aiReview: number;
+  currentJob: { id: string; title: string; status: string } | null;
+}
+
+type RunRow = Pick<Run, "id" | "label" | "status" | "total" | "passed" | "failed" | "createdAt"> & Partial<Pick<Run, "skipped" | "flaky" | "durationMs" | "target">>;
+
+export interface Dashboard {
+  counts: { failed: number; flaky: number; noResult: number };
+  suites: Array<{ id: string; name: string; kind: SuiteKind; last: RunRow | null; history: RunRow[] }>;
+  attention: {
+    total: number;
+    items: Array<{ key: string; title: string; folder: string; kind: string; tone: "danger" | "warning" | "info" | "neutral" | "ai"; jobId?: string }>;
+  };
+  qc: { cycleId: string; name: string; tester: string; total: number; counts: Record<string, number>; next: string | null } | null;
+  recent: RunRow[];
+}
+
+export interface SearchResults {
+  cases: Array<{ key: string; title: string; latest: CaseOutcome | null; caseId: string | null }>;
+  runs: Array<{ id: string; label: string; status: RunStatus; createdAt: string }>;
+  errors: Array<{ runId: string; caseId: string; message: string }>;
+}
+
+export interface Live {
+  active: Run | null;
+  queued: Run[];
+}
+
+export const dashboardApi = {
+  summary: (projectId: string) => request<Summary>("GET", `/projects/${projectId}/summary`),
+  dashboard: (projectId: string) => request<Dashboard>("GET", `/projects/${projectId}/dashboard`),
+  catalog: (projectId: string, filters: { view?: string; search?: string; folder?: string } = {}) =>
+    request<CatalogEntry[]>("GET", `/projects/${projectId}/catalog` + params(filters)),
+  search: (projectId: string, q: string) => request<SearchResults>("GET", `/projects/${projectId}/search` + params({ q })),
+  live: () => request<Live>("GET", "/live"),
+};

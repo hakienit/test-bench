@@ -1,0 +1,173 @@
+import { useState, type FormEvent, type ReactNode } from "react";
+import { Button, Dialog, Panel } from "@test-bench/ui";
+import { ApiError, errorMessage } from "./api";
+
+export type FieldErrors = Record<string, string>;
+
+/**
+ * Submits a form's values; a thrown ApiError shows under its field, or above the buttons when the form has
+ * no such field (for example `credentials` on sign-in). `onDone` runs only on success.
+ */
+export function useFormSubmit(onSubmit: (values: Record<string, string>) => Promise<void>, onDone?: () => void) {
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [busy, setBusy] = useState(false);
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = Object.fromEntries([...new FormData(form).entries()].map(([key, value]) => [key, String(value)]));
+    setBusy(true);
+    setErrors({});
+    try {
+      await onSubmit(values);
+      onDone?.();
+    } catch (error) {
+      const field = error instanceof ApiError && error.field && form.elements.namedItem(error.field) ? error.field : "form";
+      setErrors({ [field]: errorMessage(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { errors, setErrors, busy, submit };
+}
+
+/**
+ * A dialog with a form. `onSubmit` gets the form values; errors show as in `useFormSubmit`. The dialog
+ * closes only on success.
+ */
+export function FormDialog({
+  title,
+  submitLabel,
+  isOpen,
+  onOpenChange,
+  onSubmit,
+  children,
+}: {
+  title: string;
+  submitLabel: string;
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSubmit: (values: Record<string, string>) => Promise<void>;
+  children: (errors: FieldErrors) => ReactNode;
+}) {
+  const { errors, setErrors, busy, submit } = useFormSubmit(onSubmit, () => onOpenChange(false));
+  const formId = "form-" + title.replace(/\W+/g, "-").toLowerCase();
+
+  return (
+    <Dialog
+      title={title}
+      isOpen={isOpen}
+      onOpenChange={(open) => {
+        if (!open) setErrors({});
+        onOpenChange(open);
+      }}
+      footer={
+        <>
+          <Button variant="secondary" onPress={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button type="submit" form={formId} isDisabled={busy}>
+            {submitLabel}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="grid gap-4" autoComplete="off">
+        {children(errors)}
+        {errors.form && (
+          <p role="alert" className="text-sm text-danger-fg">
+            {errors.form}
+          </p>
+        )}
+      </form>
+    </Dialog>
+  );
+}
+
+export function ConfirmDialog({
+  title,
+  body,
+  confirmLabel,
+  isOpen,
+  onOpenChange,
+  onConfirm,
+}: {
+  title: string;
+  body: ReactNode;
+  confirmLabel: string;
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const [failure, setFailure] = useState<string>();
+  return (
+    <Dialog
+      title={title}
+      isOpen={isOpen}
+      onOpenChange={onOpenChange}
+      footer={
+        <>
+          <Button variant="secondary" onPress={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            onPress={() =>
+              onConfirm().then(
+                () => onOpenChange(false),
+                (error) => setFailure(errorMessage(error)),
+              )
+            }
+          >
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      {body}
+      {failure && (
+        <p role="alert" className="mt-3 text-sm text-danger-fg">
+          {failure}
+        </p>
+      )}
+    </Dialog>
+  );
+}
+
+/** Loading, error and empty states for a loaded list. */
+export function LoadState({
+  loading,
+  error,
+  empty,
+  emptyText,
+  children,
+}: {
+  loading: boolean;
+  error?: unknown;
+  empty: boolean;
+  emptyText: string;
+  children: ReactNode;
+}) {
+  if (error)
+    return (
+      <Panel>
+        <p role="alert" className="text-sm text-danger-fg">
+          {errorMessage(error)}
+        </p>
+      </Panel>
+    );
+  if (loading && empty) return <p className="text-sm text-fg-muted">Loading…</p>;
+  if (empty) return <p className="text-sm text-fg-muted">{emptyText}</p>;
+  return <>{children}</>;
+}
+
+export function formatTime(iso: string) {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** One entry per line or comma. */
+export function list(value: string | undefined): string[] {
+  return (value ?? "")
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}

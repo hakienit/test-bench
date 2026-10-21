@@ -1,0 +1,138 @@
+import { type Permission, projectAccess } from "@test-bench/core";
+import type { ApiContext } from "./api.ts";
+import { HttpError } from "./http.ts";
+
+/**
+ * Who may call which API route on a hosted instance (docs/architecture.md, "Accounts, roles and
+ * permissions"). A local instance has no user and skips all of this.
+ *
+ * - user: any signed-in account; the handler shows only the projects it may see
+ * - internal: any internal account
+ * - admin: accounts with the Admin role
+ * - view: any member of the route's project
+ * - view-internal: internal members of the route's project (external accounts never see it)
+ * - a permission: members whose project role grants it
+ *
+ * Rules are checked in order on the path after /api/v1/. A route that matches none is for admins only,
+ * so a new route stays closed until it is listed here.
+ */
+type Need = "user" | "internal" | "admin" | "view" | "view-internal" | Permission;
+
+const ID = "[0-9a-f-]{36}";
+const RUN = "RUN-[0-9TZ]+-[A-F0-9]{8}";
+const P = `projects/${ID}`;
+
+const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
+  // Whole instance
+  ["GET", /^(health|me|projects|overview|runs|queue|live|case-template|agent\/settings)$/, "user"],
+  ["PUT", /^me\/password$/, "user"],
+  ["GET", /^(agent\/providers|roles)$/, "internal"],
+  ["POST", /^extract-text$/, "internal"],
+  ["POST", /^projects$/, "admin"],
+  ["DELETE", new RegExp(`^${P}$`), "admin"],
+
+  // Project settings, secrets and integrations
+  ["PATCH", new RegExp(`^${P}$`), "settings.manage"],
+  ["GET", new RegExp(`^${P}/(export|tracker)$`), "settings.manage"],
+  ["PUT DELETE", new RegExp(`^${P}/tracker$`), "settings.manage"],
+  ["POST", new RegExp(`^${P}/(environments|repositories)$`), "settings.manage"],
+  ["PATCH DELETE", new RegExp(`^environments/${ID}$`), "settings.manage"],
+  ["DELETE", new RegExp(`^repositories/${ID}$`), "settings.manage"],
+  ["GET PUT", new RegExp(`^repositories/${ID}/remote$`), "settings.manage"],
+  ["GET", new RegExp(`^${P}/repositories$`), "view-internal"],
+  ["GET PUT", new RegExp(`^${P}/secrets$`), "secrets.manage"],
+  ["DELETE", new RegExp(`^secrets/${ID}$`), "secrets.manage"],
+  ["GET POST", new RegExp(`^${P}/ingest-tokens$`), "integrations.manage"],
+  ["DELETE", new RegExp(`^ingest-tokens/${ID}$`), "integrations.manage"],
+  // External accounts see the project, not who works on it.
+  ["GET", new RegExp(`^${P}/members$`), "view-internal"],
+  ["PUT", new RegExp(`^${P}/members$`), "members.manage"],
+  ["DELETE", new RegExp(`^${P}/members/${ID}$`), "members.manage"],
+
+  // Suites and runs
+  ["POST", new RegExp(`^${P}/suites$`), "suites.manage"],
+  ["PATCH DELETE", new RegExp(`^suites/${ID}$`), "suites.manage"],
+  ["POST", new RegExp(`^suites/${ID}/runs$`), "runs.start"],
+  ["POST", new RegExp(`^runs/${RUN}/(cancel|rerun-failed)$`), "runs.start"],
+  ["PUT", new RegExp(`^${P}/quarantine$`), "quarantine.manage"],
+  ["DELETE", new RegExp(`^${P}/quarantine/[^/]+$`), "quarantine.manage"],
+
+  // Test management
+  ["POST", new RegExp(`^${P}/(cases|cases/import|requirements)$`), "cases.write"],
+  ["PATCH DELETE", new RegExp(`^cases/${ID}$`), "cases.write"],
+  ["DELETE", new RegExp(`^requirements/${ID}$`), "cases.write"],
+  ["POST", new RegExp(`^${P}/(plans|cycles)$`), "manual.execute"],
+  ["DELETE", new RegExp(`^(plans|cycles)/${ID}$`), "manual.execute"],
+  ["POST", new RegExp(`^cycles/${ID}/(results|close)$`), "manual.execute"],
+  ["POST", new RegExp(`^${P}/(defects|defects/create)$`), "defects.write"],
+  ["DELETE", new RegExp(`^defects/${ID}$`), "defects.write"],
+
+  // AI workbench
+  ["POST", new RegExp(`^jobs/${ID}/(verify|commit|push|merge-request)$`), "ai.deliver"],
+  ["GET POST", new RegExp(`^${P}/jobs$`), "ai.use"],
+  ["GET", new RegExp(`^jobs/${ID}(/diff)?$`), "ai.use"],
+  ["POST", new RegExp(`^jobs/${ID}/(cancel|accept|acknowledge|reject|revert-hunks|request-changes)$`), "ai.use"],
+
+  // Everything else a member reads
+  ["GET", new RegExp(`^${P}(/[a-z-]+(/[a-z-]+)?)?$`), "view"],
+  ["GET", new RegExp(`^(environments|suites|cases|requirements|plans|cycles|defects)/${ID}(/[a-z]+)?$`), "view"],
+  ["GET", new RegExp(`^runs/${RUN}(/(results|events|images|images/[0-9]{1,3}|compare|gate|report))?$`), "view"],
+];
+
+// The table that tells which project a resource belongs to, by the first path segment.
+const TABLES: Record<string, string> = {
+  environments: "environments",
+  repositories: "repositories",
+  secrets: "secrets",
+  suites: "suites",
+  runs: "runs",
+  cases: "cases",
+  requirements: "requirements",
+  plans: "plans",
+  cycles: "cycles",
+  defects: "defects",
+  "ingest-tokens": "ingest_tokens",
+  jobs: "agent_jobs",
+};
+
+function projectOf(c: ApiContext, path: string): string | null {
+  const [segment, id] = path.split("/");
+  if (!id) return null;
+  if (segment === "projects") return id;
+  const table = TABLES[segment!];
+  if (!table) return null;
+  return (c.db.prepare(`SELECT project_id FROM ${table} WHERE id = ?`).get(id) as { project_id: string } | undefined)?.project_id ?? null;
+}
+
+/** What a call needs; exported for the policy test. */
+export function needOf(method: string, path: string): Need {
+  return RULES.find(([methods, pattern]) => methods.split(" ").includes(method) && pattern.test(path))?.[2] ?? "admin";
+}
+
+/** Throws 403, or 404 for a project the user is no member of (its existence stays hidden). */
+export function authorize(c: ApiContext, method: string, fullPath: string) {
+  const user = c.user;
+  if (!user) return;
+  const path = fullPath.replace(/^\/api\/v1\//, "");
+  const need = needOf(method, path);
+  if (need === "user") return;
+  if (need === "internal") {
+    if (user.kind !== "internal") throw new HttpError(403, "forbidden");
+    return;
+  }
+  if (need === "admin") {
+    if (!user.admin) throw new HttpError(403, "forbidden");
+    return;
+  }
+  const projectId = projectOf(c, path);
+  const granted = projectId ? projectAccess(c.db, user).get(projectId) : undefined;
+  if (!granted) throw new HttpError(404, "not-found");
+  if (need === "view") return;
+  if (need === "view-internal" ? user.kind !== "internal" : !granted.has(need)) throw new HttpError(403, "forbidden");
+}
+
+/** The projects a list may show: null for everything (local instance or admin). */
+export function visibleProjects(c: ApiContext): Set<string> | null {
+  if (!c.user || c.user.admin) return null;
+  return new Set(projectAccess(c.db, c.user).keys());
+}

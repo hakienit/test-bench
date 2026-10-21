@@ -1,0 +1,169 @@
+import { useState } from "react";
+import { Download } from "lucide-react";
+import { Button, ChoiceChips, Dialog, SectionLabel, TextField } from "@test-bench/ui";
+import { DEFAULT_STYLE, KIND_TITLES, REPORT_FORMATS, type ReportFormat, type ReportKind, type ReportStyle } from "@test-bench/reports/model";
+import { ApiError, errorMessage, MESSAGES } from "./api";
+
+Object.assign(MESSAGES, {
+  "pdf-browser-missing": "PDF needs Chrome, Edge, Chromium or Brave on this computer. Export HTML and print it, or set TEST_BENCH_BROWSER to a browser.",
+  "pdf-failed": "The browser could not print the PDF. Export HTML and print it from the browser.",
+});
+
+const STYLES: Array<{ id: ReportStyle; name: string; text: string }> = [
+  { id: "executive", name: "Executive brief", text: "The decision first: KPI tiles, charts and short lists. For managers and product owners." },
+  { id: "formal", name: "Formal document", text: "Document control, numbered sections and tables, sign-off. For approval and audit; prints A4 with page numbers." },
+  { id: "analysis", name: "Engineering analysis", text: "Dense and diagnostic: failure categories, error groups, retries, slowest cases, every result. Prints landscape." },
+];
+
+const FORMAT_NOTES: Record<ReportFormat, string> = {
+  html: "One file that opens offline in any browser and prints to PDF.",
+  pdf: "Printed from the HTML by Chrome, Edge, Chromium or Brave on this computer.",
+  docx: "Word document in the formal layout, to edit before it is signed.",
+  xlsx: "Spreadsheet: a summary sheet, then the data.",
+  csv: "Data only, one row per result.",
+  json: "Data only, for scripts and other tools.",
+};
+
+const day = (date: Date) => date.toLocaleDateString("en-CA");
+
+/**
+ * Export a report: format (HTML always offered), layout, release and author. The file comes from the
+ * local server; errors such as a missing browser for PDF show here instead of a broken download.
+ */
+export function ExportDialog({
+  kind,
+  path,
+  subject,
+  isOpen,
+  onOpenChange,
+  range,
+}: {
+  kind: ReportKind;
+  /** API path without /api/v1 and query, e.g. /runs/RUN-…/report. */
+  path: string;
+  /** What is exported, shown under the title: a run label, a cycle name. */
+  subject?: string;
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Summary and gate cover a date range; it starts as this one or the last 7 days. */
+  range?: { from: string; to: string };
+}) {
+  const formats = REPORT_FORMATS[kind];
+  const [format, setFormat] = useState<ReportFormat>("html");
+  const [style, setStyle] = useState<ReportStyle>(DEFAULT_STYLE[kind]);
+  const [release, setRelease] = useState("");
+  const [author, setAuthor] = useState("");
+  const [from, setFrom] = useState(range?.from ?? day(new Date(Date.now() - 6 * 86_400_000)));
+  const [to, setTo] = useState(range?.to ?? day(new Date()));
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<{ field?: string; text: string }>();
+  const designed = format === "html" || format === "pdf";
+  const document = designed || format === "docx";
+  const ranged = kind === "summary" || kind === "gate";
+
+  const download = async () => {
+    if (ranged && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)) {
+      setFailure({ field: from > to ? "to" : "from", text: "Choose a From date on or before the To date." });
+      return;
+    }
+    setBusy(true);
+    setFailure(undefined);
+    const params = new URLSearchParams({ format });
+    if (designed) params.set("style", style);
+    if (document && release.trim()) params.set("release", release.trim());
+    if (document && author.trim()) params.set("author", author.trim());
+    if (ranged) {
+      // The range is local days; the server compares UTC instants, the end exclusive.
+      params.set("from", new Date(from + "T00:00:00").toISOString());
+      const end = new Date(to + "T00:00:00");
+      end.setDate(end.getDate() + 1);
+      params.set("to", end.toISOString());
+    }
+    try {
+      const response = await fetch(`/api/v1${path}?${params}`, { credentials: "same-origin" });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new ApiError(response.status, data.error ?? "request-failed", data.field);
+      }
+      const name = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? `report.${format}`;
+      const url = URL.createObjectURL(await response.blob());
+      Object.assign(window.document.createElement("a"), { href: url, download: name }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      onOpenChange(false);
+    } catch (error) {
+      setFailure({ field: error instanceof ApiError ? error.field : undefined, text: errorMessage(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      title={"Export " + KIND_TITLES[kind].toLowerCase()}
+      isOpen={isOpen}
+      onOpenChange={onOpenChange}
+      footer={
+        <>
+          <Button variant="secondary" onPress={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button isDisabled={busy} onPress={() => void download()}>
+            <Download aria-hidden="true" />
+            {busy ? "Building…" : `Download ${format.toUpperCase()}`}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4 text-xs text-fg">
+        {subject && <p className="-mt-1 text-fg-muted">{subject}</p>}
+        <section className="flex flex-col gap-1.5">
+          <SectionLabel>Format</SectionLabel>
+          <ChoiceChips label="Format" value={format} onChange={(id) => setFormat(id as ReportFormat)} items={formats.map((id) => ({ id, label: id.toUpperCase() }))} />
+          <p className="text-fg-muted">{FORMAT_NOTES[format]}</p>
+        </section>
+        {designed ? (
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="mb-1.5">
+              <SectionLabel>Layout</SectionLabel>
+            </legend>
+            {STYLES.map((item) => (
+              <label
+                key={item.id}
+                className={
+                  "flex cursor-default gap-2.5 rounded-xl border px-3 py-2.5 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus " +
+                  (style === item.id ? "border-accent bg-accent-subtle" : "border-border hover:bg-surface-muted")
+                }
+              >
+                <input type="radio" name="report-style" value={item.id} checked={style === item.id} onChange={() => setStyle(item.id)} className="mt-0.5 accent-[var(--tb-accent)]" />
+                <span>
+                  <b>{item.name}</b>
+                  {item.id === DEFAULT_STYLE[kind] && <span className="ml-1.5 text-fg-muted">(usual for this report)</span>}
+                  <span className="mt-0.5 block text-fg-muted">{item.text}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        ) : format === "docx" ? (
+          <p className="text-fg-muted">Word files use the formal layout.</p>
+        ) : null}
+        {ranged && (
+          <div className="grid grid-cols-2 gap-3">
+            <TextField label="From" type="date" value={from} onChange={setFrom} isInvalid={failure?.field === "from"} />
+            <TextField label="To" type="date" value={to} onChange={setTo} isInvalid={failure?.field === "to"} />
+          </div>
+        )}
+        {document && (
+          <div className="grid grid-cols-2 gap-3">
+            <TextField label="Release or build" placeholder="2.4.0-rc.3" value={release} onChange={setRelease} isInvalid={failure?.field === "release"} />
+            <TextField label="Prepared by" placeholder="QC lead" value={author} onChange={setAuthor} isInvalid={failure?.field === "author"} />
+          </div>
+        )}
+        {failure && (
+          <p role="alert" className="text-danger-fg">
+            {failure.text}
+          </p>
+        )}
+      </div>
+    </Dialog>
+  );
+}

@@ -1,0 +1,381 @@
+import { useRef, useState, type FormEvent } from "react";
+import { FileUp, ShieldCheck, Sparkles } from "lucide-react";
+import {
+  Badge,
+  type BadgeTone,
+  Button,
+  Checkbox,
+  PageHeader,
+  Panel,
+  SectionLabel,
+  SegmentedControl,
+  Select,
+  Switch,
+  TextField,
+} from "@test-bench/ui";
+import { ApiError, errorMessage, runsApi } from "../api";
+import { agentApi, type JobStatus, type Scenario, SCENARIOS } from "../api-agent";
+import { testApi } from "../api-testing";
+import { list } from "../components";
+import { useResource } from "../hooks";
+import { useProject } from "../project-context";
+import { href, navigate } from "../router";
+import { ago, usePolling } from "../run-ui";
+import { JobPage } from "./job";
+
+export const JOB_STATUS: Record<JobStatus, [BadgeTone, string]> = {
+  running: ["info", "Running"],
+  review: ["ai", "Waiting for review"],
+  accepted: ["success", "Accepted"],
+  rejected: ["neutral", "Rejected"],
+  committed: ["accent", "Committed"],
+  pushed: ["accent", "Pushed"],
+  "merge-request": ["success", "Merge request open"],
+  failed: ["danger", "Failed"],
+  cancelled: ["neutral", "Cancelled"],
+};
+
+/** `#/ai/new`, `#/ai/drafts` and `#/ai/jobs/:id` (older `#workbench/:id` links too). */
+export function WorkbenchPage({ view, jobId }: { view?: string; jobId?: string }) {
+  const { projectId, loading } = useProject();
+  if (jobId) return <JobPage jobId={jobId} />;
+  if (!projectId)
+    return (
+      <>
+        <PageHeader title={view === "drafts" ? "Drafts inbox" : "Feed idea"} />
+        {!loading && (
+          <Panel>
+            <p className="text-[13px] text-fg-muted">
+              Create a project first on{" "}
+              <a className="font-bold text-accent-fg underline" href={href("projects")}>
+                Projects
+              </a>
+              .
+            </p>
+          </Panel>
+        )}
+      </>
+    );
+  return view === "drafts" ? <DraftsInbox projectId={projectId} /> : <FeedIdea projectId={projectId} />;
+}
+
+function DraftsInbox({ projectId }: { projectId: string }) {
+  const jobs = useResource(() => agentApi.jobs(projectId), projectId);
+  usePolling(Boolean(jobs.data?.some((job) => job.status === "running")), jobs.reload, 2000);
+  const [filter, setFilter] = useState("review");
+  const items = (jobs.data ?? []).filter((job) => filter === "all" || job.status === "review" || job.status === "running");
+  return (
+    <>
+      <PageHeader
+        title="Drafts inbox"
+        description="Every AI job and what it is waiting for. Nothing an agent drafts is applied until you approve it."
+        actions={
+          <>
+            <SegmentedControl
+              label="Show jobs"
+              value={filter}
+              onChange={setFilter}
+              items={[
+                { id: "review", label: "Needs you" },
+                { id: "all", label: "All" },
+              ]}
+            />
+            <a
+              href={href("ai/new")}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 text-xs font-bold text-on-accent outline-none hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+            >
+              <Sparkles aria-hidden="true" className="size-3.5" />
+              Feed idea
+            </a>
+          </>
+        }
+      />
+      <Panel padding="none">
+        {jobs.error ? (
+          <p role="alert" className="px-4 py-3 text-xs text-danger-fg">
+            {errorMessage(jobs.error)}
+          </p>
+        ) : !items.length ? (
+          <p className="px-4 py-3.5 text-xs text-fg-muted">
+            {jobs.loading ? "Loading…" : filter === "review" ? "Nothing waits for you." : "No jobs yet. Start with an idea on Feed idea."}
+          </p>
+        ) : (
+          <table aria-label="Agent jobs" className="w-full text-xs">
+            <thead>
+              <tr className="text-left text-fg-muted">
+                {["Job", "Kind", "Status", "Agent", "Cost", "Started"].map((label) => (
+                  <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((job) => (
+                <tr key={job.id} className="hover:bg-surface-muted">
+                  <td className="border-b border-border px-2.5 py-2">
+                    <span className="flex items-center gap-2">
+                      <Badge tone="ai">✦ AI</Badge>
+                      <a href={href("ai/jobs/" + job.id)} className="rounded font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
+                        {job.title}
+                      </a>
+                    </span>
+                  </td>
+                  <td className="border-b border-border px-2.5 py-2 text-fg-muted">{SCENARIOS.find((item) => item.id === job.scenario)?.label}</td>
+                  <td className="border-b border-border px-2.5 py-2">
+                    <Badge tone={JOB_STATUS[job.status][0]}>{JOB_STATUS[job.status][1]}</Badge>
+                  </td>
+                  <td className="border-b border-border px-2.5 py-2 text-fg-muted">
+                    {job.agent}
+                    {job.model ? " · " + job.model : ""}
+                  </td>
+                  <td className="border-b border-border px-2.5 py-2 text-fg-muted tabular-nums">${job.costUsd.toFixed(3)}</td>
+                  <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">{ago(job.createdAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
+    </>
+  );
+}
+
+function FeedIdea({ projectId }: { projectId: string }) {
+  const providers = useResource(agentApi.providers, "providers");
+  const settings = useResource(agentApi.settings, "ai-settings");
+  const [scenario, setScenario] = useState<Scenario>("cases-from-requirements");
+  const [requirement, setRequirement] = useState("");
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string>();
+  const [verifying, setVerifying] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const definition = SCENARIOS.find((item) => item.id === scenario)!;
+  const cases = useResource(() => testApi.cases(projectId, { status: "ready" }), projectId + "-ready");
+  const suites = useResource(() => runsApi.suites(projectId), projectId + "-suites");
+  const failedRuns = useResource(() => runsApi.runs({ projectId, status: "failed", limit: 30 }), projectId + "-failed");
+  const runItems = (failedRuns.data?.items ?? []).map((run) => ({ id: run.id, label: `${run.label} · ${run.failed} failed · ${ago(run.createdAt)}` }));
+  const suiteItems = (suites.data ?? []).filter((suite) => suite.repositoryId && suite.kind !== "lighthouse").map((suite) => ({ id: suite.id, label: suite.name }));
+  const writeReady = Boolean(providers.data?.some((p) => p.capability === "write" && p.verified && (p.isolation === "os" || settings.data?.allowToolIsolation)));
+  const textReady = Boolean(providers.data?.some((p) => p.verified));
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const values = Object.fromEntries([...new FormData(event.currentTarget).entries()].map(([key, value]) => [key, String(value)]));
+    setBusy(true);
+    setErrors({});
+    try {
+      const job = await agentApi.start(projectId, {
+        scenario,
+        title: values.title || definition.label,
+        model: values.model || undefined,
+        budgetUsd: Number(values.budgetUsd || 2),
+        requirement: scenario === "cases-from-requirements" ? requirement : undefined,
+        requirementKeys: list(values.requirementKeys),
+        folder: values.folder,
+        runId: values.runId,
+        suiteId: values.suiteId,
+        caseIds: scenario === "automate-cases" ? chosen : undefined,
+        instructions: values.instructions,
+        baseBranch: values.baseBranch || undefined,
+      });
+      navigate("ai/jobs/" + job.id);
+    } catch (error) {
+      setErrors(error instanceof ApiError && error.field ? { [error.field]: errorMessage(error) } : { form: errorMessage(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <PageHeader
+        title="Feed idea"
+        description="AI proposes; you decide. Text jobs return drafts, code jobs work in their own worktree and stop at the review gate."
+        actions={
+          settings.data && (
+            <Switch isSelected={settings.data.enabled} onChange={(enabled) => agentApi.setSettings({ enabled }).then(settings.reload, (error) => setNotice(errorMessage(error)))}>
+              AI enabled
+            </Switch>
+          )
+        }
+      />
+      {notice && (
+        <p role="alert" className="text-xs text-danger-fg">
+          {notice}
+        </p>
+      )}
+      <div className="grid items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <Panel>
+          <form onSubmit={submit} className="flex flex-col gap-3.5" autoComplete="off">
+            <fieldset className="flex flex-col gap-2">
+              <legend className="mb-1.5 text-xs font-semibold text-fg">What should the agent do?</legend>
+              <div className="grid gap-2 md:grid-cols-2">
+                {SCENARIOS.map((item) => (
+                  <label
+                    key={item.id}
+                    className={
+                      "flex cursor-default gap-2.5 rounded-xl border px-3 py-2.5 text-xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus " +
+                      (scenario === item.id ? "border-accent bg-accent-subtle" : "border-border hover:bg-surface-muted")
+                    }
+                  >
+                    <input type="radio" name="scenario" value={item.id} checked={scenario === item.id} onChange={() => setScenario(item.id)} className="mt-0.5 accent-[var(--tb-accent)]" />
+                    <span>
+                      <b className="text-fg">{item.label}</b>
+                      <span className="mt-0.5 block text-fg-muted">{item.description}</span>
+                      <Badge tone={item.capability === "write" ? "warning" : "neutral"} className="mt-1.5">
+                        {item.capability === "write" ? "Changes code in a worktree" : "Text only"}
+                      </Badge>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            {definition.capability === "write" && !writeReady && (
+              <p role="alert" className="rounded-lg bg-warning-subtle px-3 py-2 text-xs text-warning-fg">
+                No code-changing provider is ready: verify one on the right, and for Claude Code restricted mode also allow tool-level isolation.
+              </p>
+            )}
+            {definition.capability === "text" && providers.data && !textReady && (
+              <p role="alert" className="rounded-lg bg-warning-subtle px-3 py-2 text-xs text-warning-fg">
+                No verified provider. Verify one on the right first.
+              </p>
+            )}
+            <TextField name="title" label="Title" placeholder={definition.label} />
+            {scenario === "cases-from-requirements" && (
+              <>
+                <TextField
+                  label="Idea or requirement"
+                  description="Paste an FRD section, a ticket or a one-line idea."
+                  multiline
+                  rows={7}
+                  value={requirement}
+                  onChange={setRequirement}
+                  isInvalid={!!errors.requirement}
+                  errorMessage={errors.requirement}
+                />
+                <div>
+                  <Button variant="secondary" size="sm" onPress={() => fileInput.current?.click()}>
+                    <FileUp aria-hidden="true" />
+                    Load PDF, DOCX, TXT or MD
+                  </Button>
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    accept=".pdf,.docx,.txt,.md"
+                    className="sr-only"
+                    aria-label="Requirement file"
+                    tabIndex={-1}
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0];
+                      event.currentTarget.value = "";
+                      if (file)
+                        agentApi.extractText(file).then(
+                          (text) => setRequirement(text.slice(0, 100_000)),
+                          (error) => setErrors({ requirement: errorMessage(error) }),
+                        );
+                    }}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <TextField name="requirementKeys" label="Requirement keys" description="Linked to every drafted case." />
+                  <TextField name="folder" label="Module" />
+                </div>
+              </>
+            )}
+            {scenario === "triage-failures" && <Select name="runId" label="Failed run" items={runItems} description={runItems.length ? undefined : "No failed runs."} />}
+            {(scenario === "automate-cases" || scenario === "fix-tests") && (
+              <div className="grid grid-cols-2 gap-3">
+                <Select name="suiteId" label="Suite" items={suiteItems} defaultSelectedKey={suiteItems[0]?.id} isInvalid={!!errors.suiteId} errorMessage={errors.suiteId} />
+                <TextField name="baseBranch" label="Base branch" description="Empty: the repository's default branch." />
+              </div>
+            )}
+            {scenario === "fix-tests" && <Select name="runId" label="Run with the failures" items={runItems} />}
+            {scenario === "automate-cases" && (
+              <fieldset className="flex max-h-56 flex-col gap-2 overflow-auto rounded-lg border border-border-strong p-3">
+                <legend className="px-1 text-xs font-semibold">Cases to automate ({chosen.length} chosen)</legend>
+                {(cases.data ?? []).map((item) => (
+                  <Checkbox key={item.id} isSelected={chosen.includes(item.id)} onChange={(on) => setChosen(on ? [...chosen, item.id] : chosen.filter((id) => id !== item.id))}>
+                    <span className="font-mono">{item.key}</span> {item.title}
+                  </Checkbox>
+                ))}
+                {!cases.data?.length && <p className="text-xs text-fg-muted">No cases with status ready.</p>}
+                {errors.caseIds && <p className="text-xs text-danger-fg">{errors.caseIds}</p>}
+              </fieldset>
+            )}
+            {(scenario === "automate-cases" || scenario === "fix-tests") && <TextField name="instructions" label="Notes for the agent" multiline rows={2} />}
+            <div className="grid grid-cols-2 gap-3">
+              <TextField name="model" label="Model" description="Empty: the agent CLI's default." />
+              <TextField name="budgetUsd" label="Budget (USD)" defaultValue="2" isInvalid={!!errors.budgetUsd} errorMessage={errors.budgetUsd} />
+            </div>
+            {(errors.form || errors.provider || errors.ai) && (
+              <p role="alert" className="text-xs text-danger-fg">
+                {errors.form ?? errors.provider ?? errors.ai}
+              </p>
+            )}
+            <div>
+              <Button type="submit" size="lg" isDisabled={busy}>
+                <Sparkles aria-hidden="true" />
+                {busy ? "Starting…" : "Start agent"}
+              </Button>
+            </div>
+          </form>
+        </Panel>
+
+        <aside aria-label="Agent providers" className="flex flex-col gap-2.5 rounded-xl border border-border bg-surface px-4 py-3.5">
+          <SectionLabel>Agent CLIs on this computer</SectionLabel>
+          <p className="text-xs text-fg-muted">A provider runs jobs only after its escape probe passed here: it must fail to write outside its folder, read a file it was not given and reach the network.</p>
+          <ul className="text-xs">
+            {(providers.data ?? []).map((provider) => (
+              <li key={provider.id} className="flex flex-col gap-1 border-t border-border py-2">
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <b className="text-fg">{provider.label}</b>
+                  {!provider.available ? <Badge>Not installed</Badge> : provider.verified ? <Badge tone="success">Verified</Badge> : <Badge tone="warning">Not verified</Badge>}
+                  <Badge tone={provider.isolation === "os" ? "success" : "warning"}>{provider.isolation === "os" ? "OS sandbox" : "Tool-level"}</Badge>
+                </span>
+                <span className="text-fg-muted">{provider.detail}</span>
+                {provider.available && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="self-start"
+                    isDisabled={verifying !== null}
+                    onPress={() => {
+                      setVerifying(provider.id);
+                      agentApi
+                        .verify(provider.id)
+                        .then(
+                          (result) => setNotice(result.passed ? undefined : "The probe failed: " + result.checks.filter((c) => !c.passed).map((c) => c.name).join(", ")),
+                          (error) => setNotice(errorMessage(error)),
+                        )
+                        .finally(() => (setVerifying(null), providers.reload()));
+                    }}
+                  >
+                    <ShieldCheck aria-hidden="true" />
+                    {verifying === provider.id ? "Probing…" : provider.verified ? "Verify again" : "Verify"}
+                  </Button>
+                )}
+              </li>
+            ))}
+            {providers.loading && !providers.data && <li className="text-fg-muted">Looking for agent CLIs…</li>}
+          </ul>
+          {settings.data && (
+            <div className="flex flex-col gap-1.5 rounded-lg bg-warning-subtle px-3 py-2.5">
+              <Switch
+                isSelected={settings.data.allowToolIsolation}
+                onChange={(allowToolIsolation) => agentApi.setSettings({ allowToolIsolation }).then(settings.reload, (error) => setNotice(errorMessage(error)))}
+              >
+                Allow code jobs on tool-level isolation
+              </Switch>
+              <p className="text-[11px] text-warning-fg">
+                Claude Code's restricted mode keeps the agent to file tools inside its worktree. Claude Code enforces that, not the operating system. The agent never gets secrets, and you review the diff before anything runs.
+              </p>
+            </div>
+          )}
+        </aside>
+      </div>
+    </>
+  );
+}

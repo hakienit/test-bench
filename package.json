@@ -1,0 +1,33 @@
+{
+  "name": "test-bench",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=24.15"
+  },
+  "scripts": {
+    "prepare": "simple-git-hooks",
+    "guard": "node scripts/coupling-guard.mjs",
+    "licences": "node scripts/licence-check.mjs",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "node --test \"scripts/*.test.mjs\" && pnpm -r --if-present test",
+    "test:visual": "pnpm -r --if-present test:visual",
+    "build": "pnpm -r --if-present build",
+    "check": "pnpm guard && pnpm licences && pnpm notices --check && pnpm typecheck && pnpm test && pnpm build",
+    "test:e2e": "pnpm -r --if-present test:e2e",
+    "start": "pnpm --filter @test-bench/web build && node packages/cli/bin/test-bench.mjs start",
+    "doctor": "node packages/cli/bin/test-bench.mjs doctor",
+    "private:link": "node scripts/private-link.mjs",
+    "notices": "node scripts/third-party-notices.mjs"
+  },
+  "devDependencies": {
+    "simple-git-hooks": "^2.14.0"
+  },
+  "simple-git-hooks": {
+    "pre-commit": "node scripts/pre-commit.mjs",
+    "commit-msg": "node scripts/check-commit-msg.mjs $1",
+    "pre-push": "node scripts/check-branch-name.mjs"
+  }
+}

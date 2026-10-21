@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Test Bench: architecture review and roadmap</title>
+<style>
+:root {
+  --bg: #ffffff; --fg: #1d232b; --muted: #5a6573; --heading: #0f1720;
+  --surface: #f5f7fa; --surface2: #eceff4; --border: #d5dbe3; --accent: #1f5fbf; --accent-soft: #e5eefb;
+  --ok: #17703a; --ok-bg: #e3f4e8; --warn: #8a5a00; --warn-bg: #fdf1d8; --bad: #a3221b; --bad-bg: #fbe5e3;
+  --info: #31507a; --info-bg: #e8eef7;
+  --box: #ffffff; --box2: #eef3fa; --line: #4d5b6c; --risk: #c0392b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12161b; --fg: #dde3ea; --muted: #9aa6b4; --heading: #f2f5f8;
+    --surface: #1a2027; --surface2: #222a33; --border: #34404d; --accent: #7fb0ff; --accent-soft: #1d2b40;
+    --ok: #7fd59b; --ok-bg: #173323; --warn: #f2c46b; --warn-bg: #3a2d10; --bad: #ff9187; --bad-bg: #3d1a17;
+    --info: #a9c3ea; --info-bg: #1c2a3d;
+    --box: #1b222a; --box2: #20303f; --line: #9fb0c2; --risk: #ff7b6e;
+  }
+}
+* { box-sizing: border-box; }
+html { font-size: 15px; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; line-height: 1.5; }
+main { max-width: 1120px; margin: 0 auto; padding: 28px 24px 64px; }
+h1, h2, h3, h4 { color: var(--heading); line-height: 1.25; }
+h1 { font-size: 1.9rem; margin: 0 0 6px; }
+h2 { font-size: 1.4rem; margin: 44px 0 12px; padding-top: 10px; border-top: 2px solid var(--border); }
+h3 { font-size: 1.12rem; margin: 26px 0 8px; }
+h4 { font-size: 1rem; margin: 18px 0 6px; }
+p, li { max-width: 92ch; }
+a { color: var(--accent); }
+code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, "Liberation Mono", monospace; font-size: 0.86em; }
+code { background: var(--surface2); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+.subtitle { color: var(--muted); margin: 0 0 18px; }
+.meta { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; font-size: 0.92rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; }
+.meta dt { color: var(--muted); }
+.meta dd { margin: 0; }
+nav.toc { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 18px; margin: 20px 0; }
+nav.toc h2 { border: 0; margin: 0 0 6px; padding: 0; font-size: 1.05rem; }
+nav.toc ol { margin: 0; padding-left: 22px; columns: 2; column-gap: 32px; }
+nav.toc li { break-inside: avoid; }
+nav.toc ol ol { columns: 1; font-size: 0.92rem; }
+table { border-collapse: collapse; width: 100%; margin: 10px 0 18px; font-size: 0.9rem; }
+caption { text-align: left; font-weight: 600; color: var(--heading); padding: 4px 0 6px; }
+th, td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top; }
+thead th { background: var(--surface2); color: var(--heading); }
+tbody th { background: var(--surface); font-weight: 600; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.badge { display: inline-block; padding: 0 7px; border-radius: 10px; font-size: 0.78rem; font-weight: 700; white-space: nowrap; border: 1px solid transparent; }
+.done, .strong { color: var(--ok); background: var(--ok-bg); border-color: var(--ok); }
+.partial, .adequate { color: var(--warn); background: var(--warn-bg); border-color: var(--warn); }
+.missing, .weak, .gap { color: var(--bad); background: var(--bad-bg); border-color: var(--bad); }
+.na { color: var(--info); background: var(--info-bg); border-color: var(--info); }
+.callout { border-left: 4px solid var(--accent); background: var(--accent-soft); padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 14px 0; }
+.callout.risk { border-color: var(--bad); background: var(--bad-bg); }
+.callout.ok { border-color: var(--ok); background: var(--ok-bg); }
+.verdict { border: 2px solid var(--warn); background: var(--warn-bg); border-radius: 10px; padding: 14px 18px; margin: 16px 0; }
+.verdict h3 { margin-top: 0; color: var(--warn); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.card { border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 10px 14px; }
+.card h3 { margin-top: 4px; }
+.card ol, .card ul { padding-left: 20px; margin: 6px 0; }
+figure { margin: 14px 0 22px; border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--surface); }
+figcaption { font-size: 0.86rem; color: var(--muted); margin-top: 6px; }
+svg { width: 100%; height: auto; display: block; }
+svg text { fill: var(--fg); font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-size: 12px; }
+svg .t-h { font-weight: 700; font-size: 13px; fill: var(--heading); }
+svg .t-s { font-size: 10.5px; fill: var(--muted); }
+svg .box { fill: var(--box); stroke: var(--line); stroke-width: 1.2; }
+svg .box2 { fill: var(--box2); stroke: var(--line); stroke-width: 1.2; }
+svg .zone { fill: none; stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 6 4; }
+svg .riskz { fill: none; stroke: var(--risk); stroke-width: 2; stroke-dasharray: 5 3; }
+svg .t-r { fill: var(--risk); font-weight: 700; font-size: 11px; }
+svg .ln { stroke: var(--line); stroke-width: 1.3; fill: none; }
+svg .ln-d { stroke: var(--line); stroke-width: 1.3; fill: none; stroke-dasharray: 4 3; }
+svg .ah { fill: var(--line); }
+.legend { font-size: 0.85rem; color: var(--muted); }
+.gantt { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--surface); margin: 12px 0 20px; overflow-x: auto; }
+.g-row { display: grid; grid-template-columns: 230px repeat(18, minmax(26px, 1fr)); align-items: center; min-width: 760px; }
+.g-row + .g-row { border-top: 1px dotted var(--border); }
+.g-label { font-size: 0.84rem; padding: 4px 8px 4px 0; }
+.g-head { font-size: 0.74rem; color: var(--muted); text-align: center; padding: 3px 0; }
+.g-bar { height: 16px; border-radius: 4px; margin: 5px 1px; font-size: 0.7rem; line-height: 16px; color: #fff; padding: 0 6px; white-space: nowrap; overflow: hidden; }
+.p0 { background: #b03a2e; } .p1 { background: #1f5fbf; } .p2 { background: #6a3fb5; } .p3 { background: #0f7a6b; } .p4 { background: #8a6200; } .ws { background: #5a6573; }
+.g-ms { margin: 4px auto; width: 12px; height: 12px; transform: rotate(45deg); background: var(--heading); }
+.small { font-size: 0.85rem; color: var(--muted); }
+.kpi { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }
+.kpi div { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--surface); }
+.kpi b { display: block; font-size: 1.35rem; color: var(--heading); }
+.kpi span { font-size: 0.8rem; color: var(--muted); }
+footer { margin-top: 48px; font-size: 0.82rem; color: var(--muted); border-top: 1px solid var(--border); padding-top: 10px; }
+@media (max-width: 760px) { .grid2, .kpi { grid-template-columns: 1fr; } nav.toc ol { columns: 1; } }
+@media print {
+  html { font-size: 10.5pt; }
+  body { background: #fff; color: #000; }
+  main { max-width: none; padding: 0; }
+  nav.toc { break-after: page; }
+  h2 { break-before: page; border-top: 0; }
+  h2#summary { break-before: avoid; }
+  h3, h4 { break-after: avoid; }
+  table, figure, .card, .verdict, .callout, .gantt { break-inside: avoid; }
+  thead { display: table-header-group; }
+  a { color: inherit; text-decoration: none; }
+  .gantt { overflow: visible; }
+  .g-bar, .badge, .g-ms { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  @page { size: A4; margin: 16mm 14mm; }
+}
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <h1>Test Bench: architecture review and roadmap</h1>
+  <p class="subtitle">Solution architecture assessment of the local-first product and the hosted MVP, with a target architecture and a phased plan for the next 12 to 18 months.</p>
+  <dl class="meta">
+    <dt>Review date</dt><dd>2026-10-21</dd>
+    <dt>Scope</dt><dd>The repository working tree on the branch under review: the last commit (the Test Bench baseline) plus the uncommitted hosted-accounts work in <code>apps/server</code>, <code>packages/core</code>, <code>deploy/</code>, <code>docs/</code> and <code>apps/web</code>.</dd>
+    <dt>Method</dt><dd>I read the code, configuration and docs, measured the test inventory, and ran every unit and integration test suite. I did not run the browser end-to-end tests, the visual tests, the typecheck or the container build. I did not inspect any deployed environment.</dd>
+    <dt>Web app</dt><dd>I read <code>apps/web</code> last. Another work stream was still finishing its hosted-accounts UI during the review, so the UI findings describe the state at the end of the review and are labelled <em>in progress</em>.</dd>
+    <dt>Evidence rule</dt><dd>Every Done claim cites a repository path. Anything I did not check is marked <em>not verified</em>. Effort figures are estimates.</dd>
+  </dl>
+</header>
+
+<nav class="toc" aria-labelledby="toc-title">
+  <h2 id="toc-title">Contents</h2>
+  <ol>
+    <li><a href="#summary">Executive summary</a>
+      <ol><li><a href="#verdict">Go-live verdict</a></li><li><a href="#top-risks">Top 5 risks</a></li><li><a href="#top-recs">Top 5 recommendations</a></li><li><a href="#scorecard">Maturity scorecard</a></li></ol></li>
+    <li><a href="#current">Current architecture</a>
+      <ol><li><a href="#context">System context</a></li><li><a href="#containers">Containers and components</a></li><li><a href="#topology">Hosted deployment topology</a></li><li><a href="#flows">Key flows</a></li><li><a href="#strengths">Design strengths to keep</a></li></ol></li>
+    <li><a href="#inventory">Capability inventory</a></li>
+    <li><a href="#quality">Quality attribute assessment</a>
+      <ol><li><a href="#q-security">Security</a></li><li><a href="#q-reliability">Reliability</a></li><li><a href="#q-scale">Scalability and performance</a></li><li><a href="#q-ops">Operability and observability</a></li><li><a href="#q-maint">Maintainability</a></li><li><a href="#q-test">Testability and coverage</a></li><li><a href="#q-data">Data protection and compliance</a></li><li><a href="#q-cost">Cost</a></li><li><a href="#findings">Findings register</a></li></ol></li>
+    <li><a href="#gaps">Gaps and improvements</a>
+      <ol><li><a href="#mustfix">Must fix before production go-live</a></li><li><a href="#next">Next</a></li></ol></li>
+    <li><a href="#target">Target architecture (12 to 18 months)</a></li>
+    <li><a href="#roadmap">Phased roadmap</a></li>
+    <li><a href="#adr">Architecture decisions and open questions</a></li>
+    <li><a href="#appendix">Appendix: evidence and test inventory</a></li>
+  </ol>
+</nav>
+
+<!-- ============================================================ -->
+<h2 id="summary">1. Executive summary</h2>
+
+<p>Test Bench is a well-engineered product for local use. Milestones M0 to M5 are implemented: test management, manual QC, the Vitest, Playwright and Lighthouse CI runners, CI ingest, reports in six formats, defects and an AI workbench with human gates. The code is small, layered and security-minded. It has a default-deny route policy, a loopback-only server with Host, Origin and Sec-Fetch-Site checks, write-only secrets bound to their row with AES-GCM additional data, redaction, process-tree kill, a permission-restricted import parser and regression tests that use canary secrets.</p>
+
+<p>The <strong>hosted MVP</strong> (M6) adds username and password accounts, internal and external accounts, roles per project, one container per environment on an Azure VM behind Caddy, and a GitLab pipeline that promotes one image per commit. The account model and its enforcement are implemented and tested on the server. The surrounding production controls are not yet at the level a shared, client-facing service needs: run isolation, sign-in abuse protection, logging, off-host backups and key custody.</p>
+
+<div class="kpi" role="list">
+  <div role="listitem"><b>114</b><span>API routes in 6 route tables, all classified by <code>access.ts</code> (plus <code>/healthz</code>, ingest, login and logout)</span></div>
+  <div role="listitem"><b>118</b><span>unit and integration tests run in this review: 116 pass, 2 skipped by platform, 0 fail</span></div>
+  <div role="listitem"><b>~20.9k</b><span>source lines (TypeScript and ESM, no tests), plus ~4k test lines</span></div>
+  <div role="listitem"><b>8</b><span>schema migrations (<code>packages/core/src/db.ts</code>), the last one adds hosted accounts</span></div>
+</div>
+
+<div class="verdict" id="verdict">
+  <h3>Go-live verdict for the hosted MVP: CONDITIONAL GO</h3>
+  <ul>
+    <li><strong>dev: GO now.</strong> Internal users only. Treat the data as disposable.</li>
+    <li><strong>staging (acceptance): GO</strong> after must-fix items M-01 (runtime cannot read the vault passphrase) and M-02 (server-side runs off by default).</li>
+    <li><strong>production: GO for a limited scope</strong> after must-fix items M-01 to M-11 (<a href="#mustfix">section 5.1</a>, about 9 to 11 person-weeks, estimate). The limited scope is internal and external accounts; cases, requirements, traceability, manual QC, CI ingest, history, quarantine and gate, defects and reports; AI off; no server-side suite runs.</li>
+    <li><strong>NO-GO for server-side suite runs on a shared production instance</strong> until runners are isolated (<a href="#roadmap">Phase 1</a>). Today any code that a run executes can read the whole database and, by configuration, the vault passphrase. There is one narrow exception. An admin may enable runs for named repositories whose contributors are all trusted at instance-admin level, with a written risk acceptance.</li>
+  </ul>
+</div>
+
+<div class="grid2">
+  <section class="card" id="top-risks" aria-labelledby="top-risks-h">
+    <h3 id="top-risks-h">Top 5 risks</h3>
+    <ol>
+      <li><strong>No isolation for server-side runs (F-01).</strong> Test code runs as the server's user, in the server's container. It can read <code>bench.db</code>, every project's artifacts and <code>/run/secrets/vault_passphrase</code>. One compromised test can take over the instance and decrypt every project's secrets.</li>
+      <li><strong>Sign-in can be abused (F-04).</strong> Password hashing (<code>scryptSync</code>, about 32 MiB per attempt) blocks the single event loop, and nothing limits requests per source. Five wrong passwords lock any account, including every admin, for 15 minutes.</li>
+      <li><strong>Little observability (F-07, F-08).</strong> The server writes no request, error or security logs, and the 500 handler drops the error. The audit log does not record who acted. Operators would find incidents late and could not investigate them.</li>
+      <li><strong>Weak durability and key custody (F-09, F-10, F-11).</strong> One VM holds one SQLite file. The only backup is a daily VM snapshot that holds the database and the passphrase together. No retention exists, so the disk keeps filling. Passphrase rotation is not supported.</li>
+      <li><strong>Gaps in permission semantics (F-02, F-03, F-05).</strong> A member with <code>settings.manage</code> can send any project secret to any HTTPS host through the tracker settings. A member with <code>members.manage</code> can grant Lead. External viewers can see suite variables, environments, internal member names and the data path.</li>
+    </ol>
+  </section>
+  <section class="card" id="top-recs" aria-labelledby="top-recs-h">
+    <h3 id="top-recs-h">Top 5 recommendations</h3>
+    <ol>
+      <li><strong>Contain run execution.</strong> Now: the entrypoint reads the secrets as root, then drops to the runtime user, and server-side runs are off by default on hosted instances. Next: one ephemeral runner container per run, without the data directory or the vault key (Phase 1).</li>
+      <li><strong>Harden sign-in.</strong> Use asynchronous scrypt with a concurrency cap. Rate-limit per source address and per username, trusting <code>X-Forwarded-For</code> only from Caddy. Replace the hard lock with backoff. Add MFA for admins, then OIDC for internal users.</li>
+      <li><strong>Add an observability baseline.</strong> Structured JSON logs for requests, errors and security events. Caddy access logs. Shipping to Log Analytics with alerts. The acting account on every audit entry. OpenTelemetry later.</li>
+      <li><strong>Make data recoverable.</strong> Hourly online SQLite backups to immutable storage off the VM. A restore drill before go-live. The vault key held only in Key Vault (a <code>KeyProvider</code> for it), never next to the data. Retention for artifacts and events.</li>
+      <li><strong>Tighten the RBAC semantics and test them as a matrix.</strong> Only Lead or admin can grant Lead. Changing a field that names a secret or an outbound URL needs <code>secrets.manage</code>. Hide configuration from external accounts. Test every role against every route.</li>
+    </ol>
+  </section>
+</div>
+
+<h3 id="scorecard">Maturity scorecard</h3>
+<table>
+  <caption>Maturity per dimension, from 1 (ad hoc) to 5 (optimised), with local and hosted mode rated separately where they differ</caption>
+  <thead><tr><th scope="col">Dimension</th><th scope="col" class="num">Local</th><th scope="col" class="num">Hosted MVP</th><th scope="col">One-line rationale</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Functional breadth</th><td class="num">4</td><td class="num">3.5</td><td>Every testing layer is covered. Hosted mode turns off AI and leaves server-side runs to operator setup.</td></tr>
+    <tr><th scope="row">Security</th><td class="num">4</td><td class="num">2.5</td><td>Strong defaults. Hosted mode lacks run isolation, sign-in abuse controls and key custody.</td></tr>
+    <tr><th scope="row">Reliability and DR</th><td class="num">3</td><td class="num">2</td><td>Single process and single VM. Docker does not restart a container that only reports unhealthy. Daily snapshot only.</td></tr>
+    <tr><th scope="row">Scalability</th><td class="num">3</td><td class="num">2</td><td>One active run per instance and synchronous SQLite on the event loop. Fine for a small team.</td></tr>
+    <tr><th scope="row">Operability</th><td class="num">2</td><td class="num">1.5</td><td>Only <code>/healthz</code>. No application logs or metrics.</td></tr>
+    <tr><th scope="row">Maintainability</th><td class="num">4</td><td class="num">4</td><td>Clear packages, no ORM, codes instead of messages, small dependency surface.</td></tr>
+    <tr><th scope="row">Test automation</th><td class="num">3.5</td><td class="num">3</td><td>Many assertions per test and security canaries. Browser tests and coverage are not in CI.</td></tr>
+    <tr><th scope="row">Data protection</th><td class="num">3</td><td class="num">2</td><td>No acting account, no retention, external accounts see some configuration, backups hold the key.</td></tr>
+    <tr><th scope="row">Delivery pipeline</th><td class="num">3.5</td><td class="num">3</td><td>Build once and promote. No image scan, no digest pinning, long-lived credentials.</td></tr>
+  </tbody>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="current">2. Current architecture</h2>
+
+<h3 id="context">2.1 System context</h3>
+<figure>
+<svg viewBox="0 0 920 400" role="img" aria-labelledby="ctx-t ctx-d">
+  <title id="ctx-t">System context of a hosted Test Bench instance</title>
+  <desc id="ctx-d">Internal users, external users and CI pipelines reach Test Bench over HTTPS. Test Bench runs suites against the applications under test, opens issues in trackers, pushes agent branches to GitLab and uses Azure platform services. Agent CLIs are used in local mode only.</desc>
+  <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+  <rect class="box" x="20" y="30" width="200" height="62" rx="8"/><text class="t-h" x="32" y="54">Internal users</text><text class="t-s" x="32" y="72">QA, developers, leads, admins</text>
+  <rect class="box" x="20" y="150" width="200" height="62" rx="8"/><text class="t-h" x="32" y="174">External users</text><text class="t-s" x="32" y="192">clients, partners: Viewer, end date</text>
+  <rect class="box" x="20" y="270" width="200" height="62" rx="8"/><text class="t-h" x="32" y="294">CI of tested projects</text><text class="t-s" x="32" y="312">JUnit XML or CTRF, upload token</text>
+  <rect class="box2" x="340" y="130" width="250" height="110" rx="10"/><text class="t-h" x="356" y="158">Test Bench (one per environment)</text><text class="t-s" x="356" y="178">React SPA + Node 24 server + SQLite</text><text class="t-s" x="356" y="196">accounts, roles per project, vault</text><text class="t-s" x="356" y="214">runs, ingest, reports, AI (local only)</text>
+  <rect class="box" x="700" y="20" width="200" height="56" rx="8"/><text class="t-h" x="712" y="44">Applications under test</text><text class="t-s" x="712" y="62">environment base URLs</text>
+  <rect class="box" x="700" y="100" width="200" height="56" rx="8"/><text class="t-h" x="712" y="124">GitLab repositories</text><text class="t-s" x="712" y="142">agent branches, merge requests</text>
+  <rect class="box" x="700" y="180" width="200" height="56" rx="8"/><text class="t-h" x="712" y="204">Issue trackers</text><text class="t-s" x="712" y="222">GitLab issues, one other tracker</text>
+  <rect class="box" x="700" y="260" width="200" height="56" rx="8" stroke-dasharray="4 3"/><text class="t-h" x="712" y="284">Agent CLIs</text><text class="t-s" x="712" y="302">local mode only, escape probe</text>
+  <rect class="box" x="340" y="300" width="250" height="70" rx="8"/><text class="t-h" x="356" y="322">Azure platform</text><text class="t-s" x="356" y="340">ACR, Key Vault, managed disk,</text><text class="t-s" x="356" y="356">Azure Backup, VM managed identity</text>
+  <path class="ln" d="M220,61 C280,61 290,160 338,165" marker-end="url(#a1)"/><text class="t-s" x="238" y="100">HTTPS, account</text>
+  <path class="ln" d="M220,181 L338,185" marker-end="url(#a1)"/><text class="t-s" x="232" y="176">HTTPS, view only</text>
+  <path class="ln" d="M220,301 C285,301 290,220 338,215" marker-end="url(#a1)"/><text class="t-s" x="234" y="270">POST /api/v1/ingest</text>
+  <path class="ln" d="M590,150 C640,150 650,48 698,48" marker-end="url(#a1)"/><text class="t-s" x="604" y="96">runs suites</text>
+  <path class="ln" d="M590,175 L698,128" marker-end="url(#a1)"/>
+  <path class="ln" d="M590,195 L698,208" marker-end="url(#a1)"/>
+  <path class="ln-d" d="M590,220 C640,220 650,288 698,288" marker-end="url(#a1)"/>
+  <path class="ln" d="M465,240 L465,298" marker-end="url(#a1)"/>
+</svg>
+<figcaption>Figure 1. Context, from <code>docs/architecture.md</code> section 2 and checked against <code>apps/server/src/trackers.ts</code>, <code>apps/server/src/ingest.ts</code>, <code>packages/agent/src/git.ts</code> and <code>deploy/</code>.</figcaption>
+</figure>
+
+<h3 id="containers">2.2 Containers and components</h3>
+<figure>
+<svg viewBox="0 0 960 560" role="img" aria-labelledby="cn-t cn-d">
+  <title id="cn-t">Container and component view</title>
+  <desc id="cn-d">The browser SPA calls the Node server through Caddy. Inside the server process, requests pass the HTTP guard, sign-in and the access policy before the REST API. The API uses the core, vault, cases, reports, runners and agent packages. RunManager and AgentManager spawn child processes. Test tool children run with the same user and container as the server, which is marked as the main risk.</desc>
+  <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+  <rect class="box" x="20" y="20" width="170" height="60" rx="8"/><text class="t-h" x="32" y="44">Browser: apps/web</text><text class="t-s" x="32" y="62">React SPA, hash routes, polling</text>
+  <rect class="box" x="20" y="110" width="170" height="52" rx="8"/><text class="t-h" x="32" y="132">Caddy (hosted)</text><text class="t-s" x="32" y="150">TLS, proxy to 127.0.0.1:4319</text>
+  <path class="ln" d="M105,80 L105,108" marker-end="url(#a2)"/>
+  <rect class="zone" x="220" y="14" width="720" height="300" rx="10"/><text class="t-h" x="232" y="34">Server process: apps/server (Node 24, TypeScript run directly, one process)</text>
+  <rect class="box" x="236" y="48" width="160" height="70" rx="6"/><text class="t-h" x="246" y="68">HTTP layer</text><text class="t-s" x="246" y="86">guard: Host, Origin,</text><text class="t-s" x="246" y="100">Sec-Fetch-Site; CSP; static</text>
+  <rect class="box" x="410" y="48" width="160" height="70" rx="6"/><text class="t-h" x="420" y="68">Sign-in</text><text class="t-s" x="420" y="86">local: per-start link</text><text class="t-s" x="420" y="100">hosted: accounts, sessions</text>
+  <rect class="box" x="584" y="48" width="160" height="70" rx="6"/><text class="t-h" x="594" y="68">Access policy</text><text class="t-s" x="594" y="86">access.ts: rule per route,</text><text class="t-s" x="594" y="100">default admin-only</text>
+  <rect class="box" x="758" y="48" width="166" height="70" rx="6"/><text class="t-h" x="768" y="68">REST API /api/v1</text><text class="t-s" x="768" y="86">114 routes, error codes</text><text class="t-s" x="768" y="100">never messages or stacks</text>
+  <path class="ln" d="M396,83 L408,83" marker-end="url(#a2)"/><path class="ln" d="M570,83 L582,83" marker-end="url(#a2)"/><path class="ln" d="M744,83 L756,83" marker-end="url(#a2)"/>
+  <rect class="box" x="236" y="140" width="160" height="56" rx="6"/><text class="t-h" x="246" y="160">Ingest</text><text class="t-s" x="246" y="178">Bearer tbi_..., hashed token</text>
+  <rect class="box" x="410" y="140" width="250" height="56" rx="6"/><text class="t-h" x="420" y="160">RunManager (runs.ts)</text><text class="t-s" x="420" y="178">1 active run per instance, queue of 20, in memory</text>
+  <rect class="box" x="674" y="140" width="250" height="56" rx="6"/><text class="t-h" x="684" y="160">AgentManager (agent.ts)</text><text class="t-s" x="684" y="178">up to 2 jobs, worktrees, human gates</text>
+  <rect class="box2" x="236" y="214" width="96" height="44" rx="6"/><text class="t-h" x="246" y="240">core</text>
+  <rect class="box2" x="340" y="214" width="96" height="44" rx="6"/><text class="t-h" x="350" y="240">vault</text>
+  <rect class="box2" x="444" y="214" width="96" height="44" rx="6"/><text class="t-h" x="454" y="240">runners</text>
+  <rect class="box2" x="548" y="214" width="96" height="44" rx="6"/><text class="t-h" x="558" y="240">cases</text>
+  <rect class="box2" x="652" y="214" width="96" height="44" rx="6"/><text class="t-h" x="662" y="240">reports</text>
+  <rect class="box2" x="756" y="214" width="96" height="44" rx="6"/><text class="t-h" x="766" y="240">agent</text>
+  <text class="t-s" x="236" y="282">packages/*: domain, SQL and migrations (core), AES-256-GCM (vault), tool runners and reporters, import and export,</text>
+  <text class="t-s" x="236" y="298">report renderers (HTML, PDF, DOCX, XLSX, CSV, JSON), agent providers and escape probe</text>
+  <rect class="box" x="236" y="340" width="190" height="62" rx="8"/><text class="t-h" x="248" y="362">bench.db (SQLite, WAL)</text><text class="t-s" x="248" y="380">node:sqlite DatabaseSync,</text><text class="t-s" x="248" y="394">secure_delete, user_version</text>
+  <rect class="box" x="440" y="340" width="230" height="62" rx="8"/><text class="t-h" x="452" y="362">Data directory (owner-only)</text><text class="t-s" x="452" y="380">artifacts/, worktrees/, tmp/, backups/</text><text class="t-s" x="452" y="394">hosted: /data/test-bench</text>
+  <rect class="box" x="690" y="340" width="234" height="62" rx="8"/><text class="t-h" x="702" y="362">Secrets mounted (hosted)</text><text class="t-s" x="702" y="380">/run/secrets/vault_passphrase,</text><text class="t-s" x="702" y="394">admin_password (uid 1000, 0400)</text>
+  <path class="ln" d="M284,258 L300,338" marker-end="url(#a2)"/>
+  <rect class="riskz" x="226" y="428" width="440" height="116" rx="10"/><text class="t-r" x="238" y="446">F-01: same uid, same container, can read the data and secrets above</text>
+  <rect class="box" x="236" y="456" width="200" height="76" rx="8"/><text class="t-h" x="248" y="478">Project test tools</text><text class="t-s" x="248" y="496">Vitest, Playwright, Lighthouse CI</text><text class="t-s" x="248" y="510">from the project's node_modules,</text><text class="t-s" x="248" y="524">no shell, process-tree kill</text>
+  <rect class="box" x="450" y="456" width="200" height="76" rx="8"/><text class="t-h" x="462" y="478">Chromium (PDF)</text><text class="t-s" x="462" y="496">throw-away profile,</text><text class="t-s" x="462" y="510">host resolver blocked</text>
+  <rect class="box" x="690" y="430" width="234" height="48" rx="8"/><text class="t-h" x="702" y="450">Import worker</text><text class="t-s" x="702" y="466">--permission read-only, 5 s, 256 MiB</text>
+  <rect class="box" x="690" y="490" width="234" height="48" rx="8" stroke-dasharray="4 3"/><text class="t-h" x="702" y="510">Agent CLI (local only)</text><text class="t-s" x="702" y="526">credential-free env, verified sandbox</text>
+  <path class="ln" d="M535,196 L340,454" marker-end="url(#a2)"/>
+  <path class="ln" d="M800,196 L808,428" marker-end="url(#a2)"/>
+</svg>
+<figcaption>Figure 2. Components, from <code>apps/server/src/server.ts</code>, <code>http.ts</code>, <code>access.ts</code>, <code>runs.ts</code>, <code>agent.ts</code>, <code>packages/runners/src/execute.ts</code>, <code>packages/cases/import/worker-process.mjs</code> and <code>packages/reports/src/pdf.ts</code>. The red dashed boundary marks the main isolation gap.</figcaption>
+</figure>
+
+<h3 id="topology">2.3 Hosted deployment topology</h3>
+<figure>
+<svg viewBox="0 0 960 470" role="img" aria-labelledby="dp-t dp-d">
+  <title id="dp-t">Hosted deployment topology for one environment</title>
+  <desc id="dp-d">GitLab CI builds the image and pushes it to ACR, then calls az vm run-command, which runs deploy.sh on the VM. On the VM, Docker Compose runs Caddy and the app in one shared network namespace. The app uses the data disk. An operator copies the secrets from Key Vault to files by hand. Azure Backup takes daily snapshots of the VM. Dev, staging and production each repeat this setup.</desc>
+  <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+  <rect class="box" x="20" y="20" width="230" height="120" rx="8"/><text class="t-h" x="32" y="42">GitLab CI (.gitlab-ci.yml)</text><text class="t-s" x="32" y="62">policy: commits, branch, MR text</text><text class="t-s" x="32" y="78">check: guard, licences, notices,</text><text class="t-s" x="32" y="92">typecheck, tests, build</text><text class="t-s" x="32" y="108">build-image: dind, push :sha</text><text class="t-s" x="32" y="124">deploy-dev auto; staging, prod manual</text>
+  <rect class="box" x="20" y="180" width="230" height="56" rx="8"/><text class="t-h" x="32" y="202">Azure Container Registry</text><text class="t-s" x="32" y="220">test-bench:&lt;sha&gt;, :cache</text>
+  <rect class="box" x="20" y="270" width="230" height="56" rx="8"/><text class="t-h" x="32" y="292">Key Vault</text><text class="t-s" x="32" y="310">vault-passphrase, admin-password</text>
+  <rect class="box" x="20" y="360" width="230" height="56" rx="8"/><text class="t-h" x="32" y="382">Recovery Services vault</text><text class="t-s" x="32" y="400">daily VM backup, 7 to 30 days</text>
+  <path class="ln" d="M135,140 L135,178" marker-end="url(#a3)"/><text class="t-s" x="142" y="164">push (admin creds)</text>
+  <rect class="zone" x="300" y="20" width="640" height="420" rx="12"/><text class="t-h" x="314" y="42">Azure VM, Ubuntu 24.04, Docker Compose project "test-bench" (one per environment)</text>
+  <rect class="box" x="316" y="60" width="200" height="62" rx="8"/><text class="t-h" x="328" y="82">deploy.sh (root)</text><text class="t-s" x="328" y="100">pull, copy /app/deploy, up -d,</text><text class="t-s" x="328" y="114">wait for health, DEPLOY OK</text>
+  <path class="ln" d="M250,60 C280,60 285,90 314,90" marker-end="url(#a3)"/><text class="t-s" x="256" y="52">az vm run-command</text>
+  <path class="ln-d" d="M250,208 C290,208 290,110 314,105" marker-end="url(#a3)"/><text class="t-s" x="254" y="174">AcrPull (identity)</text>
+  <rect class="zone" x="540" y="56" width="384" height="190" rx="10"/><text class="t-s" x="552" y="74">shared network namespace</text>
+  <rect class="box" x="556" y="84" width="160" height="70" rx="8"/><text class="t-h" x="568" y="106">caddy:2.10</text><text class="t-s" x="568" y="124">:80, :443, ACME or company</text><text class="t-s" x="568" y="138">certificate; no access log</text>
+  <rect class="box2" x="740" y="84" width="170" height="146" rx="8"/><text class="t-h" x="752" y="106">app: test-bench:&lt;sha&gt;</text><text class="t-s" x="752" y="124">tini, user node (uid 1000)</text><text class="t-s" x="752" y="140">listens on 127.0.0.1:4319</text><text class="t-s" x="752" y="156">git, git-lfs, chromium</text><text class="t-s" x="752" y="172">HEALTHCHECK /healthz</text><text class="t-s" x="752" y="188">restart: unless-stopped</text><text class="t-s" x="752" y="204">stop_grace_period 60 s</text>
+  <path class="ln" d="M716,119 L738,119" marker-end="url(#a3)"/>
+  <rect class="box" x="316" y="160" width="200" height="86" rx="8"/><text class="t-h" x="328" y="182">/opt/test-bench (OS disk)</text><text class="t-s" x="328" y="200">.env, release/, release.previous/</text><text class="t-s" x="328" y="216">secrets/vault_passphrase</text><text class="t-s" x="328" y="232">secrets/admin_password</text>
+  <path class="ln-d" d="M250,298 C285,298 290,220 314,215" marker-end="url(#a3)"/><text class="t-s" x="254" y="262">copied by hand</text>
+  <path class="ln" d="M516,215 C640,250 720,250 760,232" marker-end="url(#a3)"/><text class="t-s" x="560" y="266">compose secrets (bind, uid 1000)</text>
+  <rect class="box" x="556" y="300" width="354" height="70" rx="8"/><text class="t-h" x="568" y="322">Data disk /srv/test-bench/data to /data</text><text class="t-s" x="568" y="340">bench.db, artifacts/, worktrees/, backups/, tmp/</text><text class="t-s" x="568" y="356">repos/ and browsers prepared by the operator</text>
+  <path class="ln" d="M825,230 L825,298" marker-end="url(#a3)"/>
+  <path class="ln-d" d="M250,388 C420,420 600,420 650,372" marker-end="url(#a3)"/><text class="t-s" x="380" y="434">snapshot of the whole VM (data and OS disk, so the passphrase too)</text>
+  <rect class="box" x="316" y="300" width="200" height="56" rx="8"/><text class="t-h" x="328" y="322">NSG</text><text class="t-s" x="328" y="340">443 and 80 from users and CI</text>
+  <path class="ln" d="M516,328 C540,300 545,150 554,140" marker-end="url(#a3)"/>
+</svg>
+<figcaption>Figure 3. Topology of one environment, from <code>deploy/compose.yaml</code>, <code>deploy/Caddyfile</code>, <code>deploy/deploy.sh</code>, <code>deploy/entrypoint.sh</code>, <code>Dockerfile</code>, <code>.gitlab-ci.yml</code> and <code>deploy/README.md</code>. dev, staging and production each repeat this setup with their own VM, disk, passphrase and accounts. The roadmap lists M6 as "Ready; waiting for the repository and the Azure environments", so the pipeline has not run against real environments yet (<code>docs/roadmap.md</code>).</figcaption>
+</figure>
+
+<h3 id="flows">2.4 Key flows</h3>
+<div class="grid2">
+<section class="card" aria-labelledby="fl1">
+<h4 id="fl1">Sign-in and authorization (hosted)</h4>
+<ol>
+<li><code>guard()</code> checks that <code>Host</code> is the loopback or the public host, that <code>Origin</code> matches on every write, and that <code>Sec-Fetch-Site</code> is same-origin (<code>apps/server/src/http.ts</code>).</li>
+<li><code>POST /api/v1/auth/login</code> calls <code>signIn()</code>: scrypt N=2^15, a dummy hash for unknown names, five failures lock the account for 15 minutes, and a 256-bit token is stored as its SHA-256 hash with a 12-hour absolute expiry (<code>packages/core/src/accounts.ts</code>).</li>
+<li>Each later call resolves <code>sessionUser()</code>. The account is checked as usable (not disabled, not past its end date) on every request. A temporary password allows only <code>me</code>, the password change and sign-out (<code>apps/server/src/server.ts</code>).</li>
+<li><code>authorize()</code> applies the first matching rule. Unlisted routes are admin-only. The project is found from the path, and a project the account is not a member of answers 404 (<code>apps/server/src/access.ts</code>).</li>
+<li>The SPA reads <code>GET /api/v1/me</code> to hide what the account may not do (<code>apps/web/src/me-context.tsx</code>).</li>
+</ol>
+</section>
+<section class="card" aria-labelledby="fl2">
+<h4 id="fl2">Automated run</h4>
+<ol>
+<li><code>POST /suites/:id/runs</code> (needs <code>runs.start</code>). The server checks the environment's project and the queue limit (20), then inserts a <code>queued</code> run (<code>apps/server/src/runs.ts</code>).</li>
+<li><code>pump()</code> starts one run at a time and checks the repository path, the working directory, the script pin, the secrets and the allowed origins of URL-valued keys.</li>
+<li><code>executeRun()</code> spawns the project's own tool without a shell. It sets a safe environment plus the suite's variables and secrets, either as variables or as files with mode 0600 in <code>tmp/&lt;run&gt;</code>, and attaches the Test Bench reporter (<code>packages/runners/src/execute.ts</code>).</li>
+<li>Progress lines are redacted, sanitised and appended to <code>run_events</code>, keeping the newest 1,000. The SPA polls <code>/live</code> every 1.5 s while a run is active and every 5 s otherwise (<code>apps/web/src/shell/run-bar.tsx</code>).</li>
+<li>CTRF results are redacted and saved. Timeout, cancel or output overflow ends the whole process tree (<code>packages/runners/src/process.ts</code>). On restart, running runs become <code>error/server-restarted</code> and queued runs are cancelled.</li>
+</ol>
+</section>
+<section class="card" aria-labelledby="fl3">
+<h4 id="fl3">CI ingest</h4>
+<ol>
+<li>A member with <code>integrations.manage</code> creates a <code>tbi_</code> token. Only its hash is stored (<code>packages/core/src/quality.ts</code>).</li>
+<li>CI posts CTRF or JUnit, at most 20 MB. The guard accepts a write without <code>Origin</code> only for a well-formed bearer token on this one route (<code>server.ts</code>, <code>http.ts</code>).</li>
+<li>The token alone decides the project, and a <code>suiteId</code> must belong to it. DTDs and entities are refused. Results are capped at 20,000 cases (<code>packages/runners/src/junit.ts</code>, <code>apps/server/src/ingest.ts</code>).</li>
+<li>The upload becomes a finished run with <code>source = ingest</code> and an audit entry.</li>
+</ol>
+</section>
+<section class="card" aria-labelledby="fl4">
+<h4 id="fl4">AI code job (local mode)</h4>
+<ol>
+<li>The workspace AI switch must be on and a provider must have passed the escape probe for the installed CLI version (<code>packages/agent/src/escape.ts</code>, <code>providers.ts</code>).</li>
+<li>The job gets a git worktree on an agent branch under <code>worktrees/</code>. The agent runs with a credential-free environment, a cost budget (at most USD 50) and a 30-minute timeout (<code>apps/server/src/agent.ts</code>).</li>
+<li>A person reviews the diff and can revert hunks. A verification run goes through RunManager on the worktree, with <code>node_modules</code> linked only after the agent has finished.</li>
+<li>Commit is allowed only after the verification passes. Commit and push run without hooks, push only to the branch prefix, never force and never merge, and a merge request is opened (<code>packages/agent/src/git.ts</code>, <code>commit-policy.ts</code>).</li>
+</ol>
+</section>
+</div>
+
+<h3 id="strengths">2.5 Design strengths to keep</h3>
+<ul>
+<li><strong>Default-deny authorization with a test over every route.</strong> <code>access.test.ts</code> builds a sample path for each of the 114 routes and fails when one falls through to admin-only without being listed.</li>
+<li><strong>Layered browser-boundary defence.</strong> The server listens on loopback only and checks Host, Origin and Sec-Fetch-Site. It sends a strict CSP with no remote assets, <code>Cache-Control: no-store</code> and frame denial. Errors are codes and never echo input (<code>http.ts</code>, <code>server.ts</code>).</li>
+<li><strong>Secret hygiene.</strong> The envelope is a data key wrapped by a master key. Each value is bound to project, environment, name and version through AES-GCM additional data. The API is write-only. Run output is redacted, including URL and base64 encodings, and a canary test checks the database files, exports and audit log (<code>packages/vault/src/vault.ts</code>, <code>packages/runners/src/redact.ts</code>, <code>apps/server/src/server.test.ts</code>).</li>
+<li><strong>Untrusted file parsing out of process.</strong> The parser runs in a Node permission-model worker with read-only file access, a 5 s deadline, a 256 MiB heap and size limits (<code>packages/cases/import/worker-process.mjs</code>).</li>
+<li><strong>Safe migrations.</strong> Each step runs under <code>BEGIN IMMEDIATE</code>, a copy is taken with <code>VACUUM INTO</code> before pending steps, and a database newer than the code is refused (<code>packages/core/src/db.ts</code>).</li>
+<li><strong>Release discipline.</strong> One image per commit is promoted unchanged, the compose files ship inside the image, deploys are serialised per environment, and the job checks the <code>DEPLOY OK</code> line because run-command always reports success (<code>.gitlab-ci.yml</code>, <code>deploy/deploy.sh</code>).</li>
+<li><strong>Repository hygiene.</strong> A coupling guard, a licence allowlist, generated third-party notices, Conventional Commits and an MR template are enforced in hooks and in CI (<code>scripts/</code>).</li>
+<li><strong>Low dependency surface.</strong> The server uses <code>node:http</code> and <code>node:sqlite</code> with no web framework and no ORM, and runs TypeScript through Node type stripping.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="inventory">3. Capability inventory</h2>
+<p class="small">Status legend: <span class="badge done">Done</span> implemented, with code evidence. <span class="badge partial">Partial</span> implemented with material limits, or in progress. <span class="badge missing">Missing</span> not found in the code. "Hosted" notes describe behaviour on the hosted MVP.</p>
+<table>
+<caption>Capability inventory by domain</caption>
+<thead><tr><th scope="col">Domain</th><th scope="col">Capability</th><th scope="col">Status</th><th scope="col">Evidence</th><th scope="col">Notes</th></tr></thead>
+<tbody>
+<tr><th scope="row" rowspan="4">Test management</th><td>Case repository with versions, folders, tags, owner</td><td><span class="badge done">Done</span></td><td><code>packages/core/src/cases.ts</code>, <code>case_versions</code> in <code>db.ts</code></td><td>Versions are snapshots, so a cycle item pins <code>case_version</code></td></tr>
+<tr><td>Requirements and traceability matrix</td><td><span class="badge done">Done</span></td><td><code>packages/core/src/quality.ts</code> (<code>traceability</code>), <code>routes-management.ts</code></td><td>Requirement to case to latest automated and manual result to defects</td></tr>
+<tr><td>Import and export: JSON, CSV, XLSX, PDF, DOCX</td><td><span class="badge done">Done</span></td><td><code>packages/cases/src/index.ts</code>, <code>packages/cases/import/*</code></td><td>Imports are all or nothing; CSV formula-injection guard</td></tr>
+<tr><td>Search and catalog views (failing, never run, flaky)</td><td><span class="badge done">Done</span></td><td><code>packages/core/src/dashboard.ts</code>, <code>routes-dashboard.ts</code></td><td></td></tr>
+<tr><th scope="row" rowspan="2">Manual QC</th><td>Plans, cycles, per-step results, close, keyboard-first runner</td><td><span class="badge done">Done</span></td><td><code>packages/core/src/cycles.ts</code>, migration 6 (<code>step_results</code>), <code>apps/web/src/pages/manual.tsx</code></td><td></td></tr>
+<tr><td>Who executed each result (account)</td><td><span class="badge missing">Missing</span></td><td><code>cycle_items</code> has no user column; <code>cycles.tester</code> is free text (<code>db.ts</code>)</td><td>Matters once external and internal accounts share projects</td></tr>
+<tr><th scope="row" rowspan="5">Automation runners</th><td>Vitest, Playwright, Lighthouse CI with Test Bench reporters and CTRF</td><td><span class="badge done">Done</span></td><td><code>packages/runners/src/execute.ts</code>, <code>packages/runners/reporters/*.mjs</code></td><td>Uses the project's own tools from <code>node_modules</code></td></tr>
+<tr><td>Queue, cancel, timeout, process-tree kill</td><td><span class="badge done">Done</span></td><td><code>apps/server/src/runs.ts</code>, <code>packages/runners/src/process.ts</code></td><td>One active run per instance; queue of 20 is in memory and lost on restart</td></tr>
+<tr><td>Rerun failed or selected cases, flaky detection, run comparison, failure groups</td><td><span class="badge done">Done</span></td><td><code>runs.ts</code> (<code>rerunFailed</code>, <code>runCases</code>), <code>packages/core/src/runs.ts</code>, <code>quality.ts</code> (<code>compareRun</code>)</td><td>Reruns only for Playwright; at most 500 failed IDs (documented shortcut)</td></tr>
+<tr><td>Screenshots of a run</td><td><span class="badge partial">Partial</span></td><td><code>runs.ts</code> (<code>images()</code>), <code>GET runs/:id/images</code></td><td>PNG listing and serving only. A pixel-diff "visual compare" was not found in the server code (not verified in the web app)</td></tr>
+<tr><td>Server-side runs on hosted instances</td><td><span class="badge partial">Partial</span></td><td><code>deploy/README.md</code> section 4, <code>docs/architecture.md</code> section 10</td><td>The operator clones repositories and installs dependencies by hand. No isolation (F-01)</td></tr>
+<tr><th scope="row" rowspan="2">CI ingest</th><td>JUnit XML or CTRF over HTTP with hashed per-project tokens; <code>test-bench ingest</code> CLI</td><td><span class="badge done">Done</span></td><td><code>apps/server/src/ingest.ts</code>, <code>packages/runners/src/junit.ts</code>, <code>packages/cli/src/cli.ts</code></td><td>No DTDs, 20 MB limit, 20,000 cases</td></tr>
+<tr><td>Token expiry, scopes, rate limit</td><td><span class="badge missing">Missing</span></td><td><code>ingest_tokens</code> table (<code>db.ts</code>)</td><td>Tokens live until deleted</td></tr>
+<tr><th scope="row" rowspan="2">Reporting</th><td>Run, cycle, case, summary and release-gate reports in HTML, PDF, DOCX, XLSX, CSV, JSON</td><td><span class="badge done">Done</span></td><td><code>packages/reports/src/*</code>, <code>apps/server/src/routes-reports.ts</code>, <code>report-data.ts</code></td><td>PDF needs Chromium. Behaviour as non-root in the container is <em>not verified</em> (F-18)</td></tr>
+<tr><td>Scheduled or distributed reports, cross-project trends</td><td><span class="badge missing">Missing</span></td><td>No scheduler in <code>apps/server/src</code></td><td></td></tr>
+<tr><th scope="row" rowspan="2">Defects and trackers</th><td>Link defects; open issues in GitLab or a second supported tracker</td><td><span class="badge done">Done</span></td><td><code>apps/server/src/trackers.ts</code>, <code>packages/core/src/quality.ts</code></td><td>HTTPS only, no redirects, 15 s timeout</td></tr>
+<tr><td>Status sync back from the tracker</td><td><span class="badge missing">Missing</span></td><td>No webhook or poller found</td><td></td></tr>
+<tr><th scope="row" rowspan="4">AI workbench</th><td>Text jobs: cases from requirement, coverage gaps, failure triage, with proposals a person accepts</td><td><span class="badge done">Done</span></td><td><code>packages/agent/src/scenarios.ts</code>, <code>apps/server/src/agent.ts</code></td><td></td></tr>
+<tr><td>Code jobs: worktree, diff review, verify, commit, push, merge request</td><td><span class="badge done">Done</span></td><td><code>packages/agent/src/git.ts</code>, <code>commit-policy.ts</code>, <code>routes-agent.ts</code></td><td>Branch prefix; no force push and no merge</td></tr>
+<tr><td>Escape probe before use</td><td><span class="badge done">Done</span></td><td><code>packages/agent/src/escape.ts</code></td><td>Per CLI version; counts the refusals the CLI itself enforced</td></tr>
+<tr><td>AI on hosted instances</td><td><span class="badge missing">Missing</span></td><td><code>Dockerfile</code> (no agent CLI), <code>docs/architecture.md</code> section 10</td><td>AI is on by default unless switched off (<code>aiEnabled()</code> in <code>agent-jobs.ts</code>)</td></tr>
+<tr><th scope="row">Agent access (MCP)</th><td>Read-only MCP server over stdio</td><td><span class="badge done">Done</span></td><td><code>packages/cli/src/mcp.ts</code>, read-only <code>openDb</code></td><td>Local only</td></tr>
+<tr><th scope="row" rowspan="6">Accounts and RBAC</th><td>Accounts, scrypt, temporary passwords, lockout, sessions, end dates</td><td><span class="badge done">Done</span></td><td><code>packages/core/src/accounts.ts</code>, migration 8 in <code>db.ts</code>, <code>accounts.test.ts</code></td><td>Uncommitted at review time</td></tr>
+<tr><td>Admin role, custom roles, members per project, last admin and last lead rules</td><td><span class="badge done">Done</span></td><td><code>accounts.ts</code>, <code>apps/server/src/routes-accounts.ts</code></td><td>Escalation path through <code>members.manage</code> (F-03)</td></tr>
+<tr><td>Route policy, default deny, hidden projects answer 404</td><td><span class="badge done">Done</span></td><td><code>apps/server/src/access.ts</code>, <code>access.test.ts</code>, <code>server.test.ts</code></td><td>Externals can still see some configuration (F-05)</td></tr>
+<tr><td>Web UI: sign-in, password change, user menu, Users, Roles, Members, permission-aware navigation</td><td><span class="badge partial">Partial (in progress)</span></td><td><code>apps/web/src/pages/sign-in.tsx</code>, <code>accounts.tsx</code>, <code>members.tsx</code>, <code>me-context.tsx</code>, <code>app.tsx</code>, <code>shell/nav.ts</code></td><td>The Cases, Manual QC, Runs, Suites and Workbench pages do not yet hide actions the role lacks, so the server's 403 shows instead. Settings shows "This computer" and the data path to every account. A hosted Playwright scenario (<code>apps/web/e2e/hosted.spec.ts</code>) appeared at the end of the review, untracked and not run</td></tr>
+<tr><td>SSO (OIDC), MFA</td><td><span class="badge missing">Missing</span></td><td><code>docs/architecture.md</code> section 12</td><td>Planned</td></tr>
+<tr><td>Acting account on audit entries</td><td><span class="badge missing">Missing</span></td><td><code>packages/core/src/audit.ts</code> (no actor parameter)</td><td>Planned</td></tr>
+<tr><th scope="row" rowspan="3">Secrets</th><td>Vault: AES-256-GCM, additional data per row, write-only API, redaction</td><td><span class="badge done">Done</span></td><td><code>packages/vault/src/vault.ts</code>, <code>packages/runners/src/redact.ts</code></td><td></td></tr>
+<tr><td>Master key: OS keystore (local), passphrase from a file (hosted)</td><td><span class="badge partial">Partial</span></td><td><code>packages/vault/src/keys.ts</code>, <code>deploy/entrypoint.sh</code></td><td>Hosted key sits on the VM and in its backups (F-09)</td></tr>
+<tr><td>Cloud key management, key rotation, re-wrap</td><td><span class="badge missing">Missing</span></td><td><code>docs/architecture.md</code> section 9.5: "Rotating the passphrase is not supported"</td><td>The <code>KeyProvider</code> interface makes this additive</td></tr>
+<tr><th scope="row" rowspan="3">Deployment and CI/CD</th><td>Image, compose, Caddy, deploy script, pipeline with promotion</td><td><span class="badge done">Done</span></td><td><code>Dockerfile</code>, <code>deploy/*</code>, <code>.gitlab-ci.yml</code></td><td>Not yet run against real environments (<code>docs/roadmap.md</code> M6)</td></tr>
+<tr><td>Infrastructure as code for the Azure resources</td><td><span class="badge missing">Missing</span></td><td><code>deploy/README.md</code> section 1 (manual steps)</td><td></td></tr>
+<tr><td>Image scan, SBOM, signing, digest pinning</td><td><span class="badge missing">Missing</span></td><td><code>.gitlab-ci.yml</code>, <code>Dockerfile</code></td><td></td></tr>
+<tr><th scope="row" rowspan="3">Observability</th><td>Health check</td><td><span class="badge done">Done</span></td><td><code>GET /healthz</code> in <code>server.ts</code>, <code>HEALTHCHECK</code> in <code>Dockerfile</code></td><td>One <code>SELECT 1</code></td></tr>
+<tr><td>Audit log and admin screen</td><td><span class="badge partial">Partial</span></td><td><code>audit.ts</code>, <code>GET /api/v1/audit</code>, <code>apps/web/src/pages/settings.tsx</code></td><td>No actor; latest 500 entries at most; no export or filter</td></tr>
+<tr><td>Application logs, metrics, traces, alerts</td><td><span class="badge missing">Missing</span></td><td>No logger in <code>apps/server/src</code>; the only writes are start-up lines in <code>main.ts</code>; no <code>log</code> directive in <code>deploy/Caddyfile</code></td><td>VM-level metrics are documented as infrastructure</td></tr>
+<tr><th scope="row" rowspan="3">Backup and DR</th><td>Backup before migrations</td><td><span class="badge done">Done</span></td><td><code>openDb()</code> in <code>db.ts</code></td><td>On the same disk</td></tr>
+<tr><td>Off-VM backups, restore automation, RPO and RTO</td><td><span class="badge partial">Partial</span></td><td><code>docs/architecture.md</code> sections 9.3 and 9.8, <code>deploy/README.md</code> section 5</td><td>Daily VM snapshot and a manual restore; RTO not defined</td></tr>
+<tr><td>Data retention (artifacts, runs, audit, sessions)</td><td><span class="badge missing">Missing</span></td><td><code>docs/architecture.md</code> section 9.8: "no automatic retention yet"</td><td>Only <code>run_events</code> is capped (1,000 per run)</td></tr>
+<tr><th scope="row" rowspan="3">UX and accessibility</th><td>Design system on React Aria, semantic tokens, light and dark</td><td><span class="badge done">Done</span></td><td><code>packages/ui/src/*</code>, <code>packages/ui/src/styles.css</code></td><td></td></tr>
+<tr><td>axe checks against WCAG 2.2 AA (stories and some app pages), screenshot tests</td><td><span class="badge partial">Partial</span></td><td><code>packages/ui/e2e/stories.spec.ts</code>, <code>apps/web/e2e/management.spec.ts</code></td><td>Not part of CI's <code>check</code>; visual tests are manual (no Linux baseline)</td></tr>
+<tr><td>Live updates</td><td><span class="badge partial">Partial</span></td><td><code>apps/web/src/shell/run-bar.tsx</code>, <code>run-ui.tsx</code></td><td>Polling every 1.5 s or 5 s per tab, only while the tab is visible</td></tr>
+</tbody>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="quality">4. Quality attribute assessment</h2>
+<p class="small">Rating legend: <span class="badge strong">Strong</span> <span class="badge adequate">Adequate</span> <span class="badge weak">Weak</span> <span class="badge gap">Gap</span> (missing control with high impact). Finding IDs (F-nn) refer to the <a href="#findings">findings register</a>.</p>
+
+<h3 id="q-security">4.1 Security</h3>
+<table>
+<caption>Security sub-areas</caption>
+<thead><tr><th scope="col">Area</th><th scope="col">Local</th><th scope="col">Hosted</th><th scope="col">Reasoning and evidence</th></tr></thead>
+<tbody>
+<tr><th scope="row">Authentication</th><td><span class="badge strong">Strong</span></td><td><span class="badge adequate">Adequate</span></td><td>Local: a per-start 256-bit token turns into an HttpOnly, SameSite=Strict cookie, and the link is dropped from the address bar. Hosted: scrypt, a dummy hash for unknown names, temporary passwords, lockout and checks for end date and disabled accounts on every request (<code>accounts.ts</code>). Missing: MFA, SSO, a breached-password check, and throttling per source (F-04). A wrong password answers 400, not 401.</td></tr>
+<tr><th scope="row">Authorization</th><td><span class="badge na">n/a</span></td><td><span class="badge adequate">Adequate</span></td><td>The policy table is default-deny, objects are resolved to their project, and other projects answer 404. Cross-project references are checked for environments, repositories, runs, suites and secrets (<code>suites.ts</code>, <code>vault.ts</code>, <code>runs.ts</code>, <code>quality.ts</code>). Gaps: escalation through <code>members.manage</code> (F-03), configuration that can exfiltrate secrets (F-02), wider external visibility than documented (F-05), and an unscoped case lookup in AI <code>automate-cases</code> (F-06). The tests spot-check 19 routes and one end-to-end hosted scenario. There is no full matrix of roles against routes.</td></tr>
+<tr><th scope="row">Session management</th><td><span class="badge strong">Strong</span></td><td><span class="badge adequate">Adequate</span></td><td>The token is stored as a hash, the cookie has <code>Secure; HttpOnly; SameSite=Strict</code>, and sessions end when the account is disabled, its password is reset or the user signs out. CSRF is covered by the Origin and Sec-Fetch-Site checks. Missing: idle timeout, the <code>__Host-</code> cookie prefix, and a session list with revoke for users and admins (F-20).</td></tr>
+<tr><th scope="row">Secrets</th><td><span class="badge strong">Strong</span></td><td><span class="badge weak">Weak</span></td><td>The cryptography is sound, and in local mode the key sits in the OS keystore. Hosted: the passphrase is a file on the VM's OS disk, copied by hand from Key Vault, readable by the runtime user (uid 1000, mode 0400, mounted at <code>/run/secrets</code>) and therefore by test children, and included in VM backups. No rotation exists (F-01, F-09). The data key stays in process memory for the process lifetime, which is acceptable.</td></tr>
+<tr><th scope="row">Run isolation</th><td><span class="badge adequate">Adequate</span></td><td><span class="badge gap">Gap</span></td><td>Locally, a developer runs their own tests, so the trust model holds. Hosted: test code from any repository on the data disk runs with the server's identity, file system and network (F-01). Any repository contributor becomes an instance admin in effect.</td></tr>
+<tr><th scope="row">Input handling</th><td><span class="badge strong">Strong</span></td><td><span class="badge strong">Strong</span></td><td>Bodies require JSON or octet-stream content types and have size limits. Inputs are validated with field codes. SQL is always parameterised; table names come from a fixed map in <code>projectOf()</code>. Static files are served only from inside the build folder after <code>realpath</code>. Images are served by index, never by path, and symlinks are refused. Case IDs in <code>--grep</code> match a strict pattern. JUnit parsing refuses DTDs. Watch item: the JUnit parser is regex-based and runs on the main thread (F-22).</td></tr>
+<tr><th scope="row">Supply chain</th><td colspan="2"><span class="badge adequate">Adequate</span></td><td>Frozen lockfile, <code>--ignore-scripts</code> in the image build, a licence allowlist and third-party notices. Missing: base images pinned by digest, an image vulnerability scan, an SBOM and signing. CI pushes with the ACR admin user and password and deploys with client secrets rather than federated identity. Docker-in-Docker runs with TLS off. The runbook installs Docker with <code>curl | sh</code> (F-14).</td></tr>
+<tr><th scope="row">AI isolation</th><td><span class="badge strong">Strong</span></td><td><span class="badge na">Off</span></td><td>Escape probe per CLI version, a credential-free environment, a worktree per job, human gates, no hooks on commit or push, and a branch-prefix policy (<code>packages/agent</code>). Hosted instances ship no agent CLI. AI is still on by default (F-17).</td></tr>
+<tr><th scope="row">Transport and edge</th><td><span class="badge strong">Strong</span></td><td><span class="badge adequate">Adequate</span></td><td>Caddy terminates TLS (ACME or a company certificate) and the app shares its network namespace on loopback. Missing at the edge: rate limiting, request size caps, access logs and HSTS. Caddy adds HSTS only in some configurations, so it is <em>not verified</em> here.</td></tr>
+</tbody>
+</table>
+
+<h3 id="q-reliability">4.2 Reliability: <span class="badge weak">Weak</span> (hosted)</h3>
+<ul>
+<li><strong>Single points of failure.</strong> Each environment has one VM, one container, one process and one SQLite file. That is the documented MVP choice, and the reasons hold: WAL on network file systems, a single writer, process groups (<code>docs/architecture.md</code> section 9.2).</li>
+<li><strong>Hang without recovery (F-25).</strong> <code>restart: unless-stopped</code> restarts the app only when it exits. Docker Compose does not restart a container whose health check reports <em>unhealthy</em>. A blocked event loop (see F-04 and F-12) leaves the app up but not answering until someone acts.</li>
+<li><strong>Work lost on restart.</strong> The queue is held in memory. On restart, queued runs are cancelled and running runs fail with <code>server-restarted</code> (<code>RunManager</code> constructor). AI jobs are handled the same way. Every deploy to dev, which happens on each default-branch commit, therefore cancels runs in progress (F-13).</li>
+<li><strong>Error handling.</strong> Request failures map to codes and never crash the process. Long work such as runs and agents catches its own errors. No <code>unhandledRejection</code> handler was found. With Node 24 defaults an unexpected rejection ends the process, and the restart policy then recovers it. That is acceptable, but nothing records it (F-07).</li>
+<li><strong>Durability.</strong> WAL with <code>secure_delete</code> and a backup before each migration. Off-host recovery depends on a daily snapshot, so up to 24 hours of data can be lost (F-10). The disk can fill because nothing is pruned (F-11).</li>
+</ul>
+
+<h3 id="q-scale">4.3 Scalability and performance: <span class="badge adequate">Adequate</span> for the MVP, <span class="badge weak">Weak</span> beyond</h3>
+<ul>
+<li><strong>Single writer.</strong> SQLite in WAL mode serves many readers well. Every write is serialised, and the <code>DatabaseSync</code> API runs on the event loop, so each slow query (traceability, overview, report data) delays every other request. That is fine for tens of users and a few dozen projects. Load has not been measured, so actual numbers are <em>not verified</em>.</li>
+<li><strong>One active run per instance (F-12).</strong> <code>RunManager</code> runs one suite at a time across all projects, with 20 queued at most. One project's 60-minute Playwright run blocks every other project. This is the first scaling limit teams will hit.</li>
+<li><strong>CPU-bound work on the main thread.</strong> scrypt on sign-in (F-04), JUnit regex parsing of up to 20 MB, DOCX and XLSX rendering. PDF rendering and import parsing already run out of process.</li>
+<li><strong>Polling.</strong> Each visible tab calls <code>/live</code> every 1.5 s while a run is active, and the shell refreshes the project summary every 5 s. Each call is cheap, but load grows linearly with open tabs. Server-sent events would remove most of it.</li>
+<li><strong>The <code>overview()</code> query</strong> loads the latest run of every suite in every project before filtering by visibility (<code>apps/server/src/api.ts</code>). That is acceptable now and should become one indexed query per visible project.</li>
+</ul>
+
+<h3 id="q-ops">4.4 Operability and observability: <span class="badge weak">Weak</span></h3>
+<ul>
+<li>The only probe is <code>/healthz</code>. The server writes nothing per request. The catch-all returns <code>500 request-failed</code> and drops the error object (<code>server.ts</code>). That keeps input out of the response, which is good, but it also keeps the error away from operators.</li>
+<li>No Caddy access log is configured, and with the default compose network the app sees only Caddy's loopback address. Investigations cannot attribute requests to source addresses.</li>
+<li>Version: <code>VERSION = "0.1.0"</code> is fixed in <code>main.ts</code>. Only the image tag identifies the build, and <code>/api/v1/health</code> does not return the commit.</li>
+<li>Good: the runbook is clear and covers deploy, rollback, the failure modes of migrations, restore and troubleshooting by error code (<code>deploy/README.md</code>). Deploys are serialised and checked against a health result.</li>
+<li>Manual toil: repositories, dependencies and browsers are prepared on the VM by hand, and Azure resources are created by hand. No IaC exists, so configuration drift between environments is likely.</li>
+</ul>
+
+<h3 id="q-maint">4.5 Maintainability: <span class="badge strong">Strong</span></h3>
+<ul>
+<li>The packages map to bounded contexts: core, vault, runners, cases, reports, agent, cli and ui. The server is a thin HTTP layer of route tables over core functions, and each file stays small (the largest server file, <code>agent.ts</code>, has 535 lines).</li>
+<li>Conventions are consistent: <code>InputError(field, code)</code>, <code>NotFoundError</code>, codes rather than messages, shortcut comments with an upgrade trigger, and docs that link to code.</li>
+<li><strong>Coupling to SQLite.</strong> About 200 <code>prepare</code> and <code>exec</code> call sites exist: 175 in <code>packages/core</code>, 18 in 7 <code>apps/server</code> files and 8 in <code>vault</code>. The API is synchronous and the SQL is dialect-specific (<code>PRAGMA</code>, <code>VACUUM INTO</code>, boolean <code>SUM(x = 'y')</code>). Moving to PostgreSQL therefore means an async data-access boundary first, not a driver swap (see <a href="#target">section 6</a>).</li>
+<li><code>node:sqlite</code> is a release candidate in Node 24 and is renamed later (DEP0210). The code keeps it confined to <code>db.ts</code>, which is the right containment.</li>
+<li>Doc drift (F-21). <code>docs/architecture.md</code> section 4 says "Tables carry a <code>workspace_id</code>", but only <code>projects</code>, <code>users</code> and <code>roles</code> have the column and the other tables reach it through <code>project_id</code>. Section 9.8 says the audit log has "no screen yet", but <code>apps/web/src/pages/settings.tsx</code> shows it to admins.</li>
+</ul>
+
+<h3 id="q-test">4.6 Testability and test coverage: <span class="badge adequate">Adequate</span> to <span class="badge strong">Strong</span></h3>
+<ul>
+<li>Every unit and integration suite I ran passed (<a href="#appendix">appendix B</a>): 96 <code>node:test</code> tests (94 pass, 2 skipped by platform or tool), 16 web and 6 UI Vitest tests. The tests are scenario-style with many assertions, about 700 assertion calls across the test files, and they start real servers on temporary data directories.</li>
+<li>Strong security regressions: secret canaries in database files, exports and the audit log; policy coverage of every route; hosted sign-in, roles and external accounts; lockout, end dates, last admin and last lead (<code>server.test.ts</code>, <code>access.test.ts</code>, <code>accounts.test.ts</code>); escape-probe logic; the sandbox probe fixture for the import worker.</li>
+<li>Gaps. No coverage tool is configured, so coverage is <em>not measured</em>. The browser end-to-end tests (10 tests in 5 specs, counting the hosted scenario added during the review) and the visual and axe tests are not part of <code>pnpm check</code> or of CI (F-15). The hosted UI has unit tests for sign-in and password change, and its end-to-end scenario is new and was not run in this review. No property or fuzz tests exist for the parsers. No load test exists.</li>
+<li>Testability is good by design: dependencies are injected through <code>ApiContext</code>, <code>providerSource</code> can be swapped, and <code>--insecure-*</code> switches work only inside the OS temp folder.</li>
+</ul>
+
+<h3 id="q-data">4.7 Data protection and compliance: <span class="badge weak">Weak</span> (hosted)</h3>
+<ul>
+<li><strong>External users.</strong> The model is right: Viewer only, an end date, configuration hidden. Enforcement is incomplete. Externals can read suite definitions (commands, targets, plain variables, secret names), environments (base URLs, allowed origins), member lists (internal usernames and display names) and <code>/api/v1/health</code> (data path, vault key type) (F-05).</li>
+<li><strong>Accountability.</strong> <code>audit_log</code> has no actor. Manual results, case edits and run starts cannot be attributed to an account (F-08). Sign-ins and account changes are recorded, but without a source address.</li>
+<li><strong>Retention and erasure.</strong> No retention for runs, results, artifacts, audit entries or expired sessions. Expired sessions are deleted only when someone signs in. Accounts cannot be deleted, by design. No process exists to erase a former client's data or to export it on request.</li>
+<li><strong>PII in test data.</strong> Cases, step results, failure messages, screenshots and traces may contain personal data from the applications under test. Redaction covers secrets only. Screenshots and Playwright traces are stored without redaction. Nothing classifies or flags PII.</li>
+<li><strong>Data separation.</strong> Each environment is a separate instance, and production data is never copied down (<code>docs/architecture.md</code> section 9.3). That is good practice. All clients' projects share one database and one data key per instance.</li>
+</ul>
+
+<h3 id="q-cost">4.8 Cost: <span class="badge strong">Strong</span></h3>
+<ul>
+<li>Fixed and low: three VMs (B2ms, D2s_v5 and D4s_v5 as starting points), Premium SSD data disks, one shared ACR, Key Vault and Azure Backup. No managed database and no per-request services. I have not priced this; current Azure prices apply.</li>
+<li>Cost drivers to watch: browser test load sizes the production VM; artifact growth on Premium SSD; dev running all day (consider an automatic schedule outside working hours); and later, AI usage (budgets exist per job at USD 2 by default and 50 at most, but there is no instance-wide or workspace budget).</li>
+<li>The target architecture (managed PostgreSQL, a container platform, object storage, monitoring) multiplies the run cost several times. Phase it in only when concurrency or availability needs justify it.</li>
+</ul>
+
+<h3 id="findings">4.9 Findings register</h3>
+<table>
+<caption>Findings with severity and evidence (severity for the hosted MVP)</caption>
+<thead><tr><th scope="col">ID</th><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Evidence</th></tr></thead>
+<tbody>
+<tr><th scope="row">F-01</th><td>Server-side test runs execute with the server's uid inside its container. They can read and write <code>bench.db</code> (accounts, sessions, all projects), all artifacts and worktrees, and by configuration <code>/run/secrets/vault_passphrase</code>, which is mode 0400 and owned by uid 1000, the runtime user. With the passphrase and the database, every project's secrets can be decrypted.</td><td><span class="badge gap">Critical</span></td><td><code>packages/runners/src/execute.ts</code>, <code>apps/server/src/runs.ts</code>, <code>deploy/compose.yaml</code>, <code>deploy/README.md</code> section 1 step 4, <code>Dockerfile</code> (<code>USER node</code>)</td></tr>
+<tr><th scope="row">F-02</th><td>Configuration can exfiltrate secrets. <code>settings.manage</code> sets a tracker <code>baseUrl</code> (any HTTPS origin) and a <code>tokenSecret</code> naming any project-level secret. <code>defects.write</code> then sends that value to the host. Repository remotes (<code>token_secret</code>, used with <code>ai.deliver</code>) work the same way. <code>suites.manage</code> can hand any secret to a command.</td><td><span class="badge weak">High</span></td><td><code>packages/core/src/quality.ts</code> (<code>setTracker</code>), <code>apps/server/src/routes-management.ts</code> (<code>defects/create</code>), <code>apps/server/src/trackers.ts</code>, <code>routes-agent.ts</code></td></tr>
+<tr><th scope="row">F-03</th><td><code>setMember</code> does not compare the caller's rights with the role granted. Any holder of <code>members.manage</code>, for example a custom role, can make themselves or others Lead, which carries every permission including <code>secrets.manage</code>.</td><td><span class="badge partial">Medium</span></td><td><code>packages/core/src/accounts.ts</code> (<code>setMember</code>), <code>apps/server/src/routes-accounts.ts</code></td></tr>
+<tr><th scope="row">F-04</th><td>Sign-in abuse. <code>scryptSync</code> (N=2^15, about 32 MiB) runs on the event loop for known and unknown names. No limit applies per source or overall, and the app sees only Caddy's address. A hard lock after 5 failures allows targeted lockout of any admin. <code>account-locked</code> reveals that an account exists.</td><td><span class="badge weak">High</span></td><td><code>packages/core/src/accounts.ts</code> (<code>SCRYPT</code>, <code>signIn</code>), <code>apps/server/src/server.ts</code></td></tr>
+<tr><th scope="row">F-05</th><td>External viewers see configuration that the docs say they never see: suites (commands, targets, plain variables, secret names), environments, the member list, and <code>/api/v1/health</code> with the data directory. The Settings page shows "This computer" to every account.</td><td><span class="badge partial">Medium</span></td><td><code>apps/server/src/access.ts</code> (rule "Everything else a member reads"), <code>api.ts</code> (<code>health</code>), <code>packages/core/src/suites.ts</code>, <code>apps/web/src/pages/settings.tsx</code>, <code>docs/architecture.md</code> sections 6 and 7. The new <code>apps/web/e2e/hosted.spec.ts</code> expects externals to see the Members tab, so member visibility needs a product decision</td></tr>
+<tr><th scope="row">F-06</th><td>The AI <code>automate-cases</code> job loads cases by ID without checking the job's project (<code>caseKeys</code>). A guessed or leaked UUID from another project would land in the prompt.</td><td><span class="badge na">Low</span></td><td><code>apps/server/src/agent.ts</code> (<code>caseKeys</code>, used at two call sites)</td></tr>
+<tr><th scope="row">F-07</th><td>No application logs. No request, error or security log, and the catch-all drops errors. Caddy access logs are off.</td><td><span class="badge weak">High</span></td><td><code>apps/server/src/server.ts</code>, <code>deploy/Caddyfile</code></td></tr>
+<tr><th scope="row">F-08</th><td>The audit log has no actor and no source address. Manual results do not record who executed them.</td><td><span class="badge weak">High</span></td><td><code>packages/core/src/audit.ts</code>, <code>cycle_items</code> in <code>db.ts</code></td></tr>
+<tr><th scope="row">F-09</th><td>The hosted vault passphrase is copied by hand to the VM's OS disk, is readable by the runtime user and is captured by VM backups together with the data. Rotation is not supported, and losing it loses all secrets.</td><td><span class="badge weak">High</span></td><td><code>deploy/README.md</code> section 1, <code>docs/architecture.md</code> sections 9.5 and 9.8</td></tr>
+<tr><th scope="row">F-10</th><td>Backup and DR rely on a daily crash-consistent VM snapshot (RPO up to 24 h) and a manual restore. No RTO is defined. Migration backups sit on the same disk.</td><td><span class="badge partial">Medium</span></td><td><code>docs/architecture.md</code> sections 9.3, 9.7, 9.8, <code>deploy/README.md</code> section 5</td></tr>
+<tr><th scope="row">F-11</th><td>Unbounded growth: artifacts, results, audit entries and sessions. A full disk stops SQLite writes and takes the instance down.</td><td><span class="badge partial">Medium</span></td><td><code>docs/architecture.md</code> section 9.8; only <code>MAX_RUN_EVENTS</code> in <code>packages/core/src/runs.ts</code></td></tr>
+<tr><th scope="row">F-12</th><td>One active run per instance and CPU work on the main thread limit throughput and responsiveness.</td><td><span class="badge partial">Medium</span></td><td><code>apps/server/src/runs.ts</code>, <code>packages/runners/src/junit.ts</code></td></tr>
+<tr><th scope="row">F-13</th><td>Deploys cause downtime and cancel active runs. dev redeploys on every default-branch commit.</td><td><span class="badge na">Low</span></td><td><code>deploy/deploy.sh</code>, <code>.gitlab-ci.yml</code>, <code>RunManager.stop()</code></td></tr>
+<tr><th scope="row">F-14</th><td>Supply chain: base images not pinned by digest, no image scan, SBOM or signing, ACR admin credentials and client secrets in CI, dind with TLS off, <code>curl | sh</code> in the runbook.</td><td><span class="badge partial">Medium</span></td><td><code>Dockerfile</code>, <code>.gitlab-ci.yml</code>, <code>deploy/compose.yaml</code>, <code>deploy/README.md</code></td></tr>
+<tr><th scope="row">F-15</th><td>Browser end-to-end, visual and accessibility tests are not run in CI. No coverage is measured.</td><td><span class="badge partial">Medium</span></td><td><code>package.json</code> (<code>check</code>), <code>.gitlab-ci.yml</code> (<code>visual: when: manual</code>)</td></tr>
+<tr><th scope="row">F-16</th><td>The hosted UI is still in progress. Action buttons on the Cases, Manual QC, Runs, Suites and Workbench pages are not permission-aware. The hosted end-to-end scenario is new, untracked and not part of CI.</td><td><span class="badge na">Low</span></td><td><code>apps/web/src/pages/*.tsx</code> (only <code>project.tsx</code>, <code>projects.tsx</code>, <code>members.tsx</code>, <code>settings.tsx</code> and the shell read <code>useMe</code>)</td></tr>
+<tr><th scope="row">F-17</th><td>AI is on by default (no meta value means enabled). Hosted instances rely on an admin turning it off, although the image has no agent CLI.</td><td><span class="badge na">Low</span></td><td><code>packages/core/src/agent-jobs.ts</code> (<code>aiEnabled</code>), <code>deploy/README.md</code> section 1 step 8</td></tr>
+<tr><th scope="row">F-18</th><td>Chromium runs headless without <code>--no-sandbox</code> as a non-root user in a default container profile. Whether PDF export works is <em>not verified</em>.</td><td><span class="badge na">Verify</span></td><td><code>packages/reports/src/pdf.ts</code>, <code>Dockerfile</code></td></tr>
+<tr><th scope="row">F-20</th><td>Sessions: no idle timeout, no <code>__Host-</code> prefix, no session list or revoke, no MFA.</td><td><span class="badge partial">Medium</span></td><td><code>apps/server/src/server.ts</code>, <code>accounts.ts</code></td></tr>
+<tr><th scope="row">F-21</th><td>Doc drift about <code>workspace_id</code> coverage and the audit screen.</td><td><span class="badge na">Low</span></td><td><code>docs/architecture.md</code> sections 4 and 9.8 against <code>db.ts</code> and <code>settings.tsx</code></td></tr>
+<tr><th scope="row">F-22</th><td>Ingest tokens never expire and have no scopes or rate limit. The regex-based JUnit parser runs on the main thread. Worst-case cost on adversarial input is <em>not verified</em>.</td><td><span class="badge na">Low</span></td><td><code>packages/runners/src/junit.ts</code>, <code>packages/core/src/quality.ts</code></td></tr>
+<tr><th scope="row">F-25</th><td>A hung but running container is never restarted, because Compose ignores the health status for restarts.</td><td><span class="badge partial">Medium</span></td><td><code>deploy/compose.yaml</code>, <code>Dockerfile</code> <code>HEALTHCHECK</code></td></tr>
+</tbody>
+</table>
+<p class="small">IDs F-19, F-23 and F-24 were merged into other findings during the review. The <code>node:sqlite</code> release-candidate status, the 400 answer to a wrong password and the <code>/health</code> exposure are covered in sections 4.5, 4.1 and F-05.</p>
+
+<!-- ============================================================ -->
+<h2 id="gaps">5. Gaps and improvements</h2>
+<p class="small">Impact: H, M, L. Effort (estimate): S is 1 person-week or less, M is 1 to 3 person-weeks, L is more than 3 person-weeks. Rows are ranked by risk reduction per unit of effort.</p>
+
+<h3 id="mustfix">5.1 Must fix before production go-live (Phase 0)</h3>
+<table>
+<caption>Must-fix items, ranked</caption>
+<thead><tr><th scope="col">#</th><th scope="col">Gap</th><th scope="col">Impact</th><th scope="col">Effort</th><th scope="col">Risk if ignored</th><th scope="col">Recommendation</th><th scope="col">Where</th></tr></thead>
+<tbody>
+<tr><th scope="row">M-01</th><td>Runtime user and test children can read the vault passphrase and the admin password file (F-01, F-09)</td><td>H</td><td>S</td><td>One malicious test or a compromised dependency decrypts every secret</td><td>Start the container as root. The entrypoint reads both files, files are <code>root:root 0400</code>, then it drops to uid 1000 with <code>setpriv --reuid --regid --clear-groups</code> before <code>exec node</code>. Better still, fetch the passphrase from Key Vault with the VM identity at start and never write it to disk. Keep <code>tini</code> as PID 1.</td><td><code>Dockerfile</code>, <code>deploy/entrypoint.sh</code>, <code>deploy/compose.yaml</code>, <code>deploy/README.md</code> section 1</td></tr>
+<tr><th scope="row">M-02</th><td>Server-side runs share the server's trust boundary (F-01)</td><td>H</td><td>S</td><td>Any contributor to a tested repository effectively becomes an instance admin</td><td>Add a hosted switch, off by default. Only admins may allow server-side runs for named repositories, and the allowance is recorded in the audit log. Document the risk acceptance. Keep CI ingest as the main path for automated results until Phase 1.</td><td><code>apps/server/src/runs.ts</code> (<code>enqueue</code>), <code>packages/core/src/projects.ts</code> (repositories), <code>access.ts</code>, <code>apps/web/src/pages/run-suites.tsx</code></td></tr>
+<tr><th scope="row">M-03</th><td>Sign-in abuse: event-loop blocking, no throttling, targeted lockout (F-04)</td><td>H</td><td>S to M</td><td>One script can make the instance unusable or lock out all admins</td><td>Use async <code>crypto.scrypt</code> (libuv pool) with a small concurrency cap. Keep a limiter per source address and per username in memory. Take the address from <code>X-Forwarded-For</code>, which Caddy sets, and trust it only from loopback. Replace the hard lock with exponential backoff and an admin unlock. Always answer the same error, including for locked accounts. Return 401.</td><td><code>packages/core/src/accounts.ts</code>, <code>apps/server/src/server.ts</code>, <code>deploy/Caddyfile</code></td></tr>
+<tr><th scope="row">M-04</th><td>No logs or alerts (F-07)</td><td>H</td><td>M</td><td>Incidents go unnoticed and cannot be investigated; no evidence for client audits</td><td>Write one JSON line per request (request ID, method, route pattern, status, duration, user ID, client address) and one per error with the stack, server-side only. Log security events (sign-in, lockout, 403 and 404 on project routes, admin actions). Turn on the Caddy <code>log</code> directive. Ship logs with the Azure Monitor agent. Alert on <code>/healthz</code>, the 5xx rate, sign-in failure spikes and disk above 80 %.</td><td><code>apps/server/src/server.ts</code>, <code>main.ts</code>, <code>deploy/Caddyfile</code>, <code>deploy/README.md</code> section 2</td></tr>
+<tr><th scope="row">M-05</th><td>Backups on the same host as the key; daily RPO; untested restore (F-09, F-10)</td><td>H</td><td>M</td><td>Losing the VM or disk loses up to a day of data; a stolen backup exposes all secrets</td><td>Take an online backup every hour (<code>VACUUM INTO</code> or the SQLite backup API) to Blob storage with immutability. Encrypt it with a key the VM cannot read back, or rely on storage-side encryption with separate access. Keep the passphrase only in Key Vault (see M-01) and keep <code>/opt/test-bench/secrets</code> out of the backup scope. Write down RPO 1 h and RTO 4 h and rehearse a restore on staging before go-live.</td><td><code>packages/core/src/db.ts</code> (backup helper), <code>deploy/</code> (timer or cron), <code>deploy/README.md</code> section 5</td></tr>
+<tr><th scope="row">M-06</th><td>External accounts see configuration and internal names (F-05)</td><td>M to H</td><td>S</td><td>Client-facing data leak; breaks the documented promise</td><td>Make suite reads, environment details and <code>/health</code> internal-only, or return a reduced view to externals. Show externals only leads' display names in member lists. Hide "This computer" in hosted mode. Extend the hosted scenario in <code>server.test.ts</code>.</td><td><code>apps/server/src/access.ts</code>, <code>api.ts</code>, <code>routes-accounts.ts</code>, <code>apps/web/src/pages/settings.tsx</code></td></tr>
+<tr><th scope="row">M-07</th><td>Privilege escalation and secret exfiltration through configuration (F-02, F-03, F-06)</td><td>M to H</td><td>S to M</td><td>Project members gain Lead or move secrets to hosts they control</td><td>(a) Only Lead or admin may grant Lead or a role with permissions the caller lacks. (b) Changing a tracker's or remote's base URL or secret name needs <code>secrets.manage</code> and clears the stored secret binding. (c) Add an optional per-instance allowlist of tracker and Git hosts. (d) Check <code>case.projectId === job.projectId</code> in <code>caseKeys</code>. (e) Add a test matrix of roles against routes.</td><td><code>accounts.ts</code> (<code>setMember</code>), <code>quality.ts</code> (<code>setTracker</code>), <code>routes-agent.ts</code>, <code>agent.ts</code>, <code>access.test.ts</code></td></tr>
+<tr><th scope="row">M-08</th><td>Unsafe hosted defaults and an unbounded disk (F-11, F-17)</td><td>M</td><td>S</td><td>AI is enabled by accident later; outage when the disk fills</td><td>Default AI to off when <code>--public-origin</code> is set. Add daily pruning of artifacts by age and size, expired sessions and old <code>run_events</code>, with settings. Alert on the disk.</td><td><code>packages/core/src/agent-jobs.ts</code>, <code>apps/server/src/main.ts</code>, <code>runs.ts</code></td></tr>
+<tr><th scope="row">M-09</th><td>Supply chain minimum (F-14)</td><td>M</td><td>S to M</td><td>A known-vulnerable base image or a leaked long-lived credential reaches production</td><td>Pin <code>node</code>, <code>caddy</code>, <code>docker</code> and <code>azure-cli</code> images by digest. Scan the image and gate promotion on critical findings. Produce an SBOM. Use a scoped ACR token or federated identity instead of admin credentials. Install Docker from the distribution repository in the runbook.</td><td><code>Dockerfile</code>, <code>.gitlab-ci.yml</code>, <code>deploy/compose.yaml</code>, <code>deploy/README.md</code></td></tr>
+<tr><th scope="row">M-10</th><td>Hosted UI and its tests are unfinished (F-15, F-16, F-18)</td><td>M</td><td>M</td><td>Users meet 403 errors on visible buttons; regressions ship unseen</td><td>Make every action button use <code>can()</code>. Finish the hosted Playwright scenario started in <code>apps/web/e2e/hosted.spec.ts</code> (sign-in, temporary password, Lead adds a member, external viewer) and add expiry and disabled-account cases. Add <code>test:e2e</code> to CI. Check that PDF export works in the built image on staging.</td><td><code>apps/web/src/pages/*</code>, <code>apps/web/e2e/</code>, <code>.gitlab-ci.yml</code>, <code>packages/reports/src/pdf.ts</code></td></tr>
+<tr><th scope="row">M-11</th><td>A hung process is never restarted (F-25)</td><td>M</td><td>S</td><td>Extended outage until a person acts</td><td>Add an event-loop lag watchdog in <code>main.ts</code> that exits after a sustained stall, so the restart policy applies. Alternatively, have a host timer restart an unhealthy app. The external uptime alert stays.</td><td><code>apps/server/src/main.ts</code>, <code>deploy/</code></td></tr>
+</tbody>
+</table>
+
+<h3 id="next">5.2 Next (after go-live)</h3>
+<table>
+<caption>Next improvements, ranked</caption>
+<thead><tr><th scope="col">#</th><th scope="col">Gap</th><th scope="col">Impact</th><th scope="col">Effort</th><th scope="col">Risk if ignored</th><th scope="col">Recommendation</th><th scope="col">Where</th></tr></thead>
+<tbody>
+<tr><th scope="row">N-01</th><td>Run isolation</td><td>H</td><td>L</td><td>Server-side runs stay off or stay risky</td><td>One ephemeral runner container per run. It mounts only the checkout (read-only), scratch space and its artifacts. It receives only the suite's secrets and has no access to the data directory or the vault key. Network egress is limited to the environment's allowed origins. A small launcher, not the app, talks to the container runtime. Reuse <code>executeRun</code> inside the runner image.</td><td><code>packages/runners</code>, <code>apps/server/src/runs.ts</code>, new runner image</td></tr>
+<tr><th scope="row">N-02</th><td>Accountability</td><td>H</td><td>M</td><td>Cannot answer who changed or executed what</td><td>Add <code>actor_id</code>, <code>actor_kind</code> and <code>source</code> to <code>audit_log</code> and pass the actor through <code>ApiContext</code> into core. Add <code>executed_by</code> to <code>cycle_items</code> and <code>started_by</code> to <code>runs</code>. Add audit filters, export and retention.</td><td><code>packages/core/src/audit.ts</code>, all callers, <code>db.ts</code></td></tr>
+<tr><th scope="row">N-03</th><td>Enterprise identity</td><td>H</td><td>L</td><td>Password sprawl; slow off-boarding of staff</td><td>OIDC sign-in for internal accounts (users gain <code>idp_subject</code>; admin flag and roles stay in Test Bench). Keep local accounts for externals. TOTP MFA for admins and local accounts. Idle timeout and <code>__Host-</code> cookie.</td><td><code>apps/server/src/server.ts</code>, <code>accounts.ts</code>, new migration</td></tr>
+<tr><th scope="row">N-04</th><td>Key management</td><td>M to H</td><td>M</td><td>Key loss or exposure is unrecoverable</td><td>Add a <code>KeyVaultProvider</code> implementing <code>KeyProvider</code> that wraps and unwraps the data key with a Key Vault key through managed identity. Add re-wrap (rotation) and later a data key per workspace.</td><td><code>packages/vault/src/keys.ts</code>, <code>vault.ts</code></td></tr>
+<tr><th scope="row">N-05</th><td>Retention policies</td><td>M</td><td>M</td><td>Cost and compliance exposure grow</td><td>Per-project policies for artifacts, runs and results, audit (longer), and closed cycles. Legal hold. Erasure and export of a client's data.</td><td><code>packages/core</code>, settings UI</td></tr>
+<tr><th scope="row">N-06</th><td>Async data-access boundary</td><td>M</td><td>L</td><td>The PostgreSQL move is blocked</td><td>Introduce async repository interfaces in core and move the 18 SQL call sites out of <code>apps/server</code>. Run the core test suite against both SQLite and PostgreSQL.</td><td><code>packages/core/src/*</code>, <code>apps/server/src/{access,api,agent,report-data,routes-dashboard,runs,server}.ts</code></td></tr>
+<tr><th scope="row">N-07</th><td>Concurrent runs and an out-of-process queue</td><td>H (at scale)</td><td>L</td><td>Projects wait on each other; restarts lose queued work</td><td>A durable queue table polled by workers (in SQLite first, then PostgreSQL with <code>FOR UPDATE SKIP LOCKED</code>). N runners with quotas per project. Runs resume or retry after a restart.</td><td><code>apps/server/src/runs.ts</code>, <code>packages/core/src/runs.ts</code></td></tr>
+<tr><th scope="row">N-08</th><td>Artifacts in object storage</td><td>M</td><td>M</td><td>The local disk limits scale-out</td><td>Write artifacts to Blob storage keyed by run. Serve them through the API with an authorization check, or with short-lived signed URLs. Apply lifecycle rules for retention.</td><td><code>runs.ts</code> (<code>images</code>, <code>artifactsDir</code>), <code>routes-reports.ts</code></td></tr>
+<tr><th scope="row">N-09</th><td>OpenTelemetry and SLOs</td><td>M</td><td>M</td><td>Blind to latency and queue health</td><td>Traces for HTTP, SQL and runs. Metrics: queue depth, run duration, sign-in failures, event-loop lag. Dashboards and SLOs (availability, p95 latency).</td><td><code>apps/server</code></td></tr>
+<tr><th scope="row">N-10</th><td>Infrastructure as code</td><td>M</td><td>M</td><td>Environments drift; slow rebuild after a disaster</td><td>Declarative templates for the resource group, VM, disk, NSG, Key Vault, backup policy and identities. Pipeline-driven, with drift detection.</td><td>new <code>deploy/infra/</code></td></tr>
+<tr><th scope="row">N-11</th><td>Push live updates</td><td>L to M</td><td>S to M</td><td>Load grows with open tabs</td><td>Server-sent events for <code>/live</code> and run events, keeping polling as the fallback.</td><td><code>routes-dashboard.ts</code>, <code>apps/web/src/shell/run-bar.tsx</code></td></tr>
+<tr><th scope="row">N-12</th><td>Ingest hardening</td><td>L to M</td><td>S</td><td>Abuse with a leaked token</td><td>Token expiry, scopes (ingest only, per suite), a rate limit, and a streaming parser in a worker.</td><td><code>apps/server/src/ingest.ts</code>, <code>packages/runners/src/junit.ts</code></td></tr>
+<tr><th scope="row">N-13</th><td>Coverage and quality gates</td><td>M</td><td>S</td><td>Untested paths grow unnoticed</td><td>Coverage with thresholds on <code>core</code>, <code>vault</code>, <code>access</code> and <code>server</code>. Fuzz tests for the import and JUnit parsers. A Linux visual baseline so the visual job can run in CI.</td><td><code>package.json</code> files, <code>.gitlab-ci.yml</code></td></tr>
+<tr><th scope="row">N-14</th><td>Hosted AI</td><td>M</td><td>L</td><td>The AI value stays local only</td><td>A container isolation provider (decision Q11 in the docs) and an escape probe in a CI matrix across platforms. Agent credentials per workspace and an instance-wide budget.</td><td><code>packages/agent</code></td></tr>
+<tr><th scope="row">N-15</th><td>Multi-workspace</td><td>M</td><td>L</td><td>One instance per client, or co-mingled data</td><td>A workspace entity and admins per workspace. <code>workspace_id</code> on every tenant-owned table, or resolved through the project. A data key and quotas per workspace.</td><td><code>db.ts</code>, <code>accounts.ts</code>, <code>access.ts</code></td></tr>
+<tr><th scope="row">N-16</th><td>Doc alignment</td><td>L</td><td>S</td><td>Misleading guidance</td><td>Fix the <code>workspace_id</code> claim and the audit-screen statement. Record the decisions in section 8 as ADR files.</td><td><code>docs/architecture.md</code>, <code>docs/roadmap.md</code></td></tr>
+</tbody>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="target">6. Target architecture (12 to 18 months)</h2>
+<p>The target keeps the product's strengths: the domain functions in <code>core</code>, the error-code API, the route-policy table, the vault envelope format, CTRF and the reporters, the import sandbox, human gates for AI, and promotion of one image per commit. It changes the runtime shape from one process on one VM to stateless API replicas, durable shared state, and isolated workers.</p>
+<figure>
+<svg viewBox="0 0 960 500" role="img" aria-labelledby="tg-t tg-d">
+  <title id="tg-t">Target architecture</title>
+  <desc id="tg-d">Users authenticate through the company identity provider with OIDC, while external users keep local accounts. Traffic passes a managed ingress with a web application firewall to stateless API replicas. The API uses PostgreSQL, which also holds the job queue, object storage for artifacts and Key Vault to unwrap data keys. Runner workers and AI workers run in ephemeral containers per job. Telemetry flows through an OpenTelemetry collector to monitoring and alerts.</desc>
+  <defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+  <rect class="box" x="20" y="30" width="170" height="56" rx="8"/><text class="t-h" x="32" y="52">Internal users</text><text class="t-s" x="32" y="70">OIDC SSO plus MFA</text>
+  <rect class="box" x="20" y="110" width="170" height="56" rx="8"/><text class="t-h" x="32" y="132">External users</text><text class="t-s" x="32" y="150">local accounts plus MFA</text>
+  <rect class="box" x="20" y="190" width="170" height="56" rx="8"/><text class="t-h" x="32" y="212">CI pipelines</text><text class="t-s" x="32" y="230">scoped, expiring tokens</text>
+  <rect class="box" x="20" y="300" width="170" height="56" rx="8"/><text class="t-h" x="32" y="322">Company IdP</text><text class="t-s" x="32" y="340">OIDC</text>
+  <rect class="box" x="230" y="100" width="150" height="90" rx="8"/><text class="t-h" x="242" y="124">Managed ingress</text><text class="t-s" x="242" y="142">TLS, WAF, rate limits,</text><text class="t-s" x="242" y="158">access logs</text>
+  <path class="ln" d="M190,58 L228,120" marker-end="url(#a4)"/><path class="ln" d="M190,138 L228,140" marker-end="url(#a4)"/><path class="ln" d="M190,218 L228,170" marker-end="url(#a4)"/>
+  <rect class="zone" x="410" y="20" width="250" height="210" rx="10"/><text class="t-s" x="422" y="38">container platform, N replicas</text>
+  <rect class="box2" x="426" y="48" width="218" height="80" rx="8"/><text class="t-h" x="438" y="70">API replicas (stateless)</text><text class="t-s" x="438" y="88">same route policy, core, vault</text><text class="t-s" x="438" y="104">sessions in PostgreSQL</text><text class="t-s" x="438" y="118">SSE for live updates</text>
+  <rect class="box2" x="426" y="140" width="218" height="76" rx="8"/><text class="t-h" x="438" y="162">Scheduler and launcher</text><text class="t-s" x="438" y="180">claims jobs from the queue,</text><text class="t-s" x="438" y="196">starts isolated workers, quotas</text>
+  <path class="ln" d="M380,145 L424,95" marker-end="url(#a4)"/>
+  <path class="ln-d" d="M190,328 C300,328 420,260 470,130" marker-end="url(#a4)"/><text class="t-s" x="250" y="300">OIDC code flow</text>
+  <rect class="box" x="700" y="20" width="240" height="66" rx="8"/><text class="t-h" x="712" y="42">PostgreSQL (managed)</text><text class="t-s" x="712" y="60">PITR, HA, schemas from core</text><text class="t-s" x="712" y="76">job queue (SKIP LOCKED)</text>
+  <rect class="box" x="700" y="100" width="240" height="56" rx="8"/><text class="t-h" x="712" y="122">Object storage</text><text class="t-s" x="712" y="140">artifacts, reports, backups; lifecycle</text>
+  <rect class="box" x="700" y="170" width="240" height="56" rx="8"/><text class="t-h" x="712" y="192">Key Vault (KMS)</text><text class="t-s" x="712" y="210">wraps a data key per workspace</text>
+  <path class="ln" d="M644,70 L698,53" marker-end="url(#a4)"/><path class="ln" d="M644,100 L698,126" marker-end="url(#a4)"/><path class="ln" d="M644,115 L698,192" marker-end="url(#a4)"/>
+  <rect class="zone" x="410" y="270" width="530" height="140" rx="10"/><text class="t-s" x="422" y="288">ephemeral worker containers, one per job, no data access beyond the job</text>
+  <rect class="box" x="426" y="300" width="240" height="96" rx="8"/><text class="t-h" x="438" y="322">Runner workers</text><text class="t-s" x="438" y="340">project checkout (read-only), scratch,</text><text class="t-s" x="438" y="356">suite secrets only, egress limited to</text><text class="t-s" x="438" y="372">allowed origins; CTRF to the API</text><text class="t-s" x="438" y="388">browsers per tool version</text>
+  <rect class="box" x="684" y="300" width="240" height="96" rx="8"/><text class="t-h" x="696" y="322">AI workers</text><text class="t-s" x="696" y="340">container isolation provider,</text><text class="t-s" x="696" y="356">escape probe in CI, budgets per</text><text class="t-s" x="696" y="372">workspace, worktree on a volume,</text><text class="t-s" x="696" y="388">human gates unchanged</text>
+  <path class="ln" d="M535,216 L540,298" marker-end="url(#a4)"/><path class="ln" d="M600,216 L780,298" marker-end="url(#a4)"/>
+  <rect class="box" x="20" y="410" width="360" height="66" rx="8"/><text class="t-h" x="32" y="432">OpenTelemetry collector, then monitoring</text><text class="t-s" x="32" y="450">logs, traces, metrics, SLO alerts,</text><text class="t-s" x="32" y="466">security events, audit export</text>
+  <path class="ln-d" d="M426,200 C390,300 330,360 300,408" marker-end="url(#a4)"/>
+  <path class="ln-d" d="M426,380 L382,430" marker-end="url(#a4)"/>
+</svg>
+<figcaption>Figure 4. Target architecture. Exact product choices, such as Container Apps or Kubernetes and the type of managed ingress, are open decisions (<a href="#adr">section 8</a>).</figcaption>
+</figure>
+
+<table>
+<caption>Target building blocks and migration paths from the current design</caption>
+<thead><tr><th scope="col">Building block</th><th scope="col">Target</th><th scope="col">Migration path</th><th scope="col">Keep from today</th></tr></thead>
+<tbody>
+<tr><th scope="row">Identity</th><td>OIDC SSO for internal accounts, local accounts with MFA for externals, admin and roles kept in Test Bench</td><td>(1) MFA and throttling on today's accounts. (2) An OIDC callback that links accounts by verified e-mail or <code>idp_subject</code>, then opens the same session type. (3) Optionally make SSO mandatory for internal accounts.</td><td><code>users</code>, <code>roles</code>, <code>project_members</code>, <code>access.ts</code>, the end-date rules for externals</td></tr>
+<tr><th scope="row">Audit</th><td>Actor, source and request ID on every entry; append-only export to the log platform</td><td>Pass the actor in <code>ApiContext</code> and add a nullable column. Backfill <code>system</code> for history. Make the parameter required later.</td><td>Names-only detail; no values ever</td></tr>
+<tr><th scope="row">Data store</th><td>Managed PostgreSQL with PITR and HA</td><td>(1) Async repository interfaces in <code>core</code> while staying on SQLite. (2) Run the core tests against both stores. (3) An export and import tool with row counts and checksums per table. (4) Cut over dev, then staging, then production, with a read-only window. SQLite stays the store for local mode.</td><td>Schema shape, migrations as ordered steps, <code>transaction()</code> semantics, <code>workspace_id</code></td></tr>
+<tr><th scope="row">Jobs and runners</th><td>Durable queue and isolated workers, N concurrent runs, quotas per project</td><td>(1) A queue table and a worker loop in the same process (survives restarts). (2) A runner container per run on the same VM, started by a launcher (Phase 1). (3) Workers on the container platform with autoscaling (Phase 3).</td><td><code>executeRun</code>, reporters, the redactor, process-tree kill, allowed-origin checks, script pins</td></tr>
+<tr><th scope="row">Artifacts</th><td>Object storage with lifecycle rules</td><td>Write-through to Blob and read through the API. Backfill old runs, then stop writing locally.</td><td>Images served by index only; authorization through the run's project</td></tr>
+<tr><th scope="row">Secrets</th><td>Key Vault wraps a data key per workspace; rotation by re-wrap</td><td>Add a <code>KeyVaultProvider</code> (the interface exists in <code>keys.ts</code>). Re-wrap the existing data key once, then retire the passphrase. Re-encrypt each value only when splitting keys per workspace.</td><td>AES-256-GCM, additional data per row, write-only API, redaction</td></tr>
+<tr><th scope="row">Runtime</th><td>Stateless API replicas on Container Apps or Kubernetes, rolling deploys</td><td>Possible only after the data store and artifacts move (section 9.2 of the docs explains why). Readiness probe on the database, liveness on event-loop lag.</td><td>Image per commit, promotion, the deploy health gate, loopback-and-guard pattern behind the ingress</td></tr>
+<tr><th scope="row">Observability</th><td>OpenTelemetry logs, traces and metrics; SLOs; alerting</td><td>JSON logs (Phase 0), then OTel SDK spans around HTTP, SQL and runs, then dashboards and SLOs.</td><td>Codes rather than messages, so logs carry no input</td></tr>
+<tr><th scope="row">Tenancy</th><td>Workspaces with their own admins, data key, quotas and retention</td><td>Promote <code>workspace_id</code> from 3 tables to every tenant-owned table, or resolve it through <code>project_id</code>. Add workspace scope to the access rules.</td><td>Project-scoped authorization, hidden-project 404s</td></tr>
+<tr><th scope="row">Retention and compliance</th><td>Policies per project and workspace, legal hold, erasure and export</td><td>Pruning jobs (Phase 0), then a policy model and admin UI, then storage lifecycle rules.</td><td>Separate environments; no copying of production data down</td></tr>
+</tbody>
+</table>
+
+<div class="callout"><strong>Sequencing principle.</strong> Do not start the PostgreSQL migration before runner isolation and observability exist. Isolation removes the critical risk. Observability gives the baseline that tells whether the data-store move is needed yet. SQLite plus an off-host backup with a low RPO may serve a single team for longer than expected.</div>
+
+<!-- ============================================================ -->
+<h2 id="roadmap">7. Phased roadmap</h2>
+<p class="small">Effort figures are <strong>estimates</strong> in person-weeks, assuming engineers familiar with the codebase. They exclude product discovery, UAT and waiting on infrastructure access. Calendar months start at hosted MVP hardening (month 0).</p>
+
+<div class="gantt" role="img" aria-label="Timeline: Phase 0 in months 0 to 1.5; Phase 1 in months 1 to 5; Phase 2 in months 5 to 10; Phase 3 in months 10 to 14; Phase 4 in months 14 to 18. Milestones: go-live at month 2, isolated runners at month 5, PostgreSQL cut-over at month 9, multi-replica at month 13, multi-workspace at month 18.">
+  <div class="g-row">
+    <div class="g-label"><strong>Month</strong></div>
+    <div class="g-head">1</div><div class="g-head">2</div><div class="g-head">3</div><div class="g-head">4</div><div class="g-head">5</div><div class="g-head">6</div><div class="g-head">7</div><div class="g-head">8</div><div class="g-head">9</div><div class="g-head">10</div><div class="g-head">11</div><div class="g-head">12</div><div class="g-head">13</div><div class="g-head">14</div><div class="g-head">15</div><div class="g-head">16</div><div class="g-head">17</div><div class="g-head">18</div>
+  </div>
+  <div class="g-row"><div class="g-label">Phase 0: go-live hardening</div><div class="g-bar p0" style="grid-column: 2 / span 2">P0</div></div>
+  <div class="g-row"><div class="g-label">Phase 1: identity, audit, isolation</div><div class="g-bar p1" style="grid-column: 3 / span 4">P1</div></div>
+  <div class="g-row"><div class="g-label">Phase 2: data platform and jobs</div><div class="g-bar p2" style="grid-column: 7 / span 5">P2</div></div>
+  <div class="g-row"><div class="g-label">Phase 3: scale-out and hosted AI</div><div class="g-bar p3" style="grid-column: 12 / span 4">P3</div></div>
+  <div class="g-row"><div class="g-label">Phase 4: workspaces and compliance</div><div class="g-bar p4" style="grid-column: 16 / span 4">P4</div></div>
+  <div class="g-row"><div class="g-label">Security and identity</div><div class="g-bar ws" style="grid-column: 2 / span 5">throttling, MFA, OIDC, sessions</div></div>
+  <div class="g-row"><div class="g-label">Runner isolation</div><div class="g-bar ws" style="grid-column: 2 / span 1">gate</div><div class="g-bar ws" style="grid-column: 4 / span 3">container per run</div><div class="g-bar ws" style="grid-column: 12 / span 3">autoscaled pool</div></div>
+  <div class="g-row"><div class="g-label">Observability</div><div class="g-bar ws" style="grid-column: 2 / span 2">logs, alerts</div><div class="g-bar ws" style="grid-column: 4 / span 4">OTel, SLOs</div></div>
+  <div class="g-row"><div class="g-label">Data and storage</div><div class="g-bar ws" style="grid-column: 2 / span 2">backups</div><div class="g-bar ws" style="grid-column: 6 / span 6">async core, PostgreSQL, Blob, KMS</div></div>
+  <div class="g-row"><div class="g-label">Milestones</div><div style="grid-column: 3"><div class="g-ms" title="Production go-live"></div></div><div style="grid-column: 6"><div class="g-ms" title="Isolated runners"></div></div><div style="grid-column: 10"><div class="g-ms" title="PostgreSQL cut-over"></div></div><div style="grid-column: 14"><div class="g-ms" title="Multi-replica"></div></div><div style="grid-column: 19"><div class="g-ms" title="Multi-workspace"></div></div></div>
+</div>
+<p class="legend">Milestones (diamonds), left to right: production go-live (end of month 2), isolated runners (month 5), PostgreSQL cut-over (month 9), multi-replica runtime (month 13), multi-workspace general availability (month 18).</p>
+
+<table>
+<caption>Phases with scope, exit criteria, dependencies, risks, effort and team</caption>
+<thead><tr><th scope="col">Phase</th><th scope="col">Goal and scope</th><th scope="col">Exit criteria (measurable)</th><th scope="col">Dependencies and risks</th><th scope="col">Effort (estimate) and team</th></tr></thead>
+<tbody>
+<tr><th scope="row">Phase 0<br>Go-live hardening<br><span class="small">months 0 to 2</span></th>
+<td><strong>Goal:</strong> a safe, limited-scope production launch.<br><strong>Scope:</strong> M-01 to M-11 (<a href="#mustfix">section 5.1</a>): secret files out of the runtime's reach, a gate on server-side runs, sign-in throttling and async hashing, JSON logs, Caddy logs and alerts, hourly off-host backups and a restore drill, external-account minimisation, RBAC escalation fixes, safe hosted defaults and pruning, supply-chain minimum, hosted UI completion with end-to-end tests in CI, a watchdog.</td>
+<td>No runtime-readable secret files (checked in the container). A login flood of 50 req/s keeps p95 of <code>GET /api/v1/me</code> under 500 ms (load test). Logs and alerts are visible in Log Analytics. A restore drill on staging meets RTO 4 h or less and RPO 1 h or less. The role-by-route test matrix passes. The image scan shows no unresolved critical findings. The hosted end-to-end scenario is green in CI.</td>
+<td><strong>Depends on:</strong> Azure environments, Key Vault, a Log Analytics workspace, a GitLab project with runners.<br><strong>Risks:</strong> infrastructure access delays; the UI work stream still landing; PDF in the container needs flags.</td>
+<td><strong>9 to 11 pw.</strong> 1 backend and security engineer, 1 full-stack engineer, 0.3 DevOps; about 5 calendar weeks.</td></tr>
+<tr><th scope="row">Phase 1<br>Identity, audit, isolation<br><span class="small">months 2 to 5</span></th>
+<td><strong>Goal:</strong> enable server-side runs and accountable multi-user work.<br><strong>Scope:</strong> N-01 runner container per run on the VM; N-02 actor everywhere, <code>executed_by</code> and <code>started_by</code>; N-03 OIDC plus MFA, idle timeout, session revoke; N-05 retention policies v1; N-09 OTel traces and metrics; N-10 IaC; N-13 coverage gates.</td>
+<td>100 % of audit entries carry an actor. At least 90 % of internal sign-ins use SSO. A run-escape probe (the runner equivalent of the agent probe) cannot read the database, the vault key or other projects' artifacts. The IaC rebuilds staging from scratch in under 1 day. Coverage of 80 % or more on <code>core</code>, <code>vault</code> and <code>access</code>.</td>
+<td><strong>Depends on:</strong> a decision on the IdP and a decision on the container runtime on the VM (ADR O-1, O-3).<br><strong>Risks:</strong> browser tooling inside runner images (version matrix); egress filtering on one VM.</td>
+<td><strong>20 to 24 pw.</strong> 3 engineers (backend, platform, full-stack) plus 0.5 DevOps.</td></tr>
+<tr><th scope="row">Phase 2<br>Data platform and jobs<br><span class="small">months 5 to 10</span></th>
+<td><strong>Goal:</strong> durable shared state and concurrent work.<br><strong>Scope:</strong> N-06 async data access; PostgreSQL store with PITR and the migration tool; N-07 durable queue and N concurrent runs with quotas; N-08 Blob artifacts; N-04 Key Vault key provider and rotation; N-11 SSE.</td>
+<td>No SQLite in hosted environments. 4 or more concurrent runs without slowing the API (p95 under 300 ms at 50 concurrent users). RPO 5 min or less through PITR. No artifacts on the app disk. Data key unwrap only through Key Vault; a rotation drill done. Restarts lose no queued runs.</td>
+<td><strong>Depends on:</strong> Phase 1 isolation (workers) and observability baselines.<br><strong>Risks:</strong> the async ripple through core and server; SQLite-specific SQL; migration downtime.</td>
+<td><strong>24 to 28 pw.</strong> 3 to 4 engineers including one with database migration experience.</td></tr>
+<tr><th scope="row">Phase 3<br>Scale-out and hosted AI<br><span class="small">months 10 to 14</span></th>
+<td><strong>Goal:</strong> high availability and AI on hosted instances.<br><strong>Scope:</strong> stateless API replicas on Container Apps or Kubernetes, rolling deploys; an autoscaled runner pool; N-14 container isolation provider for AI, an escape-probe CI matrix, credentials and budgets per workspace.</td>
+<td>Monthly availability of 99.5 % or more against the SLO. Deploys with zero downtime and no cancelled runs. AI code jobs pass the escape probe on every image build. The AI cost per workspace stays within budget, with alerts.</td>
+<td><strong>Depends on:</strong> Phase 2 (no local state).<br><strong>Risks:</strong> cost increase; agent CLI behaviour inside containers; tighter browser resource limits.</td>
+<td><strong>16 to 18 pw.</strong> 3 engineers (platform, backend, AI) plus 0.5 DevOps.</td></tr>
+<tr><th scope="row">Phase 4<br>Workspaces and compliance<br><span class="small">months 14 to 18</span></th>
+<td><strong>Goal:</strong> serve several clients or business units on one platform.<br><strong>Scope:</strong> N-15 workspaces (admins, data key, quotas); retention policy model, legal hold, export and erasure; PII flags in test data; cross-project analytics and scheduled reports.</td>
+<td>Isolation tests between workspaces pass (every route, every role). Erasure of a workspace is verified by a test. Data keys per workspace, with rotation. Scheduled reports delivered.</td>
+<td><strong>Depends on:</strong> Phases 2 and 3.<br><strong>Risks:</strong> unclear tenancy model (O-6); contractual requirements arriving late.</td>
+<td><strong>16 to 18 pw.</strong> 3 engineers plus 0.2 security and compliance review.</td></tr>
+</tbody>
+</table>
+<p class="small">Total over 18 months: about 85 to 100 person-weeks (estimate), an average of 3 to 3.5 engineers with part-time DevOps. A smaller team can stop after Phase 1. Phase 1 is the point where the hosted product is safe for server-side runs and accountable multi-user work.</p>
+
+<!-- ============================================================ -->
+<h2 id="adr">8. Architecture decisions and open questions</h2>
+<h3>8.1 Decisions already made (record as ADRs)</h3>
+<table>
+<caption>Decided architecture decisions with their source</caption>
+<thead><tr><th scope="col">ADR</th><th scope="col">Decision</th><th scope="col">Source</th><th scope="col">Review note</th></tr></thead>
+<tbody>
+<tr><th scope="row">D-01</th><td>Local-first. One instance per developer on loopback. A hosted mode from the same code.</td><td><code>docs/roadmap.md</code>, <code>docs/architecture.md</code> section 1</td><td>Sound. Keep local mode as a first-class target.</td></tr>
+<tr><th scope="row">D-02</th><td>Hosted MVP: one container per environment on an Azure VM behind Caddy, not Container Apps, while the store is SQLite.</td><td><code>docs/architecture.md</code> section 9.2</td><td>Correct for SQLite. Revisit after Phase 2.</td></tr>
+<tr><th scope="row">D-03</th><td>SQLite through <code>node:sqlite</code>, no ORM. Migrations versioned by <code>user_version</code>.</td><td><code>packages/core/src/db.ts</code></td><td>Good for local mode. An async boundary is needed for PostgreSQL.</td></tr>
+<tr><th scope="row">D-04</th><td>TypeScript run directly by Node (type stripping). Only the web app is built.</td><td><code>Dockerfile</code>, <code>apps/server/package.json</code></td><td>Simplifies builds. Pin the Node minor version in the image.</td></tr>
+<tr><th scope="row">D-05</th><td>Envelope encryption: AES-256-GCM per value with additional data per row. Master key from the OS keystore or a passphrase. Write-only API.</td><td><code>packages/vault</code></td><td>Keep. Add a Key Vault provider.</td></tr>
+<tr><th scope="row">D-06</th><td>Hosted accounts with username and password, created by admins. Internal and external kinds. Custom roles per project. Every project keeps a lead.</td><td><code>docs/roadmap.md</code>, <code>accounts.ts</code></td><td>Keep for externals. Add OIDC for internal accounts.</td></tr>
+<tr><th scope="row">D-07</th><td>Default-deny route policy in one table, checked by a test over every route.</td><td><code>apps/server/src/access.ts</code>, <code>access.test.ts</code></td><td>Keep. Extend into a full matrix of roles against routes.</td></tr>
+<tr><th scope="row">D-08</th><td>CTRF as the primary exchange format and JUnit XML as the floor. Native runners with Test Bench reporters.</td><td><code>docs/roadmap.md</code>, <code>packages/runners</code></td><td>Keep.</td></tr>
+<tr><th scope="row">D-09</th><td>AI providers are used only after an escape probe per CLI version. Code jobs wait for people. Agent branches use a prefix, with no force push and no merge.</td><td><code>packages/agent</code>, README "AI workbench"</td><td>Keep. Move the probe into CI for container providers.</td></tr>
+<tr><th scope="row">D-10</th><td>One image per commit, promoted unchanged. Compose files ship in the image. Deploy through VM run-command with a health gate.</td><td><code>.gitlab-ci.yml</code>, <code>deploy/deploy.sh</code></td><td>Keep. Add scanning, signing and federated credentials.</td></tr>
+<tr><th scope="row">D-11</th><td>Configuration and secrets live only in Test Bench, never in project repositories. A coupling guard enforces independence.</td><td>README, <code>scripts/coupling-guard.mjs</code></td><td>Keep.</td></tr>
+<tr><th scope="row">D-12</th><td><code>workspace_id</code> in the schema so a later multi-workspace mode needs no data migration.</td><td><code>docs/roadmap.md</code></td><td>Partly true: only 3 tables have the column (F-21).</td></tr>
+</tbody>
+</table>
+
+<h3>8.2 Decisions still open</h3>
+<table>
+<caption>Open architecture decisions</caption>
+<thead><tr><th scope="col">ADR</th><th scope="col">Question</th><th scope="col">Options</th><th scope="col">Needed by</th></tr></thead>
+<tbody>
+<tr><th scope="row">O-1</th><td>How to isolate server-side runs</td><td>Container per run on the VM (launcher with limited runtime access); a platform job service; a dedicated runner VM pool</td><td>Phase 1 start</td></tr>
+<tr><th scope="row">O-2</th><td>Whether to keep server-side runs at all on hosted instances</td><td>CI ingest only; runs for curated repositories; full runs with isolation</td><td>Phase 0 (go-live scope)</td></tr>
+<tr><th scope="row">O-3</th><td>IdP and federation model for internal and external users</td><td>Company OIDC for internal accounts plus local externals; guest accounts in the company directory; a separate external IdP</td><td>Phase 1</td></tr>
+<tr><th scope="row">O-4</th><td>When to move the data store</td><td>Stay on SQLite with low-RPO replication to object storage; managed PostgreSQL</td><td>Phase 2 gate, after load data</td></tr>
+<tr><th scope="row">O-5</th><td>Runtime platform for scale-out</td><td>Container Apps; Kubernetes; stay on VMs with a runner pool</td><td>Phase 3</td></tr>
+<tr><th scope="row">O-6</th><td>Tenancy model</td><td>One instance per client; workspaces in one instance; projects only</td><td>Phase 4 (shapes Phase 2 schema work)</td></tr>
+<tr><th scope="row">O-7</th><td>AI on hosted instances (the docs' Q11)</td><td>Container isolation provider; remote sandbox service; local only</td><td>Phase 3</td></tr>
+<tr><th scope="row">O-8</th><td>Live updates</td><td>Polling (today); SSE; WebSocket</td><td>Phase 2</td></tr>
+<tr><th scope="row">O-9</th><td>Retention defaults and legal hold</td><td>Per-project policies; workspace defaults; contract-driven</td><td>Phase 1</td></tr>
+<tr><th scope="row">O-10</th><td>Key custody and rotation</td><td>Key Vault key with managed identity; HSM-backed keys; a data key per workspace</td><td>Phase 2</td></tr>
+</tbody>
+</table>
+
+<h3>8.3 Open questions for the product owner</h3>
+<ol>
+<li><strong>Go-live scope.</strong> Must production run suites on the server at launch, or are CI ingest, manual QC and reports enough until runners are isolated?</li>
+<li><strong>External users.</strong> What may a client see? Suite definitions, environment URLs, the names of internal staff, run screenshots and traces? Are there clients who must never be on the same instance as other clients?</li>
+<li><strong>Contracts and data.</strong> Which client agreements set obligations on test data: residency, retention, deletion at contract end, breach notification? Can test data contain personal data from production-like systems?</li>
+<li><strong>Service levels.</strong> What availability, RPO and RTO does production need? Is a maintenance window for deploys acceptable?</li>
+<li><strong>Scale.</strong> Expected numbers of projects, users (internal and external), runs per day, typical run length and artifact volume in 6 and 18 months?</li>
+<li><strong>Identity.</strong> Which company IdP? May external users be invited as guests there, or must they stay as local accounts?</li>
+<li><strong>AI.</strong> Is hosted AI in scope? Which data may leave the boundary to an AI provider, and who pays per workspace?</li>
+<li><strong>Ownership.</strong> Who operates production (on-call, patching, restore drills), and who approves releases to production?</li>
+<li><strong>Budget.</strong> What run cost is acceptable for the target architecture compared with today's VM-based setup?</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="appendix">9. Appendix: evidence and test inventory</h2>
+<h3>A. Evidence index</h3>
+<table>
+<caption>Files reviewed and what they evidence</caption>
+<thead><tr><th scope="col">Area</th><th scope="col">Files</th></tr></thead>
+<tbody>
+<tr><th scope="row">Docs</th><td><code>README.md</code>, <code>docs/architecture.md</code>, <code>docs/roadmap.md</code>, <code>deploy/README.md</code></td></tr>
+<tr><th scope="row">Deployment</th><td><code>Dockerfile</code>, <code>.dockerignore</code>, <code>.gitlab-ci.yml</code>, <code>deploy/compose.yaml</code>, <code>deploy/Caddyfile</code>, <code>deploy/deploy.sh</code>, <code>deploy/entrypoint.sh</code>, <code>deploy/env.example</code></td></tr>
+<tr><th scope="row">Server</th><td><code>apps/server/src/server.ts</code>, <code>http.ts</code>, <code>access.ts</code>, <code>api.ts</code>, <code>main.ts</code>, <code>ingest.ts</code>, <code>trackers.ts</code>, <code>runs.ts</code>, <code>agent.ts</code>, <code>report-data.ts</code>, <code>routes-accounts.ts</code>, <code>routes-management.ts</code>, <code>routes-agent.ts</code>, <code>routes-dashboard.ts</code>, <code>routes-reports.ts</code></td></tr>
+<tr><th scope="row">Core</th><td><code>packages/core/src/db.ts</code> (8 migrations), <code>accounts.ts</code>, <code>audit.ts</code>, <code>runs.ts</code>, <code>cases.ts</code>, <code>cycles.ts</code>, <code>quality.ts</code>, <code>suites.ts</code>, <code>projects.ts</code>, <code>data-dir.ts</code>, <code>environment.ts</code>, <code>agent-jobs.ts</code>, <code>dashboard.ts</code>, <code>validate.ts</code></td></tr>
+<tr><th scope="row">Vault</th><td><code>packages/vault/src/vault.ts</code>, <code>keys.ts</code></td></tr>
+<tr><th scope="row">Runners</th><td><code>packages/runners/src/execute.ts</code>, <code>process.ts</code>, <code>redact.ts</code>, <code>junit.ts</code>, <code>results.ts</code>, <code>reporters/*.mjs</code></td></tr>
+<tr><th scope="row">Cases, reports, agent, CLI</th><td><code>packages/cases/src/index.ts</code>, <code>packages/cases/import/worker-process.mjs</code>; <code>packages/reports/src/pdf.ts</code> and its renderers; <code>packages/agent/src/escape.ts</code>, <code>providers.ts</code>, <code>git.ts</code>, <code>commit-policy.ts</code>; <code>packages/cli/src/cli.ts</code>, <code>mcp.ts</code></td></tr>
+<tr><th scope="row">Scripts</th><td><code>scripts/coupling-guard.mjs</code>, <code>licence-check.mjs</code>, <code>check-commit-msg.mjs</code>, <code>check-branch-name.mjs</code>, <code>check-mr-description.mjs</code>, <code>third-party-notices.mjs</code></td></tr>
+<tr><th scope="row">Web (read last)</th><td><code>apps/web/src/app.tsx</code>, <code>me-context.tsx</code>, <code>api-accounts.ts</code>, <code>pages/sign-in.tsx</code>, <code>pages/accounts.tsx</code>, <code>pages/members.tsx</code>, <code>pages/project.tsx</code>, <code>pages/projects.tsx</code>, <code>pages/settings.tsx</code>, <code>shell/nav.ts</code>, <code>shell/run-bar.tsx</code>, <code>run-ui.tsx</code></td></tr>
+</tbody>
+</table>
+
+<h3>B. Test inventory (measured)</h3>
+<p class="small">Test counts come from running each suite in this review: <code>node --test</code> with the TAP reporter per package, and <code>vitest run</code> for <code>apps/web</code> and <code>packages/ui</code>, on Node 24.21 on a Windows workstation. Line counts are raw lines of TypeScript and ESM files. End-to-end and visual counts come from the source (blocks per spec) and were not run.</p>
+<table>
+<caption>Unit and integration tests per package</caption>
+<thead><tr><th scope="col">Package</th><th scope="col" class="num">Test files</th><th scope="col" class="num">Tests run</th><th scope="col">Result</th><th scope="col" class="num">Test lines</th><th scope="col" class="num">Source lines</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>apps/server</code></th><td class="num">6</td><td class="num">29</td><td>29 pass</td><td class="num">1,127</td><td class="num">2,593</td></tr>
+<tr><th scope="row"><code>packages/core</code></th><td class="num">7</td><td class="num">22</td><td>22 pass</td><td class="num">831</td><td class="num">3,302</td></tr>
+<tr><th scope="row"><code>packages/vault</code></th><td class="num">1</td><td class="num">5</td><td>5 pass</td><td class="num">115</td><td class="num">292</td></tr>
+<tr><th scope="row"><code>packages/runners</code></th><td class="num">3</td><td class="num">11</td><td>10 pass, 1 skipped (POSIX-only SIGTERM test on Windows)</td><td class="num">173</td><td class="num">703</td></tr>
+<tr><th scope="row"><code>packages/cases</code></th><td class="num">1</td><td class="num">7</td><td>7 pass</td><td class="num">93</td><td class="num">968</td></tr>
+<tr><th scope="row"><code>packages/reports</code></th><td class="num">1</td><td class="num">7</td><td>7 pass</td><td class="num">167</td><td class="num">1,405</td></tr>
+<tr><th scope="row"><code>packages/agent</code></th><td class="num">2</td><td class="num">9</td><td>8 pass, 1 skipped (git-lfs not installed)</td><td class="num">294</td><td class="num">957</td></tr>
+<tr><th scope="row"><code>packages/cli</code></th><td class="num">1</td><td class="num">1</td><td>1 pass</td><td class="num">61</td><td class="num">412</td></tr>
+<tr><th scope="row"><code>scripts</code></th><td class="num">2</td><td class="num">5</td><td>5 pass</td><td class="num">84</td><td class="num">269</td></tr>
+<tr><th scope="row"><code>apps/web</code> (Vitest)</th><td class="num">5</td><td class="num">16</td><td>16 pass</td><td class="num" rowspan="2">~940 (unit and e2e)</td><td class="num">~9,016</td></tr>
+<tr><th scope="row"><code>apps/web</code> e2e (Playwright)</th><td class="num">5</td><td class="num">10 (in source, including the new hosted spec)</td><td><em>not run</em>; not in CI</td><td class="num">n/a</td></tr>
+<tr><th scope="row"><code>packages/ui</code> (Vitest)</th><td class="num">1</td><td class="num">6</td><td>6 pass</td><td class="num" rowspan="2">140</td><td class="num">968</td></tr>
+<tr><th scope="row"><code>packages/ui</code> visual and axe</th><td class="num">1</td><td class="num">2 (in source, over every story, light and dark)</td><td><em>not run</em>; manual CI job</td><td class="num">n/a</td></tr>
+</tbody>
+<tfoot>
+<tr><th scope="row">Total run</th><td class="num">30</td><td class="num">118</td><td>116 pass, 2 skipped, 0 fail</td><td class="num">~4,000</td><td class="num">~20,900</td></tr>
+</tfoot>
+</table>
+
+<h3>C. Other measurements</h3>
+<ul>
+<li>API routes: 114, counted by importing the six route tables. By method: GET 53, POST 32, DELETE 15, PUT 8, PATCH 6. <code>server.ts</code> also handles <code>/healthz</code>, <code>/api/v1/ingest</code>, <code>/api/v1/auth/login</code> and <code>/api/v1/auth/logout</code> outside the tables. This matches the "114 today" in <code>docs/architecture.md</code> section 6.</li>
+<li>Raw SQL call sites (<code>prepare</code> or <code>exec</code>): 175 in <code>packages/core/src</code>, 18 in 7 files of <code>apps/server/src</code>, 8 in <code>packages/vault/src</code>, 1 in <code>packages/cli/src</code>.</li>
+<li>Tables with <code>workspace_id</code>: <code>projects</code>, <code>users</code>, <code>roles</code>.</li>
+<li>Limits in code: queue 20 and one active run; 2 agent jobs; 1,000 run events per run; 20 MB ingest and 20,000 cases; 10 MB case import with a 5 s worker and 256 MiB heap; 64 KiB per secret; 128 KiB JSON bodies; 12-hour sessions; lock after 5 failures for 15 minutes; 64 MiB of runner output.</li>
+</ul>
+
+<h3>D. Not verified in this review</h3>
+<ul>
+<li>Typecheck, production build, the container image build and <code>pnpm check</code> as a whole (only the test suites were run).</li>
+<li>Browser end-to-end, visual and accessibility suites.</li>
+<li>Any deployed environment: Azure resources, NSG rules, Key Vault access, backup policies, TLS and HSTS behaviour of the Caddy configuration.</li>
+<li>Chromium PDF export as a non-root user inside the image (F-18).</li>
+<li>Performance numbers, including the worst-case cost of the JUnit regex parser (F-22). No load test was run.</li>
+<li>The final state of the hosted web UI, which another work stream was still changing at the end of this review.</li>
+</ul>
+
+<footer>
+<p>Test Bench architecture review, 2026-10-21. Written for the developers, DevOps engineers and product owner of Test Bench. This review changed no source files. Effort figures are estimates; all other figures were measured from the repository as stated.</p>
+</footer>
+</main>
+</body>
+</html>

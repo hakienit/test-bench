@@ -1,0 +1,89 @@
+import { useState } from "react";
+import { Plus } from "lucide-react";
+import { Button, Cell, Column, PageHeader, Panel, Row, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
+import { api } from "../api";
+import { FormDialog, formatTime, LoadState } from "../components";
+import { useResource } from "../hooks";
+import { useMe } from "../me-context";
+
+export function ProjectsPage() {
+  const projects = useResource(api.projects, "projects");
+  const [creating, setCreating] = useState(false);
+  const { hosted, user } = useMe();
+
+  return (
+    <>
+      <PageHeader
+        title="Projects"
+        description="Each project has its own environments, repositories, suites and secrets."
+        actions={
+          // Hosted: only admins create projects.
+          (!hosted || user?.admin) && (
+            <Button onPress={() => setCreating(true)}>
+              <Plus aria-hidden="true" />
+              New project
+            </Button>
+          )
+        }
+      />
+      <Panel padding="none">
+        <LoadState
+          loading={projects.loading}
+          error={projects.error}
+          empty={!projects.data?.length}
+          emptyText="No projects yet. Create one to add environments, repositories and secrets."
+        >
+          <Table aria-label="Projects" onRowAction={(key) => (location.hash = "projects/" + key)}>
+            <TableHeader>
+              <Column isRowHeader>Name</Column>
+              <Column>Description</Column>
+              <Column>Updated</Column>
+            </TableHeader>
+            <TableBody items={projects.data ?? []}>
+              {(project) => (
+                <Row id={project.id} href={"#projects/" + project.id}>
+                  <Cell className="font-semibold">{project.name}</Cell>
+                  <Cell className="text-fg-muted">{project.description}</Cell>
+                  <Cell className="text-fg-muted">{formatTime(project.updatedAt)}</Cell>
+                </Row>
+              )}
+            </TableBody>
+          </Table>
+        </LoadState>
+      </Panel>
+      <FormDialog
+        title="New project"
+        submitLabel="Create project"
+        isOpen={creating}
+        onOpenChange={setCreating}
+        onSubmit={async (values) => {
+          const project = await api.createProject(values);
+          location.hash = "projects/" + project.id;
+        }}
+      >
+        {(errors) => (
+          <>
+            <TextField name="name" label="Name" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
+            <TextField
+              name="description"
+              label="Description"
+              multiline
+              rows={3}
+              isInvalid={!!errors.description}
+              errorMessage={errors.description}
+            />
+            {hosted && (
+              <TextField
+                name="lead"
+                label="Lead (username)"
+                description="Leads manage the project and its members. Leave empty to lead it yourself."
+                isInvalid={!!errors.lead}
+                errorMessage={errors.lead}
+              />
+            )}
+          </>
+        )}
+      </FormDialog>
+    </>
+  );
+}

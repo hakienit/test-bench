@@ -1,0 +1,41 @@
+import { createContext, useContext, useEffect, type ReactNode } from "react";
+import { ApiError, AUTH_EVENT } from "./api";
+import { accountsApi, type Me, type Permission, type User } from "./api-accounts";
+import { useResource } from "./hooks";
+
+interface MeContextValue {
+  me: Me | undefined;
+  /** Signed-in account on a hosted instance; null on a local one. */
+  user: User | null;
+  hosted: boolean;
+  /** Always true on a local instance; the server enforces it either way. */
+  can: (projectId: string | null, permission: Permission) => boolean;
+  /** No session on a hosted instance: show the sign-in screen. */
+  signIn: boolean;
+  loading: boolean;
+  reload: () => void;
+}
+
+const MeContext = createContext<MeContextValue | null>(null);
+
+/** Who is signed in, read once at start and again whenever a call says the session ended or the password must change. */
+export function MeProvider({ children }: { children: ReactNode }) {
+  const me = useResource(accountsApi.me, "me");
+  useEffect(() => {
+    addEventListener(AUTH_EVENT, me.reload);
+    return () => removeEventListener(AUTH_EVENT, me.reload);
+  }, [me.reload]);
+  const data = me.data;
+  const hosted = data?.mode === "hosted";
+  const can = (projectId: string | null, permission: Permission) => !hosted || Boolean(projectId && data.projects[projectId]?.includes(permission));
+  const signIn = me.error instanceof ApiError && me.error.message === "login-required";
+  return (
+    <MeContext.Provider value={{ me: data, user: hosted ? data.user : null, hosted, can, signIn, loading: me.loading, reload: me.reload }}>{children}</MeContext.Provider>
+  );
+}
+
+export function useMe() {
+  const value = useContext(MeContext);
+  if (!value) throw new Error("useMe outside MeProvider");
+  return value;
+}

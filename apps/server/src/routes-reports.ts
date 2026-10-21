@@ -1,0 +1,119 @@
+// Report exports: one handler for every kind. The format must be one the kind offers (HTML always),
+// the layout is a person's choice (executive, formal, analysis); PDF prints the HTML in a local browser.
+import { join } from "node:path";
+import { exportCases, runReport } from "@test-bench/cases";
+import { allResults, canonicalCases, getCycle, getProject, getRun, InputError, listCases, text } from "@test-bench/core";
+import {
+  DEFAULT_STYLE,
+  htmlToPdf,
+  REPORT_FORMATS,
+  REPORT_STYLES,
+  type ReportFormat,
+  type ReportKind,
+  type ReportStyle,
+  renderDocx,
+  renderHtml,
+  ReportError,
+  reportSheets,
+  workbook,
+} from "@test-bench/reports";
+import { type ApiContext, Download, isoDate, query, type Route } from "./api.ts";
+import { HttpError } from "./http.ts";
+import { buildReportData } from "./report-data.ts";
+
+const ID = "([0-9a-f-]{36})";
+const RUN = "(RUN-[0-9TZ]+-[A-F0-9]{8})";
+const TYPES: Record<ReportFormat, string> = {
+  html: "text/html; charset=utf-8",
+  pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  csv: "text/csv; charset=utf-8",
+  json: "application/json",
+};
+
+interface Target {
+  kind: ReportKind;
+  projectId: string;
+  name: string;
+  runId?: string;
+  cycleId?: string;
+}
+
+async function exportReport(c: ApiContext, target: Target, params: URLSearchParams): Promise<Download> {
+  const format = params.get("format") as ReportFormat;
+  if (!REPORT_FORMATS[target.kind].includes(format)) throw new InputError("format", "invalid");
+  const style = (params.get("style") ?? DEFAULT_STYLE[target.kind]) as ReportStyle;
+  if (!REPORT_STYLES.includes(style)) throw new InputError("style", "invalid");
+  const release = text(params.get("release") ?? undefined, "release", 80, false);
+  const author = text(params.get("author") ?? undefined, "author", 80, false);
+  const filename = `${target.name}.${format}`;
+
+  // Data-only formats keep their existing shapes: run results as rows, cases in the import format.
+  if (target.kind === "cases" && (format === "xlsx" || format === "csv" || format === "json")) {
+    const file = await exportCases(format, canonicalCases(listCases(c.db, target.projectId)));
+    return new Download(file.buffer, file.type, filename);
+  }
+  if (target.kind === "run" && (format === "csv" || format === "json")) {
+    const run = getRun(c.db, target.runId!);
+    const file = await runReport(format, getProject(c.db, run.projectId).name, [{ ...run, results: allResults(c.db, run.id) }]);
+    return new Download(file.buffer, file.type, filename);
+  }
+
+  const data = buildReportData(c.db, {
+    projectId: target.projectId,
+    kind: target.kind,
+    runId: target.runId,
+    cycleId: target.cycleId,
+    from: isoDate(params.get("from"), "from"),
+    to: isoDate(params.get("to"), "to"),
+    release,
+    author,
+  });
+  let buffer: Buffer;
+  if (format === "html") buffer = Buffer.from(renderHtml(target.kind, style, data), "utf8");
+  else if (format === "docx") buffer = await renderDocx(target.kind, data);
+  else if (format === "xlsx") buffer = await workbook(reportSheets(target.kind, data));
+  else {
+    try {
+      buffer = await htmlToPdf(renderHtml(target.kind, style, data, { print: true }), join(c.dataDir, "tmp"));
+    } catch (error) {
+      // Not the request's fault: this computer cannot print right now.
+      if (error instanceof ReportError) throw new HttpError(503, error.message);
+      throw error;
+    }
+  }
+  return new Download(buffer, TYPES[format], filename);
+}
+
+const stamp = () => new Date().toISOString().slice(0, 10);
+
+export const reportRoutes: Route[] = [
+  [
+    "GET",
+    new RegExp(`^/api/v1/runs/${RUN}/report$`),
+    async (c, [id], r) => {
+      const run = getRun(c.db, id!);
+      return exportReport(c, { kind: "run", projectId: run.projectId, runId: run.id, name: `${run.id}-report` }, query(r));
+    },
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/cycles/${ID}/report$`),
+    async (c, [id], r) => {
+      const cycle = getCycle(c.db, id!);
+      return exportReport(c, { kind: "cycle", projectId: cycle.projectId, cycleId: cycle.id, name: `cycle-${cycle.name}` }, query(r));
+    },
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/cases/export$`),
+    async (c, [id], r) => exportReport(c, { kind: "cases", projectId: id!, name: `${getProject(c.db, id!).name}-cases-${stamp()}` }, query(r)),
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/reports/(summary|gate)$`),
+    async (c, [id, kind], r) =>
+      exportReport(c, { kind: kind as ReportKind, projectId: id!, name: `${getProject(c.db, id!).name}-${kind === "gate" ? "release-gate" : "test-summary"}-${stamp()}` }, query(r)),
+  ],
+];

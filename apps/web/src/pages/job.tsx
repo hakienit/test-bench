@@ -1,0 +1,730 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Check, GitBranch, GitCommitHorizontal, GitPullRequest, Play, Square, Trash2, X } from "lucide-react";
+import { Badge, Button, cx, Panel, SectionLabel, Select, StatusIcon, TextField } from "@test-bench/ui";
+import { ApiError, errorMessage, runsApi, type Run } from "../api";
+import { agentApi, type Job, type ProposedCase, SCENARIOS } from "../api-agent";
+import { ConfirmDialog, FormDialog } from "../components";
+import { useResource } from "../hooks";
+import { href, navigate } from "../router";
+import { runTag, StatusBadge, usePolling } from "../run-ui";
+import { JOB_STATUS } from "./workbench";
+
+const CATEGORY_TONE = { defect: "danger", flaky: "warning", environment: "neutral", "intended-change": "accent" } as const;
+
+type Decisions = Record<string, "approve" | "reject">;
+
+interface DiffFile {
+  path: string;
+  hunks: Array<{ header: string; lines: string[] }>;
+}
+
+/** Splits a unified diff into files and hunks; header lines before the first hunk are dropped. */
+export function parseDiff(patch: string): DiffFile[] {
+  return patch
+    .split(/^(?=diff --git )/m)
+    .filter((part) => part.startsWith("diff --git "))
+    .map((part) => {
+      // "diff --git a/X b/X" names X twice unless renamed, so split at the midpoint: X may itself contain " b/" (same as the server).
+      const both = part.slice("diff --git a/".length, part.indexOf("\n"));
+      const half = both.slice(0, (both.length - 3) / 2);
+      const path = both === half + " b/" + half ? half : (/^diff --git a\/(.+?) b\//.exec(part)?.[1] ?? "file");
+      const hunks: DiffFile["hunks"] = [];
+      for (const line of part.split("\n")) {
+        if (line.startsWith("@@")) hunks.push({ header: line, lines: [] });
+        else if (hunks.length && line !== "\\ No newline at end of file") hunks.at(-1)!.lines.push(line);
+      }
+      for (const hunk of hunks) while (hunk.lines.at(-1) === "") hunk.lines.pop();
+      return { path, hunks };
+    });
+}
+
+type Stage = { label: string; note: string; state: "done" | "on" | "gate" | "todo" | "failed" };
+
+function stages(job: Job, verify: Run | null | undefined, reviewed: boolean): Stage[] {
+  const write = SCENARIOS.find((item) => item.id === job.scenario)?.capability === "write";
+  const stopped = job.status === "failed" || job.status === "cancelled";
+  const files = job.output?.files ?? [];
+  const drafted = job.output?.cases?.length ?? job.output?.gaps?.reduce((sum, gap) => sum + gap.cases.length, 0) ?? job.output?.items?.length ?? 0;
+  const delivered = ["committed", "pushed", "merge-request"].includes(job.status);
+  if (!write)
+    return [
+      { label: "Analyze", note: "inputs read", state: "done" },
+      { label: "Draft", note: job.status === "running" ? "agent working" : stopped ? (job.status === "failed" ? "stopped with an error" : "cancelled") : `${drafted} drafted`, state: job.status === "running" ? "on" : stopped ? "failed" : "done" },
+      { label: "Review", note: job.status === "review" ? "waiting for you" : job.status === "running" || stopped ? "not reached" : "reviewed", state: job.status === "review" ? "gate" : job.status === "running" || stopped ? "todo" : "done" },
+      { label: "Apply", note: job.status === "accepted" ? "accepted" : job.status === "rejected" ? "rejected" : "locked until review", state: job.status === "accepted" || job.status === "rejected" ? "done" : "todo" },
+      { label: "Done", note: "kept in history", state: job.status === "accepted" || job.status === "rejected" ? "done" : "todo" },
+    ];
+  return [
+    { label: "Analyze", note: "worktree ready", state: "done" },
+    {
+      label: "Generate",
+      note: job.status === "running" ? "agent working" : stopped ? (job.status === "failed" ? "stopped with an error" : "cancelled") : `${files.length} file${files.length === 1 ? "" : "s"} changed`,
+      state: job.status === "running" ? "on" : stopped ? "failed" : "done",
+    },
+    { label: "Review code", note: job.status === "review" && !reviewed ? "waiting for you" : job.status === "running" || stopped ? "not reached" : "reviewed", state: job.status === "review" && !reviewed ? "gate" : job.status === "running" || stopped ? "todo" : "done" },
+    {
+      label: "Verify",
+      note: verify ? `${runTag(verify.id)} ${verify.status}` : job.status === "review" && reviewed ? "ready to run" : "locked until review",
+      state: verify?.status === "passed" ? "done" : verify && (verify.status === "running" || verify.status === "queued") ? "on" : verify ? "failed" : "todo",
+    },
+    { label: "Deliver", note: job.mergeRequestUrl ? "merge request open" : delivered ? job.status : "commit, push, review", state: job.status === "merge-request" ? "done" : delivered ? "on" : "todo" },
+  ];
+}
+
+/** Draft 1 frame (f): stage bar with the review gate, then drafts or files, the diff and the agent log. */
+export function JobPage({ jobId }: { jobId: string }) {
+  const job = useResource(() => agentApi.job(jobId), jobId);
+  usePolling(job.data?.status === "running", job.reload, 1500);
+  const jobs = useResource(() => (job.data ? agentApi.jobs(job.data.projectId) : Promise.resolve([])), "jobs:" + job.data?.projectId);
+  const verify = useResource(() => (job.data?.verifyRunId ? runsApi.run(job.data.verifyRunId) : Promise.resolve(null)), job.data?.verifyRunId ?? "none");
+  usePolling(verify.data?.status === "queued" || verify.data?.status === "running", verify.reload, 1500);
+  // Per hunk: approve or reject; "*all" is set while every hunk is approved (the review gate).
+  const [reviewed, setReviewed] = useState<Decisions>({});
+  const [failure, setFailure] = useState<string>();
+  const act = (work: () => Promise<unknown>) => work().then(() => (setFailure(undefined), job.reload()), (error) => setFailure(errorMessage(error)));
+
+  if (job.error)
+    return (
+      <p role="alert" className="text-xs text-danger-fg">
+        {errorMessage(job.error)}
+      </p>
+    );
+  const data = job.data;
+  if (!data)
+    return (
+      <>
+        <h1 tabIndex={-1} className="text-xl font-bold text-heading outline-none">
+          Job
+        </h1>
+        <p className="text-xs text-fg-muted">Loading…</p>
+      </>
+    );
+  const scenario = SCENARIOS.find((item) => item.id === data.scenario)!;
+  const write = scenario.capability === "write";
+  const allReviewed = write && data.output?.files?.length ? reviewed["*all"] === "approve" : false;
+
+  return (
+    <>
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Badge tone="ai">✦ AI generated</Badge>
+            <h1 tabIndex={-1} className="text-xl font-bold text-heading outline-none">
+              {data.title}
+            </h1>
+            <Badge tone={JOB_STATUS[data.status][0]}>{JOB_STATUS[data.status][1]}</Badge>
+          </div>
+          <p className="mt-1 text-xs text-fg-muted">
+            Job #{data.id.slice(0, 8)} · {scenario.label} · {data.agent || data.provider}
+            {data.model ? " · model " + data.model : " · default model"} · started {new Date(data.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${data.costUsd.toFixed(3)}
+          </p>
+        </div>
+        {(jobs.data?.length ?? 0) > 1 && (
+          <Select
+            label="Job"
+            hideLabel
+            className="w-60"
+            items={jobs.data!.map((item) => ({ id: item.id, label: "Job: " + item.title }))}
+            selectedKey={data.id}
+            onSelectionChange={(key) => key && key !== data.id && navigate("ai/jobs/" + String(key))}
+          />
+        )}
+        {data.status === "running" && (
+          <Button variant="danger-outline" onPress={() => act(() => agentApi.cancel(jobId))}>
+            <Square aria-hidden="true" />
+            Cancel job
+          </Button>
+        )}
+      </div>
+
+      <ol aria-label="Job stages" className="grid gap-1.5 sm:grid-cols-5">
+        {stages(data, verify.data, allReviewed).map((stage, index) => (
+          <li
+            key={stage.label}
+            aria-current={stage.state === "gate" || stage.state === "on" ? "step" : undefined}
+            className={cx(
+              "rounded-lg border px-2.5 py-2 text-xs font-bold",
+              stage.state === "gate" ? "border-2 border-ai bg-ai-subtle text-ai" : "border-border bg-surface",
+              stage.state === "done" && "text-success-fg",
+              stage.state === "on" && "text-heading",
+              stage.state === "failed" && "text-danger-fg",
+              stage.state === "todo" && "border-dashed border-border-strong text-fg-muted",
+            )}
+          >
+            {index + 1} · {stage.label} {stage.state === "done" ? "✓" : stage.state === "gate" ? "◉ GATE" : stage.state === "on" ? "◐" : stage.state === "failed" ? "✗" : ""}
+            <small className="block text-[11px] font-medium">{stage.note}</small>
+          </li>
+        ))}
+      </ol>
+
+      {failure && (
+        <p role="alert" className="text-xs text-danger-fg">
+          {failure}
+        </p>
+      )}
+      {data.status === "review" && data.errorCode && (
+        <div role="alert" className="rounded-xl border border-warning bg-warning-subtle px-4 py-2.5 text-xs text-warning-fg">
+          The last rework did not finish ({errorMessage(new ApiError(0, data.errorCode))}). The change below is the one you reviewed before.
+        </div>
+      )}
+      {data.status === "failed" && data.errorCode && (
+        <div role="alert" className="rounded-xl border border-danger-fg bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg">
+          {errorMessage(new ApiError(0, data.errorCode))}
+          {data.errorCode === "agent-not-installed" && (
+            <>
+              {" "}
+              <a href={href("settings")} className="font-bold underline">
+                Set its path in Settings
+              </a>
+            </>
+          )}
+        </div>
+      )}
+
+      {write ? (
+        <WriteJob job={data} verify={verify.data ?? null} reviewed={reviewed} setReviewed={setReviewed} act={act} />
+      ) : data.scenario === "triage-failures" ? (
+        <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_280px]">
+          <Triage job={data} act={act} />
+          <AgentLog job={data} />
+        </div>
+      ) : (
+        <TextJob job={data} onDone={job.reload} />
+      )}
+    </>
+  );
+}
+
+function AgentLog({ job, children }: { job: Job; children?: ReactNode }) {
+  return (
+    <Panel padding="none" title="Agent log" aside={<Badge tone={JOB_STATUS[job.status][0]}>{job.status === "review" ? "waiting" : JOB_STATUS[job.status][1].toLowerCase()}</Badge>}>
+      <div role="log" aria-live="off" aria-label="Agent log" tabIndex={0} className="max-h-[50vh] outline-none focus-visible:ring-2 focus-visible:ring-focus overflow-auto px-3.5 pb-2.5 font-mono text-[11px] leading-[1.7]">
+      <ol>
+        {(job.events ?? []).map((event) => (
+          <li key={event.seq}>
+            <span className="mr-2 text-fg-muted">{new Date(event.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+            {event.code}
+            {event.detail && Object.keys(event.detail).length ? " · " + Object.entries(event.detail).map(([key, value]) => key + " " + value).join(", ") : ""}
+          </li>
+        ))}
+        {!job.events?.length && <li className="text-fg-muted">No events yet.</li>}
+      </ol>
+      </div>
+      {children && <div className="flex flex-col gap-2 border-t border-border px-3.5 py-2.5">{children}</div>}
+    </Panel>
+  );
+}
+
+function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) => void }) {
+  const items = job.output?.items ?? [];
+  return (
+    <Panel padding="none" title={`Triage · ${items.length}`} aside={<a href={href("runs/" + String(job.input.runId), { tab: "errors" })} className="font-bold text-accent-fg hover:underline">Open the run ›</a>}>
+      <table aria-label="Triage" className="w-full text-xs">
+        <thead>
+          <tr className="text-left text-fg-muted">
+            {["Case", "Call", "Why", "Next step"].map((label) => (
+              <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
+                {label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item) => (
+            <tr key={item.caseId} className="align-top">
+              <td className="border-b border-border px-2.5 py-2 font-mono text-[11px]">{item.caseId}</td>
+              <td className="border-b border-border px-2.5 py-2">
+                <Badge tone={CATEGORY_TONE[item.category as keyof typeof CATEGORY_TONE] ?? "neutral"}>{item.category}</Badge>
+              </td>
+              <td className="border-b border-border px-2.5 py-2">{item.rationale}</td>
+              <td className="border-b border-border px-2.5 py-2 text-fg-muted">{item.nextStep}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {job.status === "review" && (
+        <div className="px-3.5 py-2.5">
+          <Button onPress={() => act(() => agentApi.acknowledge(job.id))}>
+            <Check aria-hidden="true" />
+            Mark reviewed
+          </Button>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function TextJob({ job, onDone }: { job: Job; onDone: () => void }) {
+  const output = job.output;
+  const flat: Array<{ proposal: ProposedCase; finding?: string }> = output?.cases
+    ? output.cases.map((proposal) => ({ proposal }))
+    : (output?.gaps ?? []).flatMap((gap) => gap.cases.map((proposal) => ({ proposal, finding: `${gap.requirementKey}: ${gap.finding}` })));
+  const [decision, setDecision] = useState<Record<number, "accept" | "reject">>({});
+  const [selected, setSelected] = useState(0);
+  const [result, setResult] = useState<string>();
+  const open = job.status === "review";
+  const accepted = flat.map((_, index) => index).filter((index) => decision[index] !== "reject");
+  const current = flat[selected];
+
+  return (
+    <div className="grid items-start gap-3 xl:grid-cols-[260px_minmax(0,1fr)_280px]">
+      <Panel padding="none" title={`Drafted cases · ${flat.length}`}>
+        <ul>
+          {flat.map(({ proposal }, index) => (
+            <li key={index}>
+              <button
+                type="button"
+                aria-pressed={index === selected}
+                onClick={() => setSelected(index)}
+                className={cx(
+                  "flex w-full items-start gap-2.5 border-t border-border px-3 py-[9px] text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset",
+                  index === selected ? "bg-accent-subtle shadow-[inset_3px_0_0_var(--tb-accent)]" : "hover:bg-surface-muted",
+                )}
+              >
+                <StatusIcon outcome={decision[index] === "reject" ? "failed" : decision[index] === "accept" ? "passed" : "none"} label={decision[index] ?? "not decided"} />
+                <span className="min-w-0 flex-1">
+                  <span className="font-mono text-[11px]">{proposal.key}</span> {decision[index] === "reject" ? <s className="text-fg-muted">{proposal.title}</s> : proposal.title}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {!flat.length && <p className="px-4 pb-3 text-xs text-fg-muted">{job.status === "running" ? "The agent is drafting…" : "No drafts."}</p>}
+        <p className="flex items-center gap-2 px-3 py-2.5 text-[11px] text-fg-muted">
+          <Badge tone="ai">AI</Badge> Accepted cases join Test cases with the AI label.
+        </p>
+      </Panel>
+
+      <section aria-label="Draft" className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-border bg-surface px-4 py-3.5 text-xs">
+        {current ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="ai">✦ Drafted by agent</Badge>
+              <span className="font-mono text-[11px]">{current.proposal.key}</span>
+              <span className="flex-1" />
+              {open && (
+                <>
+                  <Button variant="danger-outline" size="sm" onPress={() => setDecision({ ...decision, [selected]: "reject" })}>
+                    <X aria-hidden="true" />
+                    Reject
+                  </Button>
+                  <Button size="sm" onPress={() => (setDecision({ ...decision, [selected]: "accept" }), setSelected(Math.min(selected + 1, flat.length - 1)))}>
+                    <Check aria-hidden="true" />
+                    Accept
+                  </Button>
+                </>
+              )}
+            </div>
+            <h2 className="text-[15px] font-extrabold text-heading">{current.proposal.title}</h2>
+            {current.finding && <p className="text-warning-fg">{current.finding}</p>}
+            <p className="text-fg-muted">
+              {[current.proposal.folder, current.proposal.priority, current.proposal.category, ...current.proposal.requirementKeys].filter(Boolean).join(" · ")}
+            </p>
+            {current.proposal.preconditions.length > 0 && (
+              <>
+                <SectionLabel>Precondition</SectionLabel>
+                <ul className="list-disc pl-4">
+                  {current.proposal.preconditions.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            <SectionLabel>Steps</SectionLabel>
+            <ol>
+              {current.proposal.steps.map((step, index) => (
+                <li key={index} className="flex items-start gap-2.5 py-1.5">
+                  <span aria-hidden="true" className="inline-grid size-5 shrink-0 place-items-center rounded-full bg-surface-muted text-[11px] font-extrabold text-fg-muted">
+                    {index + 1}
+                  </span>
+                  <span>
+                    <b>{step.action}</b>
+                    <span className="block text-fg-muted">Expected: {step.expected}</span>
+                  </span>
+                </li>
+              ))}
+            </ol>
+            <p className="text-[11px] text-fg-muted">Nothing is created until you press Create. Undecided drafts count as accepted.</p>
+          </>
+        ) : (
+          <p className="text-fg-muted">{job.status === "running" ? "The agent is working. This page updates by itself." : "Nothing to review."}</p>
+        )}
+      </section>
+
+      <AgentLog job={job}>
+        {result && (
+          <p role="status" className="text-xs">
+            {result}
+          </p>
+        )}
+        {open && (
+          <div className="flex flex-wrap gap-2">
+            <Button
+              isDisabled={!accepted.length}
+              onPress={() =>
+                agentApi.accept(job.id, accepted).then(
+                  (outcome) => {
+                    setResult(`Created ${outcome.created.length} case(s)` + (outcome.failed.length ? `; skipped ${outcome.failed.map((f) => f.key + " (" + f.code + ")").join(", ")}` : "") + ".");
+                    onDone();
+                  },
+                  (error) => setResult(errorMessage(error)),
+                )
+              }
+            >
+              <Check aria-hidden="true" />
+              Create {accepted.length} accepted
+            </Button>
+            <Button variant="secondary" onPress={() => agentApi.reject(job.id).then(onDone, (error) => setResult(errorMessage(error)))}>
+              Reject all
+            </Button>
+          </div>
+        )}
+      </AgentLog>
+    </div>
+  );
+}
+
+function WriteJob({
+  job,
+  verify,
+  reviewed,
+  setReviewed,
+  act,
+}: {
+  job: Job;
+  verify: Run | null;
+  reviewed: Decisions;
+  setReviewed: (value: Decisions) => void;
+  act: (work: () => Promise<unknown>) => Promise<unknown>;
+}) {
+  const diff = useResource(() => (job.status === "review" || job.status === "committed" ? agentApi.diff(job.id) : Promise.resolve(null)), job.id + job.status + job.costUsd);
+  const files = diff.data ? parseDiff(diff.data.patch) : [];
+  const [selected, setSelected] = useState(0);
+  const [dialog, setDialog] = useState<"verify" | "commit" | "mr" | "reject" | "changes" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const file = files[Math.min(selected, Math.max(files.length - 1, 0))];
+  const hunkKey = (path: string, index: number) => path + "#" + index;
+  const keys = files.flatMap((item) => item.hunks.map((_, index) => hunkKey(item.path, index)));
+  const approved = keys.filter((key) => reviewed[key] === "approve").length;
+  const rejected = files.flatMap((item) => item.hunks.map((hunk, index) => ({ file: item.path, hunk: index, header: hunk.header }))).filter((item) => reviewed[hunkKey(item.file, item.hunk)] === "reject");
+  const decide = (decision: "approve" | "reject", ...ids: string[]) => {
+    const next: Decisions = { ...reviewed };
+    // Pressing the same decision again clears it.
+    const clear = ids.every((id) => next[id] === decision);
+    for (const id of ids) clear ? delete next[id] : (next[id] = decision);
+    if (keys.length && keys.every((key) => next[key] === "approve")) next["*all"] = "approve";
+    else delete next["*all"];
+    setReviewed(next);
+  };
+  const gatePassed = reviewed["*all"] === "approve";
+  const verified = verify?.status === "passed";
+  useEffect(() => setSelected(0), [job.id]);
+  const removeRejected = () => {
+    setBusy(true);
+    // Hunk numbers shift after a removal (or a refused one), so every decision is made again on the new diff.
+    act(() => agentApi.revertHunks(job.id, rejected.map(({ file: path, hunk }) => ({ file: path, hunk })))).finally(() => {
+      setReviewed({});
+      diff.reload();
+      setBusy(false);
+    });
+  };
+  const fileState = (path: string, count: number) => {
+    const states = Array.from({ length: count }, (_, at) => reviewed[hunkKey(path, at)]);
+    return states.every((state) => state === "approve") ? "approve" : states.some((state) => state === "reject") ? "reject" : null;
+  };
+
+  return (
+    <div className="grid items-start gap-3 xl:grid-cols-[260px_minmax(0,1fr)_280px]">
+      <Panel padding="none" title={`Files · ${files.length}`} aside={keys.length ? `${approved}/${keys.length} approved` : undefined}>
+        <ul>
+          {files.map((item, index) => {
+            const state = fileState(item.path, item.hunks.length);
+            return (
+              <li key={item.path}>
+                <button
+                  type="button"
+                  aria-pressed={item === file}
+                  onClick={() => setSelected(index)}
+                  className={cx(
+                    "flex w-full items-start gap-2.5 border-t border-border px-3 py-[9px] text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset",
+                    item === file ? "bg-accent-subtle shadow-[inset_3px_0_0_var(--tb-accent)]" : "hover:bg-surface-muted",
+                  )}
+                >
+                  <StatusIcon outcome={state === "approve" ? "passed" : state === "reject" ? "failed" : "none"} label={state === "approve" ? "approved" : state === "reject" ? "has rejected hunks" : "not reviewed"} />
+                  <span className="min-w-0 flex-1 font-mono text-[11px] break-all">{item.path}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {!files.length && (
+          <p className="px-4 pb-3 text-xs text-fg-muted">{job.status === "running" ? "The agent is writing in its worktree…" : diff.loading ? "Loading the diff…" : job.mergeRequestUrl ? "Delivered." : "The worktree is closed."}</p>
+        )}
+        {job.branch && (
+          <p className="flex items-center gap-1.5 border-t border-border px-3 py-2.5 text-[11px] text-fg-muted">
+            <GitBranch aria-hidden="true" className="size-3.5" /> {job.branch} from {job.baseBranch}
+            {job.commitSha && <span className="font-mono">· {job.commitSha.slice(0, 10)}</span>}
+          </p>
+        )}
+      </Panel>
+
+      <section aria-label="Diff" className="flex min-w-0 flex-col rounded-xl border border-border bg-surface">
+        {file ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2.5 text-xs">
+              <Badge tone="ai">✦ Generated by agent</Badge>
+              <span className="font-mono text-[11px] break-all">{file.path}</span>
+              <span className="text-fg-muted">
+                {file.hunks.length} hunk{file.hunks.length === 1 ? "" : "s"}
+              </span>
+              <span className="flex-1" />
+              {job.status === "review" && (
+                <>
+                  <Button size="sm" variant="danger-outline" aria-pressed={fileState(file.path, file.hunks.length) === "reject"} onPress={() => decide("reject", ...file.hunks.map((_, at) => hunkKey(file.path, at)))}>
+                    <X aria-hidden="true" />
+                    Reject file
+                  </Button>
+                  <Button size="sm" variant={fileState(file.path, file.hunks.length) === "approve" ? "secondary" : "primary"} aria-pressed={fileState(file.path, file.hunks.length) === "approve"} onPress={() => decide("approve", ...file.hunks.map((_, at) => hunkKey(file.path, at)))}>
+                    <Check aria-hidden="true" />
+                    {fileState(file.path, file.hunks.length) === "approve" ? "File approved" : "Approve file"}
+                  </Button>
+                </>
+              )}
+            </div>
+            <div className="flex flex-col gap-2.5 p-3">
+              {file.hunks.map((hunk, index) => {
+                const key = hunkKey(file.path, index);
+                const state = reviewed[key];
+                return (
+                  <div
+                    key={key}
+                    role="region"
+                    aria-label={`Hunk ${index + 1} of ${file.hunks.length}`}
+                    className={cx("overflow-hidden rounded-lg border font-mono text-[11px] leading-[1.65]", state === "reject" ? "border-danger-fg" : "border-border")}
+                  >
+                    <div className="flex items-center gap-2 bg-info-subtle px-2.5 py-1 font-bold text-heading">
+                      <span className="min-w-0 flex-1 truncate">
+                        hunk {index + 1} of {file.hunks.length} · {hunk.header}
+                      </span>
+                      {job.status === "review" && (
+                        <>
+                          <Button size="sm" variant={state === "approve" ? "secondary" : "ghost"} aria-pressed={state === "approve"} onPress={() => decide("approve", key)}>
+                            {state === "approve" ? "✓ Approved" : "Approve hunk"}
+                          </Button>
+                          <Button size="sm" variant={state === "reject" ? "danger-outline" : "ghost"} aria-pressed={state === "reject"} onPress={() => decide("reject", key)}>
+                            {state === "reject" ? "✗ Rejected" : "Reject hunk"}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                    <pre tabIndex={0} className={cx("max-h-96 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-focus", state === "reject" && "line-through decoration-danger-fg/60")}>
+                      {hunk.lines.map((line, number) => (
+                        <div
+                          key={number}
+                          className={cx(
+                            "px-2.5 whitespace-pre",
+                            line.startsWith("+") ? "bg-success-subtle text-success-fg" : line.startsWith("-") ? "bg-danger-subtle text-danger-fg" : "text-fg-muted",
+                          )}
+                        >
+                          {line || " "}
+                        </div>
+                      ))}
+                    </pre>
+                  </div>
+                );
+              })}
+            </div>
+            {rejected.length > 0 && job.status === "review" && (
+              <div role="status" className="mx-3 mb-2.5 flex flex-wrap items-center gap-2 rounded-lg bg-danger-subtle px-3 py-2 text-xs text-danger-fg">
+                {rejected.length} hunk{rejected.length === 1 ? "" : "s"} rejected.
+                <span className="flex-1" />
+                <Button size="sm" variant="secondary" isDisabled={busy} onPress={removeRejected}>
+                  Remove from the change
+                </Button>
+                <Button size="sm" isDisabled={busy} onPress={() => setDialog("changes")}>
+                  Send back with a note
+                </Button>
+              </div>
+            )}
+            <p className="px-3 pb-2.5 text-[11px] text-fg-muted">
+              Nothing runs until every hunk is approved. Rejected hunks are taken out of the worktree, or go back to the agent with your note.
+            </p>
+          </>
+        ) : (
+          <p className="px-4 py-3.5 text-xs text-fg-muted">{job.output?.summary ?? "No changes to show."}</p>
+        )}
+        {diff.data?.truncated && <p className="px-3 pb-2.5 text-xs text-warning-fg">The diff is longer than 2 MiB and is shown in part.</p>}
+      </section>
+
+      <AgentLog job={job}>
+        {job.output?.summary && <p className="text-xs whitespace-pre-wrap">{job.output.summary}</p>}
+        <ol className="flex flex-col gap-2 text-xs">
+          <li className="flex flex-wrap items-center gap-2">
+            <b className="w-14">Verify</b>
+            {verify ? (
+              <a href={href("runs/" + verify.id)} className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-focus">
+                <StatusBadge status={verify.status} />
+              </a>
+            ) : (
+              <span className="text-fg-muted">{gatePassed ? "Ready" : "After review"}</span>
+            )}
+            {job.status === "review" && (
+              <Button size="sm" variant="secondary" isDisabled={!gatePassed} onPress={() => setDialog("verify")}>
+                <Play aria-hidden="true" />
+                {verify ? "Run again" : "Run tests"}
+              </Button>
+            )}
+          </li>
+          <li className="flex flex-wrap items-center gap-2">
+            <b className="w-14">Commit</b>
+            {job.commitSha ? <Badge tone="success">Done</Badge> : <span className="text-fg-muted">{verified ? "Ready" : "After a passing run"}</span>}
+            {job.status === "review" && (
+              <Button size="sm" isDisabled={!verified} onPress={() => setDialog("commit")}>
+                <GitCommitHorizontal aria-hidden="true" />
+                Commit
+              </Button>
+            )}
+          </li>
+          <li className="flex flex-wrap items-center gap-2">
+            <b className="w-14">Push</b>
+            {job.status === "pushed" || job.status === "merge-request" ? <Badge tone="success">Done</Badge> : <span className="text-fg-muted">After commit</span>}
+            {job.status === "committed" && (
+              <Button size="sm" onPress={() => act(() => agentApi.push(job.id))}>
+                Push
+              </Button>
+            )}
+          </li>
+          <li className="flex flex-wrap items-center gap-2">
+            <b className="w-14">Review</b>
+            {job.mergeRequestUrl ? (
+              <a href={job.mergeRequestUrl} target="_blank" rel="noreferrer noopener" className="font-bold text-accent-fg underline">
+                Open merge request
+              </a>
+            ) : job.status === "pushed" ? (
+              <Button size="sm" onPress={() => setDialog("mr")}>
+                <GitPullRequest aria-hidden="true" />
+                Open merge request
+              </Button>
+            ) : (
+              <span className="text-fg-muted">After push</span>
+            )}
+          </li>
+        </ol>
+        <p className="text-[11px] text-fg-muted">Test Bench never pushes to a default or protected branch, never force-pushes and never merges. Commits carry no AI credit.</p>
+        {job.status === "review" && (
+          <Button size="sm" variant="secondary" className="self-start" onPress={() => setDialog("changes")}>
+            Request changes
+          </Button>
+        )}
+        {(job.status === "review" || job.status === "accepted") && (
+          <Button size="sm" variant="ghost" className="self-start" onPress={() => setDialog("reject")}>
+            <Trash2 aria-hidden="true" />
+            Discard changes
+          </Button>
+        )}
+      </AgentLog>
+
+      <ConfirmDialog
+        title="Run the suite on the agent's code?"
+        body="The run gets this suite's secrets and environment. Read the whole diff first: code that misuses a secret would run with it."
+        confirmLabel="I read the diff, run it"
+        isOpen={dialog === "verify"}
+        onOpenChange={(open) => !open && setDialog(null)}
+        onConfirm={async () => {
+          await agentApi.verifyJob(job.id);
+          act(async () => undefined);
+        }}
+      />
+      <ConfirmDialog
+        title="Discard these changes?"
+        body="The worktree and its branch are deleted."
+        confirmLabel="Discard"
+        isOpen={dialog === "reject"}
+        onOpenChange={(open) => !open && setDialog(null)}
+        onConfirm={async () => {
+          await agentApi.reject(job.id);
+          act(async () => undefined);
+        }}
+      />
+      <FormDialog
+        key={"changes-" + rejected.length}
+        title="Request changes"
+        submitLabel="Send to the agent"
+        isOpen={dialog === "changes"}
+        onOpenChange={(open) => !open && setDialog(null)}
+        onSubmit={async (values) => {
+          // One call: the server checks the note and the gates, takes the rejected hunks out, then starts the agent.
+          await agentApi.requestChanges(job.id, values.note ?? "", rejected.map(({ file: path, hunk }) => ({ file: path, hunk })));
+          setReviewed({});
+          act(async () => undefined);
+        }}
+      >
+        {(errors) => (
+          <>
+            <p className="text-xs text-fg-muted">
+              The agent works again in the same worktree, without secrets: output of earlier test runs is removed first. A test run of the current change no longer counts; run the tests again after review.
+            </p>
+            <TextField
+              name="note"
+              label="What should change?"
+              multiline
+              rows={5}
+              autoFocus
+              defaultValue={rejected.length ? "I removed these hunks; do not add them back:\n" + rejected.map((item) => `- ${item.file} ${item.header}`).join("\n") + "\n\n" : ""}
+              isInvalid={!!errors.note}
+              errorMessage={errors.note}
+            />
+          </>
+        )}
+      </FormDialog>
+      <FormDialog
+        title="Commit"
+        submitLabel="Commit"
+        isOpen={dialog === "commit"}
+        onOpenChange={(open) => !open && setDialog(null)}
+        onSubmit={async (values) => {
+          await agentApi.commit(job.id, values.message ?? "");
+          act(async () => undefined);
+        }}
+      >
+        {(errors) => (
+          <TextField
+            name="message"
+            label="Commit message"
+            multiline
+            rows={4}
+            defaultValue={"test: " + job.title.charAt(0).toLowerCase() + job.title.slice(1)}
+            isInvalid={!!errors.message}
+            errorMessage={errors.message ?? errors.remote}
+          />
+        )}
+      </FormDialog>
+      <FormDialog
+        title="Open merge request"
+        submitLabel="Open merge request"
+        isOpen={dialog === "mr"}
+        onOpenChange={(open) => !open && setDialog(null)}
+        onSubmit={async (values) => {
+          await agentApi.mergeRequest(job.id, { title: values.title, description: values.description });
+          act(async () => undefined);
+        }}
+      >
+        {(errors) => (
+          <>
+            <TextField name="title" label="Title" defaultValue={job.title} isInvalid={!!errors.title} errorMessage={errors.title} />
+            <TextField
+              name="description"
+              label="Description"
+              multiline
+              rows={5}
+              defaultValue={`## Summary\n\n${job.output?.summary ?? ""}\n\n## Changes Made\n\n${(job.output?.files ?? []).map((item) => "- `" + item.path + "`").join("\n")}\n\n## Verification\n\n- [x] Test Bench run ${job.verifyRunId ?? ""} passed`}
+              description="Test Bench adds a Contributors section naming itself; do not credit AI tools."
+              isInvalid={!!errors.description}
+              errorMessage={errors.description}
+            />
+          </>
+        )}
+      </FormDialog>
+    </div>
+  );
+}

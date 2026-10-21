@@ -1,0 +1,26 @@
+{
+  "name": "@test-bench/server",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": {
+    ".": "./src/server.ts",
+    "./main": "./src/main.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "node --test \"src/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@test-bench/agent": "workspace:*",
+    "@test-bench/cases": "workspace:*",
+    "@test-bench/core": "workspace:*",
+    "@test-bench/reports": "workspace:*",
+    "@test-bench/runners": "workspace:*",
+    "@test-bench/vault": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "^6.0.3"
+  }
+}

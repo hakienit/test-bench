@@ -1,0 +1,118 @@
+/** Report kinds, their file formats and the three layouts a person chooses from when exporting. */
+export const REPORT_KINDS = ["run", "cycle", "cases", "summary", "gate"] as const;
+export type ReportKind = (typeof REPORT_KINDS)[number];
+
+export const REPORT_STYLES = ["executive", "formal", "analysis"] as const;
+export type ReportStyle = (typeof REPORT_STYLES)[number];
+
+export type ReportFormat = "html" | "pdf" | "docx" | "xlsx" | "csv" | "json";
+
+/** HTML is the main format of every report; the others only where someone uses them. */
+export const REPORT_FORMATS: Record<ReportKind, ReportFormat[]> = {
+  run: ["html", "pdf", "xlsx", "csv", "json"],
+  cycle: ["html", "pdf", "xlsx", "docx"],
+  cases: ["html", "pdf", "docx", "xlsx", "csv", "json"],
+  summary: ["html", "pdf"],
+  gate: ["html", "pdf", "docx"],
+};
+
+/** The layout each kind opens with when nobody picked one. */
+export const DEFAULT_STYLE: Record<ReportKind, ReportStyle> = {
+  run: "analysis",
+  cycle: "executive",
+  cases: "formal",
+  summary: "executive",
+  gate: "formal",
+};
+
+export const KIND_TITLES: Record<ReportKind, string> = {
+  run: "Test run report",
+  cycle: "Manual QC report",
+  cases: "Test specification",
+  summary: "Test summary report",
+  gate: "Release readiness report",
+};
+
+/** P passed, F failed, K flaky, B blocked, N no result. */
+export type HistoryMark = "P" | "F" | "K" | "B" | "N";
+
+/** Product defect, test (automation) issue, environment issue, or not classified yet. */
+export type FailureCategory = "product" | "test" | "environment" | "investigate";
+
+export interface ReportRun {
+  id: string;
+  label: string;
+  suite: string;
+  kind: string;
+  status: string;
+  createdAt: string;
+  durationMs: number;
+  total: number;
+  passed: number;
+  failed: number;
+  flaky: number;
+  skipped: number;
+  environment: string | null;
+  target: string | null;
+}
+
+export interface RunDetail extends ReportRun {
+  results: Array<{ caseId: string; title: string; status: string; flaky: boolean; retries: number; durationMs: number; message: string | null }>;
+  previous: { passed: number; total: number } | null;
+  newFailures: string[];
+  recovered: string[];
+  gate: { passed: boolean; blocking: number; quarantined: number } | null;
+}
+
+export interface CycleDetail {
+  name: string;
+  tester: string;
+  environment: string | null;
+  createdAt: string;
+  status: string;
+  counts: Record<"passed" | "failed" | "blocked" | "skipped" | "untested", number>;
+  items: Array<{
+    key: string;
+    title: string;
+    module: string;
+    priority: string;
+    status: string;
+    executedAt: string | null;
+    defectKey: string | null;
+    note: string;
+    steps: Array<{ action: string; expected: string; status: string; actual: string }>;
+  }>;
+}
+
+export interface ReportData {
+  project: string;
+  /** Free text from the person exporting, e.g. "2.4.0-rc.3". */
+  release: string | null;
+  scope: string | null;
+  environment: string | null;
+  from: string;
+  to: string;
+  author: string;
+  approvers: string[];
+  generatedAt: string;
+  /** Marks fictional data (previews and tests). */
+  sample?: boolean;
+  runs: ReportRun[];
+  suites: Array<{ name: string; kind: string; last: ReportRun | null; history: HistoryMark[] }>;
+  failures: Array<{ caseId: string; title: string; suite: string; message: string | null; signature: string; category: FailureCategory; retries: number; tracked: boolean }>;
+  flaky: Array<{ caseId: string; title: string; suite: string; history: string; flips: number }>;
+  slowest: Array<{ caseId: string; title: string; suite: string; durationMs: number; previousMs: number | null }>;
+  modules: Array<{ name: string; total: number; passed: number; failed: number; flaky: number; notRun: number }>;
+  requirements: Array<{ key: string; title: string; cases: number; passed: number; failed: number; notRun: number }>;
+  manual: {
+    counts: Record<"passed" | "failed" | "blocked" | "skipped" | "untested", number>;
+    byModule: Array<{ name: string; passed: number; failed: number; blocked: number; skipped: number; untested: number }>;
+    testers: Array<{ name: string; executed: number; failed: number }>;
+  } | null;
+  defects: Array<{ key: string; title: string; severity: string | null; status: string | null; cases: string[] }>;
+  deviations: string[];
+  risks: Array<{ risk: string; likelihood: string; impact: string; mitigation: string }>;
+  run: RunDetail | null;
+  cycle: CycleDetail | null;
+  cases: Array<{ key: string; title: string; module: string; priority: string; owner: string; type: string; last: string | null; steps: Array<{ action: string; expected: string }>; requirements: string[] }>;
+}

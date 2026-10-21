@@ -1,0 +1,130 @@
+import type { ReactNode } from "react";
+import {
+  Checkbox as AriaCheckbox,
+  type CheckboxProps as AriaCheckboxProps,
+  FieldError,
+  Input,
+  Label,
+  Switch as AriaSwitch,
+  type SwitchProps as AriaSwitchProps,
+  Text,
+  TextArea,
+  TextField as AriaTextField,
+  type TextFieldProps as AriaTextFieldProps,
+} from "react-aria-components";
+import { Check, Minus } from "lucide-react";
+import { cx } from "../cx";
+
+export const fieldLabel = "text-xs font-semibold text-fg";
+export const fieldDescription = "text-xs text-fg-muted";
+export const fieldError = "text-xs text-danger-fg";
+export const fieldControl =
+  "w-full rounded-lg bg-surface px-2.5 text-xs text-fg ring-1 ring-inset ring-border-strong outline-none placeholder:text-fg-subtle data-focused:ring-2 data-focused:ring-focus data-invalid:ring-danger-fg data-disabled:opacity-50";
+
+export interface TextFieldProps extends Omit<AriaTextFieldProps, "className"> {
+  label: string;
+  description?: ReactNode;
+  errorMessage?: string;
+  placeholder?: string;
+  multiline?: boolean;
+  rows?: number;
+  /** Keep the label for screen readers only, for filter bars where a placeholder says it. */
+  hideLabel?: boolean;
+  className?: string;
+}
+
+export function TextField({
+  label,
+  description,
+  errorMessage,
+  placeholder,
+  multiline,
+  rows = 4,
+  hideLabel,
+  className,
+  ...props
+}: TextFieldProps) {
+  return (
+    <AriaTextField
+      // Errors come from the server; native validation would block resubmitting a corrected form.
+      validationBehavior="aria"
+      {...props}
+      className={cx("flex flex-col gap-1.5", className)}
+    >
+      <Label className={cx(fieldLabel, hideLabel && "sr-only")}>{label}</Label>
+      {multiline ? (
+        <TextArea
+          rows={rows}
+          placeholder={placeholder}
+          className={cx(fieldControl, "py-2")}
+        />
+      ) : (
+        <Input placeholder={placeholder} className={cx(fieldControl, "h-8")} />
+      )}
+      {description && (
+        <Text slot="description" className={fieldDescription}>
+          {description}
+        </Text>
+      )}
+      <FieldError className={fieldError}>{errorMessage}</FieldError>
+    </AriaTextField>
+  );
+}
+
+export interface CheckboxProps extends Omit<AriaCheckboxProps, "className" | "children"> {
+  children: ReactNode;
+  className?: string;
+}
+
+export function Checkbox({ children, className, ...props }: CheckboxProps) {
+  return (
+    <AriaCheckbox
+      {...props}
+      className={cx(
+        "group flex items-center gap-2 text-xs text-fg outline-none data-disabled:opacity-50",
+        className,
+      )}
+    >
+      {({ isSelected, isIndeterminate }) => (
+        <>
+          <span
+            aria-hidden="true"
+            className="grid size-4 shrink-0 place-items-center rounded-sm bg-surface text-on-accent ring-1 ring-inset ring-border-strong group-data-focus-visible:ring-2 group-data-focus-visible:ring-focus group-data-selected:bg-accent group-data-selected:ring-accent group-data-indeterminate:bg-accent group-data-indeterminate:ring-accent"
+          >
+            {isIndeterminate ? (
+              <Minus className="size-3" strokeWidth={3} />
+            ) : (
+              isSelected && <Check className="size-3" strokeWidth={3} />
+            )}
+          </span>
+          {children}
+        </>
+      )}
+    </AriaCheckbox>
+  );
+}
+
+export interface SwitchProps extends Omit<AriaSwitchProps, "className" | "children"> {
+  children: ReactNode;
+  className?: string;
+}
+
+export function Switch({ children, className, ...props }: SwitchProps) {
+  return (
+    <AriaSwitch
+      {...props}
+      className={cx(
+        "group flex items-center gap-2 text-sm text-fg outline-none data-disabled:opacity-50",
+        className,
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className="flex h-5 w-9 shrink-0 items-center rounded-full bg-border-strong p-0.5 transition-colors group-data-focus-visible:ring-2 group-data-focus-visible:ring-focus group-data-focus-visible:ring-offset-2 group-data-focus-visible:ring-offset-canvas group-data-selected:bg-accent"
+      >
+        <span className="size-4 rounded-full bg-white shadow-sm transition-transform group-data-selected:translate-x-4" />
+      </span>
+      {children}
+    </AriaSwitch>
+  );
+}

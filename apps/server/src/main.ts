@@ -49,6 +49,10 @@ const { values } = parseArgs({
     "public-origin": { type: "string" },
     "bootstrap-admin": { type: "string" },
     "bootstrap-password-file": { type: "string" },
+    // Hosted: print PDFs in the `pdf` container through this socket (ADR 0002). An argument, as variables are cleared above.
+    "pdf-socket": { type: "string" },
+    // Hosted: run suites in a container per run through the `runner` service's socket (ADR 0005).
+    "run-socket": { type: "string" },
     "insecure-memory-key": { type: "boolean", default: false },
     "insecure-token": { type: "string" },
     // Tests: text-agent.mjs and write-agent.mjs in this folder stand in for real agent CLIs.
@@ -123,7 +127,8 @@ try {
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
-const runs = new RunManager(db, vault, dataDir);
+// A hosted instance never runs project code in its own container: without the launcher, runs end runner-unavailable.
+const runs = new RunManager(db, vault, dataDir, { socket: values["run-socket"], required: publicOrigin !== undefined });
 const agent = new AgentManager(db, vault, runs, dataDir);
 if (values["insecure-agent-scripts"]) {
   const dir = resolve(values["insecure-agent-scripts"]);
@@ -152,6 +157,7 @@ const { server, token, origin } = createBenchServer({
   webDist: values["web-dist"] ? resolve(values["web-dist"]) : resolve(here, "../../web/dist"),
   token: values["insecure-token"],
   publicOrigin,
+  pdfSocket: values["pdf-socket"],
 });
 
 server.on("error", () => fail(`Port ${port} is busy or unavailable.`));

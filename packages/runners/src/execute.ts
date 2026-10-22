@@ -3,7 +3,10 @@ import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { safeEnvironment } from "@test-bench/core";
-import { runProcess } from "./process.ts";
+import { runConfined, unlockTree, writeRunEnv } from "./confined.ts";
+import { readContained } from "./contained.ts";
+import { MAX_REPORT_BYTES } from "./junit.ts";
+import { type ProcessResult, runProcess } from "./process.ts";
 import { redactor } from "./redact.ts";
 import { type CaseResult, parseCtrf, parseLighthouseManifest, type ProgressEvent, sanitizeEvent } from "./results.ts";
 
@@ -26,6 +29,12 @@ export interface RunSpec {
   timeoutMs: number;
   signal: AbortSignal;
   onEvent: (event: ProgressEvent) => void;
+  /**
+   * Hosted (ADR 0005): run in a fresh container through the launcher's socket instead of as a child.
+   * `repository` is the checkout root (a folder directly under /data/repos); `scratchDir` and
+   * `artifactsDir` must be the data directory's `tmp/<runId>` and `artifacts/<runId>`.
+   */
+  confinement?: { socket: string; runId: string; repository: string };
 }
 
 export interface RunOutcome {
@@ -65,7 +74,8 @@ function argv(spec: RunSpec, tool: string): string[] {
       "test",
       "--reporter=" + join(REPORTERS, "playwright.mjs"),
       "--output",
-      spec.artifactsDir,
+      // Playwright empties and removes its output folder; in a run container the artifacts folder is a mount point.
+      spec.confinement ? join(spec.artifactsDir, "playwright") : spec.artifactsDir,
       ...spec.args,
       ...(spec.grep ? ["--grep", spec.grep] : []),
     ];
@@ -82,9 +92,11 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
   await mkdir(spec.artifactsDir, { recursive: true });
   const redact = redactor(spec.secrets.map((secret) => secret.value));
   const ctrfPath = join(spec.scratchDir, "report.ctrf.json");
+  let keepScratch = false;
   try {
+    // A confined run gets PATH, HOME and TMPDIR from its container, never the server's.
     const env: Record<string, string> = {
-      ...safeEnvironment(process.env),
+      ...(spec.confinement ? {} : safeEnvironment(process.env)),
       ...spec.env,
       FORCE_COLOR: "0",
       TEST_BENCH_CTRF: ctrfPath,
@@ -101,32 +113,51 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
     }
 
     const started = Date.now();
-    const result = await runProcess({
-      argv: argv(spec, tool),
-      cwd: spec.cwd,
-      env,
-      timeoutMs: spec.timeoutMs,
-      maxOutputBytes: MAX_OUTPUT_BYTES,
-      signal: spec.signal,
-      onLine: (line) => {
-        const at = line.indexOf(PREFIX);
-        if (at === -1) return;
-        try {
-          const event = sanitizeEvent(JSON.parse(redact(line.slice(at + PREFIX.length))));
-          if (event) spec.onEvent(event);
-        } catch {
-          // Not a complete progress line.
-        }
-      },
-    });
+    const onLine = (line: string) => {
+      const at = line.indexOf(PREFIX);
+      if (at === -1) return;
+      try {
+        const event = sanitizeEvent(JSON.parse(redact(line.slice(at + PREFIX.length))));
+        if (event) spec.onEvent(event);
+      } catch {
+        // Not a complete progress line.
+      }
+    };
+    let result: ProcessResult;
+    if (spec.confinement) {
+      await writeRunEnv(join(spec.scratchDir, "run.env"), env);
+      const confined = await runConfined({
+        ...spec.confinement,
+        cwd: spec.cwd,
+        argv: argv(spec, tool),
+        timeoutMs: spec.timeoutMs,
+        maxOutputBytes: MAX_OUTPUT_BYTES,
+        signal: spec.signal,
+        onLine,
+      });
+      if (!confined.idle) {
+        // The container may still run with this folder mounted: leave it for an operator rather than follow its links.
+        keepScratch = true;
+        process.stderr.write(`runner: scratch-kept ${spec.confinement.runId}\n`);
+      }
+      if (confined.refused) return { status: "error", errorCode: confined.refused, exitCode: null, results: [] };
+      result = confined;
+    } else
+      result = await runProcess({ argv: argv(spec, tool), cwd: spec.cwd, env, timeoutMs: spec.timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, signal: spec.signal, onLine });
 
+    // A confined run's files are read only as regular files inside its folders (ADR 0005); local runs as before.
+    const read = (path: string, root: string) =>
+      spec.confinement ? readContained(path, root, MAX_REPORT_BYTES).then((raw) => raw?.toString("utf8") ?? null) : readFile(path, "utf8").catch(() => null);
     let results: CaseResult[] = [];
-    if (spec.kind === "lighthouse") {
+    if (keepScratch) {
+      // Nothing the run wrote is read while its container may still be there.
+    } else if (spec.kind === "lighthouse") {
       const manifest = join(spec.cwd, ".lighthouseci", "manifest.json");
       const fresh = await stat(manifest).then((s) => s.mtimeMs >= started, () => false);
-      if (fresh) results = parseLighthouseManifest(JSON.parse(await readFile(manifest, "utf8")), result.exitCode === 0);
+      const raw = fresh ? await read(manifest, spec.confinement?.repository ?? spec.cwd) : null;
+      if (raw) results = parseLighthouseManifest(JSON.parse(raw), result.exitCode === 0);
     } else {
-      const raw = await readFile(ctrfPath, "utf8").catch(() => null);
+      const raw = await read(ctrfPath, spec.scratchDir);
       if (raw) results = parseCtrf(JSON.parse(redact(raw)));
     }
     results = results.map((item) => ({
@@ -145,6 +176,9 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
       ? { status: "failed", errorCode: "suite-failed", exitCode: result.exitCode, results }
       : { status: "error", errorCode: "runner-failed", exitCode: result.exitCode, results };
   } finally {
-    await rm(spec.scratchDir, { recursive: true, force: true });
+    if (!keepScratch) {
+      if (spec.confinement) await unlockTree(spec.scratchDir);
+      await rm(spec.scratchDir, { recursive: true, force: true });
+    }
   }
 }

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { inflateRawSync } from "node:zlib";
-import { facts, findBrowser, htmlToPdf, REPORT_FORMATS, REPORT_KINDS, REPORT_STYLES, type ReportData, renderDocx, renderHtml, ReportError, reportSheets, workbook } from "./index.ts";
+import { facts, findBrowser, htmlToPdf, REPORT_FORMATS, REPORT_KINDS, REPORT_STYLES, type ReportData, renderDocx, renderHtml, REPORT_HEAD, ReportError, reportSheets, workbook } from "./index.ts";
 import { SAMPLE_REPORT } from "./sample.ts";
 
 const EMPTY: ReportData = {
@@ -154,6 +154,19 @@ test("PDF: a clear error without a browser", async () => {
   }
 });
 
+test("AC10: a browser that cannot print gives pdf-failed", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "tb-reports-"));
+  try {
+    const notABrowser = join(scratch, "not-a-browser");
+    await writeFile(notABrowser, "this file is not an executable\n");
+    const env = { ...process.env, TEST_BENCH_BROWSER: notABrowser };
+    assert.equal(await findBrowser(env), notABrowser, "the file counts as a browser, so the failure comes from running it");
+    await assert.rejects(htmlToPdf("<p>x</p>", scratch, env), (e: unknown) => e instanceof ReportError && e.message === "pdf-failed");
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
 test("PDF: a real A4 PDF from the formal layout", async (t) => {
   if (!(await findBrowser())) return t.skip("no Chromium-family browser on this computer");
   const scratch = await mkdtemp(join(tmpdir(), "tb-reports-"));
@@ -164,4 +177,10 @@ test("PDF: a real A4 PDF from the formal layout", async (t) => {
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+});
+
+test("TB-004: every rendered report starts with REPORT_HEAD, which ends with the CSP tag (the print service checks it)", () => {
+  assert.match(REPORT_HEAD, /^<!doctype html>.*<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">$/);
+  for (const kind of REPORT_KINDS)
+    for (const style of REPORT_STYLES) for (const print of [false, true]) assert.ok(renderHtml(kind, style, SAMPLE_REPORT, { print }).startsWith(REPORT_HEAD), `${kind}/${style}/${print}`);
 });

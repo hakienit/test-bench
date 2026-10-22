@@ -14,12 +14,12 @@ ticket with status `done` and uncommitted work).
    scripts/coupling-guard.mjs`). Stop and report on any failure.
 2. Branch: never commit on the default branch for a merge request; use `<prefix>/<kebab-description>`
    (`feat|fix|refactor|perf|test|docs|chore`), which the pre-push hook enforces.
-3. Commit: Conventional Commits, subject under 72 characters, a body listing what changed per ticket ID.
+3. Mark the tickets `done` with a dated log line (`private/board/`, never committed).
+4. Commit: Conventional Commits, subject under 72 characters, a body listing what changed per ticket ID.
    No AI attribution of any kind (the commit-msg hook rejects it). Check it first with
    `node scripts/check-commit-msg.mjs <message-file>`.
-4. Merge request description (if the PM wants one): the template in `.gitlab/merge_request_templates/`
+5. Merge request description (if the PM wants one): the template in `.gitlab/merge_request_templates/`
    with Summary and Verification sections, no AI credit.
-5. Mark the tickets `done` with the commit SHA in their log.
 6. Push only when the PM says so in this conversation.
 
 Report: commit SHA and subject, gates and their results, tickets closed, and the push command if not run.

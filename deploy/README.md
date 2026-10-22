@@ -6,12 +6,15 @@ section 6, deployment in section 9.
 
 | File | Purpose |
 | ---- | ------- |
-| `../Dockerfile` | The image: server, web app, git, git-lfs, chromium, tini |
+| `../Dockerfile` | The image: server, web app, git, git-lfs, chromium, tini, iproute2 |
 | `entrypoint.sh` | Container start: environment to server arguments, passphrase file to stdin |
-| `compose.yaml` | caddy and app for one VM |
+| `compose.yaml` | caddy, app, pdf (the PDF printer) and runner (starts one container per suite run, ADR 0005) for one VM |
+| `run-entry.sh` | First step of every run container, as root: blocks the cloud metadata routes, drops to uid 1000, starts the run (ADR 0005) |
+| `pdf-seccomp.json` | Seccomp profile of the `pdf` service only: Docker's default plus the namespace calls chromium's sandbox needs (ADR 0002) |
 | `Caddyfile` | TLS and the reverse proxy to the app on loopback |
-| `deploy.sh` | Runs on the VM: pull, take the release files from the image, restart, wait for health |
+| `deploy.sh` | Runs on the VM: pull, take the release files from the image, restart, wait until `app` and `runner` are healthy |
 | `env.example` | Template of `/opt/test-bench/.env` |
+| `local.example.yaml` | Compose override for the laptop trial (section 7); not used on a VM |
 
 ## 1. One-time setup per environment
 
@@ -36,6 +39,8 @@ Replace `<env>` with `dev`, `staging` or `production`.
    # Log rotation for containers
    printf '{ "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "5" } }\n' >/etc/docker/daemon.json
    systemctl restart docker
+   # Docker Engine 26 or newer (volume subpath mounts for run containers); the runner refuses older ones
+   docker version --format '{{.Server.Version}}'
 
    # Data disk at /srv/test-bench/data (example for the first data disk)
    mkfs.ext4 /dev/disk/azure/scsi1/lun0
@@ -52,7 +57,8 @@ Replace `<env>` with `dev`, `staging` or `production`.
 
    ```sh
    cd /opt/test-bench
-   cp <repo>/deploy/env.example .env && vi .env && chmod 600 .env    # TB_HOSTNAME, TB_ADMIN_USERNAME
+   cp <repo>/deploy/env.example .env && vi .env && chmod 600 .env    # TB_HOSTNAME, TB_ADMIN_USERNAME, TB_DOCKER_GID
+   stat -c %g /var/run/docker.sock    # the value of TB_DOCKER_GID
    az login --identity
    for name in vault-passphrase admin-password; do
      az keyvault secret show --vault-name <kv> --name "$name" --query value -o tsv >"secrets/$(echo $name | tr - _)"
@@ -63,6 +69,10 @@ Replace `<env>` with `dev`, `staging` or `production`.
    `secrets/admin_password` is read only on the first start, while the instance has no accounts. Keep the
    file in place (compose mounts it); its value no longer matters once the admin has changed the password.
 
+   `TB_DOCKER_GID` is the group of the Docker socket, which the `runner` service gets as an extra group: it
+   is the only service that can start containers (ADR 0005). Compose refuses to start the stack without it.
+   Set it again if a Docker reinstall changes the socket's group (`runner` then logs `engine-unreachable`).
+
 5. **Bootstrap `deploy.sh`** (later deployments update it from the image):
 
    ```sh
@@ -72,8 +82,103 @@ Replace `<env>` with `dev`, `staging` or `production`.
    chmod 700 /opt/test-bench/deploy.sh
    ```
 
-6. **GitLab**: add the CI/CD variables from architecture section 9.6 (masked; protected for staging and
-   production), protect `v*` tags, and require approval for the `production` environment.
+6. **GitLab**: add the CI/CD variables from architecture section 9.6 (masked where GitLab allows it), each
+   with the environment scope of the only job type that uses it (ADR 0003):
+
+   - `DEV_`, `STG_`, `PROD_` + `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`,
+     `VM_RESOURCE_GROUP`, `VM_NAME`: protected, scope `dev`, `staging` or `production` (the prefix's
+     environment; `DEV_` too);
+   - `ACR_USERNAME`, `ACR_PASSWORD`: protected, scope `registry`;
+   - `DEV_URL`, `STG_URL`, `PROD_URL` and `ACR_LOGIN_SERVER`: protected, scope `*`;
+   - `TEST_BENCH_DENYLIST`: NOT protected, scope `*`. Merge request pipelines run on unprotected refs and
+     need it; `check` fails without it.
+
+   A URL or a registry host is not a secret, and `check` and the smoke jobs declare no `environment:`, so
+   a scoped value would never reach them.
+
+   `build-image` reaches its dind service over TLS (ADR 0006). The runner must make `/certs/client`
+   visible to the job (self-managed Docker executor: `volumes = ["/certs/client"]` in `config.toml`).
+   Without it the job fails at its first `docker` call on a missing `ca.pem` or `cert.pem`; nothing is
+   pushed. No project variable may be named `DOCKER_HOST`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH` or
+   `DOCKER_TLS_CERTDIR`: it would override the job's value. Root
+   `package.json` pins `packageManager` with a sha512 hash, which corepack checks in every CI job and
+   locally. To get it, run `corepack use pnpm@<version>` in an empty scratch directory (never in the
+   repository) and copy the `+sha512.<hex>` it writes. Cross-check it against the registry:
+   ``node -e "console.log(Buffer.from(process.argv[1].replace(/^sha512-/, ''), 'base64').toString('hex'))" "$(npm view pnpm@<version> dist.integrity)"``
+   must print the same hex. A new pnpm
+   version needs its new hash in the same commit.
+
+   Each job then sees only the secrets it uses: a `deploy-<env>` job its own environment's
+   `<ENV>_AZURE_*` and `<ENV>_VM_*`; `build-image` `ACR_USERNAME` and `ACR_PASSWORD`, through
+   `environment: { name: registry, action: access }` (GitLab records no deployment; if the instance
+   rejects `access`, use `prepare`); `check`, `policy`, `visual` and the smoke jobs none of them. Do not make
+   `registry` a protected environment and give it no deployment approvals: otherwise `build-image` needs
+   the "allowed to deploy" role or turns manual. As a second layer, every CI install runs
+   `pnpm install --frozen-lockfile --ignore-scripts`, so no dependency lifecycle script runs in CI.
+
+   Protect `v*` tags. Make `dev`, `staging` and `production` protected environments with "Allowed to
+   deploy: Maintainers"; `dev` and `staging` have no approval rules, `production` requires approval. The
+   default branch and every protected branch pattern allow push and merge for Maintainers only: otherwise
+   anyone who can push a protected ref can add a job with `environment: { name: staging, action: access }`
+   and read that environment's secrets. Also set Settings > CI/CD >
+   Variables "Minimum role to use pipeline variables" to "No one allowed" (GitLab 17.1+); otherwise whoever
+   runs a pipeline or plays a manual job can override `CI_COMMIT_SHORT_SHA`, `DEPLOY_IMAGE`, `DEPLOYED_IMAGE`
+   or the target VM and get around the staging gate. `DEPLOY_IMAGE` and `DEPLOYED_IMAGE` come from dotenv
+   artifacts (ADR 0004), which rank below project and pipeline variables: no project variable may use
+   either name. A smoke job shares the `resource_group` of its deploy job, but GitLab's default process
+   mode (`unordered`) can start another pipeline's deploy between a deploy and its smoke job. Set the
+   process mode once per group (needs a token with `api` scope; `<id>` is the project ID):
+
+   ```sh
+   for key in test-bench-dev test-bench-staging test-bench-production; do
+     curl --request PUT --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
+       "https://<gitlab-host>/api/v4/projects/<id>/resource_groups/$key" --data "process_mode=oldest_first"
+   done
+   ```
+
+   **Node image pin.** One Node version, `24.22.1`, is used in five lines: `check`, `policy` and `.smoke` in
+   `.gitlab-ci.yml` (`image: node:24.22.1`), and both `FROM` lines of the `Dockerfile` (build and final stage,
+   `node:24.22.1-bookworm-slim`, the same version in the `-bookworm-slim` variant); the `probe-none` example below follows
+   it too. The tag fixes the Node version, not the image bytes (Docker Hub rebuilds patch tags for Debian
+   updates); what runs is fixed per release by the deploy digest (ADR 0004). Update the five lines
+   together, in one commit, on each Node.js 24 security release and at least once a quarter: take the newest
+   `24.x.y` from the Node.js release list, confirm the tags with `docker manifest inspect node:24.x.y` and
+   `docker manifest inspect node:24.x.y-bookworm-slim`, and keep it at or above `engines.node` in
+   `package.json`. Then run `pnpm check`, rebuild the image (`docker build -t test-bench .`) and run
+   `node scripts/check-image-pdf.mjs <image>`. `scripts/ci-config.test.mjs` (the TB-007 tests) fails when
+   one of the five lines is missed or a tag has no full version.
+
+   **Moving existing variables to these scopes** (once; until then they were `*`). Keep this order:
+
+   1. Merge the CI change first; it works while the variables are still `*`.
+   2. Set the scopes above.
+   3. Probe: on a temporary protected branch, replace `.gitlab-ci.yml` with the four jobs below and push.
+      They print variable names only, never values. `probe-none` must print nothing; `probe-registry` only
+      `ACR_PASSWORD` and `ACR_USERNAME`; `probe-dev` only `DEV_` names; `probe-staging` only `STG_AZURE_*`
+      and `STG_VM_*` names, no `DEV_` or `PROD_` name. Record the names and the result in the
+      ticket log, then delete the branch.
+
+      ```yaml
+      probe-none:
+        image: node:24.22.1
+        script:
+          - node -e 'console.log(Object.keys(process.env).filter((k) => /AZURE|_VM_|ACR_USERNAME|ACR_PASSWORD/.test(k)).sort().join("\n"))'
+      probe-registry:
+        extends: probe-none
+        environment: { name: registry, action: access }
+      probe-dev:
+        extends: probe-none
+        environment: { name: dev, action: access }
+      probe-staging:
+        extends: probe-none
+        environment: { name: staging, action: access }
+      ```
+
+   4. Rotate `ACR_PASSWORD` and each environment's service principal secret (`<ENV>_AZURE_CLIENT_SECRET`)
+      once, so the new values were never visible to `check`. The next `vX.Y.Z` tag pipeline must pass every
+      job (`check`, `build-image`, `deploy-*`, `smoke-*`).
+
+   Rollback: set the scopes back to `*`; the CI change needs no revert.
 7. **First deploy**: run the pipeline's deploy job (or `sudo /opt/test-bench/deploy.sh <image>` on the VM).
 8. **First sign-in**: open `https://<hostname>`, sign in as `TB_ADMIN_USERNAME` with the temporary
    password, and set a new one. Then:
@@ -90,11 +195,12 @@ Replace `<env>` with `dev`, `staging` or `production`.
 | ---- | --- |
 | Deploy dev | Merge to the default branch; `deploy-dev` runs automatically |
 | Deploy staging | Tag `vX.Y.Z-rc.N`, run `deploy-staging` in the tag pipeline |
-| Deploy production | Tag `vX.Y.Z` on the accepted commit, run `deploy-staging` then `deploy-production` |
-| Roll back code | Rerun the deploy job of an earlier pipeline, or `sudo /opt/test-bench/deploy.sh <acr>.azurecr.io/test-bench:<old-sha>` |
+| Deploy production | Tag `vX.Y.Z` on the accepted commit, run `deploy-staging` in that tag pipeline; `deploy-production` can start only after it succeeded (staging from the `-rc` pipeline does not count; no bypass in CI, not even for hotfixes) |
+| Roll back code | Rerun the deploy job of an earlier pipeline: it deploys that pipeline's digest, while its artifacts are kept (90 days; production also needs that pipeline's `deploy-staging` artifact). A retry runs the job definition stored with its pipeline, so a pipeline from before ADR 0004 still deploys by its `:<sha>` tag with the old loose `DEPLOY OK` check (unprotected) until it ages out. Or on the VM `sudo /opt/test-bench/deploy.sh <acr>.azurecr.io/test-bench@sha256:<digest>`, the reference taken from the old deploy job's `DEPLOY OK <ref>` line or from `/opt/test-bench/release.previous/image.env` (`TB_IMAGE`). The tag form `<acr>.azurecr.io/test-bench:<old-sha>` still works but is unprotected: anyone with registry push rights can have pushed another image to the tag |
 | Status | `cd /opt/test-bench && docker compose --project-directory . --env-file .env --env-file release/image.env -f release/compose.yaml ps` |
 | Logs | Same prefix, `logs -f app` (or `caddy`) |
-| Health from outside | `curl https://<hostname>/healthz` returns `{"status":"ok"}` |
+| Smoke test | Runs automatically after each deploy (`smoke-dev`, `smoke-staging`, `smoke-production`): `node scripts/smoke.mjs <VAR>` checks health, the page, one asset and the sign-in gate (`<VAR>` is the name of the variable holding the URL: `DEV_URL`, `STG_URL` or `PROD_URL`; run it by hand for the same check). Tunable with `SMOKE_RETRY_SECONDS` / `SMOKE_TIMEOUT_SECONDS` / `SMOKE_INTERVAL_SECONDS` (defaults 120 / 10 / 5). A red job does not roll back; read its last line (section 6) |
+| Health from outside | `curl https://<hostname>/healthz` returns `{"status":"ok"}`; the full check is the smoke test above |
 | Restart | Same prefix, `restart app` |
 
 ## 3. Accounts (admins, in the UI)
@@ -112,21 +218,41 @@ Leads manage the members of their project on the project's **Members** tab.
 
 ## 4. Running suites on a hosted instance
 
-Suites run the project's own test tools from a local checkout. Prepare it once per repository:
+Suites run the project's own test tools from a checkout on the data disk, directly under `/data/repos`
+(`/data/repos/<name>`, a real folder, not a link; `<name>` is letters, digits, `.`, `_`, `-`). Prepare it
+once per repository with the `runner` service's prepare command. It runs each step in a run container (the
+same confinement as a suite run, working directory `/data/repos/<name>`, created when missing), so no
+project code, install script or download ever runs in `app`. Never prepare through `exec app`.
 
 ```sh
 cd /opt/test-bench
 c() { docker compose --project-directory . --env-file .env --env-file release/image.env -f release/compose.yaml "$@"; }
-c exec app sh -c 'mkdir -p /data/repos && git clone <https-url-with-read-token> /data/repos/<name>'
-c exec -w /data/repos/<name> app sh -c 'corepack enable && pnpm install --frozen-lockfile'   # or npm ci
-# Playwright suites: browsers on the data disk, so they survive a redeploy
-c exec -w /data/repos/<name> -e PLAYWRIGHT_BROWSERS_PATH=/data/ms-playwright app npx playwright install chromium
+p() { c exec runner node /app/packages/runners/src/prepare.ts "$@"; }
+p repo <name> -- git clone <https-url-with-read-token> .
+p repo <name> -- corepack pnpm install --frozen-lockfile   # or: p repo <name> -- npm ci
+# Playwright suites: this repository's browsers on the data disk (/data/ms-playwright/<name>), so they survive a redeploy
+p browsers <name>                                          # chromium; or name the browsers: p browsers <name> chromium firefox
 ```
 
+The container's root is read-only: use `corepack pnpm ...` (or `npx pnpm ...`), not `corepack enable`,
+which writes to `/usr/local/bin`. `HOME` and `/tmp` are emptied after each step, so tool caches are not
+kept. `browsers` needs the repository's own Playwright installed first (`tool-not-installed` otherwise).
+Browsers are per repository: `p browsers <name>` runs that repository's own Playwright, so the binaries it
+writes to `/data/ms-playwright/<name>` are that project's code; a shared folder would let one project's
+install replace the browsers another project's runs execute. Run it again for each repository, and after a
+Playwright upgrade in it.
+A step ends with the command's exit code; `prepare: <code>` on stderr is the launcher refusing it (section 6).
+
 Then add the repository in the project with the path `/data/repos/<name>`, and give Playwright suites
-the plain variable `PLAYWRIGHT_BROWSERS_PATH=/data/ms-playwright`. Use a read-only deploy token in the
-clone URL (git keeps it in `.git/config` on the data disk). Update the checkout with `git pull` and a
-fresh install when the project changes. Runs reach only what the VM network reaches.
+the plain variable `PLAYWRIGHT_BROWSERS_PATH=/data/ms-playwright` (a run sees its own repository's folder,
+read-only, at that path). Use a read-only deploy token in the
+clone URL (git keeps it in `.git/config` in the checkout, which that project's runs can read). Update the
+checkout with `p repo <name> -- git pull` and a fresh install when the project changes.
+
+Each run executes in its own container (ADR 0005): it sees only its repository, its own run folders and its
+repository's browsers (read-only), runs as uid 1000 with no capability, and reaches the network the VM reaches except the
+cloud metadata endpoint (`169.254.0.0/16`), Azure's host endpoint (`168.63.129.16`) and the server's own
+ports. A hosted run never runs in `app`: when `runner` is down, it ends `runner-unavailable`.
 
 ## 5. Restore
 
@@ -145,11 +271,199 @@ fresh install when the project changes. Runs reach only what the VM network reac
 
 | Symptom | Cause and fix |
 | ------- | ------------- |
-| `deploy.sh` ends with `DEPLOY FAILED` | Read the app log lines it printed. `Cannot read the vault passphrase file`: owner or mode of `secrets/vault_passphrase`. `Data directory ...`: `/srv/test-bench/data` must be owned by uid 1000 with mode 700. `This hosted instance has no accounts yet`: `TB_ADMIN_USERNAME` or `secrets/admin_password` is missing. `The first admin's password is not valid (too-short)`: use 12+ characters |
+| `deploy.sh` ends with `DEPLOY FAILED` | It waits up to 200 s each for `app`, then `runner`, to be healthy. `DEPLOY FAILED: runner is <status>`: read the runner log lines it printed and the `runner-unavailable` row below (usually `TB_DOCKER_GID` or Docker Engine below 26); the app is already up but hosted runs fail until `runner` is healthy. Otherwise read the app log lines it printed. `Cannot read the vault passphrase file`: owner or mode of `secrets/vault_passphrase`. `Data directory ...`: `/srv/test-bench/data` must be owned by uid 1000 with mode 700. `This hosted instance has no accounts yet`: `TB_ADMIN_USERNAME` or `secrets/admin_password` is missing. `The first admin's password is not valid (too-short)`: use 12+ characters. `DEPLOY FAILED: invalid image reference` (exit 2, nothing pulled): the argument is not `<host>/test-bench:<tag>` or `<host>/test-bench@sha256:<64 hex>` |
 | `The vault key does not match this data directory` | The passphrase file does not belong to this data. Put back the environment's own passphrase from Key Vault |
 | Browser shows `{"error":"local-origin-required"}` or `same-origin-required` | `TB_HOSTNAME` differs from the hostname users open, or a proxy in between rewrites `Host` or `Origin` |
 | Sign-in says the name or password is wrong for a valid account | The account may be disabled or past its end date (external), which look the same on purpose; check Settings → Users |
 | `Account locked` | Five wrong passwords; wait 15 minutes or reset the password |
 | A user sees `forbidden` or does not see a project | Their role in that project lacks the permission, or they are no member; external accounts only view |
 | CI ingest gets `401` | The upload token is wrong or was deleted; ingest needs no account |
-| PDF export fails | The image's `chromium` is missing or blocked; check `c exec app chromium --version` |
+| Smoke job ends with `SMOKE FAILED: <check>` | `healthz`: the app or Caddy is down; read `deploy.sh` output and `logs app`. `page` or `asset`: the web build is missing from the image or the proxy does not serve it. `auth`: the sign-in gate is open (`/api/v1/projects` answered without a login), treat as an incident. Lines above it show `<check> <status or error code>` per attempt |
+| Deploy job ends with `DEPLOY_IMAGE is missing or invalid` | The job has no digest from `build-image` of its pipeline: an expired artifact (90 days), a failed `build-image` or a wrong `ACR_LOGIN_SERVER`. A pipeline from before ADR 0004 never shows this: a retry runs its stored job, which deploys by tag. Nothing was deployed. Retry `build-image`, run a newer pipeline, or roll back on the VM by digest (section 2) |
+| Deploy job ends with `DEPLOY CHECK FAILED: <reason>` | The last line of the script's stdout section was not exactly `DEPLOY OK <DEPLOY_IMAGE>`. Read the job log above it: a `DEPLOY FAILED` line (row above), an empty output (`az` failed: login, VM name, VM stopped) or a changed `az vm run-command` output format (no `[stdout]` section). The deploy may have half run; check `ps` on the VM |
+| `deploy-production` ends with `DEPLOYED_IMAGE from deploy-staging differs from DEPLOY_IMAGE (build-image ran again); rerun deploy-staging in this pipeline first` | `build-image` was retried after staging and resolved another digest. Nothing was deployed. Rerun `deploy-staging`, check staging again, then `deploy-production` |
+| PDF export fails (`pdf-failed`) | `app` prints through the `pdf` service (ADR 0002). First the status prefix of section 2 with `ps pdf`: it must be `healthy`; then `logs --tail 50 pdf` (chromium's "No usable sandbox" means the service lost `release/pdf-seccomp.json` or the VM blocks user namespaces, next row; `Check failed: sys_chroot` means it lost `cap_add: [SYS_CHROOT]`, which keeps the profile's `chroot` rule). `restart pdf` if it is stopped. `app` mounts `/run/pdf` read-only; `pdf` must keep it read-write. Then check the image from a checkout: `node scripts/check-image-pdf.mjs <image>` starts `pdf` as compose does, prints from a second container and ends with `PDF bytes <n> %PDF-` (exit 0); `chromium --version` succeeding proves nothing. Passes there but fails on the VM: the VM's Docker or AppArmor differs. `pdf-seccomp.json` is a copy of Docker's default profile at the moby tag named in `compose.yaml`: refresh it from the new tag when the VMs' Docker Engine is upgraded |
+| `deploy.sh` fails with `required variable TB_DOCKER_GID is missing a value` | `.env` has no `TB_DOCKER_GID` (new with ADR 0005). Nothing was restarted. Add it (section 1 step 4: `stat -c %g /var/run/docker.sock`) and deploy again |
+| A suite run ends `error` with `runner-unavailable` | `app` could not hand the run to the `runner` service; nothing ran and no secret was decrypted. Status prefix of section 2 with `ps runner` (must be `healthy`) and `logs --tail 50 runner`: `launcher: engine-unreachable` is a wrong `TB_DOCKER_GID` or a missing `/var/run/docker.sock`; `engine-too-old` is Docker Engine below 26 (upgrade, then refresh `pdf-seccomp.json`); `launcher-not-in-compose` is `runner` started outside this compose file or without the `data` volume; `network-mismatch` is a Docker network `test-bench-runs` with other settings than the launcher's (remove it with `docker network rm test-bench-runs` while no run is active; `runner` creates it again). `restart runner` if it is stopped. Never point the repository elsewhere or run the suite in `app` instead |
+| A suite run ends `error` with `repository-not-allowed` | The project's repository path is not a real folder directly under `/data/repos` (a subfolder such as `/data/repos/a/b`, a link, or another place), or another project's repository points at the same folder. Prepare it as `/data/repos/<name>` (section 4) and change the path in the project |
+| `app` logs `runner: scratch-kept <runId>` | The launcher did not confirm within 30 s that the run's container was removed, so the run's scratch folder (with its secret files) was kept on disk rather than removed while still mounted. Check that no container of that run is left (`docker ps -a --filter label=test-bench.run-id=<runId>`; remove it with `docker rm -f` if so), then delete `/srv/test-bench/data/test-bench/tmp/<runId>` on the host |
+| A Playwright suite fails with `Executable doesn't exist at /data/ms-playwright/...` | That repository has no browsers of its own, or not for its Playwright version: `p browsers <name>` (section 4). Browsers installed for one repository are never seen by another, and the shared folder from before ADR 0005 (browser folders directly in `/srv/test-bench/data/ms-playwright`, such as `chromium-<n>`) is no longer used: delete those folders on the VM once, keeping the per-repository `<name>` folders |
+| A suite run ends `error` with `confinement-failed`, or `prepare: confinement-failed` | The run container could not confine itself, so the command never started. `logs --tail 50 runner` shows `launcher: <container> confinement-failed "<stderr>"`: `test-bench: confinement-failed` means `run-entry.sh` could not add the metadata routes (`NET_ADMIN` missing); `run-exec: not-confined <checks>` names what was not dropped (`uid`, `groups`, `capprm`, `no-new-privs`, `seccomp`, `route-169.254.169.254`, ...). Usually a changed Docker setup (userns-remap, a seccomp or AppArmor policy). Do not loosen the template or run suites elsewhere; escalate to the EM |
+| `pdf` logs "No usable sandbox" on the VM while the image check passes | AppArmor blocks unprivileged user namespaces (Ubuntu 24.04 `kernel.apparmor_restrict_unprivileged_userns`; not checked on a VM yet). Do not use `apparmor=unconfined` or `seccomp=unconfined`, add `SYS_ADMIN`, or change the host sysctl: each opens far more than chromium needs. PDF export stays down; escalate to the EM, who decides with the architect and the PM (a new ADR: a host AppArmor profile for `pdf` or the `--no-sandbox` fallback, ADR 0002) |
+
+## 7. Local trial on one laptop
+
+For a developer or PM who wants to try hosted mode (accounts, Admin, roles) on their own machine. It runs
+the same image, `compose.yaml` and `Caddyfile` as a real environment, with one override file. It is for
+trying the product, not for real data or production: the certificate is self-made, the data lives in one
+Docker volume and nothing is backed up. Only Windows 11 with Docker Desktop (no Linux distribution) was
+tested. The same steps should work on Linux and macOS (not verified). Commands are PowerShell.
+
+**What the trial does not use.** `deploy.sh` (it needs `az login` and the registry; you build the image
+yourself) and a bind mount from a Windows folder for the data: the app refuses a data directory that is
+not owned by uid 1000 with mode 700, and a Windows folder cannot be. The data lives in a Docker volume.
+
+**Separate project name.** `compose.yaml` is named `test-bench`, so a second stack in the same Docker would
+share its containers and volumes. The trial therefore runs under its own project name, `test-bench-trial`
+(the `-p` option of the `tb` function in step 4). If another Test Bench stack runs on this Docker, stop it
+first: ports 80 and 443 clash.
+
+**Prerequisites**
+
+- Docker Desktop, with Compose 2.24.4 or newer (the override uses the `!override` tag; the minimum is from
+  the Compose release notes, not verified; the trial ran on Compose 5.6).
+- `openssl` on `PATH`.
+- Free ports 80 and 443 on the laptop.
+- A checkout of this repository.
+
+**1. Build the image**, from the repository root:
+
+```powershell
+docker build -t test-bench:local .
+```
+
+The first build is slow (several minutes: dependencies, web app, chromium). A transient buildkit `EOF`
+error is fixed by running the same command again.
+
+**2. Create the trial folder.** It must be outside the repository (it is `TB_ROOT`, and holds secrets).
+Run from the repository root. Keep the folder inside your user profile, as below: its default permissions
+keep the secrets private to your account.
+
+```powershell
+$trial = "$env:LOCALAPPDATA\TestBenchTrial"
+New-Item -ItemType Directory -Force "$trial\release", "$trial\secrets" | Out-Null
+Copy-Item deploy\compose.yaml, deploy\Caddyfile, deploy\pdf-seccomp.json "$trial\release\"
+Copy-Item deploy\local.example.yaml "$trial\local.yaml"
+```
+
+Add the two settings files. `TB_ROOT` uses forward slashes; the helper writes UTF-8 without a byte-order
+mark and with LF, because Windows PowerShell 5 `>` and `Out-File` write UTF-16 or a BOM, which breaks
+`.env` files and secrets:
+
+```powershell
+function Out-Utf8($path, $text) { [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false)) }
+$gid = docker run --rm -v /var/run/docker.sock:/var/run/docker.sock --entrypoint stat test-bench:local -c %g /var/run/docker.sock
+Out-Utf8 "$trial\.env" ("TB_ROOT=" + ($trial -replace '\\', '/') + "`nTB_DATA=tb-data`nTB_HOSTNAME=localhost`nTB_ADMIN_USERNAME=admin`nTB_DOCKER_GID=$gid`n")
+Out-Utf8 "$trial\release\image.env" "TB_IMAGE=test-bench:local`n"
+```
+
+`$gid` is the group of Docker's socket inside Docker Desktop's VM (`0` on the tested laptop), which the
+`runner` service needs to start run containers. That service controls the laptop's Docker, as it controls
+the VM's on a real environment.
+
+The folder now holds:
+
+```text
+.env                        TB_ROOT=<folder with forward slashes>, TB_DATA=tb-data,
+                            TB_HOSTNAME=localhost, TB_ADMIN_USERNAME=admin, TB_DOCKER_GID=<gid>
+local.yaml                  copy of deploy/local.example.yaml
+release/image.env           TB_IMAGE=test-bench:local
+release/Caddyfile           copy of deploy/Caddyfile
+release/compose.yaml        copy of deploy/compose.yaml
+release/pdf-seccomp.json    copy of deploy/pdf-seccomp.json
+secrets/vault_passphrase    generated in step 3
+secrets/admin_password      generated in step 3
+```
+
+The trial gets the `pdf` service (PDF export) and the `runner` service (suite runs, one container each)
+from `compose.yaml` like a VM; they need no step of their own.
+`TB_DATA` is ignored in the trial: `local.yaml` replaces the `data` volume with the `tb-data` volume in `app`
+and `runner` (read-only there) and keeps the `pdf-socket` volume (`test-bench-trial_pdf-socket`), which
+`app` shares with `pdf` (read-only in `app`), and the `runner-socket` volume, which `app` shares with
+`runner` in the same way.
+The volume is a 64 KiB tmpfs owned by uid 1000 with mode 700. A trial that ran an older build keeps an old
+disk-backed `pdf-socket` volume (compose reuses it without a warning): remove it once, after `tb down`, with
+`docker volume rm test-bench-trial_pdf-socket`; it holds only the socket. A trial folder from a build
+without `runner` needs the `TB_DOCKER_GID` line in `.env` and fresh copies of `compose.yaml` and
+`local.yaml` (the `Copy-Item` lines above); `tb config` fails until then. Docker
+creates an empty `certs` folder next to the files on the first start (compose mounts it; the trial does
+not use it).
+
+**3. Create the secrets.** Run this only once for a new trial; running it again while the data volume exists
+gives a passphrase that does not match the data:
+
+```powershell
+Out-Utf8 "$trial\secrets\vault_passphrase" (openssl rand -base64 32)
+Out-Utf8 "$trial\secrets\admin_password" (openssl rand -base64 18)
+```
+
+`admin_password` must be 12 or more characters (this gives 24); it is the temporary password of the first
+admin, and the app asks for a new one at first sign-in. **Back up `secrets\vault_passphrase` (a password
+manager is fine): losing it makes every secret stored in the trial unrecoverable.** Read the temporary
+password with `Get-Content "$trial\secrets\admin_password"`.
+
+**4. Prepare the data volume.** Work from the trial folder and define a short name for the compose command:
+
+```powershell
+Set-Location $trial
+function tb { docker compose -p test-bench-trial --project-directory . --env-file .env --env-file release/image.env -f release/compose.yaml -f local.yaml @args }
+tb config
+tb up --no-start
+docker run --rm --user root --entrypoint sh -v test-bench-trial_tb-data:/data test-bench:local -c "chown 1000:1000 /data && chmod 700 /data"
+```
+
+`tb config` is required: it must exit 0 and show `host_ip: 127.0.0.1` on every published port (both) and the
+`tb-data` volume mounted at `/data` in `app` and `runner`, with no `data` volume left. If a port shows no
+`host_ip`, stop: `local.yaml` is not applied and the trial would be open to your network.
+
+A new Docker volume belongs to root. The app (uid 1000) creates `/data/test-bench` with mode 700 itself,
+so `/data` must be writable by uid 1000; this one-off command sets that (the `chmod 700` is stricter than
+needed and harmless). `up --no-start` creates the volume first. Run the command again after every
+`down -v`. The volume name is the project name `test-bench-trial` plus `_tb-data`.
+
+**5. Start and check:**
+
+```powershell
+tb up -d
+curl.exe -sk https://localhost/healthz
+netstat -ano | findstr LISTENING | findstr /c:":80 " /c:":443 "
+```
+
+The check prints `{"status":"ok"}` (give it up to 30 seconds on the first start; `tb logs app` shows
+progress). `tb ps` must then show `app`, `pdf` and `runner` as `healthy`. To run suites, prepare a
+repository as in section 4, with `tb` in place of `c`:
+`tb exec runner node /app/packages/runners/src/prepare.ts repo <name> -- git clone <url> .`. `-k` skips the certificate check. The `netstat` local address column must show `127.0.0.1:80`
+and `127.0.0.1:443` only, never `0.0.0.0` or `[::]` (verified against a running instance of this setup on the PM's laptop).
+
+**6. Sign in.** Open `https://localhost`. `localhost` gets a certificate from Caddy's own internal CA, so
+the browser shows a warning: accept it for the trial. Prefer that to trusting the CA. Trusting it is
+optional, only removes the warning, and is not verified here: the local root can issue a certificate for
+any site, and its key lives in a Docker volume.
+
+```powershell
+docker cp test-bench-trial-caddy-1:/data/caddy/pki/authorities/local/root.crt .
+certutil -addstore -user Root root.crt
+```
+
+Remove it before `tb down -v` or when you finish the trial: read its name with `certutil -dump root.crt`
+(the `CN`), then `certutil -delstore -user Root "<CN>"` (not verified).
+
+Sign in as `admin` with the temporary password; the app asks for a new password, then sign in again with
+it. This was proven through the API only; the browser screens were not run. Continue as in section 1,
+step 8 (Settings → Users, Roles, Projects). Open the page only as `https://localhost`; `http://localhost`
+redirects to it.
+
+**Stop, start, reset**
+
+| Task | Command (from the trial folder, with `tb` defined) | What happens to the data |
+| ---- | -------------------------------------------------- | ------------------------ |
+| Start | `tb up -d` | Nothing changes |
+| Stop | `tb stop` | Kept |
+| Start again | `tb start` | Accounts and projects are still there |
+| Remove the containers | `tb down` | Kept: the volume stays; the next `tb up -d` brings it back |
+| Delete everything | `tb down -v`, then `docker network rm test-bench-trial-runs` | Deleted: the trial's data volume and Caddy's certificate are gone (only the `test-bench-trial` project). The runs network is created by `runner`, not by compose, so `down` leaves it. If you trusted the CA, remove it first (step 6). Repeat step 4 (`up --no-start`, then `chown`), then `tb up -d`; the first admin is created again with `secrets\admin_password` |
+
+Open a new PowerShell window later: define `$trial`, `Set-Location $trial` and the `tb` function again
+(step 4). The folder with the secrets is not touched by any of these commands.
+
+**Troubleshooting**
+
+| Symptom | Cause and fix |
+| ------- | ------------- |
+| `docker build` stops with `EOF` | A transient buildkit error. Run the same build command again |
+| `tb up -d` fails because port 80 or 443 is in use | Another program holds the port (IIS, another web server, another Test Bench stack, another container). Stop it, or find it with `netstat -ano \| findstr LISTENING \| findstr ":443 "` |
+| The app log (`tb logs app`) says `Cannot prepare the data directory.`, the container restarts and `https://localhost/healthz` answers 502 | The `chown` step of step 4 is missing, or was skipped after `down -v`. Run it, then `tb up -d`. (`Data directory must be owned by you with mode 700` is a different case: an existing directory with the wrong owner; not run) |
+| Browser or `curl` fails with a certificate or connection error on `https://127.0.0.1` or the machine name | Caddy serves only `localhost` here, so other names never reach the app. Open `https://localhost` exactly (this row is not verified) |
+| Browser shows `{"error":"local-origin-required"}` or `same-origin-required` | The `Host` or `Origin` differs from `https://localhost`, for example `TB_HOSTNAME` was changed in `.env`. Set it back to `localhost` |
+| `The vault key does not match this data directory.` | A secret file was written again or has a BOM (verified with a BOM in `vault_passphrase` on existing data). Put back the saved `vault_passphrase` written without a BOM (step 3) |
+| `Cannot read the vault passphrase file` | `secrets\vault_passphrase` is missing; see step 3 |

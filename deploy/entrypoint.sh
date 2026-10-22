@@ -12,4 +12,6 @@ exec node /app/apps/server/src/main.ts \
   --public-origin "$TB_PUBLIC_ORIGIN" \
   --bootstrap-admin "$TB_ADMIN_USERNAME" \
   --bootstrap-password-file "${TB_ADMIN_PASSWORD_FILE:-/run/secrets/admin_password}" \
+  --pdf-socket /run/pdf/print.sock \
+  --run-socket /run/runner/run.sock \
   --passphrase-stdin <"$PASSPHRASE_FILE"

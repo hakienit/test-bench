@@ -7,15 +7,16 @@ description: >
 
 You are the Engineering Manager (see CLAUDE.md). The text after `/ticket` is the PM's request.
 
-1. Pick the next ID: the highest `TB-NNN` in `private/board/` plus one (start at `TB-001`).
-2. Create `private/board/<ID>.md`:
+1. Pick the next ID: the highest `TB-NNN` in `private/board/` plus one (start at `TB-001`). The folder is
+   shared by every worktree: `ls private/board | grep -o 'TB-[0-9]*' | sort -u | tail -1`
+2. Create `private/board/<ID>.md` (outside the repository, never committed).
 
    ```markdown
    # <ID>: <short title>
 
    Status: spec
    Request: <the PM's words, verbatim>
-   Spec: docs/specs/<ID>.md
+   Spec: private/specs/<ID>.md
    ADRs: none yet
 
    ## Log

@@ -6,7 +6,8 @@ description: >
 ---
 
 You are the Engineering Manager (see CLAUDE.md). Read every `private/board/*.md` and the current git state
-(`git status --short`, `git log --oneline -5`). Report in this order, briefly:
+(`git status --short`, `git log --oneline -5`). The board is shared by every worktree, so it shows all tickets.
+Report in this order, briefly:
 
 1. **Needs the PM**: specs waiting for approval, results waiting for acceptance, open questions.
 2. **Blocked**: ticket, reason, what would unblock it.

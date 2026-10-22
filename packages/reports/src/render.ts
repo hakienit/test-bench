@@ -5,6 +5,9 @@ import { formalCss, formalDocument, formalHtml } from "./formal.ts";
 import { BASE_CSS, esc } from "./html.ts";
 import { KIND_TITLES, type ReportData, type ReportKind, type ReportStyle } from "./model.ts";
 
+/** What every rendered report starts with, up to its CSP tag; the print service refuses any other body. */
+export const REPORT_HEAD = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="generator" content="Test Bench"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`;
+
 /**
  * A standalone HTML report: opens offline, holds no script and loads nothing; every value is escaped, and
  * its own CSP blocks scripts and remote loads in case escaping ever misses one.
@@ -26,5 +29,5 @@ export function renderHtml(kind: ReportKind, style: ReportStyle, data: ReportDat
     css = EXECUTIVE_CSS;
   }
   if (options.print) body = body.replaceAll('<details class="rest">', '<details class="rest" open>');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="generator" content="Test Bench"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><title>${esc(KIND_TITLES[kind])} · ${esc(data.project)}</title><style>${BASE_CSS}${css}</style></head><body>${body}</body></html>`;
+  return `${REPORT_HEAD}<title>${esc(KIND_TITLES[kind])} · ${esc(data.project)}</title><style>${BASE_CSS}${css}</style></head><body>${body}</body></html>`;
 }

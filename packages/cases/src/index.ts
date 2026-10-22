@@ -1,6 +1,8 @@
 import { CASE_HEADERS, type CanonicalCase, rowsFromCases } from "../import/case-model.mjs";
 import { runImportWorker } from "../import/worker-process.mjs";
 
+export { sandboxDeadlineMs, useTestDeadline } from "../import/worker-process.mjs";
+
 export type { CanonicalCase };
 export const IMPORT_FORMATS = ["json", "csv", "xlsx", "pdf", "docx"] as const;
 export type ImportFormat = (typeof IMPORT_FORMATS)[number];

@@ -1,12 +1,12 @@
 # TEST_BENCH_DENYLIST (CI/CD variable, one pattern per line) holds the client and vendor names the
 # coupling guard blocks; it is kept out of the repository.
 
-stages: [test, image, deploy]
+stages: [test, image, deploy, smoke]
 
 # Clean history: every commit of the merge request, its branch name and its description.
 # Hooks run locally too, but `--no-verify` skips them; this job does not.
 policy:
-  image: node:24
+  image: node:24.22.1
   variables:
     GIT_DEPTH: 0
   script:
@@ -17,10 +17,10 @@ policy:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
 check:
-  image: node:24
+  image: node:24.22.1
   script:
     - corepack enable
-    - pnpm install --frozen-lockfile
+    - pnpm install --frozen-lockfile --ignore-scripts
     - pnpm check
 
 # Screenshot baselines are recorded per platform; add a Linux baseline before enabling on CI runners.
@@ -29,29 +29,64 @@ visual:
   when: manual
   script:
     - corepack enable
-    - pnpm install --frozen-lockfile
+    - pnpm install --frozen-lockfile --ignore-scripts
     - pnpm test:visual
 
 # Release flow (docs/architecture.md, "CI/CD"): one image per commit, built once and run unchanged in
 # every environment. The default branch deploys to dev; a tag vX.Y.Z-rc.N offers staging; a tag vX.Y.Z
-# offers staging and production. Staging and production deploy by hand.
+# offers staging and production. Staging and production deploy by hand; production needs staging in the
+# same tag pipeline.
 build-image:
   stage: image
   image: docker:27.3.1
   services: [docker:27.3.1-dind]
+  # TLS to dind is used; the runner must share /certs/client with the job (ADR 0006).
   variables:
-    DOCKER_HOST: tcp://docker:2375
-    DOCKER_TLS_CERTDIR: ""
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_TLS_VERIFY: "1"
+    DOCKER_CERT_PATH: "/certs/client"
   needs: [check]
+  # ACR_USERNAME and ACR_PASSWORD are scoped to `registry` (ADR 0003); `access` records no deployment.
+  environment: { name: registry, action: access }
   script:
     - echo "$ACR_PASSWORD" | docker login "$ACR_LOGIN_SERVER" -u "$ACR_USERNAME" --password-stdin
     - IMAGE="$ACR_LOGIN_SERVER/test-bench"
+    # The deploy jobs get the registry digest of :<short-sha>, not the tag, so a later push to the tag
+    # cannot change what staging and production run (ADR 0004). After a fresh push it is the digest that
+    # `docker push` printed for this image (`<tag>: digest: sha256:<hex> size: <n>`), so a push to the tag
+    # in between cannot win; only the reuse path reads it from the registry by tag.
+    # buildx prints its whole text view for a format starting with `{{.Manifest`, hence the printf.
+    # `pushed` is set only by the push below, never by a CI/CD variable of the same name.
+    - |
+      unset pushed
+      write_image_env() {
+        if [ -n "${pushed+x}" ]; then
+          digest=$(printf '%s\n' "$pushed" | sed -n "s/^$CI_COMMIT_SHORT_SHA: digest: \(sha256:[0-9a-f]*\) size: [0-9]*\$/\1/p")
+        else
+          digest=$(docker buildx imagetools inspect "$IMAGE:$CI_COMMIT_SHORT_SHA" --format '{{printf "%s" .Manifest.Digest}}') || digest=
+        fi
+        case "$digest" in sha256:*[!0-9a-f]*) digest= ;; esac
+        if [ "${#digest}" -ne 71 ] || [ "${digest#sha256:}" = "$digest" ]; then
+          echo "build-image: no registry digest for $IMAGE:$CI_COMMIT_SHORT_SHA" >&2
+          return 1
+        fi
+        echo "DEPLOY_IMAGE=$IMAGE@$digest" > build.env
+      }
     # A release tag on a commit the default branch already built reuses that image.
-    - if docker manifest inspect "$IMAGE:$CI_COMMIT_SHORT_SHA" >/dev/null 2>&1; then exit 0; fi
+    - if docker manifest inspect "$IMAGE:$CI_COMMIT_SHORT_SHA" >/dev/null 2>&1; then write_image_env || exit 1; exit 0; fi
     - docker pull "$IMAGE:cache" || true
     - DOCKER_BUILDKIT=1 docker build --cache-from "$IMAGE:cache" --build-arg BUILDKIT_INLINE_CACHE=1 --tag "$IMAGE:$CI_COMMIT_SHORT_SHA" --tag "$IMAGE:cache" .
-    - docker push "$IMAGE:$CI_COMMIT_SHORT_SHA"
+    # Before the push: an image that cannot print a PDF under its own seccomp profile (ADR 0002) gets no
+    # tag in the registry, so no deploy job can reach it. Node is the Alpine 3.20 package of docker:27.3.1, pinned
+    # (3.20 is past end of support, so its repository no longer changes); a new docker image needs a new pin.
+    - apk add --no-cache nodejs=20.15.1-r0
+    - node scripts/check-image-pdf.mjs "$IMAGE:$CI_COMMIT_SHORT_SHA"
+    - pushed=$(docker push "$IMAGE:$CI_COMMIT_SHORT_SHA"); printf '%s\n' "$pushed"
     - docker push "$IMAGE:cache"
+    - write_image_env
+  # A rerun of a deploy job needs DEPLOY_IMAGE, so the dotenv is kept as long as the rollback window.
+  artifacts: { reports: { dotenv: build.env }, expire_in: 90 days }
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-rc\.\d+)?$/
@@ -63,14 +98,23 @@ build-image:
   stage: deploy
   image: mcr.microsoft.com/azure-cli:2.90.0
   needs: [build-image]
+  # DEPLOY_IMAGE comes from build-image's build.env (ADR 0004); deployed.env hands DEPLOYED_IMAGE to
+  # deploy-production, which needs deploy-staging of the same pipeline.
+  artifacts: { reports: { dotenv: deployed.env }, expire_in: 90 days }
   script:
+    # The value ends up in a shell command run as root on the VM: only a digest of this registry's image.
+    - d="${DEPLOY_IMAGE:-}"; d="${d#"$ACR_LOGIN_SERVER/test-bench@sha256:"}"; case "$d" in *[!0-9a-f]*) d= ;; esac; case "${ACR_LOGIN_SERVER:-}" in "" | -* | *[!A-Za-z0-9.:-]*) d= ;; esac; if [ "${#d}" -ne 64 ] || [ "${DEPLOY_IMAGE:-}" != "$ACR_LOGIN_SERVER/test-bench@sha256:$d" ]; then echo "DEPLOY_IMAGE is missing or invalid (expected <registry>/test-bench@sha256:<digest> from build-image of this pipeline; its artifact is kept 90 days)" >&2; exit 1; fi
+    # A build-image retried after staging ran may hold another digest: staging must run it first.
+    - if [ "$CI_ENVIRONMENT_NAME" = production ] && [ "${DEPLOYED_IMAGE:-}" != "$DEPLOY_IMAGE" ]; then echo "DEPLOYED_IMAGE from deploy-staging differs from DEPLOY_IMAGE (build-image ran again); rerun deploy-staging in this pipeline first" >&2; exit 1; fi
     - az login --service-principal -u "$AZURE_CLIENT_ID" -p "$AZURE_CLIENT_SECRET" --tenant "$AZURE_TENANT_ID" >/dev/null
     - >-
       az vm run-command invoke --resource-group "$VM_RESOURCE_GROUP" --name "$VM_NAME" --command-id RunShellScript
-      --scripts "/opt/test-bench/deploy.sh $ACR_LOGIN_SERVER/test-bench:$CI_COMMIT_SHORT_SHA"
+      --scripts "/opt/test-bench/deploy.sh $DEPLOY_IMAGE"
       --query "value[0].message" --output tsv | tee deploy.log
-    # run-command reports success even when the script fails, so the job reads the script's last line.
-    - grep -q "DEPLOY OK" deploy.log
+    # run-command reports success even when the script fails, and a failed deploy's app log (stderr) may hold
+    # any text: the job passes only on the exact last stdout line `DEPLOY OK <DEPLOY_IMAGE>`.
+    - sh scripts/check-deploy-output.sh deploy.log "$DEPLOY_IMAGE"
+    - echo "DEPLOYED_IMAGE=$DEPLOY_IMAGE" > deployed.env
 
 deploy-dev:
   extends: .deploy
@@ -101,6 +145,7 @@ deploy-staging:
 
 deploy-production:
   extends: .deploy
+  needs: [build-image, deploy-staging]
   resource_group: test-bench-production
   environment: { name: production, url: $PROD_URL }
   variables:
@@ -112,3 +157,39 @@ deploy-production:
   rules:
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
       when: manual
+
+# After each deploy, scripts/smoke.mjs checks the environment from outside (health, page, asset, sign-in
+# gate). It runs on the runner with no credentials, only the public <ENV>_URL. A red smoke job does not
+# roll back; read its last line (deploy/README.md, section 6).
+.smoke:
+  stage: smoke
+  image: node:24.22.1
+  script:
+    - node scripts/smoke.mjs "$SMOKE_URL_VARIABLE"
+
+smoke-dev:
+  extends: .smoke
+  needs: [deploy-dev]
+  resource_group: test-bench-dev
+  variables:
+    SMOKE_URL_VARIABLE: DEV_URL
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+smoke-staging:
+  extends: .smoke
+  needs: [deploy-staging]
+  resource_group: test-bench-staging
+  variables:
+    SMOKE_URL_VARIABLE: STG_URL
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-rc\.\d+)?$/
+
+smoke-production:
+  extends: .smoke
+  needs: [deploy-production]
+  resource_group: test-bench-production
+  variables:
+    SMOKE_URL_VARIABLE: PROD_URL
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/

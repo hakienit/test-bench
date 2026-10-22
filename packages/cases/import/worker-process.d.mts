@@ -1,4 +1,6 @@
 import type { CanonicalCase } from "./case-model.mjs";
+export function sandboxDeadlineMs(): number;
+export function useTestDeadline(): void;
 export function runImportWorker(
   format: string,
   input: Buffer,

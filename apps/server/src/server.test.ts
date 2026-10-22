@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { bootstrapAdmin, openDb, prepareDataDir, type Db } from "@test-bench/core";
+import { bootstrapAdmin, createRun, openDb, prepareDataDir, updateRunStatus, type Db } from "@test-bench/core";
 import { MemoryProvider, Vault } from "@test-bench/vault";
 import { AgentManager } from "./agent.ts";
 import { RunManager } from "./runs.ts";
@@ -267,4 +268,61 @@ test("secrets are write-only: no response, export, audit or file ever contains t
   }
   const secret = JSON.parse(set.body);
   assert.equal((await call("DELETE", `/api/v1/secrets/${secret.id}`)).status, 204);
+});
+
+// The image route of a hosted server (runs go to the launcher, ADR 0005): a server whose RunManager has a launcher socket.
+// Nothing is ever sent to it here. Local mode keeps the old behaviour (checked last).
+async function withImageServer(local: boolean, work: (get: (path: string) => Promise<Reply>) => Promise<void>) {
+  const backslash = String.fromCharCode(92);
+  const socket = process.platform === "win32" ? [backslash, backslash, ".", backslash, "pipe", backslash, "tb-images-", randomUUID()].join("") : join(base, "no-launcher.sock");
+  const runs = new RunManager(db, vault, dataDir, local ? {} : { socket });
+  const imagePort = await freePort();
+  const bench = createBenchServer({ db, vault, runs, agent: new AgentManager(db, vault, runs, dataDir), dataDir, version: "test", port: imagePort, webDist: join(base, "web") });
+  await new Promise<void>((done) => bench.server.listen(imagePort, "127.0.0.1", done));
+  try {
+    await work((path) => call("GET", path, { port: imagePort, session: false, headers: { Cookie: `test_bench_session=${bench.token}` } }));
+  } finally {
+    await new Promise((done) => bench.server.close(done));
+  }
+}
+
+async function runWithImages(name: string) {
+  const project = JSON.parse((await call("POST", "/api/v1/projects", { body: { name } })).body);
+  const run = createRun(db, { projectId: project.id, suiteId: null, label: name });
+  const folder = join(dataDir, "artifacts", run.id);
+  await mkdir(folder, { recursive: true });
+  return { run, folder };
+}
+
+test("TB-008 B3: a hosted image route answers a regular PNG of a finished run and 404 for an oversized file", async () => {
+  const { run, folder } = await runWithImages("Shots");
+  await writeFile(join(folder, "a-ok.png"), "png-bytes");
+  // 32 MiB is the most the route serves.
+  const big = await open(join(folder, "b-big.png"), "w");
+  await big.truncate(32 * 1024 * 1024 + 1);
+  await big.close();
+  updateRunStatus(db, run.id, "failed", "suite-failed");
+  await withImageServer(false, async (get) => {
+    const ok = await get(`/api/v1/runs/${run.id}/images/0`);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body, "png-bytes");
+    assert.equal((await get(`/api/v1/runs/${run.id}/images/1`)).status, 404, "oversized file");
+    assert.equal((await get(`/api/v1/runs/${run.id}/images/3`)).status, 404);
+  });
+});
+
+test("TB-008 B3: a hosted image route answers 404 while the run is live; a local one lists it as before", async () => {
+  const { run, folder } = await runWithImages("Live shots");
+  await writeFile(join(folder, "a.png"), "png-bytes");
+  // A new RunManager marks runs it finds running as interrupted, so the status is set once the server is up.
+  await withImageServer(false, async (get) => {
+    updateRunStatus(db, run.id, "running");
+    assert.equal((await get(`/api/v1/runs/${run.id}/images/0`)).status, 404);
+    updateRunStatus(db, run.id, "passed");
+    assert.equal((await get(`/api/v1/runs/${run.id}/images/0`)).status, 200);
+  });
+  await withImageServer(true, async (get) => {
+    updateRunStatus(db, run.id, "running");
+    assert.equal((await get(`/api/v1/runs/${run.id}/images/0`)).status, 200, "local mode: unchanged");
+  });
 });

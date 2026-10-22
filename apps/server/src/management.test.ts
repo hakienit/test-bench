@@ -4,7 +4,7 @@ import { createServer, request as httpRequest, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { caseTemplate } from "@test-bench/cases";
+import { caseTemplate, useTestDeadline } from "@test-bench/cases";
 import { openDb, prepareDataDir, type Db } from "@test-bench/core";
 import { findBrowser } from "@test-bench/reports";
 import { MemoryProvider, Vault } from "@test-bench/vault";
@@ -64,6 +64,8 @@ const json = async (method: string, path: string, value?: unknown) => {
   const reply = await call(method, path, { json: value });
   return { status: reply.status, body: reply.body.length ? JSON.parse(reply.body.toString("utf8")) : null };
 };
+
+useTestDeadline();
 
 before(async () => {
   base = await mkdtemp(join(tmpdir(), "tb-mgmt-api-"));

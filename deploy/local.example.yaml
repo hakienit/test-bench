@@ -1,0 +1,20 @@
+# Override for a trial on one laptop (deploy/README.md, section 7). Not used on a VM.
+# Copy it as local.yaml into the trial folder and add it after release/compose.yaml with -f.
+# Ports: loopback only, so the trial is not reachable from the network.
+# Data: a Docker volume (ext4); a bind mount from a Windows folder fails the data directory ownership check.
+services:
+  caddy:
+    ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"]
+  app:
+    volumes: !override
+      - tb-data:/data
+      - pdf-socket:/run/pdf:ro
+      - runner-socket:/run/runner:ro
+  runner:
+    volumes: !override
+      - /var/run/docker.sock:/var/run/docker.sock
+      - tb-data:/data:ro
+      - runner-socket:/run/runner
+# tb-data replaces the VM's data volume (a bind of TB_DATA); compose then drops the unused data volume.
+volumes:
+  tb-data:

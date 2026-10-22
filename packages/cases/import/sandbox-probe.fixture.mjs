@@ -6,6 +6,9 @@ import { Worker } from "node:worker_threads";
 
 if (process.argv[2] === "hang") {
   await new Promise((resolve) => setTimeout(resolve, 30_000));
+} else if (process.argv[2] === "slow") {
+  await new Promise((resolve) => setTimeout(resolve, 6_000));
+  process.stdout.write(JSON.stringify({ ok: true }));
 } else if (process.argv[2] === "escape") {
   const path = join(tmpdir(), "tb-sandbox-probe-" + process.pid);
   let write = false;

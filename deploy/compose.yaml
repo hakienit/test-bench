@@ -27,10 +27,76 @@ services:
       TB_PUBLIC_ORIGIN: https://${TB_HOSTNAME}
       TB_ADMIN_USERNAME: ${TB_ADMIN_USERNAME:?}
     volumes:
-      - ${TB_DATA:-/srv/test-bench/data}:/data
+      - data:/data
+      # The pdf service's socket (entrypoint.sh passes --pdf-socket /run/pdf/print.sock). Read-only: connecting
+      # needs only write permission on the socket; code run by app cannot replace print.sock with its own.
+      - pdf-socket:/run/pdf:ro
+      # The runner service's socket (entrypoint.sh passes --run-socket /run/runner/run.sock), read-only likewise.
+      - runner-socket:/run/runner:ro
     secrets: [vault_passphrase, admin_password]
     # Lets an active run and its process tree end before the container does.
     stop_grace_period: 60s
+
+  # Prints report PDFs for app over a Unix socket (ADR 0002). Only this service gets the seccomp profile that
+  # lets chromium keep its sandbox: Docker's default (moby docker-v29.9.2, moby/profiles seccomp v0.2.4) plus
+  # clone and unshare with CLONE_NEWUSER, and clone with CLONE_NEWPID alone. Refresh the copy from the new moby
+  # tag when the VMs' Docker Engine is upgraded. No network, data or secrets; no capability but SYS_CHROOT (below).
+  pdf:
+    image: ${TB_IMAGE:?}
+    restart: unless-stopped
+    entrypoint: ["tini", "--", "node", "/app/packages/reports/src/print-server.ts", "/run/pdf/print.sock"]
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:size=256m"]
+    environment:
+      HOME: /tmp
+    cap_drop: [ALL]
+    # Only so Docker keeps the profile's chroot rule (gated by CAP_SYS_CHROOT), which chromium's sandbox uses
+    # inside its own user namespace. uid 1000 with no-new-privileges holds no capability in this container.
+    cap_add: [SYS_CHROOT]
+    security_opt: ["no-new-privileges:true", "seccomp=${TB_ROOT:-/opt/test-bench}/release/pdf-seccomp.json"]
+    # Measured on Docker Desktop with two prints at a time (print-server's limit): pids peak 314; memory peak
+    # about 1.1 GiB for a 500-case report and 1.9 GiB for a 1000-case one.
+    pids_limit: 512
+    mem_limit: 2g
+    volumes:
+      - pdf-socket:/run/pdf
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('node:http').get({socketPath:'/run/pdf/print.sock',path:'/healthz'},(r)=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  # Starts each hosted suite run in a fresh container of this image for app (ADR 0005), from a fixed template:
+  # only subpaths of the data volume, uid 1000 after deploy/run-entry.sh, on the <project>-runs network. The only
+  # holder of the Docker socket, so whoever controls it controls the VM: uid 1000 with the socket's group
+  # (TB_DOCKER_GID, `stat -c %g /var/run/docker.sock`), no capability, no network, data read-only. No hostname:
+  # the launcher finds its own container (image, data volume, project) through the hostname Docker sets.
+  runner:
+    image: ${TB_IMAGE:?}
+    restart: unless-stopped
+    entrypoint: ["tini", "--", "node", "/app/packages/runners/src/launcher.ts", "/run/runner/run.sock"]
+    user: "1000:1000"
+    group_add: ["${TB_DOCKER_GID:?}"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    # The launcher stops and removes the active run's container (5 s grace) before it exits.
+    stop_grace_period: 15s
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - data:/data:ro
+      - runner-socket:/run/runner
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('node:http').get({socketPath:'/run/runner/run.sock',path:'/healthz'},(r)=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
 
 secrets:
   vault_passphrase:
@@ -42,3 +108,14 @@ secrets:
 volumes:
   caddy-data:
   caddy-config:
+  # In memory, owned by uid 1000 with mode 700 from the mount options, so nothing depends on Docker copying the
+  # image's /run/pdf into an empty volume (app mounts it read-only). Holds only the socket.
+  pdf-socket:
+    driver_opts: { type: tmpfs, device: tmpfs, o: "size=64k,uid=1000,gid=1000,mode=0700" }
+  # The data disk (TB_DATA) as a named volume rather than a bind, so runner can mount parts of it into run
+  # containers by subpath (Docker Engine 26+). Removing the volume leaves the folder's files in place.
+  data:
+    driver_opts: { type: none, o: bind, device: "${TB_DATA:-/srv/test-bench/data}" }
+  # Like pdf-socket: in memory, uid 1000, mode 700; holds only the launcher's socket (app mounts it read-only).
+  runner-socket:
+    driver_opts: { type: tmpfs, device: tmpfs, o: "size=64k,uid=1000,gid=1000,mode=0700" }

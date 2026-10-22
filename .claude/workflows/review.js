@@ -44,7 +44,8 @@ const LENSES = [
 phase('Review')
 const results = await pipeline(
   LENSES,
-  (lens) => agent(lens.prompt, { agentType: lens.agentType, schema: FINDINGS, phase: 'Review', label: lens.agentType }),
+  // A release review is where certainty matters most: every lens at its model's ceiling (opus high, sonnet xhigh).
+  (lens) => agent(lens.prompt, { agentType: lens.agentType, effort: lens.agentType === 'qa-engineer' ? 'xhigh' : 'high', schema: FINDINGS, phase: 'Review', label: lens.agentType }),
   (found, lens) =>
     parallel(
       (found ? found.findings : []).map((f) => () =>
@@ -53,7 +54,7 @@ const results = await pipeline(
           : agent(
               `Try to refute this finding about ${SCOPE}. Read the code. Default to real=false if it does not hold.\n` +
                 `[${f.severity}] ${f.file}: ${f.problem}\nScenario: ${f.scenario}`,
-              { agentType: lens.agentType === 'security-reviewer' ? 'code-reviewer' : 'security-reviewer', schema: VERDICT, phase: 'Verify', label: `verify ${f.file}` },
+              { agentType: lens.agentType === 'security-reviewer' ? 'code-reviewer' : 'security-reviewer', effort: 'high', schema: VERDICT, phase: 'Verify', label: `verify ${f.file}` },
             ).then((verdict) => ({ ...f, lens: lens.agentType, verdict })),
       ),
     ),

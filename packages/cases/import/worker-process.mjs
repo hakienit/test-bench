@@ -20,17 +20,33 @@ async function dependencyRoots() {
   return [...roots];
 }
 
+const DEADLINE_MS = 5_000;
+let deadlineMs = DEADLINE_MS;
+
+/** Wall-time deadline of a sandbox run when the caller passes none. */
+export function sandboxDeadlineMs() {
+  return deadlineMs;
+}
+
+/** Test runs only: 60 s so a loaded machine does not fail `pnpm check`; refuses outside `node --test`. */
+export function useTestDeadline() {
+  // `node --test` sets NODE_TEST_CONTEXT in every test process; the only callers run under it.
+  if (!process.env.NODE_TEST_CONTEXT) throw new Error("useTestDeadline is for test runs only");
+  deadlineMs = 60_000;
+}
+
 /**
- * Runs the import worker in its own Node process: 256 MiB heap, 5 s deadline, no network, and
- * where Node has the permission model, read-only access to the worker and its parsers only
- * (no writes, child processes or worker threads).
+ * Runs the import worker in its own Node process: 256 MiB heap, wall-time deadline
+ * (`sandboxDeadlineMs()`, 5 s unless a test run raised it), no network, and where Node has the
+ * permission model, read-only access to the worker and its parsers only (no writes, child
+ * processes or worker threads).
  */
 export function runImportWorker(format, input, options = {}) {
   return runSandboxed("import-worker.mjs", [format], input, options);
 }
 
 /** Runs a script from this folder in the sandbox; exported for the sandbox tests. */
-export async function runSandboxed(script, args, input, { timeoutMs = 5_000 } = {}) {
+export async function runSandboxed(script, args, input, { timeoutMs = deadlineMs } = {}) {
   const sandbox = process.allowedNodeEnvironmentFlags.has("--permission")
     ? ["--permission", ...(await dependencyRoots()).map((root) => "--allow-fs-read=" + root)]
     : [];

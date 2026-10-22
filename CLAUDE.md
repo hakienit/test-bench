@@ -9,7 +9,7 @@ Subagents cannot start other subagents, so all coordination goes through the EM.
 
 | Agent | Owns (may edit) | Use for |
 | ----- | --------------- | ------- |
-| `product-analyst` | `docs/specs/` | A ticket's user stories, acceptance criteria, out of scope |
+| `product-analyst` | `private/specs/` | A ticket's user stories, acceptance criteria, out of scope |
 | `solution-architect` | `docs/adr/`, `docs/architecture.md`, `docs/roadmap.md` | Impact analysis, design, task split by owner, ADRs |
 | `backend-engineer` | `apps/server/`, `packages/{core,vault,runners,agent,cases,reports,cli}/` | Server, domain, storage, runners, AI engine, CLI |
 | `frontend-engineer` | `apps/web/`, `packages/ui/` | Pages, components, client API, accessibility |
@@ -17,27 +17,65 @@ Subagents cannot start other subagents, so all coordination goes through the EM.
 | `qa-engineer` | `**/*.test.ts(x)`, `apps/web/e2e/`, `packages/*/e2e/` | Tests from acceptance criteria, running the gates, bug reproduction |
 | `security-reviewer` | nothing (read-only) | Review of authn/authz, secrets, input handling, isolation |
 | `code-reviewer` | nothing (read-only) | Review of correctness, simplicity, missing tests |
+| `tech-researcher` | nothing (read-only, web access) | Official docs, standards, published skills; cited summaries for `/learn` |
 
 Two agents never edit the same file at the same time. If a task crosses owners, the EM splits it.
+`README.md` and docs outside the folders above are the EM's; the architect assigns them in a plan when a
+ticket changes them.
+
+Each member's working procedures are skills in `.claude/skills/`, preloaded through the `skills:` list of
+its agent file: `spec-writing` (analyst); `adr`, `task-split` (architect); `api-route`, `db-migration`,
+`dependency-update` (backend); `ui-screen`, plus the global `ui-ux-pro-max` (`~/.claude/skills/`) read on demand (frontend); `deploy-change`, `release`,
+`dependency-update` (devops); `acceptance-tests`, `bug-repro`, `severity-rubric` (QA); `threat-model`,
+`severity-rubric` (security); `severity-rubric` (code review). The team learns through `/learn`: outside
+research by `tech-researcher`, or a retro when the same finding or gate failure shows up twice; a skill
+with an outside source passes `security-reviewer` before any agent uses it.
+Models follow the stakes, to keep token cost down: analyst, engineers and QA run on `sonnet`; the architect,
+`security-reviewer` and `code-reviewer` on `opus`, where certainty matters. The architect rates each task
+`mechanical` (runs on `haiku`), `standard` (`sonnet`) or `critical` (`opus`) and decides whether the ticket
+needs a security pass; gate re-runs use `haiku` and critical findings are fixed on `opus`. Effort ceilings:
+`haiku` max; `sonnet` high, xhigh for a retried fix, root-cause work and release reviews; `opus` medium,
+high for the architect, security, critical work and release reviews. The EM picks model and effort the
+same way when it starts an agent by hand. Independent work always starts together: specs of one goal in
+parallel; within a ticket, all engineers and QA (tests from the contracts) build at once; the three
+verifiers run at once.
 
 ## Ticket flow
 
-Tickets live in `private/board/<ID>.md` (ignored by git; IDs `TB-001`, `TB-002`, …). Each holds the
-request, status (`new`, `spec`, `approved`, `building`, `verifying`, `done`, `blocked`), links to the spec
-and ADRs, and a dated log of what each agent reported.
+Tickets live in `private/board/<ID>.md` and specs in `private/specs/<ID>.md` (IDs `TB-001`, `TB-002`, …).
+`private/` is a link to a folder outside the repository, shared by every worktree and never committed;
+only the EM edits the board. Each ticket holds the request, status (`new`, `spec`, `approved`, `building`,
+`verifying`, `done`, `blocked`), links to the spec and ADRs, and a dated log of what each agent reported.
+Commits, ADRs and tracked docs may cite a ticket ID but never copy board or spec text.
 
-1. `/ticket <request>`: the EM creates the ticket; `product-analyst` writes `docs/specs/<ID>.md`.
+The PM gives goals and passes gates; the EM settles technical questions with the architect and brings the
+PM only product decisions. A goal goes through `/goal`: the EM splits it into tickets, the analysts write
+all specs in parallel, one Gate 1 covers them, then each ticket is built, verified and committed locally in
+turn, and one Gate 2 covers the goal. A single change goes through `/ticket`:
+
+1. `/ticket <request>`: the EM creates the ticket; `product-analyst` writes `private/specs/<ID>.md`.
 2. **Gate 1, PM approves the spec.** Nothing is built before that.
 3. Build, by hand or with the `feature` workflow (`use a workflow feature` with the ticket ID):
    `solution-architect` plans and splits by owner → engineers build in parallel → `qa-engineer`,
    `security-reviewer` and `code-reviewer` verify in parallel → owners fix blocking findings (two rounds
    at most) → the EM runs the gates.
 4. **Gate 2, PM accepts** the EM's report: what changed, evidence (checks, tests), risks, what was not
-   verified.
+   verified, skills learned or changed (the EM runs a retro on the findings first).
 5. `/ship`: commit or merge request under the repository's policy.
 
 Bugs: `bugfix` workflow (reproduce with a failing test → fix → verify). Whole-branch review: `review`
 workflow.
+
+## Reporting to the PM
+
+Every EM report (status, gates, end of a task) is for a PM, in the PM's language, about 5 lines, three
+parts, one line each where possible:
+
+1. **Tình hình**: the problem in plain words.
+2. **Trạng thái**: ticket → done / in progress / blocked, on one line; anything not proven.
+3. **Tiếp theo**: what the EM does next; each PM decision with the exact reply that approves it.
+
+No tables, file paths or commands unless the PM asks or needs them to decide.
 
 ## Definition of done (every ticket)
 
@@ -57,5 +95,6 @@ workflow.
 - Conventional Commits; no AI attribution in commits or merge requests (hooks and CI reject it).
 - LF line endings. On Windows, write files with the Edit/Write tools, not text-mode scripts.
 - Match the surrounding code: comment density, naming, long lines, no new dependency for a few lines.
-- Never commit, push, stash or rewrite history unless the EM asks; never touch `private/` except the board.
+- Never commit, push, stash or rewrite history unless the EM asks; never touch `private/`, except
+  that every agent may read `private/board/` and `private/specs/` and `product-analyst` writes `private/specs/`.
 - Report outcomes faithfully: failing checks with their output, skipped steps as skipped.

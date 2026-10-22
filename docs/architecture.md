@@ -196,6 +196,12 @@ Cancel, timeout and shutdown end the whole process tree (`taskkill /T` on Window
 Linux, SIGKILL 5 s after SIGTERM). On restart, runs still marked running become `error /
 server-restarted` and queued runs are cancelled.
 
+On a hosted instance the runner child is not a child of the server: the server sends the command to the
+`runner` service, which runs it in a fresh container for that run and streams its output back
+([ADR 0005](adr/0005-hosted-runs-in-a-container-per-run.md)). Cancel, timeout and a server restart stop and
+remove that container. Without the `runner` service a hosted run ends `error / runner-unavailable`; when the
+container cannot confine itself, `error / confinement-failed`.
+
 ### CI ingest
 
 A project member with `integrations.manage` creates an upload token on the Integrations tab (stored as a
@@ -227,7 +233,10 @@ verification run, and commit and push run without repository hooks. Details: REA
 ### Reports
 
 Reports render to HTML (single offline file), PDF (printed by a Chromium-family browser found on the
-host), DOCX, XLSX, CSV and JSON. The container image includes Debian's `chromium` for PDF.
+host), DOCX, XLSX, CSV and JSON. The container image includes Debian's `chromium` for PDF. On a hosted
+instance the server does not start it: it sends the HTML over a Unix socket to the `pdf` container, which
+prints with chromium's sandbox on under its own seccomp profile, with no network, data or secrets
+([ADR 0002](adr/0002-chromium-sandbox-seccomp-profile.md)).
 
 ## 6. Accounts, roles and permissions (hosted mode)
 
@@ -319,8 +328,10 @@ the account may do; the server checks every call regardless.
 | Account to data | Access policy per route and project; external accounts view only and never see configuration, secrets or AI |
 | Server process | Starts with a safe environment (PATH, HOME, TMPDIR and system directories only); configuration arrives as arguments; the passphrase through stdin, the first admin's password from a file |
 | Data at rest | Owner-only data directory on an encrypted managed disk; secrets additionally AES-256-GCM; passwords and session tokens only as hashes |
-| Test tools | Child processes get only the variables and secrets of their suite; output is redacted |
+| Test tools | Child processes get only the variables and secrets of their suite; output is redacted. Hosted: each run executes in its own container (ADR 0005): uid 1000, no capability, its own PID and network namespace, only its repository, its own scratch and artifact folders and its repository's own Playwright browsers mounted. It cannot read the vault passphrase, the admin password, the database, backups or other projects' folders, cannot see the server's processes, cannot reach the server's or Caddy's loopback ports, the `pdf` socket, the instance metadata endpoint or Azure's host endpoint (168.63.129.16). It reaches every other address the VM reaches (the VM itself and Caddy's published 80 and 443 included, as any client could), may write into its own repository checkout, and leaves nothing behind for the next run. Its short root start stage gets a constant environment and blocks the two addresses; the suite's variables and secrets reach the command only after the drop to uid 1000, from a 0600 file in the run's scratch folder; without the confinement check the run ends `confinement-failed`. The server reads files a run could have written only as regular files whose real path, checked on the open descriptor, is inside the run's folder or the repository |
+| Run launcher (hosted) | The `runner` service alone holds the Docker socket: uid 1000 with the socket's group, no capability, no network, read-only; accepts one request type from `app` over a Unix socket, builds each container from a fixed template, mounts only subpaths of the data volume, and prepares repositories and browsers in the same kind of container (`docker compose exec runner`); no project code runs in `app` |
 | Uploaded files | Parsed in a permission-restricted worker with limits |
+| PDF printing (hosted) | Chromium sandbox on, in the separate `pdf` container: no network, data or secrets, no capability except `SYS_CHROOT` (unusable by uid 1000), read-only; `app` reaches its socket over a read-only mount; `app` keeps Docker's default seccomp |
 | AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates |
 
 ## 8. Configuration reference
@@ -336,6 +347,8 @@ the account may do; the server checks every call regardless.
 | `--public-origin <https://host>` | unset | Hosted mode: the HTTPS origin users open; turns on accounts and the access policy |
 | `--bootstrap-admin <username>` | unset | Hosted mode: the admin created when there are no accounts; required on the first start |
 | `--bootstrap-password-file <file>` | unset | That admin's temporary password |
+| `--pdf-socket <path>` | unset | Hosted: print PDFs through the `pdf` container's socket instead of a local browser; `entrypoint.sh` passes `/run/pdf/print.sock` |
+| `--run-socket <path>` | unset | Run suites through the `runner` service's socket, one container per run (ADR 0005); `entrypoint.sh` passes `/run/runner/run.sock`. With `--public-origin` and without it, runs end `runner-unavailable` |
 
 ### Container environment (`deploy/entrypoint.sh`)
 
@@ -353,7 +366,8 @@ reach it anyway.
 
 ### VM settings (`/opt/test-bench/.env`, template `deploy/env.example`)
 
-`TB_ROOT`, `TB_DATA`, `TB_HOSTNAME`, `TB_ADMIN_USERNAME`.
+`TB_ROOT`, `TB_DATA`, `TB_HOSTNAME`, `TB_ADMIN_USERNAME`, `TB_DOCKER_GID` (group of
+`/var/run/docker.sock`, given to the `runner` service).
 
 ## 9. Deployment
 
@@ -376,11 +390,18 @@ flowchart LR
 | --------- | ----- | ---- |
 | `caddy` | `caddy:2.10` | TLS (ACME or company certificate), compression, reverse proxy to loopback |
 | `app` | `<acr>/test-bench:<commit>` | Test Bench server and web app; `network_mode: service:caddy` |
+| `pdf` | same image | Prints report PDFs for `app` over the `pdf-socket` tmpfs volume (`app` mounts it read-only); no network, data or secrets; `deploy/pdf-seccomp.json` (ADR 0002) |
+| `runner` | same image | Starts one container per suite run for `app` over the `runner-socket` tmpfs volume (`app` mounts it read-only); holds the Docker socket and the data volume read-only; no network (ADR 0005) |
+| run containers | same image | One per active run, created and removed by `runner`, on the `<project>-runs` network; not compose services |
 
-The image (`Dockerfile`): `node:24-bookworm-slim`, production dependencies, built web app, `git`,
-`git-lfs`, `chromium` (PDF), `tini` (reaps test processes), user `node` (uid 1000), `HEALTHCHECK` on
-`/healthz`. The compose files ship inside the image (`/app/deploy`), so configuration and code are
-released together.
+The data disk is mounted through the named volume `data` (a bind of `TB_DATA`), so `runner` can mount
+parts of it into run containers by subpath. Docker Engine 26 or newer.
+
+The image (`Dockerfile`): `node:24.22.1-bookworm-slim` (pinned, same Node as the CI node jobs: `deploy/README.md`
+section 1 step 6), production dependencies, built web app, `git`,
+`git-lfs`, `chromium` (PDF), `tini` (reaps test processes), `iproute2` (the metadata block of run
+containers), user `node` (uid 1000), `HEALTHCHECK` on `/healthz`. The compose files ship inside the image
+(`/app/deploy`), so configuration and code are released together.
 
 ### 9.2 Why one VM per environment, not Container Apps
 
@@ -434,51 +455,95 @@ account rules in section 6 are built for.
 | Vault passphrase (32+ random characters) | Key Vault `vault-passphrase` | `/opt/test-bench/secrets/vault_passphrase`, owner uid 1000, mode 400 |
 | First admin's temporary password (12+ characters) | Key Vault `admin-password` | `/opt/test-bench/secrets/admin_password`, owner uid 1000, mode 400; read only while there are no accounts |
 | Hostname, first admin's username | Infrastructure settings | `/opt/test-bench/.env` |
-| Image tag | GitLab CI | `/opt/test-bench/release/image.env`, written by `deploy.sh` |
+| Image reference (registry digest) | GitLab CI | `/opt/test-bench/release/image.env`, written by `deploy.sh` |
 | Accounts, roles, members | Admins and leads, in the UI | `bench.db` (passwords hashed) |
 | Project secrets (tokens for apps under test, trackers) | Leads, in the UI | Encrypted in `bench.db` |
 
 Rotating the passphrase is not supported in the MVP; treat it like a root key.
+
+Only `app` mounts the vault passphrase and the admin password. The secrets a suite names reach its run
+container only as files in that run's scratch folder (`tmp/<runId>/`, mode 600, removed after the run): file
+secrets as today, variables in one environment file read after the drop to uid 1000. They never pass through
+`runner` or into the container configuration Docker stores (ADR 0005).
 
 ### 9.6 CI/CD
 
 ```mermaid
 flowchart LR
   mr[Merge request] --> policy[policy: commits, branch, description] & check
-  main[Default branch commit] --> check[check: guard, licences, typecheck, tests, build] --> build[build-image: docker build, push :sha] --> dev[deploy-dev: automatic]
-  rc[Tag vX.Y.Z-rc.N] --> check2[check] --> build2[build-image: reuses :sha] --> stg[deploy-staging: manual]
-  rel[Tag vX.Y.Z] --> check3[check] --> build3[build-image: reuses :sha] --> stg2[deploy-staging: manual] & prod[deploy-production: manual]
+  main[Default branch commit] --> check[check: guard, licences, typecheck, tests, build] --> build[build-image: docker build, push :sha, resolve digest] --> dev[deploy-dev: automatic]
+  rc[Tag vX.Y.Z-rc.N] --> check2[check] --> build2[build-image: reuses :sha digest] --> stg[deploy-staging: manual]
+  rel[Tag vX.Y.Z] --> check3[check] --> build3[build-image: reuses :sha digest] --> stg2[deploy-staging: manual] --> prod[deploy-production: manual, needs deploy-staging]
+  dev --> sdev[smoke-dev]
+  stg --> sstg[smoke-staging]
+  stg2 --> sstg2[smoke-staging]
+  prod --> sprod[smoke-production]
 ```
 
 - One image per commit, tagged with the short commit SHA, built once and promoted unchanged.
+  `build-image` hands one registry digest (`DEPLOY_IMAGE` in `build.env`, kept 90 days) to every deploy
+  job of its pipeline, so staging and production of one tag pipeline run the same content even if the
+  tag is pushed again; production refuses a digest that staging did not deploy in that pipeline
+  ([ADR 0004](adr/0004-deploy-by-registry-digest.md)).
+- `build-image` prints a PDF with the new image (`scripts/check-image-pdf.mjs` starts its `pdf` service as
+  compose does) before `docker push`, so an image that cannot export PDF is never tagged. Merge request
+  pipelines build no image and do not run it.
+- Production starts only after `deploy-staging` succeeded in the same tag pipeline: `deploy-production`
+  `needs` it, so GitLab does not let it start before. A staging job that failed and was retried
+  successfully counts; a staging deploy from the `vX.Y.Z-rc.N` pipeline does not, so the `vX.Y.Z`
+  pipeline deploys the same image to staging again. There is no bypass in CI, not even for hotfixes,
+  once pipeline variables are restricted (below).
 - `deploy-*` jobs log in with the environment's service principal and run
-  `az vm run-command invoke … /opt/test-bench/deploy.sh <image>`. `deploy.sh` pulls the image, copies
-  `/app/deploy` from it into `/opt/test-bench/release` (keeping the previous one as `release.previous`),
-  runs `docker compose up -d` and waits up to 200 s for the app's health check. The job passes only if
-  the script printed `DEPLOY OK`.
+  `az vm run-command invoke … /opt/test-bench/deploy.sh <acr>/test-bench@sha256:…`. `deploy.sh` refuses
+  any other reference, pulls the image, copies `/app/deploy` from it into `/opt/test-bench/release`
+  (keeping the previous one as `release.previous`), runs `docker compose up -d` and waits up to 200 s for
+  the app's health check. The job passes only if the last line of the script's stdout is exactly
+  `DEPLOY OK <reference>` (`scripts/check-deploy-output.sh`).
+- After each deploy job, `smoke-<env>` (`scripts/smoke.mjs`, [ADR 0001](adr/0001-post-deploy-smoke-job.md))
+  checks the live URL from the runner without signing in: `/healthz`, the page, one asset, 401 from
+  `/api/v1/projects`. A red smoke job fails the pipeline; it does not roll back.
 - `resource_group` serialises deployments per environment.
 - Protect `v*` tags and the `production` environment in GitLab so only maintainers can release.
+- Set "Minimum role to use pipeline variables" to "No one allowed". Otherwise whoever runs a pipeline or
+  plays a manual job can override `CI_COMMIT_SHORT_SHA` or the target VM and get around the staging
+  gate.
+- Each job sees only the secrets it uses ([ADR 0003](adr/0003-ci-secrets-scoped-to-the-jobs-that-use-them.md)):
+  a `deploy-<env>` job its environment's Azure and VM variables, `build-image` the registry push
+  credentials through the `registry` environment (`action: access`, no deployment recorded), and
+  `check`, `policy`, `visual` and the smoke jobs none of them. Secrets are environment-scoped (table
+  below); the smoke jobs declare no environment, so they get only the `*` variables (the URLs,
+  registry host and denylist), no secret.
+- CI installs run `pnpm install --frozen-lockfile --ignore-scripts`; `check`, `policy` and the smoke jobs
+  use one pinned `node:24.x.y` image, updated by hand (`deploy/README.md` section 1 step 6); both
+  `Dockerfile` stages use the same version (`-bookworm-slim`). `packageManager` pins pnpm with corepack's
+  `+sha512` hash, so a changed download fails every install.
+- `build-image` reaches its Docker-in-Docker service over TLS on 2376 with client certificates; the runner
+  must share `/certs/client` ([ADR 0006](adr/0006-image-build-reaches-dind-over-tls.md)).
 
-CI/CD variables (masked; protected for staging and production):
+CI/CD variables (masked where GitLab allows it; all protected except `TEST_BENCH_DENYLIST`, which merge request pipelines need):
 
-| Variable | Scope |
-| -------- | ----- |
-| `ACR_LOGIN_SERVER`, `ACR_USERNAME`, `ACR_PASSWORD` | Push to the registry |
-| `DEV_` / `STG_` / `PROD_` + `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` | Deploy identity per environment |
-| `DEV_` / `STG_` / `PROD_` + `VM_RESOURCE_GROUP`, `VM_NAME`, `URL` | Target VM and environment URL |
-| `TEST_BENCH_DENYLIST` | Coupling guard in `check` |
+| Variable | Use | Environment scope |
+| -------- | --- | ----------------- |
+| `ACR_LOGIN_SERVER` | Registry host | `*` |
+| `ACR_USERNAME`, `ACR_PASSWORD` | Push to the registry | `registry` |
+| `DEV_` / `STG_` / `PROD_` + `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` | Deploy identity per environment | `dev` / `staging` / `production` |
+| `DEV_` / `STG_` / `PROD_` + `VM_RESOURCE_GROUP`, `VM_NAME` | Target VM | `dev` / `staging` / `production` |
+| `DEV_URL`, `STG_URL`, `PROD_URL` | Environment URL for the smoke jobs | `*` |
+| `TEST_BENCH_DENYLIST` | Coupling guard in `check` | `*` |
 
 The `check` job needs the denylist: it fails in CI when the variable is missing.
 
 ### 9.7 Release, rollback and migrations
 
 - Release: merge to the default branch (dev updates itself), tag `vX.Y.Z-rc.1` and deploy staging,
-  accept, tag `vX.Y.Z` on the same commit and deploy production.
+  accept, tag `vX.Y.Z` on the same commit, deploy staging again in that pipeline, then production.
 - Migrations run when the new container starts. The server first copies the database to
   `backups/bench.db.v<old>-<time>.bak`, then applies each step in its own transaction. A newer database
   than the code knows is refused.
-- Rollback of code: rerun the deploy job of an earlier pipeline, or on the VM
-  `sudo /opt/test-bench/deploy.sh <acr>/test-bench:<old-sha>`.
+- Rollback of code: rerun the deploy job of an earlier pipeline (while its artifacts are kept, 90 days),
+  or on the VM `sudo /opt/test-bench/deploy.sh <acr>/test-bench@sha256:<old digest>`, the digest taken
+  from the old job's `DEPLOY OK` line or `release.previous/image.env`. The `:<old-sha>` tag form still
+  works but is not protected against a re-pushed tag.
 - Rollback across a migration: the old code refuses the newer database. Stop the stack, restore the
   `.bak` file from before the migration (or the Azure Backup snapshot), then deploy the old image. Data
   written since the upgrade is lost, so prefer a fix forward.
@@ -508,7 +573,7 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | CI ingest of JUnit or CTRF | Yes | Needs the instance reachable from CI runners |
 | Run history, comparison, flaky cases, quarantine, release gate | Yes | |
 | Reports in every format | Yes | PDF through the bundled Chromium |
-| Running suites on the server | Operator setup | The repository must be cloned on the data disk (`/data/repos/<name>`) with its dependencies installed and its browsers available; then add it in the UI with that path. Runs reach only the network the VM reaches |
+| Running suites on the server | Operator setup | The repository must be cloned on the data disk directly under `/data/repos` (`/data/repos/<name>`, a real folder, not a link) with its dependencies installed, and its own Playwright browsers in `/data/ms-playwright/<name>`, both through `runner`'s prepare command (`deploy/README.md` section 4), never inside `app`; then add it in the UI with that path. Each run executes in its own container (ADR 0005, section 7): it sees only that repository, its own run folders and that repository's browsers, and reaches the network the VM reaches except the metadata endpoint, Azure's host endpoint and the server's own ports. Any other folder (`/data/repos/a/b`, a link) or a folder another project already uses ends the run `repository-not-allowed` |
 | AI text and code jobs | Off | Turn AI off with the workspace switch on the Workbench page after the first start. The image has no agent CLI; agents need credentials and an isolation provider in the container |
 | MCP server | Local only | stdio, for agents on a developer machine |
 

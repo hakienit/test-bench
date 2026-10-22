@@ -48,7 +48,8 @@ phase('Reproduce')
 const repro = await agent(
   `Bug ticket ${ID} (private/board/${ID}.md). Write the smallest automated test that fails because of this bug, run it to show it fails, ` +
     `and name the engineer who owns the code at fault (CLAUDE.md, Team).`,
-  { agentType: 'qa-engineer', schema: REPRO, label: 'reproduce' },
+  // Finding a root cause is the hard part of a bug: sonnet at its ceiling.
+  { agentType: 'qa-engineer', effort: 'xhigh', schema: REPRO, label: 'reproduce' },
 )
 if (!repro || !repro.reproduced) return { ticket: ID, reproduced: false, analysis: repro ? repro.analysis : 'qa-engineer did not finish' }
 
@@ -56,13 +57,14 @@ phase('Fix')
 const fix = await agent(
   `Bug ticket ${ID}. The failing test ${repro.test} shows it. Analysis: ${repro.analysis}\n` +
     `Fix the root cause in shared code (check every caller), keep the test unchanged, and run your package's tests.`,
-  { agentType: repro.owner || 'backend-engineer', label: 'fix' },
+  { agentType: repro.owner || 'backend-engineer', effort: 'xhigh', label: 'fix' },
 )
 
 phase('Verify')
 const [gates, review] = await parallel([
   () => agent(`Bug ticket ${ID}: run ${repro.test}, then pnpm check (and e2e if apps/web or apps/server changed). Report failures as findings.`, {
-    agentType: 'qa-engineer', schema: FINDINGS, phase: 'Verify', label: 'gates',
+    // Only runs commands and reports: haiku is enough.
+    agentType: 'qa-engineer', model: 'haiku', effort: 'max', schema: FINDINGS, phase: 'Verify', label: 'gates',
   }),
   () => agent(`Bug ticket ${ID}: review the uncommitted fix (git diff). Is the root cause fixed, are other callers safe, is the test meaningful?`, {
     agentType: 'code-reviewer', schema: FINDINGS, phase: 'Verify', label: 'review',

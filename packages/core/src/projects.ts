@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import { audit } from "./audit.ts";
 import type { Db } from "./db.ts";
 import { branch, branches, httpUrl, InputError, multilineText, origins, repositoryLocation, text } from "./validate.ts";
@@ -192,6 +193,13 @@ export function getRepository(db: Db, id: string): Repository {
   const row = db.prepare("SELECT * FROM repositories WHERE id = ?").get(id) as Row | undefined;
   if (!row) throw new NotFoundError("repository");
   return repository(row);
+}
+
+/** True when a repository of another project points at the same folder (hosted runs refuse it, TB-008). */
+export function repositoryShared(db: Db, id: string): boolean {
+  const current = getRepository(db, id);
+  const others = db.prepare("SELECT location FROM repositories WHERE project_id != ?").all(current.projectId) as Array<{ location: string }>;
+  return others.some((row) => resolve(row.location) === resolve(current.location));
 }
 
 export function createRepository(db: Db, projectId: string, input: Record<string, unknown>): Repository {

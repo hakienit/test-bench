@@ -9,6 +9,40 @@ export interface ProcessResult {
 }
 
 /**
+ * Splits output into lines per stream. Past `maxBytes` (both streams together) it drops the rest and
+ * calls `onLimit` once. Shared by local runs and runs streamed back from the hosted launcher.
+ */
+export function lineReader(
+  maxBytes: number,
+  onLine: (line: string, stream: "stdout" | "stderr") => void,
+  onLimit: () => void,
+) {
+  let bytes = 0;
+  let limited = false;
+  const buffers = { stdout: "", stderr: "" };
+  return {
+    push(stream: "stdout" | "stderr", chunk: string) {
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > maxBytes) {
+        if (!limited) {
+          limited = true;
+          onLimit();
+        }
+        return;
+      }
+      buffers[stream] += chunk;
+      const lines = buffers[stream].split(/\r?\n/);
+      buffers[stream] = lines.pop() ?? "";
+      for (const line of lines) onLine(line, stream);
+    },
+    end(stream: "stdout" | "stderr") {
+      if (buffers[stream]) onLine(buffers[stream], stream);
+      buffers[stream] = "";
+    },
+  };
+}
+
+/**
  * Runs a process tree without a shell, streams its lines, and ends the whole tree on timeout,
  * cancel or output overflow (Playwright web servers would outlive a plain kill).
  */
@@ -32,7 +66,7 @@ export function runProcess(options: {
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const state = { timedOut: false, cancelled: false, outputLimited: false, bytes: 0, settled: false };
+    const state = { timedOut: false, cancelled: false, outputLimited: false, settled: false };
 
     const killTree = () => {
       try {
@@ -68,24 +102,14 @@ export function runProcess(options: {
     };
     options.signal.addEventListener("abort", onAbort, { once: true });
 
+    const output = lineReader(options.maxOutputBytes, options.onLine, () => {
+      state.outputLimited = true;
+      killTree();
+    });
     for (const stream of ["stdout", "stderr"] as const) {
-      let buffer = "";
       child[stream].setEncoding("utf8");
-      child[stream].on("data", (chunk: string) => {
-        state.bytes += Buffer.byteLength(chunk);
-        if (state.bytes > options.maxOutputBytes) {
-          if (!state.outputLimited) {
-            state.outputLimited = true;
-            killTree();
-          }
-          return;
-        }
-        buffer += chunk;
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() ?? "";
-        for (const line of lines) options.onLine(line, stream);
-      });
-      child[stream].on("end", () => buffer && options.onLine(buffer, stream));
+      child[stream].on("data", (chunk: string) => output.push(stream, chunk));
+      child[stream].on("end", () => output.end(stream));
     }
 
     const finish = (exitCode: number | null) => {

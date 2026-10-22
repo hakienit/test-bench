@@ -31,6 +31,7 @@ import {
   transaction,
   type User,
 } from "@test-bench/core";
+import { readContained } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
 import { authorize, visibleProjects } from "./access.ts";
 import { HttpError, json, readJson } from "./http.ts";
@@ -52,14 +53,16 @@ export interface ApiContext {
   /** Hosted instances: the signed-in account and its session token; unset on a local instance. */
   user?: User;
   session?: string;
+  /** Hosted: the `pdf` container's socket (`--pdf-socket`); unset prints with a local browser. */
+  pdfSocket?: string;
 }
 
 /** A binary answer (run screenshots) instead of JSON. */
 export class FileReply {
-  readonly path: string;
+  readonly buffer: Buffer;
   readonly type: string;
-  constructor(path: string, type: string) {
-    this.path = path;
+  constructor(buffer: Buffer, type: string) {
+    this.buffer = buffer;
     this.type = type;
   }
 }
@@ -116,6 +119,7 @@ export type Handler = (
 ) => unknown | Promise<unknown>;
 
 const ID = "([0-9a-f-]{36})";
+const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 const RUN = "(RUN-[0-9TZ]+-[A-F0-9]{8})";
 export type Route = [method: string, pattern: RegExp, handler: Handler, status?: number];
 
@@ -283,7 +287,10 @@ export const routes: Route[] = [
     async (c, [id, index]) => {
       const image = (await c.runs.images(id!))[Number(index)];
       if (!image) throw new HttpError(404, "not-found");
-      return new FileReply(image.path, "image/png");
+      // Hosted: a regular file inside the run's artifacts folder only (ADR 0005), never a link out of it.
+      const data = c.runs.confined ? await readContained(image.path, c.runs.artifactsDir(id!), MAX_IMAGE_BYTES) : await readFile(image.path);
+      if (!data) throw new HttpError(404, "not-found");
+      return new FileReply(data, "image/png");
     },
   ],
   [
@@ -304,7 +311,7 @@ export async function handleApi(context: ApiContext, request: IncomingMessage, r
     const result = await handler(context, match.slice(1), request);
     if (result instanceof FileReply) {
       response.writeHead(200, { "Content-Type": result.type });
-      response.end(await readFile(result.path));
+      response.end(result.buffer);
     } else if (result instanceof Download) {
       response.writeHead(200, {
         "Content-Type": result.type,

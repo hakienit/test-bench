@@ -2,6 +2,7 @@
 // Chromium, Brave), so the PDF looks exactly like the printed HTML. Nothing is downloaded or installed.
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { delimiter, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { safeEnvironment } from "@test-bench/core";
@@ -40,11 +41,56 @@ export async function findBrowser(env: NodeJS.ProcessEnv = process.env): Promise
   return null;
 }
 
+const MAX_PDF = 64 * 1024 * 1024;
+
+/** Hosted: the `pdf` container prints (print-server.ts, ADR 0002); every failure is pdf-failed. */
+function printThrough(socket: string, html: string): Promise<Buffer> {
+  const body = Buffer.from(html, "utf8");
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({
+      socketPath: socket,
+      method: "POST",
+      path: "/pdf",
+      headers: { "Content-Type": "text/html; charset=utf-8", "Content-Length": body.length },
+      agent: false,
+    });
+    const fail = () => {
+      clearTimeout(timer);
+      request.destroy();
+      reject(new ReportError("pdf-failed"));
+    };
+    // Whole exchange, queue wait included; the service stops each print after 90 s.
+    const timer = setTimeout(fail, 150_000);
+    request.on("error", fail);
+    request.on("response", (response) => {
+      if (response.statusCode !== 200) return fail();
+      const chunks: Buffer[] = [];
+      let size = 0;
+      response.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > MAX_PDF) fail();
+        else chunks.push(chunk);
+      });
+      response.on("end", () => {
+        const pdf = Buffer.concat(chunks);
+        if (pdf.subarray(0, 5).toString() !== "%PDF-") return fail();
+        clearTimeout(timer);
+        resolve(pdf);
+      });
+      response.on("error", fail);
+      response.on("close", () => response.complete || fail());
+    });
+    request.end(body);
+  });
+}
+
 /**
  * Prints the HTML to PDF in a throw-away browser profile with networking blocked; the page size and
- * footer come from the report's own @page rules.
+ * footer come from the report's own @page rules. With `socket`, the hosted `pdf` container prints instead.
+ * `scripts: false` (the print service) also turns JavaScript off; reports are CSS only.
  */
-export async function htmlToPdf(html: string, scratch: string, env: NodeJS.ProcessEnv = process.env): Promise<Buffer> {
+export async function htmlToPdf(html: string, scratch: string, env: NodeJS.ProcessEnv = process.env, { socket, scripts = true }: { socket?: string; scripts?: boolean } = {}): Promise<Buffer> {
+  if (socket !== undefined) return printThrough(socket, html);
   const browser = await findBrowser(env);
   if (!browser) throw new ReportError("pdf-browser-missing");
   await mkdir(scratch, { recursive: true });
@@ -53,6 +99,12 @@ export async function htmlToPdf(html: string, scratch: string, env: NodeJS.Proce
     const page = join(dir, "report.html");
     const output = join(dir, "report.pdf");
     await writeFile(page, html);
+    // The profile's content setting, not --blink-settings=scriptEnabled=false: with that switch headless
+    // chromium exits 0 without writing the PDF.
+    if (!scripts) {
+      await mkdir(join(dir, "profile", "Default"), { recursive: true });
+      await writeFile(join(dir, "profile", "Default", "Preferences"), JSON.stringify({ profile: { default_content_setting_values: { javascript: 2 } } }));
+    }
     await new Promise<void>((resolve, reject) =>
       execFile(
         browser,

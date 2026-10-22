@@ -11,16 +11,18 @@ import {
   getSuite,
   InputError,
   listResults,
+  repositoryShared,
   type Run,
   type RunOptions,
   runOptions,
   saveResults,
   updateRunStatus,
 } from "@test-bench/core";
-import { executeRun, type ProgressEvent } from "@test-bench/runners";
+import { executeRun, type ProgressEvent, readContained, runnerReady } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
 
 export const MAX_QUEUE = 20;
+const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 
 interface Active {
   runId: string;
@@ -55,11 +57,17 @@ export class RunManager {
   private active: Active | null = null;
   private queue: string[] = [];
   private idle: Promise<void> = Promise.resolve();
+  private readonly confinement: { socket?: string; required?: boolean };
 
-  constructor(db: Db, vault: Vault, dataDir: string) {
+  /**
+   * `socket`: the hosted launcher's (`--run-socket`, ADR 0005); every run executes in its own container.
+   * `required` (hosted): without a usable launcher, runs end `runner-unavailable` and nothing runs here.
+   */
+  constructor(db: Db, vault: Vault, dataDir: string, confinement: { socket?: string; required?: boolean } = {}) {
     this.db = db;
     this.vault = vault;
     this.dataDir = dataDir;
+    this.confinement = confinement;
     db.prepare("UPDATE runs SET status = 'error', error_code = 'server-restarted', finished_at = ? WHERE status = 'running'").run(
       new Date().toISOString(),
     );
@@ -193,9 +201,13 @@ export class RunManager {
       const run = getRun(this.db, runId);
       const suite = getSuite(this.db, run.suiteId!);
       const target = suite.targets.find((item) => item.id === run.target) ?? suite.targets[0]!;
+      const socket = this.confinement.socket;
+      if (this.confinement.required && !socket) throw new Refusal("runner-unavailable");
       if (!suite.repositoryId) throw new Refusal("repository-required");
       const repository = getRepository(this.db, suite.repositoryId);
       if (!isAbsolute(repository.location)) throw new Refusal("repository-not-local");
+      // One checkout per project: a folder another project also points at could carry that project's code into this run.
+      if (socket && repositoryShared(this.db, repository.id)) throw new Refusal("repository-not-allowed");
       const root = run.worktree ?? repository.location;
       const cwd = resolve(root, suite.workingDir);
       const rel = relative(root, cwd);
@@ -203,10 +215,14 @@ export class RunManager {
 
       // The checked-in script must still be what the suite was set up for.
       if (suite.scriptPin) {
-        const manifest = JSON.parse(await readFile(join(cwd, "package.json"), "utf8").catch(() => "{}"));
+        const file = join(cwd, "package.json");
+        const raw = socket ? (await readContained(file, root, MAX_MANIFEST_BYTES))?.toString("utf8") : await readFile(file, "utf8").catch(() => null);
+        const manifest = JSON.parse(raw ?? "{}");
         if (manifest.scripts?.[suite.scriptPin.script] !== suite.scriptPin.expected) throw new Refusal("project-script-changed");
       }
 
+      // Checked before any secret is decrypted: an unreachable launcher never gets a run.
+      if (socket && !(await runnerReady(socket))) throw new Refusal("runner-unavailable");
       const environment = run.environmentId ? getEnvironment(this.db, run.environmentId) : null;
       const secrets = this.vault.resolve(suite.projectId, environment?.id ?? null, suite.secretNames);
       const missing = suite.secretNames.filter((name) => !secrets.has(name));
@@ -243,6 +259,7 @@ export class RunManager {
         scratchDir: join(this.dataDir, "tmp", runId),
         timeoutMs: suite.timeoutMinutes * 60_000,
         signal: controller.signal,
+        confinement: socket ? { socket, runId, repository: root } : undefined,
         onEvent: (event: ProgressEvent) => {
           const progress = this.active!.progress;
           if (event.total !== undefined && event.total !== null) progress.total = event.total;
@@ -264,13 +281,20 @@ export class RunManager {
     }
   }
 
+  /** Runs execute in containers through the launcher (ADR 0005); files they wrote are then read only through readContained. */
+  get confined(): boolean {
+    return Boolean(this.confinement.socket);
+  }
+
   artifactsDir(runId: string) {
     return join(this.dataDir, "artifacts", runId);
   }
 
   /** PNG files the run left behind, by position; the browser asks for an index, never a path. */
   async images(runId: string): Promise<Array<{ index: number; name: string; size: number; path: string }>> {
-    getRun(this.db, runId);
+    const run = getRun(this.db, runId);
+    // Hosted: only once the run is over, as while it runs its code could still swap a listed file for a link.
+    if (this.confined && (run.status === "queued" || run.status === "running" || this.active?.runId === runId)) return [];
     const root = this.artifactsDir(runId);
     const files = await readdir(root, { recursive: true }).catch(() => [] as string[]);
     const images = [];

@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runSandboxed } from "../import/worker-process.mjs";
-import { caseTemplate, EXPORT_FORMATS, exportCases, extractText, importCases, runReport } from "./index.ts";
+import { caseTemplate, EXPORT_FORMATS, exportCases, extractText, importCases, runReport, sandboxDeadlineMs, useTestDeadline } from "./index.ts";
+
+// Sandbox runs in these tests share the machine with other suites; they get the test deadline (TB-010).
+useTestDeadline();
+
+test("TB-010 AC4: the test deadline is 60 000 ms", () => {
+  assert.equal(sandboxDeadlineMs(), 60_000);
+});
+
+test("TB-010 AC2: a script slower than the production deadline answers under the test deadline", async () => {
+  assert.deepEqual(await runSandboxed("sandbox-probe.fixture.mjs", ["slow"], Buffer.alloc(0)), { ok: true });
+});
 
 test("extracts plain text from PDF and DOCX requirement files", async () => {
   for (const format of ["pdf", "docx"] as const) {

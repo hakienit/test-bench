@@ -264,6 +264,9 @@ export const RUN_ERRORS: Record<string, string> = {
   cancelled: "Cancelled.",
   "server-restarted": "Test Bench restarted during the run.",
   "server-stopped": "Test Bench stopped before the run started.",
+  "runner-unavailable": "The isolated runner is not available, so the suite was not started. Ask an admin to check the runner service.",
+  "repository-not-allowed": "On this instance the repository must be its own folder directly under /data/repos, not used by another project.",
+  "confinement-failed": "The run could not be isolated, so the suite was not started. Ask an admin to check the runner service.",
 };
 
 export type CaseOutcome = "passed" | "failed" | "flaky" | "skipped";

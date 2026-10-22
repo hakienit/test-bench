@@ -7,6 +7,8 @@ playwright-report/
 *.log
 .env*
 .worktrees/
+# Persisted output of the global ui-ux-pro-max skill; the design system lives in packages/ui.
+/design-system/
 # Local development data; the real data directory lives outside the repo.
 .test-bench/
 # Private notes linked in by pnpm private:link; never committed.

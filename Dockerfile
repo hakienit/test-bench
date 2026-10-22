@@ -1,7 +1,8 @@
 # Hosted Test Bench (docs/architecture.md, "Deployment"). Build: docker build -t test-bench .
 # The server runs its TypeScript sources directly (Node strips types), so only the web app is built.
 
-FROM node:24-bookworm-slim AS build
+# Same Node as the CI node jobs (.gitlab-ci.yml); update together (deploy/README.md section 1 step 6).
+FROM node:24.22.1-bookworm-slim AS build
 WORKDIR /src
 RUN corepack enable
 COPY . .
@@ -12,14 +13,17 @@ RUN pnpm install --frozen-lockfile --ignore-scripts \
   && pnpm --filter @test-bench/web build \
   && pnpm install --frozen-lockfile --ignore-scripts --prod
 
-FROM node:24-bookworm-slim
-# git and git-lfs for repositories and agent worktrees, chromium for PDF reports, tini to reap test processes.
+FROM node:24.22.1-bookworm-slim
+# git and git-lfs for repositories and agent worktrees, chromium for PDF reports, tini to reap test processes,
+# iproute2 for the metadata block of hosted run containers (deploy/run-entry.sh, ADR 0005).
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates git git-lfs chromium fonts-dejavu-core tini \
+  && apt-get install -y --no-install-recommends ca-certificates git git-lfs chromium fonts-dejavu-core tini iproute2 \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /src /app
-RUN chmod 755 /app/deploy/entrypoint.sh
+RUN chmod 755 /app/deploy/entrypoint.sh /app/deploy/run-entry.sh
+# Mount point of the pdf-socket volume; its tmpfs options set uid 1000 and mode 700 (ADR 0002, deploy/compose.yaml).
+RUN install -d -o node -g node -m 700 /run/pdf
 # The node user (uid 1000) owns only the data volume; the code stays read-only to it.
 USER node
 ENV NODE_ENV=production

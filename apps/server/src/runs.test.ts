@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
@@ -8,6 +11,7 @@ import {
   createEnvironment,
   createProject,
   createRepository,
+  createRun,
   createSuite,
   getRun,
   type Db,
@@ -16,6 +20,7 @@ import {
   listResults,
   openDb,
   prepareDataDir,
+  updateRunStatus,
 } from "@test-bench/core";
 import { MemoryProvider, Vault } from "@test-bench/vault";
 import { optionArgs, RunManager } from "./runs.ts";
@@ -145,4 +150,181 @@ test("cancel a queued run and the active run", async () => {
   runs.cancel(active.id);
   await runs.whenIdle();
   assert.equal(getRun(db, active.id).status, "cancelled");
+});
+
+// TB-008 (ADR 0005): hosted runs go to the launcher or nowhere. A stand-in test tool writes marker.txt when it is spawned here.
+async function stubRepository(name: string) {
+  const dir = join(base, name);
+  await mkdir(join(dir, "node_modules", "vitest"), { recursive: true });
+  await writeFile(
+    join(dir, "node_modules", "vitest", "vitest.mjs"),
+    'import { writeFileSync } from "node:fs";\nwriteFileSync(new URL("../../marker.txt", import.meta.url), "ran");\n',
+  );
+  const repository = createRepository(db, projectId, { name, location: dir });
+  return { dir, marker: join(dir, "marker.txt"), repositoryId: repository.id };
+}
+
+const pipe = (name: string) => (process.platform === "win32" ? `\\\\.\\pipe\\tb-${name}-${randomUUID()}` : join(base, name + ".sock"));
+
+/** Counts how often the vault decrypts secrets while `work` runs. */
+async function countResolves(work: () => Promise<void>): Promise<number> {
+  const original = vault.resolve.bind(vault);
+  let calls = 0;
+  vault.resolve = (...args) => (calls++, original(...args));
+  try {
+    await work();
+  } finally {
+    vault.resolve = original;
+  }
+  return calls;
+}
+
+test("TB-008 C18: hosted without a launcher ends runner-unavailable: nothing spawned, no secret decrypted", async () => {
+  const stub = await stubRepository("hosted-no-socket");
+  vault.set({ projectId, name: "HOSTED_SECRET", value: TOKEN });
+  const suite = createSuite(db, projectId, { name: "Hosted", kind: "vitest", repositoryId: stub.repositoryId, secretNames: ["HOSTED_SECRET"] });
+
+  // The same suite on a local manager spawns the tool and decrypts the secret, so the checks below can fail.
+  let local = "";
+  const localResolves = await countResolves(async () => {
+    local = runs.enqueue({ suiteId: suite.id }).id;
+    await runs.whenIdle();
+  });
+  assert.equal(getRun(db, local).status, "passed");
+  assert.equal(localResolves, 1);
+  assert.ok(existsSync(stub.marker), "control: the local run spawned the tool");
+  await rm(stub.marker);
+
+  const hosted = new RunManager(db, vault, join(base, "data"), { required: true });
+  let run = "";
+  const resolves = await countResolves(async () => {
+    run = hosted.enqueue({ suiteId: suite.id }).id;
+    await hosted.whenIdle();
+  });
+  assert.equal(getRun(db, run).status, "error");
+  assert.equal(getRun(db, run).errorCode, "runner-unavailable");
+  assert.equal(resolves, 0, "no secret was decrypted");
+  assert.ok(!existsSync(stub.marker), "nothing was spawned in this process");
+  assert.ok(!listAudit(db, 500).some((entry) => entry.action === "run.start" && entry.target === run), "the run never started");
+  assert.deepEqual(listEvents(db, run), []);
+});
+
+test("TB-008 C18: an unreachable launcher ends runner-unavailable before the vault decrypts anything", async () => {
+  const stub = await stubRepository("hosted-dead-socket");
+  vault.set({ projectId, name: "DEAD_SECRET", value: TOKEN });
+  const suite = createSuite(db, projectId, { name: "Dead", kind: "vitest", repositoryId: stub.repositoryId, secretNames: ["DEAD_SECRET"] });
+  const hosted = new RunManager(db, vault, join(base, "data"), { socket: pipe("nobody"), required: true });
+  let run = "";
+  const resolves = await countResolves(async () => {
+    run = hosted.enqueue({ suiteId: suite.id }).id;
+    await hosted.whenIdle();
+  });
+  assert.equal(getRun(db, run).status, "error");
+  assert.equal(getRun(db, run).errorCode, "runner-unavailable");
+  assert.equal(resolves, 0, "runnerReady is checked before vault.resolve");
+  assert.ok(!existsSync(stub.marker), "the command did not start unconfined");
+});
+
+test("TB-008 C3/C4: with a launcher the run is posted to it, never spawned here, and secrets only travel in run.env", async () => {
+  const stub = await stubRepository("hosted-launcher");
+  vault.set({ projectId, name: "LAUNCH_SECRET", value: TOKEN });
+  const suite = createSuite(db, projectId, {
+    name: "Launched",
+    kind: "vitest",
+    repositoryId: stub.repositoryId,
+    secretNames: ["LAUNCH_SECRET"],
+    env: { SUITE_VAR: "suite-value-1" },
+  });
+  const socket = pipe("launcher");
+  const seen: { body: string; env: string }[] = [];
+  const launcher = createServer((request, response) => {
+    if (request.url === "/healthz") return void response.writeHead(200).end("ok");
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", async () => {
+      const { runId } = JSON.parse(body);
+      seen.push({ body, env: await readFile(join(base, "data", "tmp", runId, "run.env"), "utf8") });
+      response.writeHead(200, { "Content-Type": "application/x-ndjson" }).end('{"s":"stdout","d":"hello\\n"}\n{"exit":0}\n');
+    });
+  });
+  await new Promise<void>((done) => launcher.listen(socket, done));
+  try {
+    const hosted = new RunManager(db, vault, join(base, "data"), { socket, required: true });
+    const run = hosted.enqueue({ suiteId: suite.id });
+    await hosted.whenIdle();
+    assert.equal(getRun(db, run.id).status, "passed");
+    assert.ok(!existsSync(stub.marker), "the tool was not spawned in this process");
+    assert.equal(seen.length, 1);
+    const request = JSON.parse(seen[0]!.body);
+    assert.deepEqual(Object.keys(request).sort(), ["argv", "cwd", "repository", "runId"]);
+    assert.equal(request.repository, stub.dir);
+    assert.ok(!seen[0]!.body.includes(TOKEN) && !seen[0]!.body.includes("suite-value-1"), "no variable or secret in the request");
+    assert.ok(seen[0]!.env.includes("LAUNCH_SECRET=" + TOKEN + "\0") && seen[0]!.env.includes("SUITE_VAR=suite-value-1\0"));
+    assert.ok(!existsSync(join(base, "data", "tmp", run.id)), "the scratch folder with run.env is removed after the run");
+  } finally {
+    await new Promise((done) => launcher.close(done));
+  }
+});
+
+test("TB-008 C3: a confined run of a repository another project also points at is refused before any secret or launcher call", async () => {
+  const stub = await stubRepository("hosted-shared");
+  const other = createProject(db, { name: "Shares the folder" }).id;
+  vault.set({ projectId, name: "SHARED_SECRET", value: TOKEN });
+  const suite = createSuite(db, projectId, { name: "Shared", kind: "vitest", repositoryId: stub.repositoryId, secretNames: ["SHARED_SECRET"] });
+  const socket = pipe("shared");
+  let posted = 0;
+  const launcher = createServer((request, response) => {
+    if (request.url === "/healthz") return void response.writeHead(200).end("ok");
+    posted++;
+    request.resume();
+    request.on("end", () => response.writeHead(200, { "Content-Type": "application/x-ndjson" }).end('{"exit":0}\n'));
+  });
+  await new Promise<void>((done) => launcher.listen(socket, done));
+  try {
+    const hosted = new RunManager(db, vault, join(base, "data"), { socket, required: true });
+    const attempt = async () => {
+      let run = "";
+      const resolves = await countResolves(async () => {
+        run = hosted.enqueue({ suiteId: suite.id }).id;
+        await hosted.whenIdle();
+      });
+      return { run: getRun(db, run), resolves };
+    };
+    // The same folder written three ways: identical, with a trailing slash, through a `..` step.
+    for (const location of [stub.dir, stub.dir + "/", join(stub.dir, "node_modules", "..")]) {
+      const shared = createRepository(db, other, { name: "same-" + posted + "-" + location.length, location });
+      const refused = await attempt();
+      assert.equal(refused.run.status, "error", location);
+      assert.equal(refused.run.errorCode, "repository-not-allowed", location);
+      assert.equal(refused.resolves, 0, "no secret was decrypted for " + location);
+      assert.equal(posted, 0, "the launcher was never asked to run it");
+      db.prepare("DELETE FROM repositories WHERE id = ?").run(shared.id);
+    }
+    // Control: once no other project points at the folder, the same suite goes to the launcher.
+    const allowed = await attempt();
+    assert.equal(allowed.run.status, "passed");
+    assert.equal(posted, 1);
+    // A local run (no launcher) is not affected: local mode keeps working as before.
+    createRepository(db, other, { name: "same-local", location: stub.dir });
+    const local = runs.enqueue({ suiteId: suite.id });
+    await runs.whenIdle();
+    assert.equal(getRun(db, local.id).status, "passed");
+  } finally {
+    await new Promise((done) => launcher.close(done));
+  }
+});
+
+test("TB-008 B3: a hosted images() is empty while the run is live and lists them once it is over; a local one is unchanged", async () => {
+  const suite = createSuite(db, projectId, { name: "Shots", kind: "vitest", repositoryId });
+  const run = createRun(db, { projectId, suiteId: suite.id, label: "Shots" });
+  await mkdir(runs.artifactsDir(run.id), { recursive: true });
+  await writeFile(join(runs.artifactsDir(run.id), "shot.png"), "png");
+  const hosted = new RunManager(db, vault, join(base, "data"), { socket: pipe("images"), required: true });
+  for (const status of ["queued", "running"] as const) {
+    updateRunStatus(db, run.id, status);
+    assert.deepEqual(await hosted.images(run.id), [], status);
+    assert.deepEqual((await runs.images(run.id)).map((image) => image.name), ["shot.png"], "local mode lists them as before: " + status);
+  }
+  updateRunStatus(db, run.id, "passed");
+  assert.deepEqual((await hosted.images(run.id)).map((image) => image.name), ["shot.png"]);
 });

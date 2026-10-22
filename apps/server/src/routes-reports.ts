@@ -1,5 +1,6 @@
 // Report exports: one handler for every kind. The format must be one the kind offers (HTML always),
-// the layout is a person's choice (executive, formal, analysis); PDF prints the HTML in a local browser.
+// the layout is a person's choice (executive, formal, analysis); PDF prints the HTML in a local browser,
+// or in the hosted `pdf` container (ADR 0002).
 import { join } from "node:path";
 import { exportCases, runReport } from "@test-bench/cases";
 import { allResults, canonicalCases, getCycle, getProject, getRun, InputError, listCases, text } from "@test-bench/core";
@@ -76,7 +77,7 @@ async function exportReport(c: ApiContext, target: Target, params: URLSearchPara
   else if (format === "xlsx") buffer = await workbook(reportSheets(target.kind, data));
   else {
     try {
-      buffer = await htmlToPdf(renderHtml(target.kind, style, data, { print: true }), join(c.dataDir, "tmp"));
+      buffer = await htmlToPdf(renderHtml(target.kind, style, data, { print: true }), join(c.dataDir, "tmp"), process.env, { socket: c.pdfSocket });
     } catch (error) {
       // Not the request's fault: this computer cannot print right now.
       if (error instanceof ReportError) throw new HttpError(503, error.message);

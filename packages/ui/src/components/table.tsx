@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   Cell as AriaCell,
   type CellProps,
@@ -14,15 +15,34 @@ import { cx } from "../cx";
 
 export { TableBody } from "react-aria-components";
 
+/**
+ * A horizontally scrolling region that a keyboard can reach and scroll.
+ */
+// ponytail: always focusable (one extra Tab stop); make tabIndex conditional on overflow with a ResizeObserver if the stops bother keyboard users.
+export function ScrollArea({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return (
+    <div
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+      className={cx("relative overflow-x-auto rounded-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset", className)}
+    >
+      {children}
+    </div>
+  );
+}
+
 export function Table({
   className,
   ...props
 }: Omit<TableProps, "className"> & { className?: string }) {
   return (
-    <AriaTable
-      {...props}
-      className={cx("w-full border-separate border-spacing-0 text-xs", className)}
-    />
+    <ScrollArea label={props["aria-label"] ?? "Table"}>
+      <AriaTable
+        {...props}
+        className={cx("w-full border-separate border-spacing-0 text-xs", className)}
+      />
+    </ScrollArea>
   );
 }
 

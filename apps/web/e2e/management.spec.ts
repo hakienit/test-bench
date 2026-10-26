@@ -1,12 +1,6 @@
-import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { TOKEN } from "../playwright.config";
-import { chooseProject } from "./helpers";
-
-async function axe(page: Page) {
-  const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-  expect(result.violations.map((v) => v.id + ": " + v.nodes.map((n) => n.target).join(", "))).toEqual([]);
-}
+import { axe, chooseProject } from "./helpers";
 
 
 test("cases, requirements, a keyboard-driven manual cycle and an ingested run with quarantine", async ({ page }) => {
@@ -27,7 +21,7 @@ test("cases, requirements, a keyboard-driven manual cycle and an ingested run wi
   await expect(page.getByRole("rowheader", { name: "FRD-1" })).toBeVisible();
 
   await page.getByRole("radio", { name: "Cases" }).click();
-  await page.getByRole("button", { name: "New case" }).click();
+  await page.getByRole("button", { name: "New case" }).first().click();
   const editor = page.getByRole("dialog", { name: "New case" });
   await editor.getByRole("textbox", { name: "Key" }).fill("L01");
   await editor.getByRole("textbox", { name: "Title" }).fill("Sign in with SSO");
@@ -57,7 +51,7 @@ test("cases, requirements, a keyboard-driven manual cycle and an ingested run wi
 
   // Manual cycle, recorded from the keyboard.
   await page.goto("/#/manual");
-  await page.getByRole("button", { name: "New cycle" }).click();
+  await page.getByRole("button", { name: "New cycle" }).first().click();
   const cycle = page.getByRole("dialog", { name: "New cycle" });
   await cycle.getByRole("textbox", { name: "Name" }).fill("Sprint 1");
   await cycle.getByRole("button", { name: "Create cycle" }).click();

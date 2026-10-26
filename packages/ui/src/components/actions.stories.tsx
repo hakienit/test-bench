@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { CircleCheck, Play, Trash2 } from "lucide-react";
 import { Badge } from "./badge";
-import { Button } from "./button";
+import { Button, LinkButton } from "./button";
 
 const meta = { title: "Actions" } satisfies Meta;
 export default meta;
@@ -33,6 +33,25 @@ export const Buttons: Story = {
         </Button>
         <Button isDisabled>Disabled</Button>
       </div>
+    </div>
+  ),
+};
+
+export const LinkButtons: Story = {
+  render: () => (
+    <div className="flex flex-wrap items-center gap-3">
+      <LinkButton href="#runs">Open run</LinkButton>
+      <Button>Button</Button>
+      <LinkButton href="#runs" variant="secondary">
+        Open run
+      </LinkButton>
+      <Button variant="secondary">Button</Button>
+      <LinkButton href="#runs" variant="ghost">
+        Back to Live runs
+      </LinkButton>
+      <LinkButton href="#runs" size="sm" variant="secondary">
+        Small link
+      </LinkButton>
     </div>
   ),
 };

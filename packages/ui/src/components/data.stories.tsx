@@ -38,6 +38,31 @@ export const ResultsTable: Story = {
   ),
 };
 
+export const NarrowTable: Story = {
+  render: () => (
+    <div className="w-72 rounded-xl border border-border bg-surface">
+      <Table aria-label="Run results in a narrow frame">
+        <TableHeader>
+          <Column isRowHeader>Case</Column>
+          <Column>Name</Column>
+          <Column>Status</Column>
+        </TableHeader>
+        <TableBody items={rows}>
+          {(row) => (
+            <Row id={row.id}>
+              <Cell>{row.id}</Cell>
+              <Cell className="whitespace-nowrap">{row.name}</Cell>
+              <Cell>
+                <Badge tone={row.tone}>{row.status}</Badge>
+              </Cell>
+            </Row>
+          )}
+        </TableBody>
+      </Table>
+    </div>
+  ),
+};
+
 export const Progress: Story = {
   render: () => (
     <div className="grid max-w-md gap-5">

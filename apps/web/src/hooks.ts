@@ -9,7 +9,8 @@ export function useResource<T>(load: () => Promise<T>, key: string) {
     setState((previous) => ({ ...previous, loading: true }));
     load().then(
       (data) => current && setState({ data, loading: false }),
-      (error) => current && setState({ error, loading: false }),
+      // Keep the last data so a failed refresh does not blank the page.
+      (error) => current && setState((previous) => ({ data: previous.data, error, loading: false })),
     );
     return () => {
       current = false;

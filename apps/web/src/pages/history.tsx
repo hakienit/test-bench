@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { type CSSProperties, useState } from "react";
 import { Download } from "lucide-react";
-import { Badge, Button, Menu, MenuItem, MenuTrigger, PageHeader, Panel, SegmentedControl, Select, TextField } from "@test-bench/ui";
-import { errorMessage, type Run, runsApi } from "../api";
+import { Badge, Button, Menu, MenuItem, MenuTrigger, PageHeader, Panel, ScrollArea, SegmentedControl, Select, TextField } from "@test-bench/ui";
+import { type Run, runsApi } from "../api";
+import { LoadState, NoProject } from "../components";
 import { useResource } from "../hooks";
 import { useProject } from "../project-context";
 import { href, type Location, navigate } from "../router";
@@ -56,10 +57,22 @@ function download(url: string, name?: string) {
   Object.assign(document.createElement("a"), { href: url, download: name ?? "" }).click();
 }
 
+/** Opens the chart scrolled to the latest day; a stable function, so it runs on mount only and never resets the reader's scroll. */
+const toLatest = (element: HTMLElement | null) => {
+  const box = element?.parentElement;
+  if (box) box.scrollLeft = box.scrollWidth;
+};
+
 /** Draft 1 frame (h): finished runs in a date range, the daily pass rate and one run's report. */
 export function HistoryPage({ location }: { location: Location }) {
   const { projectId } = useProject();
-  if (!projectId) return <PageHeader title="Run history" />;
+  if (!projectId)
+    return (
+      <>
+        <PageHeader title="Run history" />
+        <NoProject />
+      </>
+    );
   return <History projectId={projectId} location={location} />;
 }
 
@@ -119,11 +132,11 @@ function History({ projectId, location }: { projectId: string; location: Locatio
         }
       />
       <div className="flex flex-wrap items-end gap-2.5">
-        <TextField label="From" type="date" className="w-40" value={from} onChange={(value) => value && (setOffset(0), set({ from: value }))} />
-        <TextField label="To" type="date" className="w-40" value={to} onChange={(value) => value && (setOffset(0), set({ to: value }))} />
+        <TextField label="From" type="date" className="w-40 max-w-full" value={from} onChange={(value) => value && (setOffset(0), set({ from: value }))} />
+        <TextField label="To" type="date" className="w-40 max-w-full" value={to} onChange={(value) => value && (setOffset(0), set({ to: value }))} />
         <Select
           label="Suite"
-          className="w-48"
+          className="w-48 max-w-full"
           items={[{ id: "all", label: "All suites" }, ...(suites.data ?? []).map((suite) => ({ id: suite.id, label: suite.name }))]}
           selectedKey={suiteId}
           onSelectionChange={(key) => (setOffset(0), set({ suite: key === "all" ? undefined : String(key) }))}
@@ -141,67 +154,69 @@ function History({ projectId, location }: { projectId: string; location: Locatio
         />
       </div>
 
-      <div className="grid items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_300px]">
         <Panel padding="none">
-          {runs.error ? (
-            <p role="alert" className="px-4 py-3 text-xs text-danger-fg">
-              {errorMessage(runs.error)}
-            </p>
-          ) : (
-            <table aria-label="Finished runs" className="w-full text-xs">
-              <thead>
-                <tr className="text-left text-fg-muted">
-                  {["Run", "Suite", "Started", "Status", "Cases", "Duration", "Report"].map((label) => (
-                    <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
-                      {label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((item) => (
-                  // Focus inside the row (its link or button) picks it for the report panel, like a click.
-                  <tr key={item.id} onClick={() => setSelected(item.id)} onFocus={() => setSelected(item.id)} className={item.id === run?.id ? "bg-accent-subtle" : "hover:bg-surface-muted"}>
-                    <td className="border-b border-border px-2.5 py-2 font-mono text-[11px]">
-                      <a href={href("runs/" + item.id)} className="rounded outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
-                        {runTag(item.id)}
-                      </a>
-                    </td>
-                    <td className="border-b border-border px-2.5 py-2 font-semibold">{item.label}</td>
-                    <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">
-                      {new Date(item.createdAt).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
-                    </td>
-                    <td className="border-b border-border px-2.5 py-2">
-                      <span className="flex flex-wrap gap-1">
-                        <StatusBadge status={item.status} />
-                        {item.failed > 0 && <Badge tone="danger">{item.failed} failed</Badge>}
-                        {item.flaky > 0 && <Badge tone="warning">{item.flaky} flaky</Badge>}
-                      </span>
-                    </td>
-                    <td className="border-b border-border px-2.5 py-2 tabular-nums">{item.total ? `${item.passed}/${item.total}` : "—"}</td>
-                    <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">{item.durationMs ? duration(item.durationMs) : "—"}</td>
-                    <td className="border-b border-border px-2.5 py-1.5">
-                      {item.status !== "running" && item.status !== "queued" ? (
-                        <Button size="sm" variant="secondary" aria-label={`Export report of run ${runTag(item.id)}`} onPress={() => setExporting({ kind: "run", path: `/runs/${item.id}/report`, subject: `${item.label} ${runTag(item.id)}` })}>
-                          Export
-                        </Button>
-                      ) : (
-                        <span className="text-fg-muted">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {!runs.loading && !items.length && !runs.error && (
-            <p className="flex items-center gap-3 px-4 py-3 text-xs text-fg-muted">
-              No runs in this date range.
+          <LoadState
+            loading={runs.loading}
+            error={runs.error}
+            onRetry={runs.reload}
+            inset
+            empty={!items.length}
+            emptyText="No runs in this date range."
+            emptyAction={
               <Button variant="secondary" size="sm" onPress={() => (setOffset(0), set({ from: addDays(today, -90), to: today }))}>
                 Widen to 90 days
               </Button>
-            </p>
-          )}
+            }
+          >
+            <ScrollArea label="Finished runs">
+              <table aria-label="Finished runs" className="w-full text-xs">
+                <thead>
+                  <tr className="text-left text-fg-muted">
+                    {["Run", "Suite", "Started", "Status", "Cases", "Duration", "Report"].map((label) => (
+                      <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
+                        {label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((item) => (
+                    // Focus inside the row (its link or button) picks it for the report panel, like a click.
+                    <tr key={item.id} onClick={() => setSelected(item.id)} onFocus={() => setSelected(item.id)} className={item.id === run?.id ? "bg-accent-subtle" : "hover:bg-surface-muted"}>
+                      <td className="border-b border-border px-2.5 py-2 font-mono text-[11px]">
+                        <a href={href("runs/" + item.id)} className="rounded outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
+                          {runTag(item.id)}
+                        </a>
+                      </td>
+                      <td className="border-b border-border px-2.5 py-2 font-semibold">{item.label}</td>
+                      <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">
+                        {new Date(item.createdAt).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                      </td>
+                      <td className="border-b border-border px-2.5 py-2">
+                        <span className="flex flex-wrap gap-1">
+                          <StatusBadge status={item.status} />
+                          {item.failed > 0 && <Badge tone="danger">{item.failed} failed</Badge>}
+                          {item.flaky > 0 && <Badge tone="warning">{item.flaky} flaky</Badge>}
+                        </span>
+                      </td>
+                      <td className="border-b border-border px-2.5 py-2 tabular-nums">{item.total ? `${item.passed}/${item.total}` : "—"}</td>
+                      <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">{item.durationMs ? duration(item.durationMs) : "—"}</td>
+                      <td className="border-b border-border px-2.5 py-1.5">
+                        {item.status !== "running" && item.status !== "queued" ? (
+                          <Button size="sm" variant="secondary" aria-label={`Export report of run ${runTag(item.id)}`} onPress={() => setExporting({ kind: "run", path: `/runs/${item.id}/report`, subject: `${item.label} ${runTag(item.id)}` })}>
+                            Export
+                          </Button>
+                        ) : (
+                          <span className="text-fg-muted">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </ScrollArea>
+          </LoadState>
           {total > PAGE && (
             <div className="flex items-center gap-3 px-4 py-2.5 text-xs text-fg-muted">
               <Button variant="secondary" size="sm" isDisabled={offset === 0} onPress={() => setOffset(Math.max(0, offset - PAGE))}>
@@ -232,49 +247,51 @@ function History({ projectId, location }: { projectId: string; location: Locatio
               />
             }
           >
-            {known.size ? (
-              <>
-                <div role="list" aria-label="Pass rate per day" className="flex h-[120px] items-end gap-1.5 border-b border-border-strong">
-                  {rates.map((rate) => {
-                    const height = mode === "percent" ? rate.rate : rate.total / max;
-                    if (!rate.total) return <span key={rate.date} role="listitem" aria-label={rate.date + ": no runs"} className="h-full flex-1" />;
-                    return (
-                      <button
-                        key={rate.date}
-                        type="button"
-                        role="listitem"
-                        aria-label={`${rate.date}: ${Math.round(rate.rate * 100)}% passed, ${rate.passed} of ${rate.total} cases, ${rate.flaky} flaky. Show this day.`}
-                        title={`${rate.date} · ${Math.round(rate.rate * 100)}% · ${rate.passed}/${rate.total}`}
-                        onClick={() => (setOffset(0), set({ from: rate.date, to: rate.date }))}
-                        className="flex h-full flex-1 items-end rounded-t outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                      >
-                        <svg aria-hidden="true" className="h-full w-full" preserveAspectRatio="none" viewBox="0 0 10 100">
-                          <rect
-                            className={rate.tone === "failed" ? "fill-danger-fg" : rate.tone === "flaky" ? "fill-warning" : "fill-success"}
-                            x="0"
-                            y={100 - Math.max(2, height * 100)}
-                            width="10"
-                            height={Math.max(2, height * 100)}
-                            rx="1"
-                          />
-                        </svg>
-                      </button>
-                    );
-                  })}
+            <LoadState loading={trend.loading} error={trend.error} onRetry={trend.reload} empty={!known.size} emptyText="No finished runs with results in this range.">
+              <ScrollArea label="Pass rate per day">
+                {/* Phone only: a slot is a 24 px bar and a 4 px gap, so 31 days scroll inside the chart. From sm up the bars share the width. */}
+                <div ref={toLatest} style={{ "--days": rates.length } as CSSProperties} className="max-sm:min-w-[calc(var(--days)*1.75rem)] sm:px-2">
+                  <div role="list" aria-label="Pass rate per day" className="flex h-[120px] items-end gap-1 border-b border-border-strong sm:gap-px">
+                    {rates.map((rate) => {
+                      const height = mode === "percent" ? rate.rate : rate.total / max;
+                      if (!rate.total) return <span key={rate.date} role="listitem" aria-label={rate.date + ": no runs"} className="h-full min-w-0 flex-1 max-sm:min-w-6" />;
+                      return (
+                        <button
+                          key={rate.date}
+                          type="button"
+                          role="listitem"
+                          aria-label={`${rate.date}: ${Math.round(rate.rate * 100)}% passed, ${rate.passed} of ${rate.total} cases, ${rate.flaky} flaky. Show this day.`}
+                          title={`${rate.date} · ${Math.round(rate.rate * 100)}% · ${rate.passed}/${rate.total}`}
+                          onClick={() => (setOffset(0), set({ from: rate.date, to: rate.date }))}
+                          className="flex h-full min-w-0 flex-1 items-end rounded-t max-sm:min-w-6 outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        >
+                          <svg aria-hidden="true" className="h-full w-full" preserveAspectRatio="none" viewBox="0 0 10 100">
+                            <rect
+                              className={rate.tone === "failed" ? "fill-danger-fg" : rate.tone === "flaky" ? "fill-warning" : "fill-success"}
+                              x="0"
+                              y={100 - Math.max(2, height * 100)}
+                              width="10"
+                              height={Math.max(2, height * 100)}
+                              rx="1"
+                            />
+                          </svg>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div aria-hidden="true" className="flex gap-1 pt-1 text-[10px] text-fg-muted sm:gap-px">
+                    {rates.map((rate, index) => (
+                      <span key={rate.date} className="min-w-0 flex-1 text-center whitespace-nowrap max-sm:min-w-6">
+                        {/* Phone: every day. From sm up: about ten labels, always the last day. */}
+                        <span className="sm:hidden">{rate.date.slice(8)}</span>
+                        <span className="max-sm:hidden">{index === rates.length - 1 || (rates.length - 1 - index) % Math.ceil(rates.length / 10) === 0 ? rate.date.slice(8) : ""}</span>
+                      </span>
+                    ))}
+                  </div>
                 </div>
-                <div aria-hidden="true" className="flex gap-1.5 text-[10px] text-fg-muted">
-                  {rates.map((rate, index) => (
-                    <span key={rate.date} className="flex-1 text-center">
-                      {/* At most about ten labels, always the last day. */}
-                      {index === rates.length - 1 || (rates.length - 1 - index) % Math.ceil(rates.length / 10) === 0 ? rate.date.slice(8) : ""}
-                    </span>
-                  ))}
-                </div>
-                <p className="text-[11px] text-fg-muted">Amber: more than 3 flaky cases. Red: below 80%. Click a bar to show that day.</p>
-              </>
-            ) : (
-              <p className="text-xs text-fg-muted">{trend.loading ? "Loading…" : "No finished runs with results in this range."}</p>
-            )}
+              </ScrollArea>
+              <p className="text-[11px] text-fg-muted">Amber: more than 3 flaky cases. Red: below 80%. Click a bar to show that day.</p>
+            </LoadState>
           </Panel>
           {run && (
             <Panel title={`Report · run ${runTag(run.id)}`}>
@@ -307,9 +324,9 @@ function FlakyPanel({ suites, suiteId }: { suites: Array<{ id: string; name: str
       {!suiteId && (
         <Select label="Suite" hideLabel items={suites.map((suite) => ({ id: suite.id, label: suite.name }))} selectedKey={id} onSelectionChange={(key) => setChosen(String(key))} />
       )}
-      {flaky.data?.length ? (
+      <LoadState loading={flaky.loading} error={flaky.error} onRetry={flaky.reload} empty={!flaky.data?.length} emptyText="No flaky cases.">
         <ul className="text-xs">
-          {flaky.data.slice(0, 12).map((item) => (
+          {flaky.data?.slice(0, 12).map((item) => (
             <li key={item.caseId} className="flex items-center gap-2 border-t border-border py-1.5">
               <a href={href("cases", { case: item.caseId.replace(/-[A-F0-9]{6}$/, "") })} className="font-mono text-[11px] hover:underline">
                 {item.caseId}
@@ -321,9 +338,7 @@ function FlakyPanel({ suites, suiteId }: { suites: Array<{ id: string; name: str
             </li>
           ))}
         </ul>
-      ) : (
-        <p className="text-xs text-fg-muted">{flaky.loading ? "Loading…" : "No flaky cases."}</p>
-      )}
+      </LoadState>
     </Panel>
   );
 }

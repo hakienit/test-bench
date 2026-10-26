@@ -5,12 +5,18 @@ import {
   type BadgeTone,
   Button,
   CountChip,
+  EmptyState,
+  ErrorBlock,
   HistoryStrip,
+  Loading,
   Menu,
   MenuItem,
   MenuTrigger,
+  PageHeader,
+  PageTitle,
   Panel,
   ResultBar,
+  ScrollArea,
   SectionLabel,
   SegmentedControl,
   StatusIcon,
@@ -106,20 +112,21 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
 
   if (run.error)
     return (
-      <p role="alert" className="text-xs text-danger-fg">
-        {errorMessage(run.error)}{" "}
-        <a href={href("runs")} className="font-bold underline">
-          Back to Live runs
-        </a>
-      </p>
+      <>
+        <PageHeader title="Run" />
+        <ErrorBlock onRetry={run.reload}>
+          {errorMessage(run.error)}{" "}
+          <a href={href("runs")} className="font-bold underline">
+            Back to Live runs
+          </a>
+        </ErrorBlock>
+      </>
     );
   if (!data)
     return (
       <>
-        <h1 tabIndex={-1} className="text-xl font-bold text-heading outline-none">
-          Run
-        </h1>
-        <p className="text-xs text-fg-muted">Loading…</p>
+        <PageHeader title="Run" />
+        <Loading />
       </>
     );
 
@@ -128,9 +135,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
     <>
       <Header run={data} counts={counts} gateVersion={gateVersion} onCancelError={setFailure} onRerun={rerun} />
       {failure && (
-        <p role="alert" className="text-xs text-danger-fg">
-          {failure}
-        </p>
+        <ErrorBlock>{failure}</ErrorBlock>
       )}
       <div className="flex flex-wrap items-center gap-2">
         <div role="group" aria-label="Filter results by status" className="flex flex-wrap gap-2">
@@ -153,25 +158,30 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
         </div>
         {!live && <span className="ml-1 text-xs text-fg-muted">Totals include every case</span>}
         <span className="flex-1" />
-        <SegmentedControl
-          label="Run views"
-          value={view}
-          onChange={(id) => setView(id as View)}
-          items={[
-            { id: "overview", label: "Overview" },
-            { id: "results", label: "Results" },
-            { id: "errors", label: data.failed ? `Errors ${data.failed}` : "Errors" },
-            { id: "log", label: "Log" },
-            ...(live ? [] : [{ id: "screenshots", label: "Screenshots" }]),
-          ]}
-        />
+        {/* w-max keeps every tab label whole; a phone scrolls the control instead of clipping it. */}
+        <div className="max-w-full overflow-x-auto">
+          <div className="w-max">
+            <SegmentedControl
+              label="Run views"
+              value={view}
+              onChange={(id) => setView(id as View)}
+              items={[
+                { id: "overview", label: "Overview" },
+                { id: "results", label: "Results" },
+                { id: "errors", label: data.failed ? `Errors ${data.failed}` : "Errors" },
+                { id: "log", label: "Log" },
+                ...(live ? [] : [{ id: "screenshots", label: "Screenshots" }]),
+              ]}
+            />
+          </div>
+        </div>
       </div>
 
       {data.status === "queued" && (
         <Panel>
-          <p className="text-xs text-fg-muted">
+          <EmptyState>
             Waiting in the queue{data.queuePosition !== undefined && data.queuePosition >= 0 ? `: ${data.queuePosition} run${data.queuePosition === 1 ? "" : "s"} ahead` : ""}.
-          </p>
+          </EmptyState>
         </Panel>
       )}
       {!live && data.errorCode && data.errorCode !== "suite-failed" && (
@@ -182,7 +192,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
 
       {view === "overview" &&
         (live ? (
-          <div className="grid min-h-0 gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+          <div className="grid min-h-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
             <LiveCases events={events.data ?? []} filter={filter} queued={counts.queued} />
             <div className="flex flex-col gap-3">
               <Layers run={data} events={events.data ?? []} />
@@ -190,7 +200,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
             </div>
           </div>
         ) : (
-          <div className="grid min-h-0 gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+          <div className="grid min-h-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
             <Results run={data} filter={filter} compact onDefect={setDefect} onQuarantine={setQuarantine} />
             <div className="flex flex-col gap-3">
               <Layers run={data} events={events.data ?? []} />
@@ -267,9 +277,9 @@ function Header({
     <div className="flex flex-wrap items-start gap-3">
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          <h1 tabIndex={-1} className="text-xl font-bold text-heading outline-none">
+          <PageTitle>
             {run.label} · {runTag(run.id)}
-          </h1>
+          </PageTitle>
           {run.status === "running" ? (
             <Badge tone="info">◉ Running {total ? `${completed}/${total}` : ""}</Badge>
           ) : run.status === "queued" ? (
@@ -336,7 +346,7 @@ function Header({
           </Button>
         )
       ) : (
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <MenuTrigger>
             <Button variant="secondary">
               <MoreHorizontal aria-hidden="true" />
@@ -411,6 +421,7 @@ function LiveCases({ events, filter, queued }: { events: RunEvent[]; filter: Fil
   const cases = liveCases(events).filter((item) => filter === "all" || item.state === filter || (filter === "failed" && item.state === "retrying"));
   return (
     <Panel padding="none">
+      <ScrollArea label="Case outcomes, live">
       <table aria-label="Case outcomes, live" className="w-full text-xs">
         <thead>
           <tr className="text-left text-fg-muted">
@@ -434,7 +445,7 @@ function LiveCases({ events, filter, queued }: { events: RunEvent[]; filter: Fil
                 <StatusIcon outcome={item.state === "retrying" ? "running" : item.state} label={STATE_TEXT[item.state]} />
               </td>
               <td className="border-b border-border px-2.5 py-2 font-mono text-[11px] whitespace-nowrap">{item.caseId}</td>
-              <td className="border-b border-border px-2.5 py-2">{item.title}</td>
+              <td className="border-b border-border px-2.5 py-2 min-w-40 [overflow-wrap:anywhere]">{item.title}</td>
               <td className="border-b border-border px-2.5 py-2 whitespace-nowrap">
                 <StateBadge state={item.state} attempt={item.attempt} />
               </td>
@@ -445,10 +456,13 @@ function LiveCases({ events, filter, queued }: { events: RunEvent[]; filter: Fil
           ))}
         </tbody>
       </table>
-      <p className="px-3.5 py-2.5 text-xs text-fg-muted">
-        {!cases.length && filter === "all" ? "Waiting for the first case… " : !cases.length ? "No cases in this state yet. " : ""}
-        {queued > 0 && `${queued} case${queued === 1 ? "" : "s"} still queued.`}
-      </p>
+      </ScrollArea>
+      {(!cases.length || queued > 0) && (
+        <EmptyState inset>
+          {!cases.length && filter === "all" ? "Waiting for the first case… " : !cases.length ? "No cases in this state yet. " : ""}
+          {queued > 0 && `${queued} case${queued === 1 ? "" : "s"} still queued.`}
+        </EmptyState>
+      )}
     </Panel>
   );
 }
@@ -529,7 +543,7 @@ function Log({ events, follow, onFollow, compact }: { events: RunEvent[]; follow
         aria-label="Run log"
         tabIndex={0}
         className={
-          "overflow-auto rounded-lg border border-border bg-canvas px-3 py-2.5 font-mono text-[11px] leading-[1.7] outline-none focus-visible:ring-2 focus-visible:ring-focus " +
+          "overflow-auto rounded-lg border border-border bg-canvas px-3 py-2.5 font-mono text-[11px] leading-[1.7] [overflow-wrap:anywhere] outline-none focus-visible:ring-2 focus-visible:ring-focus " +
           (compact ? "h-64" : "h-[60vh]")
         }
       >
@@ -584,11 +598,12 @@ function Results({
         </div>
       )}
       {results.error ? (
-        <p role="alert" className="px-4 py-3 text-xs text-danger-fg">
+        <ErrorBlock inset onRetry={results.reload}>
           {errorMessage(results.error)}
-        </p>
+        </ErrorBlock>
       ) : (
-        <table aria-label="Results" className="mt-2 w-full text-xs">
+        <ScrollArea label="Results" className="mt-2">
+        <table aria-label="Results" className="w-full text-xs">
           <thead>
             <tr className="text-left text-fg-muted">
               <th scope="col" className="w-8 border-b border-border px-2.5 py-[7px]">
@@ -617,7 +632,7 @@ function Results({
                       {item.caseId}
                     </a>
                   </td>
-                  <td className="border-b border-border px-2.5 py-2">
+                  <td className="border-b border-border px-2.5 py-2 min-w-40 [overflow-wrap:anywhere]">
                     {item.title}
                     {item.message && <div className="mt-0.5 line-clamp-2 text-[11px] text-danger-fg">{item.message}</div>}
                     {item.flaky && (
@@ -651,8 +666,9 @@ function Results({
             })}
           </tbody>
         </table>
+        </ScrollArea>
       )}
-      {!results.loading && !items.length && !results.error && <p className="px-3.5 py-3 text-xs text-fg-muted">No cases match this filter.</p>}
+      {!results.error && !items.length && (results.loading ? <Loading inset /> : <EmptyState inset>No cases match this filter.</EmptyState>)}
       {!compact && total > PAGE && (
         <div className="flex items-center gap-3 px-3.5 py-2.5 text-xs text-fg-muted">
           <Button variant="secondary" size="sm" isDisabled={offset === 0} onPress={() => setOffset(Math.max(0, offset - PAGE))}>
@@ -720,11 +736,21 @@ function Errors({
   const first = group ? byCase.get(group.cases[0]!.caseId) : undefined;
   const shots = group ? (images.data ?? []).filter((image) => group.cases.some((item) => image.name.includes(item.caseId.replace(/-[A-F0-9]{6}$/, "")))) : [];
 
-  if (live) return <Panel><p className="text-xs text-fg-muted">Errors are grouped when the run finishes. Filter the live list by Failed meanwhile.</p></Panel>;
-  if (!run.failed && !run.flaky) return <Panel><p className="text-xs text-fg-muted">No failures and no flaky cases in this run.</p></Panel>;
+  if (live)
+    return (
+      <Panel>
+        <EmptyState>Errors are grouped when the run finishes. Filter the live list by Failed meanwhile.</EmptyState>
+      </Panel>
+    );
+  if (!run.failed && !run.flaky)
+    return (
+      <Panel>
+        <EmptyState>No failures and no flaky cases in this run.</EmptyState>
+      </Panel>
+    );
 
   return (
-    <div className="grid items-start gap-3.5 xl:grid-cols-[400px_minmax(0,1fr)]">
+    <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[400px_minmax(0,1fr)]">
       <div className="flex flex-col gap-3">
         <Panel padding="none" title="Failed · grouped by message">
           <ul>
@@ -754,7 +780,7 @@ function Errors({
               );
             })}
           </ul>
-          {!groups.length && <p className="px-4 pb-3 text-xs text-fg-muted">{comparison.loading ? "Grouping…" : "No failed cases."}</p>}
+          {!groups.length && (comparison.loading ? <Loading inset label="Grouping…" /> : <EmptyState inset>No failed cases.</EmptyState>)}
         </Panel>
         {(flaky.data?.items.length ?? 0) > 0 && (
           <Panel padding="none" title={<span className="text-warning-fg">Flaky · passed on retry</span>}>
@@ -780,15 +806,20 @@ function Errors({
       {group && (
         <section aria-label="Error group" className="flex flex-col gap-2.5 rounded-xl border border-border bg-surface px-4 py-3.5">
           <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <SectionLabel>
                 Error group · {group.cases.length} case{group.cases.length === 1 ? "" : "s"}
               </SectionLabel>
-              <h2 className="text-sm font-extrabold text-heading">{group.signature.slice(0, 120)}</h2>
+              <h2 className="text-sm font-extrabold [overflow-wrap:anywhere] text-heading">{group.signature.slice(0, 120)}</h2>
             </div>
             {run.source === "native" && <span className="rounded-md border border-border bg-canvas px-1.5 text-[11px] text-fg-muted">Ctrl+Enter reruns the failures</span>}
           </div>
-          <pre className="max-h-64 overflow-auto rounded-lg border border-border bg-canvas px-3 py-2.5 font-mono text-[11px] leading-[1.7] whitespace-pre-wrap text-fg">
+          <pre
+            role="region"
+            tabIndex={0}
+            aria-label="Error message"
+            className="max-h-64 overflow-auto rounded-lg border border-border bg-canvas px-3 py-2.5 font-mono text-[11px] leading-[1.7] [overflow-wrap:anywhere] whitespace-pre-wrap text-fg outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          >
             {first?.message ?? group.signature}
           </pre>
           <SectionLabel>Affected cases</SectionLabel>
@@ -854,7 +885,7 @@ function CompareImages({ runId, name, expected, actual }: { runId: string; name:
   return (
     <figure className="flex flex-col gap-1.5">
       <div className="relative overflow-hidden rounded-lg border border-border">
-        <img src={imageUrl(runId, actual.index)} alt={"Actual screenshot " + name} className="block w-full" />
+        <img src={imageUrl(runId, actual.index)} alt={"Actual screenshot " + name} className="block h-auto w-full max-w-full" />
         <img
           src={imageUrl(runId, expected.index)}
           alt={"Expected screenshot " + name}
@@ -886,14 +917,14 @@ function ImageGroup({ runId, name, items }: { runId: string; name: string; items
   const rest = expected && actual ? items.filter((item) => item !== expected && item !== actual) : items;
   return (
     <div className="flex flex-col gap-2.5">
-      <span className="font-mono text-[11px] break-all text-fg-muted">{name}</span>
+      <span className="font-mono text-[11px] [overflow-wrap:anywhere] text-fg-muted">{name}</span>
       {expected && actual && <CompareImages runId={runId} name={name} expected={expected} actual={actual} />}
       {rest.length > 0 && (
         <div className="grid gap-3 md:grid-cols-3">
           {rest.map((item) => (
             <figure key={item.index} className="flex flex-col gap-1">
               <figcaption className="text-[11px] font-bold text-fg-muted capitalize">{item.kind}</figcaption>
-              <img src={imageUrl(runId, item.index)} alt={item.kind + " screenshot " + name} loading="lazy" className="rounded-lg border border-border" />
+              <img src={imageUrl(runId, item.index)} alt={item.kind + " screenshot " + name} loading="lazy" className="h-auto max-w-full rounded-lg border border-border" />
             </figure>
           ))}
         </div>
@@ -905,7 +936,8 @@ function ImageGroup({ runId, name, items }: { runId: string; name: string; items
 function Screenshots({ runId }: { runId: string }) {
   const images = useResource(() => runsApi.images(runId), runId);
   const groups = groupImages(images.data ?? []);
-  if (!groups.size) return <Panel><p className="text-xs text-fg-muted">{images.loading ? "Loading…" : "This run left no screenshots."}</p></Panel>;
+  if (!groups.size)
+    return <Panel>{images.loading ? <Loading /> : <EmptyState>This run left no screenshots.</EmptyState>}</Panel>;
   return (
     <div className="flex flex-col gap-3.5">
       {[...groups].map(([key, items]) => (

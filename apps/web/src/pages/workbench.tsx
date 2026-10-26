@@ -5,8 +5,11 @@ import {
   type BadgeTone,
   Button,
   Checkbox,
+  LinkButton,
+  Loading,
   PageHeader,
   Panel,
+  ScrollArea,
   SectionLabel,
   SegmentedControl,
   Select,
@@ -16,7 +19,7 @@ import {
 import { ApiError, errorMessage, runsApi } from "../api";
 import { agentApi, type JobStatus, type Scenario, SCENARIOS } from "../api-agent";
 import { testApi } from "../api-testing";
-import { list } from "../components";
+import { list, LoadState, NoProject } from "../components";
 import { useResource } from "../hooks";
 import { useProject } from "../project-context";
 import { href, navigate } from "../router";
@@ -37,23 +40,13 @@ export const JOB_STATUS: Record<JobStatus, [BadgeTone, string]> = {
 
 /** `#/ai/new`, `#/ai/drafts` and `#/ai/jobs/:id` (older `#workbench/:id` links too). */
 export function WorkbenchPage({ view, jobId }: { view?: string; jobId?: string }) {
-  const { projectId, loading } = useProject();
+  const { projectId } = useProject();
   if (jobId) return <JobPage jobId={jobId} />;
   if (!projectId)
     return (
       <>
         <PageHeader title={view === "drafts" ? "Drafts inbox" : "Feed idea"} />
-        {!loading && (
-          <Panel>
-            <p className="text-[13px] text-fg-muted">
-              Create a project first on{" "}
-              <a className="font-bold text-accent-fg underline" href={href("projects")}>
-                Projects
-              </a>
-              .
-            </p>
-          </Panel>
-        )}
+        <NoProject />
       </>
     );
   return view === "drafts" ? <DraftsInbox projectId={projectId} /> : <FeedIdea projectId={projectId} />;
@@ -80,62 +73,66 @@ function DraftsInbox({ projectId }: { projectId: string }) {
                 { id: "all", label: "All" },
               ]}
             />
-            <a
-              href={href("ai/new")}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 text-xs font-bold text-on-accent outline-none hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
-            >
-              <Sparkles aria-hidden="true" className="size-3.5" />
+            <LinkButton href={href("ai/new")}>
+              <Sparkles aria-hidden="true" />
               Feed idea
-            </a>
+            </LinkButton>
           </>
         }
       />
       <Panel padding="none">
-        {jobs.error ? (
-          <p role="alert" className="px-4 py-3 text-xs text-danger-fg">
-            {errorMessage(jobs.error)}
-          </p>
-        ) : !items.length ? (
-          <p className="px-4 py-3.5 text-xs text-fg-muted">
-            {jobs.loading ? "Loading…" : filter === "review" ? "Nothing waits for you." : "No jobs yet. Start with an idea on Feed idea."}
-          </p>
-        ) : (
-          <table aria-label="Agent jobs" className="w-full text-xs">
-            <thead>
-              <tr className="text-left text-fg-muted">
-                {["Job", "Kind", "Status", "Agent", "Cost", "Started"].map((label) => (
-                  <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
-                    {label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((job) => (
-                <tr key={job.id} className="hover:bg-surface-muted">
-                  <td className="border-b border-border px-2.5 py-2">
-                    <span className="flex items-center gap-2">
-                      <Badge tone="ai">✦ AI</Badge>
-                      <a href={href("ai/jobs/" + job.id)} className="rounded font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
-                        {job.title}
-                      </a>
-                    </span>
-                  </td>
-                  <td className="border-b border-border px-2.5 py-2 text-fg-muted">{SCENARIOS.find((item) => item.id === job.scenario)?.label}</td>
-                  <td className="border-b border-border px-2.5 py-2">
-                    <Badge tone={JOB_STATUS[job.status][0]}>{JOB_STATUS[job.status][1]}</Badge>
-                  </td>
-                  <td className="border-b border-border px-2.5 py-2 text-fg-muted">
-                    {job.agent}
-                    {job.model ? " · " + job.model : ""}
-                  </td>
-                  <td className="border-b border-border px-2.5 py-2 text-fg-muted tabular-nums">${job.costUsd.toFixed(3)}</td>
-                  <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">{ago(job.createdAt)}</td>
+        <LoadState
+          loading={jobs.loading}
+          error={jobs.error}
+          onRetry={jobs.reload}
+          inset
+          empty={!items.length}
+          emptyText={filter === "review" ? "Nothing waits for you." : "No jobs yet. Start with an idea on Feed idea."}
+          emptyAction={
+            <LinkButton variant="secondary" size="sm" href={href("ai/new")}>
+              <Sparkles aria-hidden="true" />
+              Feed idea
+            </LinkButton>
+          }
+        >
+          <ScrollArea label="Agent jobs">
+            <table aria-label="Agent jobs" className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-fg-muted">
+                  {["Job", "Kind", "Status", "Agent", "Cost", "Started"].map((label) => (
+                    <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
+                      {label}
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+              </thead>
+              <tbody>
+                {items.map((job) => (
+                  <tr key={job.id} className="hover:bg-surface-muted">
+                    <td className="border-b border-border px-2.5 py-2">
+                      <span className="flex items-center gap-2">
+                        <Badge tone="ai">✦ AI</Badge>
+                        <a href={href("ai/jobs/" + job.id)} className="rounded font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
+                          {job.title}
+                        </a>
+                      </span>
+                    </td>
+                    <td className="border-b border-border px-2.5 py-2 text-fg-muted">{SCENARIOS.find((item) => item.id === job.scenario)?.label}</td>
+                    <td className="border-b border-border px-2.5 py-2">
+                      <Badge tone={JOB_STATUS[job.status][0]}>{JOB_STATUS[job.status][1]}</Badge>
+                    </td>
+                    <td className="border-b border-border px-2.5 py-2 text-fg-muted">
+                      {job.agent}
+                      {job.model ? " · " + job.model : ""}
+                    </td>
+                    <td className="border-b border-border px-2.5 py-2 text-fg-muted tabular-nums">${job.costUsd.toFixed(3)}</td>
+                    <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">{ago(job.createdAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </ScrollArea>
+        </LoadState>
       </Panel>
     </>
   );
@@ -196,7 +193,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
         description="AI proposes; you decide. Text jobs return drafts, code jobs work in their own worktree and stop at the review gate."
         actions={
           settings.data && (
-            <Switch isSelected={settings.data.enabled} onChange={(enabled) => agentApi.setSettings({ enabled }).then(settings.reload, (error) => setNotice(errorMessage(error)))}>
+            <Switch className="h-8" isSelected={settings.data.enabled} onChange={(enabled) => agentApi.setSettings({ enabled }).then(settings.reload, (error) => setNotice(errorMessage(error)))}>
               AI enabled
             </Switch>
           )
@@ -207,7 +204,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
           {notice}
         </p>
       )}
-      <div className="grid items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Panel>
           <form onSubmit={submit} className="flex flex-col gap-3.5" autoComplete="off">
             <fieldset className="flex flex-col gap-2">
@@ -221,7 +218,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
                       (scenario === item.id ? "border-accent bg-accent-subtle" : "border-border hover:bg-surface-muted")
                     }
                   >
-                    <input type="radio" name="scenario" value={item.id} checked={scenario === item.id} onChange={() => setScenario(item.id)} className="mt-0.5 accent-[var(--tb-accent)]" />
+                    <input type="radio" name="scenario" value={item.id} checked={scenario === item.id} onChange={() => setScenario(item.id)} className="mt-0.5 size-4 shrink-0 self-start accent-[var(--tb-accent)]" />
                     <span>
                       <b className="text-fg">{item.label}</b>
                       <span className="mt-0.5 block text-fg-muted">{item.description}</span>
@@ -279,7 +276,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
                     }}
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid gap-3 sm:grid-cols-2">
                   <TextField name="requirementKeys" label="Requirement keys" description="Linked to every drafted case." />
                   <TextField name="folder" label="Module" />
                 </div>
@@ -287,7 +284,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
             )}
             {scenario === "triage-failures" && <Select name="runId" label="Failed run" items={runItems} description={runItems.length ? undefined : "No failed runs."} />}
             {(scenario === "automate-cases" || scenario === "fix-tests") && (
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-3 sm:grid-cols-2">
                 <Select name="suiteId" label="Suite" items={suiteItems} defaultSelectedKey={suiteItems[0]?.id} isInvalid={!!errors.suiteId} errorMessage={errors.suiteId} />
                 <TextField name="baseBranch" label="Base branch" description="Empty: the repository's default branch." />
               </div>
@@ -306,7 +303,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
               </fieldset>
             )}
             {(scenario === "automate-cases" || scenario === "fix-tests") && <TextField name="instructions" label="Notes for the agent" multiline rows={2} />}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <TextField name="model" label="Model" description="Empty: the agent CLI's default." />
               <TextField name="budgetUsd" label="Budget (USD)" defaultValue="2" isInvalid={!!errors.budgetUsd} errorMessage={errors.budgetUsd} />
             </div>
@@ -359,11 +356,16 @@ function FeedIdea({ projectId }: { projectId: string }) {
                 )}
               </li>
             ))}
-            {providers.loading && !providers.data && <li className="text-fg-muted">Looking for agent CLIs…</li>}
+            {providers.loading && !providers.data && (
+              <li>
+                <Loading label="Looking for agent CLIs…" />
+              </li>
+            )}
           </ul>
           {settings.data && (
             <div className="flex flex-col gap-1.5 rounded-lg bg-warning-subtle px-3 py-2.5">
               <Switch
+                className="min-h-6"
                 isSelected={settings.data.allowToolIsolation}
                 onChange={(allowToolIsolation) => agentApi.setSettings({ allowToolIsolation }).then(settings.reload, (error) => setNotice(errorMessage(error)))}
               >

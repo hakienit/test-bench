@@ -41,7 +41,7 @@ export function Members({ projectId }: { projectId: string }) {
           {failure}
         </p>
       )}
-      <LoadState loading={members.loading} error={members.error} empty={!members.data?.length} emptyText="No members.">
+      <LoadState loading={members.loading} error={members.error} onRetry={members.reload} empty={!members.data?.length} emptyText="No members.">
         <Table aria-label="Members">
           <TableHeader>
             <Column isRowHeader>Username</Column>

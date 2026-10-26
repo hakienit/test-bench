@@ -1,6 +1,8 @@
 import {
   Button as AriaButton,
   type ButtonProps as AriaButtonProps,
+  Link as AriaLink,
+  type LinkProps as AriaLinkProps,
 } from "react-aria-components";
 import { cx, focusRing } from "../cx";
 
@@ -20,6 +22,9 @@ const sizes = {
   icon: "size-8 rounded-full",
 } as const;
 
+const base =
+  "inline-flex shrink-0 cursor-default items-center justify-center rounded-lg font-bold whitespace-nowrap transition-colors data-disabled:opacity-50 [&_svg]:size-3.5";
+
 export interface ButtonProps extends Omit<AriaButtonProps, "className"> {
   variant?: keyof typeof variants;
   /** `icon` needs an `aria-label`. */
@@ -31,13 +36,23 @@ export function Button({ variant = "primary", size = "md", className, ...props }
   return (
     <AriaButton
       {...props}
-      className={cx(
-        "inline-flex shrink-0 cursor-default items-center justify-center rounded-lg font-bold whitespace-nowrap transition-colors data-disabled:opacity-50 [&_svg]:size-3.5",
-        focusRing,
-        variants[variant],
-        sizes[size],
-        className,
-      )}
+      className={cx(base, focusRing, variants[variant], sizes[size], className)}
+    />
+  );
+}
+
+export interface LinkButtonProps extends Omit<AriaLinkProps, "className"> {
+  variant?: "primary" | "secondary" | "ghost";
+  size?: "sm" | "md" | "lg";
+  className?: string;
+}
+
+/** A link (`<a href>`) that looks like a `Button`, so links and buttons match in headers. */
+export function LinkButton({ variant = "primary", size = "md", className, ...props }: LinkButtonProps) {
+  return (
+    <AriaLink
+      {...props}
+      className={cx(base, focusRing, variants[variant], sizes[size], className)}
     />
   );
 }

@@ -3,6 +3,7 @@ import { Download, FileUp } from "lucide-react";
 import { Button, PageHeader, Panel, SectionLabel } from "@test-bench/ui";
 import { errorMessage } from "../api";
 import { testApi } from "../api-testing";
+import { NoProject } from "../components";
 import { ExportDialog } from "../export-dialog";
 import { useProject } from "../project-context";
 import { href } from "../router";
@@ -68,17 +69,9 @@ export function ImportPage() {
         }
       />
       {!projectId ? (
-        <Panel>
-          <p className="text-[13px] text-fg-muted">
-            Create a project first on{" "}
-            <a className="font-bold text-accent-fg underline" href={href("projects")}>
-              Projects
-            </a>
-            .
-          </p>
-        </Panel>
+        <NoProject />
       ) : (
-        <div className="grid items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_330px]">
+        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_330px]">
           <Panel>
             <div
               onDragOver={(event) => (event.preventDefault(), setDragging(true))}

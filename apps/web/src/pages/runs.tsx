@@ -1,4 +1,4 @@
-import { Badge, Button, PageHeader, Panel, ResultBar } from "@test-bench/ui";
+import { Badge, Button, EmptyState, ErrorBlock, LinkButton, Loading, PageHeader, Panel, ResultBar, ScrollArea } from "@test-bench/ui";
 import { dashboardApi, errorMessage, runsApi, type Run } from "../api";
 import { useResource } from "../hooks";
 import { useProject } from "../project-context";
@@ -23,19 +23,14 @@ export function RunsPage() {
         title="Live runs"
         description="One run at a time on this computer; the rest wait in order. Leaving a page never cancels a run."
         actions={
-          <a
-            href={href("run")}
-            className="inline-flex h-8 items-center rounded-lg border border-accent bg-accent px-3 text-xs font-bold text-on-accent outline-none hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
-          >
-            ▶ Run suites
-          </a>
+          <LinkButton href={href("run")}>▶ Run suites</LinkButton>
         }
       />
       <Panel padding="none" title="Now" aside={now.length ? `${now.length} run${now.length === 1 ? "" : "s"}` : undefined}>
         {live.error !== undefined && !live.data ? (
-          <p role="alert" className="px-4 pb-3 text-xs text-danger-fg">
+          <ErrorBlock inset onRetry={live.reload}>
             {errorMessage(live.error)}
-          </p>
+          </ErrorBlock>
         ) : now.length ? (
           <ul>
             {now.map((run, index) => (
@@ -43,16 +38,24 @@ export function RunsPage() {
             ))}
           </ul>
         ) : (
-          <p className="px-4 pb-3.5 text-xs text-fg-muted">{live.loading ? "Loading…" : "Nothing is running or queued."}</p>
+          <>{live.loading ? <Loading inset /> : <EmptyState inset>Nothing is running or queued.</EmptyState>}</>
         )}
       </Panel>
-      <Panel padding="none" title="Finished" aside={<a href={href("history")} className="font-bold text-accent-fg hover:underline">Older runs in Run history ›</a>}>
+      <Panel
+        padding="none"
+        title="Finished"
+        aside={
+          <LinkButton variant="ghost" size="sm" href={href("history")}>
+            Older runs in Run history ›
+          </LinkButton>
+        }
+      >
         {recent.error !== undefined ? (
-          <p role="alert" className="px-4 pb-3 text-xs text-danger-fg">
+          <ErrorBlock inset onRetry={recent.reload}>
             {errorMessage(recent.error)}
-          </p>
+          </ErrorBlock>
         ) : finished.length ? (
-          <div className="overflow-x-auto">
+          <ScrollArea label="Finished runs">
             <table aria-label="Finished runs" className="w-full text-xs">
               <thead>
                 <tr className="text-left text-fg-muted">
@@ -92,9 +95,11 @@ export function RunsPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollArea>
+        ) : recent.loading ? (
+          <Loading inset />
         ) : (
-          <p className="px-4 pb-3.5 text-xs text-fg-muted">{recent.loading ? "Loading…" : "No finished runs yet."}</p>
+          <EmptyState inset>No finished runs yet.</EmptyState>
         )}
       </Panel>
     </>
@@ -107,14 +112,14 @@ function NowRow({ run, position }: { run: Run; position: number }) {
   return (
     <li className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-xs">
       <Badge tone={run.status === "running" ? "info" : "neutral"}>{run.status === "running" ? "◉ Running" : `Queued · ${position} ahead`}</Badge>
-      <a href={href("runs/" + run.id)} className="min-w-0 flex-1 truncate font-semibold hover:underline">
+      <a href={href("runs/" + run.id)} className="min-w-32 flex-1 truncate rounded-sm font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
         {runTag(run.id)} {run.label}
       </a>
       {run.status === "running" && (
         <>
           <span className="tabular-nums text-fg-muted">{total ? `${progress!.completed}/${total}` : progress?.completed ? `${progress.completed} done` : "starting"}</span>
           <ResultBar
-            className="w-40"
+            className="w-full sm:w-40"
             total={total || progress?.completed || 1}
             passed={progress?.passed}
             failed={progress?.failed}

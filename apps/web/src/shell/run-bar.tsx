@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Lock } from "lucide-react";
-import { Button, ResultBar } from "@test-bench/ui";
+import { Button, LinkButton, ResultBar } from "@test-bench/ui";
 import { dashboardApi, runsApi, type Live, type Run } from "../api";
 import { href, type Location } from "../router";
 import { duration } from "../run-ui";
@@ -95,7 +95,7 @@ export function RunBar({ location }: { location: Location }) {
     bar = (
       <Bar label="Run in progress">
         <span className="font-extrabold text-accent-fg">● Running</span>
-        <span className="min-w-0 truncate">
+        <span className="max-w-full min-w-0 truncate">
           <strong>{active.label}</strong>
           {total ? ` · ${completed}/${total}` : completed ? ` · ${completed} done` : " · starting"}
           {completed > 0 && ` · ${Math.round((passed / completed) * 100)}% passing so far`}
@@ -115,7 +115,7 @@ export function RunBar({ location }: { location: Location }) {
         </span>
         <span className="flex-1" />
         {queued > 0 && (
-          <a href={href("runs")} className="rounded-md font-semibold text-heading underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
+          <a href={href("runs")} className="inline-flex min-h-6 items-center rounded-md font-semibold text-heading underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
             <Lock aria-hidden="true" className="mr-1 inline size-3" />+{queued} queued
           </a>
         )}
@@ -136,9 +136,9 @@ export function RunBar({ location }: { location: Location }) {
             <Button variant="ghost" onPress={() => setConfirming(true)}>
               Cancel
             </Button>
-            <a href={href("runs/" + active.id)} className={linkButton}>
+            <LinkButton variant="secondary" href={href("runs/" + active.id)}>
               Open run ›
-            </a>
+            </LinkButton>
           </>
         )}
       </Bar>
@@ -162,9 +162,9 @@ export function RunBar({ location }: { location: Location }) {
           Dismiss
         </Button>
         {!onRunPage(run.id) && (
-          <a href={href("runs/" + run.id)} className={linkButton}>
+          <LinkButton variant="secondary" href={href("runs/" + run.id)}>
             {fresh ? "Open run ›" : "View"}
-          </a>
+          </LinkButton>
         )}
       </Bar>
     );
@@ -178,12 +178,9 @@ export function RunBar({ location }: { location: Location }) {
   );
 }
 
-const linkButton =
-  "inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg border border-border-strong bg-surface px-3 text-xs font-bold text-fg outline-none hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus";
-
 function Bar({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <section aria-label={label} className="flex min-h-[46px] items-center gap-3 border-t border-border bg-info-subtle px-4 text-xs text-heading">
+    <section aria-label={label} className="flex min-h-[46px] flex-wrap items-center gap-x-3 gap-y-1 border-t border-border bg-info-subtle px-4 py-1.5 text-xs text-heading">
       {children}
     </section>
   );

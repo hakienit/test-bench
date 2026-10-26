@@ -1,14 +1,21 @@
 import type { ReactNode } from "react";
 import { cx } from "../cx";
 
+/** The page title: one per page, focus target after navigation. PageHeader renders it. */
+export function PageTitle({ children }: { children: ReactNode }) {
+  return (
+    <h1 tabIndex={-1} className="text-xl font-bold text-heading outline-none">
+      {children}
+    </h1>
+  );
+}
+
 /** Page title with an inline meta line and actions on the right (Draft 1 page head). */
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h1 tabIndex={-1} className="text-xl font-bold text-heading outline-none">
-          {title}
-        </h1>
+        <PageTitle>{title}</PageTitle>
         {description && <div className="text-[13px] text-fg-muted">{description}</div>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}

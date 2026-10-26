@@ -1,17 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { TOKEN } from "../playwright.config";
-import { chooseProject } from "./helpers";
+import { axe, chooseProject } from "./helpers";
 
 const SAMPLE = resolve(dirname(fileURLToPath(import.meta.url)), "../../../examples/sample-project");
-
-async function axe(page: Page) {
-  const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-  expect(result.violations.map((v) => v.id + ": " + v.nodes.map((n) => n.target).join(", "))).toEqual([]);
-}
 
 /** Starts the chosen suites from the launcher and opens the run it reports. */
 async function runOnly(page: Page, suite: string, workers?: string) {
@@ -43,7 +37,7 @@ test("add suites, run them, read results, rerun failed cases and see screenshots
   await expect(page.getByText("No suites.")).toBeVisible();
 
   // A Vitest suite with a deliberate failure, added through the form.
-  await page.getByRole("button", { name: "Add suite" }).click();
+  await page.getByRole("button", { name: "Add suite" }).first().click();
   const form = page.getByRole("dialog", { name: "Add suite" });
   await form.getByRole("textbox", { name: "Name" }).fill("Unit");
   await form.getByRole("textbox", { name: "Variables" }).fill("SAMPLE_FAIL=1");

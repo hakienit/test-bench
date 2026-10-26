@@ -86,7 +86,7 @@ test("hosted: the first admin signs in, adds accounts and a project; a lead adds
 
   // A project with its lead.
   await page.goto(ORIGIN + "/#/projects");
-  await page.getByRole("button", { name: "New project" }).click();
+  await page.getByRole("button", { name: "New project" }).first().click();
   const project = page.getByRole("dialog", { name: "New project" });
   await project.getByRole("textbox", { name: "Name", exact: true }).fill("Shop");
   await project.getByRole("textbox", { name: /Lead/ }).fill("lead.one");

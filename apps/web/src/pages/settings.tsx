@@ -21,12 +21,12 @@ export function SettingsPage() {
     <>
       <PageHeader title="Settings" description="Where Test Bench keeps its data and what it changed." />
       <Panel title="This computer">
-        <LoadState loading={health.loading} error={health.error} empty={!health.data} emptyText="">
-          <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
+        <LoadState loading={health.loading} error={health.error} onRetry={health.reload} empty={!health.data} emptyText="">
+          <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
             <dt className="text-fg-muted">Version</dt>
             <dd>{health.data?.version}</dd>
             <dt className="text-fg-muted">Data directory</dt>
-            <dd className="font-mono break-all">{health.data?.dataDir}</dd>
+            <dd className="min-w-0 font-mono [overflow-wrap:anywhere]">{health.data?.dataDir}</dd>
             <dt className="text-fg-muted">Vault key</dt>
             <dd>{health.data && VAULT_LABELS[health.data.vault]}</dd>
           </dl>
@@ -41,7 +41,7 @@ export function SettingsPage() {
       {admin && (
         <Panel title="Audit log">
           <p className="text-sm text-fg-muted">Changes to projects and secrets. Values are never recorded.</p>
-          <LoadState loading={audit.loading} error={audit.error} empty={!audit.data?.length} emptyText="Nothing yet.">
+          <LoadState loading={audit.loading} error={audit.error} onRetry={audit.reload} empty={!audit.data?.length} emptyText="Nothing yet.">
             <Table aria-label="Audit log">
               <TableHeader>
                 <Column isRowHeader>When</Column>

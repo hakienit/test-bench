@@ -5,9 +5,12 @@ import {
   type BadgeTone,
   Button,
   Dialog,
+  EmptyState,
   HistoryStrip,
+  LinkButton,
   PageHeader,
   Panel,
+  ScrollArea,
   SectionLabel,
   SegmentedControl,
   Select,
@@ -16,8 +19,9 @@ import {
 } from "@test-bench/ui";
 import { dashboardApi, errorMessage, runsApi, type CatalogEntry } from "../api";
 import { type TestCase, testApi } from "../api-testing";
-import { ConfirmDialog } from "../components";
+import { ConfirmDialog, LoadState, NoProject } from "../components";
 import { useResource } from "../hooks";
+import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href, type Location, navigate } from "../router";
 import { ago, runTag } from "../run-ui";
@@ -74,22 +78,12 @@ function brief(entry: CatalogEntry, item?: TestCase) {
 
 /** Draft 1 frame (e): the case catalog with saved views, inline history and the case drawer. */
 export function CasesPage({ location }: { location: Location }) {
-  const { projectId, loading } = useProject();
+  const { projectId } = useProject();
   if (!projectId)
     return (
       <>
         <PageHeader title="Test cases" />
-        {!loading && (
-          <Panel>
-            <p className="text-[13px] text-fg-muted">
-              Create a project first on{" "}
-              <a className="font-bold text-accent-fg underline" href={href("projects")}>
-                Projects
-              </a>
-              .
-            </p>
-          </Panel>
-        )}
+        <NoProject />
       </>
     );
   return <Catalog projectId={projectId} location={location} />;
@@ -106,6 +100,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
   const set = (updates: Record<string, string | undefined>) =>
     navigate("cases", { ...Object.fromEntries(query), ...updates });
 
+  const { can } = useMe();
   const catalog = useResource(() => dashboardApi.catalog(projectId), projectId);
   const cases = useResource(() => testApi.cases(projectId), projectId + "-cases");
   const [search, setSearch] = useState("");
@@ -170,13 +165,10 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
                 { id: "traceability", label: "Traceability" },
               ]}
             />
-            <a
-              href={href("import")}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 text-xs font-bold text-fg outline-none hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus"
-            >
-              <Upload aria-hidden="true" className="size-3.5" />
+            <LinkButton variant="secondary" href={href("import")}>
+              <Upload aria-hidden="true" />
               Import
-            </a>
+            </LinkButton>
             <Button variant="secondary" onPress={copyBrief}>
               <Copy aria-hidden="true" />
               Copy agent brief
@@ -200,7 +192,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2.5">
-            <TextField label="Search" hideLabel placeholder="Search ID, title, step text" className="w-[260px]" value={search} onChange={setSearch} />
+            <TextField label="Search" hideLabel placeholder="Search ID, title, step text" className="w-full sm:w-[260px]" value={search} onChange={setSearch} />
             {modules.length > 1 && modules.length <= 4 ? (
               <SegmentedControl
                 label="Module"
@@ -212,7 +204,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
               <Select
                 label="Module"
                 hideLabel
-                className="w-48"
+                className="max-sm:min-w-32 max-sm:flex-1 sm:w-48"
                 items={[{ id: "all", label: "Module: All" }, ...modules.map((name) => ({ id: name, label: name }))]}
                 selectedKey={folder || "all"}
                 onSelectionChange={(key) => set({ module: key === "all" ? undefined : String(key) })}
@@ -221,7 +213,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
             <Select
               label="Last result"
               hideLabel
-              className="w-40"
+              className="max-sm:min-w-32 max-sm:flex-1 sm:w-40"
               items={[{ id: "any", label: "Last result: Any" }, ...Object.entries(VIEWS).map(([id, item]) => ({ id, label: "Last result: " + item.label }))]}
               selectedKey={view || "any"}
               onSelectionChange={(key) => set({ view: key === "any" ? undefined : String(key) })}
@@ -229,7 +221,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
             <Select
               label="Type"
               hideLabel
-              className="w-36"
+              className="max-sm:min-w-32 max-sm:flex-1 sm:w-36"
               items={[
                 { id: "any", label: "Type: Any" },
                 { id: "auto", label: "Type: Auto" },
@@ -242,7 +234,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
             <Select
               label="Owner"
               hideLabel
-              className="w-36"
+              className="max-sm:min-w-32 max-sm:flex-1 sm:w-36"
               items={[
                 { id: "*any", label: "Owner: Any" },
                 ...owners.map((name) => ({ id: name, label: "Owner: " + name })),
@@ -254,12 +246,29 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
           </div>
 
           <Panel padding="none">
-            {catalog.error ? (
-              <p role="alert" className="px-4 py-3 text-xs text-danger-fg">
-                {errorMessage(catalog.error)}
-              </p>
-            ) : (
-              <div className="overflow-x-auto">
+            <LoadState
+              loading={catalog.loading}
+              error={catalog.error}
+              onRetry={catalog.reload}
+              inset
+              empty={!catalog.data?.length}
+              emptyText="No test cases yet."
+              emptyAction={
+                can(projectId, "cases.write") && (
+                  <>
+                    <Button variant="secondary" onPress={() => setEditing("new")}>
+                      <Plus aria-hidden="true" />
+                      New case
+                    </Button>
+                    <LinkButton variant="secondary" href={href("import")}>
+                      <Upload aria-hidden="true" />
+                      Import
+                    </LinkButton>
+                  </>
+                )
+              }
+            >
+              <ScrollArea label="Test cases">
                 <table aria-label="Test cases" className="w-full text-xs" onKeyDown={onRowKey}>
                   <thead>
                     <tr className="text-left text-fg-muted">
@@ -302,17 +311,13 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
                     })}
                   </tbody>
                 </table>
-              </div>
-            )}
-            {catalog.loading && !catalog.data && <p className="px-4 py-3 text-xs text-fg-muted">Loading…</p>}
-            {catalog.data && !filtered.length && (
-              <div className="flex items-center gap-3 px-4 py-3 text-xs text-fg-muted">
-                No cases match these filters.
-                <Button variant="secondary" size="sm" onPress={() => (setSearch(""), navigate("cases"))}>
-                  Clear filters
-                </Button>
-              </div>
-            )}
+              </ScrollArea>
+              {!filtered.length && (
+                <EmptyState inset action={<Button variant="secondary" size="sm" onPress={() => (setSearch(""), navigate("cases"))}>Clear filters</Button>}>
+                  No cases match these filters.
+                </EmptyState>
+              )}
+            </LoadState>
             {filtered.length > shown && (
               <div className="flex items-center gap-3 px-4 py-2.5 text-xs text-fg-muted">
                 Showing {shown} of {filtered.length}.
@@ -407,7 +412,7 @@ function CaseDrawer({
             {entry.file && (
               <>
                 <dt className="text-fg-muted">Spec</dt>
-                <dd className="font-mono text-[11px] break-all">{entry.file}</dd>
+                <dd className="font-mono text-[11px] [overflow-wrap:anywhere]">{entry.file}</dd>
               </>
             )}
             {item?.requirementKeys.length ? (
@@ -503,12 +508,9 @@ function CaseDrawer({
               Copy agent brief
             </Button>
             {item && (
-              <a
-                href={href("manual")}
-                className="inline-flex h-8 items-center rounded-lg border border-border-strong bg-surface px-3 text-xs font-bold text-fg outline-none hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus"
-              >
+              <LinkButton variant="secondary" href={href("manual")}>
                 Open in Manual QC
-              </a>
+              </LinkButton>
             )}
             {item && (
               <Button variant="ghost" onPress={() => setDeleting(true)}>

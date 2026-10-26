@@ -1,0 +1,3331 @@
+{
+  "signed out": {
+    "sign-in": {
+      "nav": [],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Sign in"
+      ],
+      "links": []
+    }
+  },
+  "new account": {
+    "change-password": {
+      "nav": [],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Change password",
+        "Sign out"
+      ],
+      "links": []
+    }
+  },
+  "admin": {
+    "overview": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Failed0",
+        "Flaky0",
+        "No result0"
+      ],
+      "links": [
+        "Open latest run",
+        "▶ Run suites",
+        "#TAG · TIME",
+        "AI draftJOB-IDCheckout casesAI job",
+        "Resume QC ›",
+        "#TAG",
+        "#TAG"
+      ]
+    },
+    "run": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Config",
+        "1",
+        "2",
+        "4",
+        "Config",
+        "0",
+        "1",
+        "2"
+      ],
+      "buttons": [
+        "Add suite",
+        "More for Unit",
+        "Each suite's default",
+        "▶ Run"
+      ],
+      "links": [
+        "#TAG · 2/2",
+        "Manual QC",
+        "View latest run"
+      ]
+    },
+    "runs": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": [
+        "▶ Run suites",
+        "Older runs in Run history ›",
+        "#TAG",
+        "#TAG"
+      ]
+    },
+    "runs/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Overview",
+        "Results",
+        "Errors",
+        "Log",
+        "Screenshots"
+      ],
+      "buttons": [
+        "More",
+        "Failed0",
+        "Flaky0",
+        "Passed2",
+        "Skipped0"
+      ],
+      "links": [
+        "L01",
+        "L02",
+        "#TAG"
+      ]
+    },
+    "manual": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "New plan",
+        "New cycle"
+      ],
+      "links": [
+        "Sprint 1"
+      ]
+    },
+    "manual/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Auto-advance on",
+        "Off",
+        "All",
+        "Left",
+        "P",
+        "F",
+        "B",
+        "S"
+      ],
+      "buttons": [
+        "Report…",
+        "Close cycle",
+        "▸L01current",
+        "○L02→ next untested",
+        "Fail & create issue ↗",
+        "Pass remaining steps",
+        "Mark remaining cases…",
+        "Save & next (Enter) → L02"
+      ],
+      "links": []
+    },
+    "cases": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case",
+        "Last result: Any",
+        "Type: Any",
+        "Owner: Any"
+      ],
+      "links": [
+        "Import",
+        "L01",
+        "L02"
+      ]
+    },
+    "cases#Requirements": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case",
+        "Add requirement",
+        "Delete requirement FRD-1"
+      ],
+      "links": [
+        "Import"
+      ]
+    },
+    "cases#Traceability": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case"
+      ],
+      "links": [
+        "Import",
+        "Passed",
+        "Passed"
+      ]
+    },
+    "import": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Export cases…",
+        "Choose file",
+        "Download empty JSON template",
+        "Download empty CSV template",
+        "Download empty XLSX template"
+      ],
+      "links": []
+    },
+    "ai/new": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Write cases from a requirementPaste or load an FRD section; review the proposed cases before any is created.Text only",
+        "Find coverage gapsCompare requirements with their cases and propose the missing ones.Text only",
+        "Triage a failed runClassify each failure as defect, flaky, environment or intended change.Text only",
+        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktree",
+        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktree"
+      ],
+      "buttons": [
+        "Load PDF, DOCX, TXT or MD",
+        "Start agent",
+        "Verify again",
+        "Verify again"
+      ],
+      "links": []
+    },
+    "ai/drafts": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Needs you",
+        "All"
+      ],
+      "buttons": [],
+      "links": [
+        "Feed idea",
+        "Checkout cases"
+      ]
+    },
+    "ai/jobs/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "CHK-01 Checkout shows the total",
+        "CHK-02 Checkout rejects an empty cart",
+        "Reject",
+        "Accept",
+        "Create 2 accepted",
+        "Reject all"
+      ],
+      "links": []
+    },
+    "history": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "All",
+        "Failed",
+        "Flaky",
+        "Passed",
+        "%",
+        "count"
+      ],
+      "buttons": [
+        "Export",
+        "All suites",
+        "Export report of run #TAG",
+        "Export report of run #TAG",
+        "DATE: 75% passed, 3 of 4 cases, 0 flaky. Show this day.",
+        "Export…",
+        "Unit"
+      ],
+      "links": [
+        "#TAG",
+        "#TAG",
+        "L02"
+      ]
+    },
+    "reports": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Export…",
+        "Export…",
+        "#TAG · Pipeline · 2/2 · TIME",
+        "Export…",
+        "Sprint 1 · open",
+        "Export…",
+        "Export…",
+        "Empty template as XLSX",
+        "Empty template as CSV",
+        "Empty template as JSON"
+      ],
+      "links": [
+        "Run history ›"
+      ]
+    },
+    "projects": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "New project"
+      ],
+      "links": []
+    },
+    "projects/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Secrets",
+        "Integrations",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [
+        "Project actions",
+        "Add environment",
+        "Delete environment staging"
+      ],
+      "links": []
+    },
+    "projects/:id#Repositories": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Secrets",
+        "Integrations",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [
+        "Project actions",
+        "Add repository",
+        "Delivery",
+        "Delete repository sample"
+      ],
+      "links": []
+    },
+    "projects/:id#Secrets": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Secrets",
+        "Integrations",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [
+        "Project actions",
+        "Add secret",
+        "Replace",
+        "Delete secret API_TOKEN"
+      ],
+      "links": []
+    },
+    "projects/:id#Integrations": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Secrets",
+        "Integrations",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [
+        "Project actions",
+        "Set up",
+        "New token",
+        "Revoke token CI"
+      ],
+      "links": []
+    },
+    "projects/:id#Members": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Secrets",
+        "Integrations",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [
+        "Project actions",
+        "Add member",
+        "Lead",
+        "Remove lead.one",
+        "Member",
+        "Remove member.one",
+        "Viewer",
+        "Remove client.qa",
+        "Viewer",
+        "Remove viewer.one"
+      ],
+      "links": []
+    },
+    "settings": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "New user",
+        "Actions for admin",
+        "Actions for client.qa",
+        "Actions for lead.one",
+        "Actions for member.one",
+        "Actions for viewer.one",
+        "New role",
+        "Edit",
+        "Delete role Member"
+      ],
+      "links": []
+    }
+  },
+  "lead": {
+    "overview": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Failed0",
+        "Flaky0",
+        "No result0"
+      ],
+      "links": [
+        "Open latest run",
+        "▶ Run suites",
+        "#TAG · TIME",
+        "AI draftJOB-IDCheckout casesAI job",
+        "Resume QC ›",
+        "#TAG",
+        "#TAG"
+      ]
+    },
+    "run": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Config",
+        "1",
+        "2",
+        "4",
+        "Config",
+        "0",
+        "1",
+        "2"
+      ],
+      "buttons": [
+        "Add suite",
+        "More for Unit",
+        "Each suite's default",
+        "▶ Run"
+      ],
+      "links": [
+        "#TAG · 2/2",
+        "Manual QC",
+        "View latest run"
+      ]
+    },
+    "runs": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": [
+        "▶ Run suites",
+        "Older runs in Run history ›",
+        "#TAG",
+        "#TAG"
+      ]
+    },
+    "runs/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Overview",
+        "Results",
+        "Errors",
+        "Log",
+        "Screenshots"
+      ],
+      "buttons": [
+        "More",
+        "Failed0",
+        "Flaky0",
+        "Passed2",
+        "Skipped0"
+      ],
+      "links": [
+        "L01",
+        "L02",
+        "#TAG"
+      ]
+    },
+    "manual": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "New plan",
+        "New cycle"
+      ],
+      "links": [
+        "Sprint 1"
+      ]
+    },
+    "manual/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Auto-advance on",
+        "Off",
+        "All",
+        "Left",
+        "P",
+        "F",
+        "B",
+        "S"
+      ],
+      "buttons": [
+        "Report…",
+        "Close cycle",
+        "▸L01current",
+        "○L02→ next untested",
+        "Fail & create issue ↗",
+        "Pass remaining steps",
+        "Mark remaining cases…",
+        "Save & next (Enter) → L02"
+      ],
+      "links": []
+    },
+    "cases": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case",
+        "Last result: Any",
+        "Type: Any",
+        "Owner: Any"
+      ],
+      "links": [
+        "Import",
+        "L01",
+        "L02"
+      ]
+    },
+    "cases#Requirements": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case",
+        "Add requirement",
+        "Delete requirement FRD-1"
+      ],
+      "links": [
+        "Import"
+      ]
+    },
+    "cases#Traceability": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case"
+      ],
+      "links": [
+        "Import",
+        "Passed",
+        "Passed"
+      ]
+    },
+    "import": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Export cases…",
+        "Choose file",
+        "Download empty JSON template",
+        "Download empty CSV template",
+        "Download empty XLSX template"
+      ],
+      "links": []
+    },
+    "ai/new": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Write cases from a requirementPaste or load an FRD section; review the proposed cases before any is created.Text only",
+        "Find coverage gapsCompare requirements with their cases and propose the missing ones.Text only",
+        "Triage a failed runClassify each failure as defect, flaky, environment or intended change.Text only",
+        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktree",
+        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktree"
+      ],
+      "buttons": [
+        "Load PDF, DOCX, TXT or MD",
+        "Start agent",
+        "Verify again",
+        "Verify again"
+      ],
+      "links": []
+    },
+    "ai/drafts": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Needs you",
+        "All"
+      ],
+      "buttons": [],
+      "links": [
+        "Feed idea",
+        "Checkout cases"
+      ]
+    },
+    "ai/jobs/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "CHK-01 Checkout shows the total",
+        "CHK-02 Checkout rejects an empty cart",
+        "Reject",
+        "Accept",
+        "Create 2 accepted",
+        "Reject all"
+      ],
+      "links": []
+    },
+    "history": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "All",
+        "Failed",
+        "Flaky",
+        "Passed",
+        "%",
+        "count"
+      ],
+      "buttons": [
+        "Export",
+        "All suites",
+        "Export report of run #TAG",
+        "Export report of run #TAG",
+        "DATE: 75% passed, 3 of 4 cases, 0 flaky. Show this day.",
+        "Export…",
+        "Unit"
+      ],
+      "links": [
+        "#TAG",
+        "#TAG",
+        "L02"
+      ]
+    },
+    "reports": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Export…",
+        "Export…",
+        "#TAG · Pipeline · 2/2 · TIME",
+        "Export…",
+        "Sprint 1 · open",
+        "Export…",
+        "Export…",
+        "Empty template as XLSX",
+        "Empty template as CSV",
+        "Empty template as JSON"
+      ],
+      "links": [
+        "Run history ›"
+      ]
+    },
+    "projects": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "projects/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Secrets",
+        "Integrations",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [
+        "Project actions",
+        "Add environment",
+        "Delete environment staging"
+      ],
+      "links": []
+    },
+    "projects/:id#Repositories": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Secrets",
+        "Integrations",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [
+        "Project actions",
+        "Add repository",
+        "Delivery",
+        "Delete repository sample"
+      ],
+      "links": []
+    },
+    "projects/:id#Secrets": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Secrets",
+        "Integrations",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [
+        "Project actions",
+        "Add secret",
+        "Replace",
+        "Delete secret API_TOKEN"
+      ],
+      "links": []
+    },
+    "projects/:id#Integrations": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Secrets",
+        "Integrations",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [
+        "Project actions",
+        "Set up",
+        "New token",
+        "Revoke token CI"
+      ],
+      "links": []
+    },
+    "projects/:id#Members": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Secrets",
+        "Integrations",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [
+        "Project actions",
+        "Add member",
+        "Lead",
+        "Remove lead.one",
+        "Member",
+        "Remove member.one",
+        "Viewer",
+        "Remove client.qa",
+        "Viewer",
+        "Remove viewer.one"
+      ],
+      "links": []
+    },
+    "settings": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    }
+  },
+  "member": {
+    "overview": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Failed0",
+        "Flaky0",
+        "No result0"
+      ],
+      "links": [
+        "Open latest run",
+        "▶ Run suites",
+        "#TAG · TIME",
+        "AI draftJOB-IDCheckout casesAI job",
+        "Resume QC ›",
+        "#TAG",
+        "#TAG"
+      ]
+    },
+    "run": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Config",
+        "1",
+        "2",
+        "4",
+        "Config",
+        "0",
+        "1",
+        "2"
+      ],
+      "buttons": [
+        "Add suite",
+        "More for Unit",
+        "Each suite's default",
+        "▶ Run"
+      ],
+      "links": [
+        "#TAG · 2/2",
+        "Manual QC",
+        "View latest run"
+      ]
+    },
+    "runs": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": [
+        "▶ Run suites",
+        "Older runs in Run history ›",
+        "#TAG",
+        "#TAG"
+      ]
+    },
+    "runs/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Overview",
+        "Results",
+        "Errors",
+        "Log",
+        "Screenshots"
+      ],
+      "buttons": [
+        "More",
+        "Failed0",
+        "Flaky0",
+        "Passed2",
+        "Skipped0"
+      ],
+      "links": [
+        "L01",
+        "L02",
+        "#TAG"
+      ]
+    },
+    "manual": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "New plan",
+        "New cycle"
+      ],
+      "links": [
+        "Sprint 1"
+      ]
+    },
+    "manual/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Auto-advance on",
+        "Off",
+        "All",
+        "Left",
+        "P",
+        "F",
+        "B",
+        "S"
+      ],
+      "buttons": [
+        "Report…",
+        "Close cycle",
+        "▸L01current",
+        "○L02→ next untested",
+        "Fail & create issue ↗",
+        "Pass remaining steps",
+        "Mark remaining cases…",
+        "Save & next (Enter) → L02"
+      ],
+      "links": []
+    },
+    "cases": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case",
+        "Last result: Any",
+        "Type: Any",
+        "Owner: Any"
+      ],
+      "links": [
+        "Import",
+        "L01",
+        "L02"
+      ]
+    },
+    "cases#Requirements": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case",
+        "Add requirement",
+        "Delete requirement FRD-1"
+      ],
+      "links": [
+        "Import"
+      ]
+    },
+    "cases#Traceability": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case"
+      ],
+      "links": [
+        "Import",
+        "Passed",
+        "Passed"
+      ]
+    },
+    "import": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Export cases…",
+        "Choose file",
+        "Download empty JSON template",
+        "Download empty CSV template",
+        "Download empty XLSX template"
+      ],
+      "links": []
+    },
+    "ai/new": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Write cases from a requirementPaste or load an FRD section; review the proposed cases before any is created.Text only",
+        "Find coverage gapsCompare requirements with their cases and propose the missing ones.Text only",
+        "Triage a failed runClassify each failure as defect, flaky, environment or intended change.Text only",
+        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktree",
+        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktree"
+      ],
+      "buttons": [
+        "Load PDF, DOCX, TXT or MD",
+        "Start agent",
+        "Verify again",
+        "Verify again"
+      ],
+      "links": []
+    },
+    "ai/drafts": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Needs you",
+        "All"
+      ],
+      "buttons": [],
+      "links": [
+        "Feed idea",
+        "Checkout cases"
+      ]
+    },
+    "ai/jobs/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "CHK-01 Checkout shows the total",
+        "CHK-02 Checkout rejects an empty cart",
+        "Reject",
+        "Accept",
+        "Create 2 accepted",
+        "Reject all"
+      ],
+      "links": []
+    },
+    "history": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "All",
+        "Failed",
+        "Flaky",
+        "Passed",
+        "%",
+        "count"
+      ],
+      "buttons": [
+        "Export",
+        "All suites",
+        "Export report of run #TAG",
+        "Export report of run #TAG",
+        "DATE: 75% passed, 3 of 4 cases, 0 flaky. Show this day.",
+        "Export…",
+        "Unit"
+      ],
+      "links": [
+        "#TAG",
+        "#TAG",
+        "L02"
+      ]
+    },
+    "reports": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Export…",
+        "Export…",
+        "#TAG · Pipeline · 2/2 · TIME",
+        "Export…",
+        "Sprint 1 · open",
+        "Export…",
+        "Export…",
+        "Empty template as XLSX",
+        "Empty template as CSV",
+        "Empty template as JSON"
+      ],
+      "links": [
+        "Run history ›"
+      ]
+    },
+    "projects": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "projects/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "projects/:id#Repositories": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "projects/:id#Members": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "settings": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Import",
+        "Feed idea",
+        "Drafts inbox, 1",
+        "Job · review gate",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    }
+  },
+  "viewer": {
+    "overview": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Failed0",
+        "Flaky0",
+        "No result0"
+      ],
+      "links": [
+        "Open latest run",
+        "▶ Run suites",
+        "#TAG · TIME",
+        "AI draftJOB-IDCheckout casesAI job",
+        "Resume QC ›",
+        "#TAG",
+        "#TAG"
+      ]
+    },
+    "run": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Config",
+        "1",
+        "2",
+        "4",
+        "Config",
+        "0",
+        "1",
+        "2"
+      ],
+      "buttons": [
+        "Add suite",
+        "More for Unit",
+        "Each suite's default",
+        "▶ Run"
+      ],
+      "links": [
+        "#TAG · 2/2",
+        "Manual QC",
+        "View latest run"
+      ]
+    },
+    "runs": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": [
+        "▶ Run suites",
+        "Older runs in Run history ›",
+        "#TAG",
+        "#TAG"
+      ]
+    },
+    "runs/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Overview",
+        "Results",
+        "Errors",
+        "Log",
+        "Screenshots"
+      ],
+      "buttons": [
+        "More",
+        "Failed0",
+        "Flaky0",
+        "Passed2",
+        "Skipped0"
+      ],
+      "links": [
+        "L01",
+        "L02",
+        "#TAG"
+      ]
+    },
+    "manual": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "New plan",
+        "New cycle"
+      ],
+      "links": [
+        "Sprint 1"
+      ]
+    },
+    "manual/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Auto-advance on",
+        "Off",
+        "All",
+        "Left",
+        "P",
+        "F",
+        "B",
+        "S"
+      ],
+      "buttons": [
+        "Report…",
+        "Close cycle",
+        "▸L01current",
+        "○L02→ next untested",
+        "Fail & create issue ↗",
+        "Pass remaining steps",
+        "Mark remaining cases…",
+        "Save & next (Enter) → L02"
+      ],
+      "links": []
+    },
+    "cases": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case",
+        "Last result: Any",
+        "Type: Any",
+        "Owner: Any"
+      ],
+      "links": [
+        "Import",
+        "L01",
+        "L02"
+      ]
+    },
+    "cases#Requirements": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case",
+        "Add requirement",
+        "Delete requirement FRD-1"
+      ],
+      "links": [
+        "Import"
+      ]
+    },
+    "cases#Traceability": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case"
+      ],
+      "links": [
+        "Import",
+        "Passed",
+        "Passed"
+      ]
+    },
+    "import": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Export cases…",
+        "Choose file",
+        "Download empty JSON template",
+        "Download empty CSV template",
+        "Download empty XLSX template"
+      ],
+      "links": []
+    },
+    "ai/new": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Write cases from a requirementPaste or load an FRD section; review the proposed cases before any is created.Text only",
+        "Find coverage gapsCompare requirements with their cases and propose the missing ones.Text only",
+        "Triage a failed runClassify each failure as defect, flaky, environment or intended change.Text only",
+        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktree",
+        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktree"
+      ],
+      "buttons": [
+        "Load PDF, DOCX, TXT or MD",
+        "Start agent",
+        "Verify again",
+        "Verify again"
+      ],
+      "links": []
+    },
+    "ai/drafts": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Needs you",
+        "All"
+      ],
+      "buttons": [],
+      "links": [
+        "Feed idea"
+      ]
+    },
+    "ai/jobs/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "history": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "All",
+        "Failed",
+        "Flaky",
+        "Passed",
+        "%",
+        "count"
+      ],
+      "buttons": [
+        "Export",
+        "All suites",
+        "Export report of run #TAG",
+        "Export report of run #TAG",
+        "DATE: 75% passed, 3 of 4 cases, 0 flaky. Show this day.",
+        "Export…",
+        "Unit"
+      ],
+      "links": [
+        "#TAG",
+        "#TAG",
+        "L02"
+      ]
+    },
+    "reports": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Export…",
+        "Export…",
+        "#TAG · Pipeline · 2/2 · TIME",
+        "Export…",
+        "Sprint 1 · open",
+        "Export…",
+        "Export…",
+        "Empty template as XLSX",
+        "Empty template as CSV",
+        "Empty template as JSON"
+      ],
+      "links": [
+        "Run history ›"
+      ]
+    },
+    "projects": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "projects/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "projects/:id#Repositories": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "projects/:id#Members": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories",
+        "Members"
+      ],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "settings": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    }
+  },
+  "external": {
+    "overview": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Failed0",
+        "Flaky0",
+        "No result0"
+      ],
+      "links": [
+        "Open latest run",
+        "▶ Run suites",
+        "#TAG · TIME",
+        "AI draftJOB-IDCheckout casesAI job",
+        "Resume QC ›",
+        "#TAG",
+        "#TAG"
+      ]
+    },
+    "run": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Config",
+        "1",
+        "2",
+        "4",
+        "Config",
+        "0",
+        "1",
+        "2"
+      ],
+      "buttons": [
+        "Add suite",
+        "More for Unit",
+        "Each suite's default",
+        "▶ Run"
+      ],
+      "links": [
+        "#TAG · 2/2",
+        "Manual QC",
+        "View latest run"
+      ]
+    },
+    "runs": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": [
+        "▶ Run suites",
+        "Older runs in Run history ›",
+        "#TAG",
+        "#TAG"
+      ]
+    },
+    "runs/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Overview",
+        "Results",
+        "Errors",
+        "Log",
+        "Screenshots"
+      ],
+      "buttons": [
+        "More",
+        "Failed0",
+        "Flaky0",
+        "Passed2",
+        "Skipped0"
+      ],
+      "links": [
+        "L01",
+        "L02",
+        "#TAG"
+      ]
+    },
+    "manual": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "New plan",
+        "New cycle"
+      ],
+      "links": [
+        "Sprint 1"
+      ]
+    },
+    "manual/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Auto-advance on",
+        "Off",
+        "All",
+        "Left",
+        "P",
+        "F",
+        "B",
+        "S"
+      ],
+      "buttons": [
+        "Report…",
+        "Close cycle",
+        "▸L01current",
+        "○L02→ next untested",
+        "Fail & create issue ↗",
+        "Pass remaining steps",
+        "Mark remaining cases…",
+        "Save & next (Enter) → L02"
+      ],
+      "links": []
+    },
+    "cases": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case",
+        "Last result: Any",
+        "Type: Any",
+        "Owner: Any"
+      ],
+      "links": [
+        "Import",
+        "L01",
+        "L02"
+      ]
+    },
+    "cases#Requirements": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case",
+        "Add requirement",
+        "Delete requirement FRD-1"
+      ],
+      "links": [
+        "Import"
+      ]
+    },
+    "cases#Traceability": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Cases",
+        "Requirements",
+        "Traceability"
+      ],
+      "buttons": [
+        "Copy agent brief",
+        "New case"
+      ],
+      "links": [
+        "Import",
+        "Passed",
+        "Passed"
+      ]
+    },
+    "import": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Export cases…",
+        "Choose file",
+        "Download empty JSON template",
+        "Download empty CSV template",
+        "Download empty XLSX template"
+      ],
+      "links": []
+    },
+    "ai/new": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Write cases from a requirementPaste or load an FRD section; review the proposed cases before any is created.Text only",
+        "Find coverage gapsCompare requirements with their cases and propose the missing ones.Text only",
+        "Triage a failed runClassify each failure as defect, flaky, environment or intended change.Text only",
+        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktree",
+        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktree"
+      ],
+      "buttons": [
+        "Load PDF, DOCX, TXT or MD",
+        "Start agent"
+      ],
+      "links": []
+    },
+    "ai/drafts": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "Needs you",
+        "All"
+      ],
+      "buttons": [],
+      "links": [
+        "Feed idea"
+      ]
+    },
+    "ai/jobs/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "history": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [
+        "All",
+        "Failed",
+        "Flaky",
+        "Passed",
+        "%",
+        "count"
+      ],
+      "buttons": [
+        "Export",
+        "All suites",
+        "Export report of run #TAG",
+        "Export report of run #TAG",
+        "DATE: 75% passed, 3 of 4 cases, 0 flaky. Show this day.",
+        "Export…",
+        "Unit"
+      ],
+      "links": [
+        "#TAG",
+        "#TAG",
+        "L02"
+      ]
+    },
+    "reports": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [
+        "Export…",
+        "Export…",
+        "#TAG · Pipeline · 2/2 · TIME",
+        "Export…",
+        "Sprint 1 · open",
+        "Export…",
+        "Export…",
+        "Empty template as XLSX",
+        "Empty template as CSV",
+        "Empty template as JSON"
+      ],
+      "links": [
+        "Run history ›"
+      ]
+    },
+    "projects": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "projects/:id": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments"
+      ],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "settings": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    }
+  }
+}

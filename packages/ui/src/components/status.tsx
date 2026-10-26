@@ -94,7 +94,7 @@ export function HistoryStrip({ items, label, size = "md" }: { items: Array<{ id:
   );
 }
 
-/** Segmented control (Draft 1 "Overview | Results | Errors | Log", "All | Left", "% | count"). */
+/** Segmented control, 32px high with its border like the buttons beside it (Draft 1 "Overview | Results | Errors | Log", "All | Left", "% | count"). */
 export function SegmentedControl({
   label,
   items,
@@ -125,7 +125,7 @@ export function SegmentedControl({
           key={item.id}
           id={item.id}
           className={cx(
-            "h-8 cursor-default border-l border-border px-3 text-xs font-bold text-fg-muted first:border-l-0 data-hovered:bg-surface-muted data-selected:bg-accent-subtle data-selected:text-accent-fg",
+            "h-[30px] cursor-default border-l border-border px-3 text-xs font-bold text-fg-muted first:border-l-0 data-hovered:bg-surface-muted data-selected:bg-accent-subtle data-selected:text-accent-fg",
             focusRing,
             "data-focus-visible:ring-offset-0 data-focus-visible:ring-inset",
           )}

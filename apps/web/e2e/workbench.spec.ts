@@ -1,14 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { TOKEN } from "../playwright.config";
-import { chooseProject } from "./helpers";
-
-async function axe(page: Page) {
-  const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-  expect(result.violations.map((v) => v.id + ": " + v.nodes.map((n) => n.target).join(", "))).toEqual([]);
-}
+import { axe, chooseProject } from "./helpers";
 
 
 test("AI workbench: proposals need acceptance; a code job goes through diff, verify, commit and push", async ({ page }) => {

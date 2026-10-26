@@ -39,7 +39,7 @@ export function UsersPanel() {
           {failure}
         </p>
       )}
-      <LoadState loading={users.loading} error={users.error} empty={!users.data?.length} emptyText="No users.">
+      <LoadState loading={users.loading} error={users.error} onRetry={users.reload} empty={!users.data?.length} emptyText="No users.">
         <Table aria-label="Users">
           <TableHeader>
             <Column isRowHeader>Username</Column>
@@ -204,7 +204,7 @@ export function RolesPanel() {
       }
     >
       <p className="text-sm text-fg-muted">A member's role in a project decides what they may change there. Every member can view the project. Lead and Viewer are built in.</p>
-      <LoadState loading={roles.loading} error={roles.error} empty={!roles.data?.roles.length} emptyText="No roles.">
+      <LoadState loading={roles.loading} error={roles.error} onRetry={roles.reload} empty={!roles.data?.roles.length} emptyText="No roles.">
         <Table aria-label="Roles">
           <TableHeader>
             <Column isRowHeader>Name</Column>

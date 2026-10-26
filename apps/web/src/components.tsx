@@ -1,6 +1,9 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Button, Dialog, Panel } from "@test-bench/ui";
+import { Button, Dialog, EmptyState, ErrorBlock, LinkButton, Loading, Panel } from "@test-bench/ui";
 import { ApiError, errorMessage } from "./api";
+import { useMe } from "./me-context";
+import { useProject } from "./project-context";
+import { href } from "./router";
 
 export type FieldErrors = Record<string, string>;
 
@@ -139,25 +142,51 @@ export function LoadState({
   error,
   empty,
   emptyText,
+  emptyAction,
+  onRetry,
+  inset,
   children,
 }: {
   loading: boolean;
   error?: unknown;
   empty: boolean;
   emptyText: string;
+  /** Shown next to the empty text; pass it only when the account may act. */
+  emptyAction?: ReactNode;
+  /** Usually the resource's reload; adds Retry to the error block. */
+  onRetry?: () => void;
+  /** Inside `Panel padding="none"`. */
+  inset?: boolean;
   children: ReactNode;
 }) {
   if (error)
     return (
-      <Panel>
-        <p role="alert" className="text-sm text-danger-fg">
-          {errorMessage(error)}
-        </p>
-      </Panel>
+      <ErrorBlock onRetry={onRetry} inset={inset}>
+        {errorMessage(error)}
+      </ErrorBlock>
     );
-  if (loading && empty) return <p className="text-sm text-fg-muted">Loading…</p>;
-  if (empty) return <p className="text-sm text-fg-muted">{emptyText}</p>;
+  if (loading && empty) return <Loading inset={inset} />;
+  if (empty)
+    return (
+      <EmptyState action={emptyAction} inset={inset}>
+        {emptyText}
+      </EmptyState>
+    );
   return <>{children}</>;
+}
+
+/** The one block every project-scoped page shows without a project. */
+export function NoProject() {
+  const { hosted, user } = useMe();
+  const { projects, loading } = useProject();
+  if (!projects && loading) return <Loading inset />;
+  return (
+    <Panel padding="none">
+      <EmptyState inset action={<LinkButton href={href("projects")}>Go to Projects</LinkButton>}>
+        {!hosted || user?.admin ? "No project yet. Create one on Projects to start testing." : "No project yet. Ask an admin to add you to one."}
+      </EmptyState>
+    </Panel>
+  );
 }
 
 export function formatTime(iso: string) {

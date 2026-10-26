@@ -5,6 +5,7 @@ import {
   Button,
   Cell,
   Column,
+  ErrorBlock,
   Menu,
   MenuItem,
   MenuTrigger,
@@ -52,9 +53,10 @@ export function ProjectPage({ projectId }: { projectId: string }) {
 
   if (project.error)
     return (
-      <p role="alert" className="text-sm text-danger-fg">
-        {errorMessage(project.error)}
-      </p>
+      <>
+        <PageHeader title="Project" />
+        <ErrorBlock onRetry={project.reload}>{errorMessage(project.error)}</ErrorBlock>
+      </>
     );
 
   const envName = (id: string | null) =>
@@ -127,6 +129,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
           <LoadState
             loading={environments.loading}
             error={environments.error}
+            onRetry={environments.reload}
             empty={!environments.data?.length}
             emptyText="No environments. Add the URLs your tests run against."
           >
@@ -143,7 +146,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
                 {(env) => (
                   <Row id={env.id}>
                     <Cell className="font-semibold">{env.name}</Cell>
-                    <Cell className="break-all">{env.baseUrl}</Cell>
+                    <Cell className="[overflow-wrap:anywhere]">{env.baseUrl}</Cell>
                     <Cell className="text-fg-muted">{env.allowedOrigins.join(", ")}</Cell>
                     <Cell className="text-right">
                       {manage && (
@@ -176,6 +179,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
           <LoadState
             loading={repositories.loading}
             error={repositories.error}
+            onRetry={repositories.reload}
             empty={!repositories.data?.length}
             emptyText="No repositories. Add the code your suites and AI jobs work on."
           >
@@ -192,7 +196,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
                 {(repo) => (
                   <Row id={repo.id}>
                     <Cell className="font-semibold">{repo.name}</Cell>
-                    <Cell className="break-all">{repo.location}</Cell>
+                    <Cell className="[overflow-wrap:anywhere]">{repo.location}</Cell>
                     <Cell>
                       <div className="flex flex-wrap gap-1">
                         {repo.protectedBranches.map((branch) => (
@@ -244,6 +248,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
           <LoadState
             loading={secrets.loading}
             error={secrets.error}
+            onRetry={secrets.reload}
             empty={!secrets.data?.length}
             emptyText="No secrets."
           >

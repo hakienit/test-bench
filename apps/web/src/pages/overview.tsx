@@ -1,33 +1,21 @@
-import { Badge, Button, CountChip, HistoryStrip, PageHeader, Panel, ResultBar, SectionLabel } from "@test-bench/ui";
+import { Badge, CountChip, EmptyState, ErrorBlock, HistoryStrip, LinkButton, Loading, PageHeader, Panel, ResultBar, ScrollArea, SectionLabel } from "@test-bench/ui";
 import { dashboardApi, errorMessage, type Dashboard } from "../api";
+import { NoProject } from "../components";
 import { useResource } from "../hooks";
 import { useProject } from "../project-context";
 import { href, navigate } from "../router";
 import { ago, runTag, usePolling } from "../run-ui";
 
 const link = "rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus";
-const linkButton = (primary: boolean) =>
-  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-canvas " +
-  (primary ? "border-accent bg-accent text-on-accent hover:bg-accent-hover" : "border-border-strong bg-surface text-fg hover:bg-surface-muted");
 
 /** Draft 1 frame (a): the morning glance for the chosen project. */
 export function OverviewPage() {
-  const { projects, projectId, loading } = useProject();
+  const { projects, projectId } = useProject();
   if (!projectId)
     return (
       <>
         <PageHeader title="Overview" />
-        {!loading && (
-          <Panel>
-            <p className="text-[13px] text-fg-muted">
-              No projects yet.{" "}
-              <a href={href("projects")} className="font-bold text-accent-fg underline">
-                Add one on Projects
-              </a>
-              .
-            </p>
-          </Panel>
-        )}
+        <NoProject />
       </>
     );
   return <ProjectOverview projectId={projectId} name={projects?.find((project) => project.id === projectId)?.name ?? ""} />;
@@ -53,27 +41,25 @@ function ProjectOverview({ projectId, name }: { projectId: string; name: string 
         actions={
           <>
             {latest && (
-              <a href={href("runs/" + latest.id)} className={linkButton(false)}>
+              <LinkButton variant="secondary" href={href("runs/" + latest.id)}>
                 Open latest run
-              </a>
+              </LinkButton>
             )}
-            <a href={href("run")} className={linkButton(true)}>
+            {/* With no runs the empty block below holds the page's one primary. */}
+            <LinkButton variant={data && !data.recent.length ? "secondary" : "primary"} href={href("run")}>
               ▶ Run suites
-            </a>
+            </LinkButton>
           </>
         }
       />
       {dashboard.error !== undefined && (
-        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-danger-fg bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg">
+        <ErrorBlock onRetry={dashboard.reload}>
           {errorMessage(dashboard.error)}
           {data && " Showing the last data loaded."}
-          <Button variant="secondary" size="sm" onPress={dashboard.reload}>
-            Retry
-          </Button>
-        </div>
+        </ErrorBlock>
       )}
       {!data ? (
-        !dashboard.error && <p className="text-xs text-fg-muted">Loading…</p>
+        !dashboard.error && <Loading />
       ) : (
         <Loaded data={data} />
       )}
@@ -95,14 +81,13 @@ function Loaded({ data }: { data: Dashboard }) {
 
       {noRuns && (
         <Panel>
-          <div className="flex flex-wrap items-center gap-3 text-[13px]">
-            <span className="text-fg-muted">
-              {data.suites.length ? `No runs yet. Run ${data.suites[0]!.name} to set a baseline.` : "No suites yet. Add one to run tests from Test Bench."}
-            </span>
-            <a href={href("run")} className={linkButton(true)}>
-              {data.suites.length ? "▶ Run suites" : "Add a suite"}
-            </a>
-          </div>
+          <EmptyState
+            action={
+              <LinkButton href={href("run")}>{data.suites.length ? "▶ Run suites" : "Add a suite"}</LinkButton>
+            }
+          >
+            {data.suites.length ? `No runs yet. Run ${data.suites[0]!.name} to set a baseline.` : "No suites yet. Add one to run tests from Test Bench."}
+          </EmptyState>
         </Panel>
       )}
 
@@ -159,7 +144,7 @@ function Loaded({ data }: { data: Dashboard }) {
         </ul>
       )}
 
-      <div className="grid gap-3.5 lg:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-[minmax(0,1fr)_320px]">
         <Panel padding="none" title="Needs attention" aside={`${data.attention.total} item${data.attention.total === 1 ? "" : "s"} · sorted by severity`}>
           {data.attention.items.length ? (
             <ul>
@@ -178,7 +163,7 @@ function Loaded({ data }: { data: Dashboard }) {
               ))}
             </ul>
           ) : (
-            <p className="border-t border-border px-4 py-3 text-xs text-fg-muted">Nothing needs attention: no failing, flaky, blocked or unrun cases.</p>
+            <EmptyState inset>Nothing needs attention: no failing, flaky, blocked or unrun cases.</EmptyState>
           )}
           {data.attention.total > data.attention.items.length && (
             <a href={href("cases", { view: "failing" })} className={"mx-4 my-2.5 self-start text-xs font-bold text-accent-fg hover:underline " + link}>
@@ -201,24 +186,27 @@ function Loaded({ data }: { data: Dashboard }) {
                   <span className="text-xs text-fg-muted">
                     {data.qc.total - (data.qc.counts.untested ?? 0)} of {data.qc.total} done
                   </span>
-                  <a href={href("manual/" + data.qc.cycleId)} className={linkButton(true)}>
+                  <LinkButton variant="secondary" href={href("manual/" + data.qc.cycleId)}>
                     Resume QC ›
-                  </a>
+                  </LinkButton>
                 </div>
               </>
             ) : (
-              <p className="-mt-1 text-xs text-fg-muted">
-                No open cycle.{" "}
-                <a href={href("manual")} className={"font-bold text-accent-fg hover:underline " + link}>
-                  Start one in Manual QC
-                </a>
-                .
-              </p>
+              <EmptyState
+                action={
+                  <LinkButton variant="secondary" size="sm" href={href("manual")}>
+                    Start one in Manual QC
+                  </LinkButton>
+                }
+              >
+                No open cycle.
+              </EmptyState>
             )}
           </Panel>
           <Panel padding="none" title="Recent runs">
             {data.recent.length ? (
-              <table className="w-full text-xs">
+              <ScrollArea label="Recent runs">
+              <table aria-label="Recent runs" className="w-full text-xs">
                 <thead>
                   <tr className="text-left text-fg-muted">
                     {["Run", "Suite", "Result", "When"].map((label) => (
@@ -245,8 +233,9 @@ function Loaded({ data }: { data: Dashboard }) {
                   ))}
                 </tbody>
               </table>
+              </ScrollArea>
             ) : (
-              <p className="px-4 pb-3 text-xs text-fg-muted">No runs yet.</p>
+              <EmptyState inset>No runs yet.</EmptyState>
             )}
           </Panel>
         </div>

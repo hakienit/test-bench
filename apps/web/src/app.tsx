@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronsUpDown, CircleUser, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu as MenuIcon, Moon, MoreHorizontal, Radio, Search, Sparkles, Sun } from "lucide-react";
-import { Button, cx, Dialog, Kbd, Menu, MenuItem, MenuTrigger } from "@test-bench/ui";
+import { Button, cx, Dialog, Kbd, Loading, Menu, MenuItem, MenuTrigger } from "@test-bench/ui";
 import { dashboardApi } from "./api";
 import { accountsApi } from "./api-accounts";
 import { useResource } from "./hooks";
@@ -70,7 +70,16 @@ export function App() {
 function Gate() {
   const { me, user, signIn, loading } = useMe();
   if (signIn) return <SignInPage />;
-  if (!me && loading) return null;
+  if (!me && loading)
+    return (
+      <div className="flex h-dvh flex-col items-center justify-center gap-4 bg-canvas text-fg">
+        <p className="flex items-center gap-2 text-[13px] font-extrabold tracking-[0.08em] text-heading">
+          <BrandMark />
+          TEST BENCH
+        </p>
+        <Loading />
+      </div>
+    );
   if (user?.mustChangePassword) return <ChangePasswordPage />;
   return (
     <ProjectProvider>
@@ -118,11 +127,11 @@ function Shell() {
       >
         Skip to content
       </a>
-      <header className="flex h-[52px] shrink-0 items-center gap-3.5 border-b border-border bg-surface px-3.5 lg:px-5">
+      <header className="flex h-[52px] shrink-0 items-center gap-2 border-b border-border bg-surface px-3.5 md:gap-3.5 lg:px-5">
         <Button variant="secondary" size="icon" className="size-9 lg:hidden" aria-label="Menu" onPress={() => setMenu(true)}>
           <MenuIcon aria-hidden="true" />
         </Button>
-        <a href={href("overview")} className="hidden items-center gap-2 rounded-md text-[13px] font-extrabold tracking-[0.08em] text-heading outline-none focus-visible:ring-2 focus-visible:ring-focus lg:flex">
+        <a href={href("overview")} className="hidden min-h-6 items-center gap-2 rounded-md text-[13px] font-extrabold tracking-[0.08em] text-heading outline-none focus-visible:ring-2 focus-visible:ring-focus lg:flex">
           <BrandMark />
           TEST BENCH
         </a>
@@ -151,10 +160,10 @@ function Shell() {
         <button
           type="button"
           onClick={() => setSearching(true)}
-          className="hidden h-8 min-w-[250px] items-center gap-2 rounded-lg border border-border bg-canvas px-2.5 text-xs text-fg-muted outline-none hover:border-border-strong focus-visible:ring-2 focus-visible:ring-focus md:flex"
+          className="hidden h-8 min-w-44 items-center gap-2 lg:min-w-[250px] rounded-lg border border-border bg-canvas px-2.5 text-xs text-fg-muted outline-none hover:border-border-strong focus-visible:ring-2 focus-visible:ring-focus md:flex"
         >
           <Search aria-hidden="true" className="size-3.5" />
-          Search cases, runs, errors
+          <span className="truncate">Search cases, runs, errors</span>
           <span className="ml-auto">
             <Kbd>/</Kbd>
           </span>
@@ -220,7 +229,7 @@ function UserMenu() {
       <MenuTrigger>
         <Button variant="ghost" className="max-w-48 text-fg">
           <CircleUser aria-hidden="true" />
-          <span className="truncate">{user.name || user.username}</span>
+          <span className="truncate max-sm:sr-only">{user.name || user.username}</span>
         </Button>
         <Menu aria-label={"Account " + user.username} onAction={(key) => (key === "password" ? setChanging(true) : void accountsApi.logout().then(reload, reload))}>
           <MenuItem id="password">
@@ -244,7 +253,7 @@ function ProjectSwitcher() {
   if (!projects) return null;
   return (
     <MenuTrigger>
-      <Button variant="ghost" className="max-w-48 text-fg" aria-label={"Project: " + (current?.name ?? "none")}>
+      <Button variant="ghost" className="max-w-48 min-w-0 shrink! text-fg" aria-label={"Project: " + (current?.name ?? "none")}>
         <span className="truncate">{current?.name ?? "No project"}</span>
         <ChevronsUpDown aria-hidden="true" />
       </Button>
@@ -283,7 +292,7 @@ function SideNav({ groups, location }: { groups: NavGroup[]; location: Location 
                 href={item.to}
                 aria-current={current ? "page" : undefined}
                 className={cx(
-                  "flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                  "flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] outline-none max-lg:min-h-11 focus-visible:ring-2 focus-visible:ring-focus",
                   item.sub ? "pl-[30px] text-xs" : "text-[13px]",
                   current ? "bg-accent-subtle font-bold text-accent-fg" : cx("hover:bg-surface-muted", item.sub ? "text-fg-muted" : "text-fg"),
                 )}

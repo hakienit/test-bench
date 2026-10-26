@@ -6,18 +6,21 @@ import {
   Checkbox,
   ChoiceChips,
   Kbd,
+  LinkButton,
   Menu,
   MenuItem,
   MenuTrigger,
   PageHeader,
   Panel,
+  ScrollArea,
   SectionLabel,
   SegmentedControl,
   Select,
   StatusIcon,
 } from "@test-bench/ui";
 import { api, dashboardApi, errorMessage, runsApi, type Dashboard, type Run, type SecretInfo, type Suite } from "../api";
-import { ConfirmDialog } from "../components";
+import { ConfirmDialog, LoadState, NoProject } from "../components";
+import { useMe } from "../me-context";
 import { useResource } from "../hooks";
 import { useProject } from "../project-context";
 import { href } from "../router";
@@ -26,22 +29,12 @@ import { SuiteDialog } from "./suite-dialog";
 
 /** Draft 1 frame (b): choose suites and scope, read the plan and preflight, then run. */
 export function RunSuitesPage() {
-  const { projectId, loading } = useProject();
+  const { projectId } = useProject();
   if (!projectId)
     return (
       <>
         <PageHeader title="Run suites" />
-        {!loading && (
-          <Panel>
-            <p className="text-[13px] text-fg-muted">
-              Create a project first on{" "}
-              <a className="font-bold text-accent-fg underline" href={href("projects")}>
-                Projects
-              </a>
-              .
-            </p>
-          </Panel>
-        )}
+        <NoProject />
       </>
     );
   return <Launcher projectId={projectId} />;
@@ -50,6 +43,7 @@ export function RunSuitesPage() {
 type Check = { tone: "passed" | "flaky" | "failed"; text: string };
 
 function Launcher({ projectId }: { projectId: string }) {
+  const { can } = useMe();
   const suites = useResource(() => runsApi.suites(projectId), projectId);
   const dashboard = useResource(() => dashboardApi.dashboard(projectId), projectId);
   const environments = useResource(() => api.environments(projectId), projectId);
@@ -129,18 +123,25 @@ function Launcher({ projectId }: { projectId: string }) {
           </Button>
         }
       />
-      <div className="grid items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_330px]">
+      <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_330px]">
         <Panel padding="none">
-          {suites.error ? (
-            <p role="alert" className="px-4 py-3 text-xs text-danger-fg">
-              {errorMessage(suites.error)}
-            </p>
-          ) : !list.length ? (
-            <p className="px-4 py-3.5 text-[13px] text-fg-muted">
-              {suites.loading ? "Loading…" : "No suites. Add one for each test command you run: unit, end-to-end, visual, performance."}
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
+          <LoadState
+            loading={suites.loading}
+            error={suites.error}
+            onRetry={suites.reload}
+            inset
+            empty={!list.length}
+            emptyText="No suites. Add one for each test command you run: unit, end-to-end, visual, performance."
+            emptyAction={
+              can(projectId, "suites.manage") && (
+                <Button variant="secondary" size="sm" onPress={() => setEditing("new")}>
+                  <Plus aria-hidden="true" />
+                  Add suite
+                </Button>
+              )
+            }
+          >
+            <ScrollArea label="Suites">
               <table aria-label="Suites" className="w-full text-xs">
                 <thead>
                   <tr className="text-left text-fg-muted">
@@ -179,11 +180,11 @@ function Launcher({ projectId }: { projectId: string }) {
                   ))}
                 </tbody>
               </table>
-            </div>
-          )}
+            </ScrollArea>
+          </LoadState>
           <p className="border-t border-border px-3.5 py-2.5 text-xs text-fg-muted">
             Manual cases run in{" "}
-            <a href={href("manual")} className="font-bold text-fg hover:underline">
+            <a href={href("manual")} className="rounded-sm font-bold text-fg outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
               Manual QC
             </a>
             , not here. Recorded results show on the Overview.
@@ -260,12 +261,9 @@ function Launcher({ projectId }: { projectId: string }) {
               ▶ {chosen.length > 1 ? `Run ${chosen.length} suites` : chosen.length ? "Run 1 suite" : "Run"}
             </Button>
             {latest && (
-              <a
-                href={href("runs/" + latest.id)}
-                className="inline-flex h-9 items-center rounded-lg border border-border-strong bg-surface px-3 text-xs font-bold text-fg outline-none hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus"
-              >
+              <LinkButton variant="secondary" size="lg" href={href("runs/" + latest.id)}>
                 View latest run
-              </a>
+              </LinkButton>
             )}
           </div>
           <p className="flex items-center gap-1 text-xs text-fg-muted">

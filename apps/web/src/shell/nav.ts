@@ -1,6 +1,8 @@
 import type { ComponentType } from "react";
 import {
   Bot,
+  CircleDashed,
+  CircleX,
   ClipboardCheck,
   FileBarChart,
   FolderKanban,
@@ -11,8 +13,8 @@ import {
   Play,
   Radio,
   Settings,
+  Shuffle,
   Sparkles,
-  Star,
   Upload,
   type LucideProps,
 } from "lucide-react";
@@ -63,9 +65,9 @@ export function navGroups(summary: Summary | undefined): NavGroup[] {
       label: "Library",
       items: [
         { label: "Test cases", to: href("cases"), icon: ListChecks, count: summary?.cases, current: view(null) },
-        { label: "Failing", to: href("cases", { view: "failing" }), icon: Star, sub: true, count: summary?.views.failing, warn: Boolean(summary?.views.failing), current: view("failing") },
-        { label: "Never run", to: href("cases", { view: "never-run" }), icon: Star, sub: true, count: summary?.views.neverRun, current: view("never-run") },
-        { label: "Flaky", to: href("cases", { view: "flaky" }), icon: Star, sub: true, count: summary?.views.flaky, current: view("flaky") },
+        { label: "Failing", to: href("cases", { view: "failing" }), icon: CircleX, sub: true, count: summary?.views.failing, warn: Boolean(summary?.views.failing), current: view("failing") },
+        { label: "Never run", to: href("cases", { view: "never-run" }), icon: CircleDashed, sub: true, count: summary?.views.neverRun, current: view("never-run") },
+        { label: "Flaky", to: href("cases", { view: "flaky" }), icon: Shuffle, sub: true, count: summary?.views.flaky, current: view("flaky") },
         { label: "Import", to: href("import"), icon: Upload, need: "cases.write", current: at("import") },
       ],
     },

@@ -67,7 +67,7 @@ export function Integrations({ projectId }: { projectId: string }) {
             New token
           </Button>
         </div>
-        <LoadState loading={tokens.loading} error={tokens.error} empty={!tokens.data?.length} emptyText="No tokens.">
+        <LoadState loading={tokens.loading} error={tokens.error} onRetry={tokens.reload} empty={!tokens.data?.length} emptyText="No tokens.">
           <Table aria-label="Upload tokens">
             <TableHeader>
               <Column isRowHeader>Name</Column>
@@ -96,7 +96,7 @@ export function Integrations({ projectId }: { projectId: string }) {
       </Panel>
 
       <Panel title="Quarantine">
-        <LoadState loading={quarantine.loading} error={quarantine.error} empty={!quarantine.data?.length} emptyText="No quarantined cases. Quarantine a failing case from its run.">
+        <LoadState loading={quarantine.loading} error={quarantine.error} onRetry={quarantine.reload} empty={!quarantine.data?.length} emptyText="No quarantined cases. Quarantine a failing case from its run.">
           <Table aria-label="Quarantined cases">
             <TableHeader>
               <Column isRowHeader>Case</Column>

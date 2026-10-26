@@ -10,6 +10,8 @@ export function ProjectsPage() {
   const projects = useResource(api.projects, "projects");
   const [creating, setCreating] = useState(false);
   const { hosted, user } = useMe();
+  // Hosted: only admins create projects.
+  const mayCreate = !hosted || Boolean(user?.admin);
 
   return (
     <>
@@ -17,8 +19,7 @@ export function ProjectsPage() {
         title="Projects"
         description="Each project has its own environments, repositories, suites and secrets."
         actions={
-          // Hosted: only admins create projects.
-          (!hosted || user?.admin) && (
+          mayCreate && (
             <Button onPress={() => setCreating(true)}>
               <Plus aria-hidden="true" />
               New project
@@ -30,8 +31,18 @@ export function ProjectsPage() {
         <LoadState
           loading={projects.loading}
           error={projects.error}
+          onRetry={projects.reload}
+          inset
           empty={!projects.data?.length}
           emptyText="No projects yet. Create one to add environments, repositories and secrets."
+          emptyAction={
+            mayCreate && (
+              <Button variant="secondary" onPress={() => setCreating(true)}>
+                <Plus aria-hidden="true" />
+                New project
+              </Button>
+            )
+          }
         >
           <Table aria-label="Projects" onRowAction={(key) => (location.hash = "projects/" + key)}>
             <TableHeader>

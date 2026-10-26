@@ -172,3 +172,62 @@ describe("Accounts", () => {
     expect(await screen.findByRole("button", { name: "Ada Admin" })).toBeTruthy();
   });
 });
+
+describe("App start and sign-in states (TB-001)", () => {
+  it("shows the brand and a loading status, not a blank screen, while /me is pending", async () => {
+    stubServer((call) => (call === "GET /me" ? new Promise<Response>(() => {}) as unknown as Response : undefined));
+    const { container } = render(<App />);
+    expect(await screen.findByRole("status")).toBeTruthy();
+    expect(screen.getByText("TEST BENCH")).toBeTruthy();
+    expect(container.textContent).not.toBe("");
+    // The brand is a mark, not a heading; the shell is not shown yet.
+    expect(screen.queryByRole("heading")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).toBeNull();
+  });
+
+  function hostedSignIn(login: (body: unknown) => Response | Promise<Response>) {
+    stubServer((call, body) => (call === "POST /auth/login" ? (login(body) as Response) : call === "GET /me" ? reply(401, { error: "login-required" }) : undefined));
+  }
+
+  it("marks both fields invalid and linked to the alert after wrong credentials", async () => {
+    hostedSignIn(() => reply(400, { error: "invalid-credentials", field: "credentials" }));
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "Sign in" });
+    await userEvent.type(screen.getByLabelText("Username"), "ada");
+    await userEvent.type(screen.getByLabelText("Password"), "wrong");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("The username or password is wrong.");
+    expect(alert.id).not.toBe("");
+    for (const label of ["Username", "Password"]) {
+      const field = screen.getByLabelText(label);
+      expect(field.getAttribute("aria-invalid"), label).toBe("true");
+      expect((field.getAttribute("aria-describedby") ?? "").split(" "), label).toContain(alert.id);
+    }
+  });
+
+  it("shows a pending state with aria-busy while the login request is in flight", async () => {
+    let finish!: (response: Response) => void;
+    hostedSignIn(() => new Promise<Response>((resolve) => (finish = resolve)));
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "Sign in" });
+    await userEvent.type(screen.getByLabelText("Username"), "ada");
+    await userEvent.type(screen.getByLabelText("Password"), "pw");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    const pending = await screen.findByRole("button", { name: "Signing in…" });
+    expect(pending.getAttribute("aria-busy")).toBe("true");
+    // A second press while pending must not send a second request.
+    await userEvent.click(pending);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/auth/login"))).toHaveLength(1);
+    finish(reply(400, { error: "invalid-credentials", field: "credentials" }));
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in" }).getAttribute("aria-busy")).not.toBe("true");
+  });
+
+  it("the sign-in title is the only heading and the brand is not one", async () => {
+    hostedSignIn(() => reply(400, { error: "invalid-credentials", field: "credentials" }));
+    render(<App />);
+    const h1 = await screen.findByRole("heading", { level: 1, name: "Sign in" });
+    expect(screen.getAllByRole("heading")).toEqual([h1]);
+  });
+});

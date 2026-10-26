@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Download } from "lucide-react";
-import { Button, PageHeader, Panel, Select } from "@test-bench/ui";
+import { Button, EmptyState, ErrorBlock, LinkButton, Loading, PageHeader, Panel, Select } from "@test-bench/ui";
 import type { ReportKind } from "@test-bench/reports/model";
-import { runsApi } from "../api";
+import { errorMessage, runsApi } from "../api";
 import { testApi } from "../api-testing";
+import { NoProject } from "../components";
 import { ExportDialog } from "../export-dialog";
 import { useResource } from "../hooks";
 import { useProject } from "../project-context";
@@ -23,12 +24,18 @@ export function ReportsPage() {
   const [runId, setRunId] = useState<string | null>(null);
   const [cycleId, setCycleId] = useState<string | null>(null);
   const [open, setOpen] = useState<{ kind: ReportKind; path: string; subject: string } | null>(null);
-  if (!projectId) return <PageHeader title="Reports & exports" />;
+  if (!projectId)
+    return (
+      <>
+        <PageHeader title="Reports & exports" />
+        <NoProject />
+      </>
+    );
   const project = projects?.find((item) => item.id === projectId)?.name ?? "";
   const run = finished.find((item) => item.id === runId) ?? finished[0];
   const cycle = cycles.data?.find((item) => item.id === cycleId) ?? cycles.data?.[0];
-  const exportButton = (kind: ReportKind, path: string, subject: string, disabled = false) => (
-    <Button variant="secondary" isDisabled={disabled} onPress={() => setOpen({ kind, path, subject })}>
+  const exportButton = (kind: ReportKind, path: string, subject: string, title: string) => (
+    <Button variant="secondary" aria-label={"Export " + title} onPress={() => setOpen({ kind, path, subject })}>
       <Download aria-hidden="true" />
       Export…
     </Button>
@@ -40,25 +47,24 @@ export function ReportsPage() {
         title="Reports & exports"
         description="Built on this computer from the stored results; nothing is uploaded. HTML for every report, other formats where they help."
         actions={
-          <a
-            href={href("history")}
-            className="inline-flex h-8 items-center rounded-lg border border-border-strong bg-surface px-3 text-xs font-bold text-fg outline-none hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus"
-          >
+          <LinkButton variant="secondary" href={href("history")}>
             Run history ›
-          </a>
+          </LinkButton>
         }
       />
-      <div className="grid items-start gap-3.5 lg:grid-cols-2">
+      <div className="grid items-start gap-3.5 grid-cols-1 lg:grid-cols-2">
         <Panel title="Test summary report" aside="HTML · PDF">
           <p className="-mt-1 text-xs text-fg-muted">Runs, pass rate per day, suites, modules, failing and flaky cases and manual QC for a date range.</p>
-          <div>{exportButton("summary", `/projects/${projectId}/reports/summary`, project)}</div>
+          <div>{exportButton("summary", `/projects/${projectId}/reports/summary`, project, "Test summary report")}</div>
         </Panel>
         <Panel title="Release readiness report" aside="HTML · PDF · DOCX">
           <p className="-mt-1 text-xs text-fg-muted">A GO, CONDITIONAL or NO-GO recommendation from the exit criteria, residual risks and a sign-off table.</p>
-          <div>{exportButton("gate", `/projects/${projectId}/reports/gate`, project)}</div>
+          <div>{exportButton("gate", `/projects/${projectId}/reports/gate`, project, "Release readiness report")}</div>
         </Panel>
         <Panel title="Test run report" aside="HTML · PDF · XLSX · CSV · JSON">
-          {finished.length ? (
+          {runs.error ? (
+            <ErrorBlock onRetry={runs.reload}>{errorMessage(runs.error)}</ErrorBlock>
+          ) : finished.length ? (
             <>
               <Select
                 label="Run"
@@ -66,25 +72,27 @@ export function ReportsPage() {
                 selectedKey={run?.id ?? null}
                 onSelectionChange={(key) => setRunId(String(key))}
               />
-              <div>{run && exportButton("run", `/runs/${run.id}/report`, `${run.label} ${runTag(run.id)}`)}</div>
+              <div>{run && exportButton("run", `/runs/${run.id}/report`, `${run.label} ${runTag(run.id)}`, "Test run report")}</div>
             </>
           ) : (
-            <p className="text-xs text-fg-muted">{runs.loading ? "Loading…" : "No finished runs yet."}</p>
+            <>{runs.loading ? <Loading /> : <EmptyState>No finished runs yet.</EmptyState>}</>
           )}
         </Panel>
         <Panel title="Manual QC report" aside="HTML · PDF · XLSX · DOCX">
-          {cycles.data?.length ? (
+          {cycles.error ? (
+            <ErrorBlock onRetry={cycles.reload}>{errorMessage(cycles.error)}</ErrorBlock>
+          ) : cycles.data?.length ? (
             <>
               <Select label="Cycle" items={cycles.data.map((item) => ({ id: item.id, label: `${item.name} · ${item.status}` }))} selectedKey={cycle?.id ?? null} onSelectionChange={(key) => setCycleId(String(key))} />
-              <div>{cycle && exportButton("cycle", `/cycles/${cycle.id}/report`, cycle.name)}</div>
+              <div>{cycle && exportButton("cycle", `/cycles/${cycle.id}/report`, cycle.name, "Manual QC report")}</div>
             </>
           ) : (
-            <p className="text-xs text-fg-muted">{cycles.loading ? "Loading…" : "No cycles yet."}</p>
+            <>{cycles.loading ? <Loading /> : <EmptyState>No cycles yet.</EmptyState>}</>
           )}
         </Panel>
         <Panel title="Test specification" aside="HTML · PDF · DOCX · XLSX · CSV · JSON">
           <p className="-mt-1 text-xs text-fg-muted">Every case with owner, requirements and steps. XLSX, CSV and JSON keep the import format, so an export can be edited and imported again.</p>
-          <div>{exportButton("cases", `/projects/${projectId}/cases/export`, project)}</div>
+          <div>{exportButton("cases", `/projects/${projectId}/cases/export`, project, "Test specification")}</div>
         </Panel>
         <Panel title="Empty import templates" aside="XLSX · CSV · JSON">
           <p className="-mt-1 text-xs text-fg-muted">Start an import from one of these.</p>

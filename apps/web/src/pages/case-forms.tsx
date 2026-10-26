@@ -132,7 +132,7 @@ export function Requirements({ projectId }: { projectId: string }) {
           Add requirement
         </Button>
       </div>
-      <LoadState loading={requirements.loading} error={requirements.error} empty={!requirements.data?.length} emptyText="No requirements. Add the FRD sections or tickets your cases cover.">
+      <LoadState loading={requirements.loading} error={requirements.error} empty={!requirements.data?.length} onRetry={requirements.reload} emptyText="No requirements. Add the FRD sections or tickets your cases cover.">
         <Table aria-label="Requirements">
           <TableHeader>
             <Column isRowHeader>Key</Column>
@@ -217,7 +217,7 @@ export function TraceabilityView({ projectId }: { projectId: string }) {
           requirement.
         </p>
       </Panel>
-      <LoadState loading={matrix.loading} error={matrix.error} empty={!rows.length} emptyText="Nothing to trace yet.">
+      <LoadState loading={matrix.loading} error={matrix.error} empty={!rows.length} onRetry={matrix.reload} emptyText="Nothing to trace yet.">
         <Table aria-label="Traceability">
           <TableHeader>
             <Column isRowHeader>Requirement</Column>

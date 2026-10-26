@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, GitBranch, GitCommitHorizontal, GitPullRequest, Play, Square, Trash2, X } from "lucide-react";
-import { Badge, Button, cx, Panel, SectionLabel, Select, StatusIcon, TextField } from "@test-bench/ui";
+import { Badge, Button, cx, ErrorBlock, Loading, PageHeader, PageTitle, Panel, ScrollArea, SectionLabel, Select, StatusIcon, TextField } from "@test-bench/ui";
 import { ApiError, errorMessage, runsApi, type Run } from "../api";
 import { agentApi, type Job, type ProposedCase, SCENARIOS } from "../api-agent";
 import { ConfirmDialog, FormDialog } from "../components";
@@ -85,18 +85,17 @@ export function JobPage({ jobId }: { jobId: string }) {
 
   if (job.error)
     return (
-      <p role="alert" className="text-xs text-danger-fg">
-        {errorMessage(job.error)}
-      </p>
+      <>
+        <PageHeader title="Job" />
+        <ErrorBlock onRetry={job.reload}>{errorMessage(job.error)}</ErrorBlock>
+      </>
     );
   const data = job.data;
   if (!data)
     return (
       <>
-        <h1 tabIndex={-1} className="text-xl font-bold text-heading outline-none">
-          Job
-        </h1>
-        <p className="text-xs text-fg-muted">Loading…</p>
+        <PageHeader title="Job" />
+        <Loading />
       </>
     );
   const scenario = SCENARIOS.find((item) => item.id === data.scenario)!;
@@ -109,9 +108,7 @@ export function JobPage({ jobId }: { jobId: string }) {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <Badge tone="ai">✦ AI generated</Badge>
-            <h1 tabIndex={-1} className="text-xl font-bold text-heading outline-none">
-              {data.title}
-            </h1>
+            <PageTitle>{data.title}</PageTitle>
             <Badge tone={JOB_STATUS[data.status][0]}>{JOB_STATUS[data.status][1]}</Badge>
           </div>
           <p className="mt-1 text-xs text-fg-muted">
@@ -123,7 +120,7 @@ export function JobPage({ jobId }: { jobId: string }) {
           <Select
             label="Job"
             hideLabel
-            className="w-60"
+            className="w-full sm:w-60"
             items={jobs.data!.map((item) => ({ id: item.id, label: "Job: " + item.title }))}
             selectedKey={data.id}
             onSelectionChange={(key) => key && key !== data.id && navigate("ai/jobs/" + String(key))}
@@ -168,7 +165,7 @@ export function JobPage({ jobId }: { jobId: string }) {
         </div>
       )}
       {data.status === "failed" && data.errorCode && (
-        <div role="alert" className="rounded-xl border border-danger-fg bg-danger-subtle px-4 py-2.5 text-xs text-danger-fg">
+        <ErrorBlock>
           {errorMessage(new ApiError(0, data.errorCode))}
           {data.errorCode === "agent-not-installed" && (
             <>
@@ -178,13 +175,13 @@ export function JobPage({ jobId }: { jobId: string }) {
               </a>
             </>
           )}
-        </div>
+        </ErrorBlock>
       )}
 
       {write ? (
         <WriteJob job={data} verify={verify.data ?? null} reviewed={reviewed} setReviewed={setReviewed} act={act} />
       ) : data.scenario === "triage-failures" ? (
-        <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_280px]">
+        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3 xl:grid-cols-[minmax(0,1fr)_280px]">
           <Triage job={data} act={act} />
           <AgentLog job={data} />
         </div>
@@ -219,29 +216,31 @@ function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) =>
   const items = job.output?.items ?? [];
   return (
     <Panel padding="none" title={`Triage · ${items.length}`} aside={<a href={href("runs/" + String(job.input.runId), { tab: "errors" })} className="font-bold text-accent-fg hover:underline">Open the run ›</a>}>
-      <table aria-label="Triage" className="w-full text-xs">
-        <thead>
-          <tr className="text-left text-fg-muted">
-            {["Case", "Call", "Why", "Next step"].map((label) => (
-              <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
-                {label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item) => (
-            <tr key={item.caseId} className="align-top">
-              <td className="border-b border-border px-2.5 py-2 font-mono text-[11px]">{item.caseId}</td>
-              <td className="border-b border-border px-2.5 py-2">
-                <Badge tone={CATEGORY_TONE[item.category as keyof typeof CATEGORY_TONE] ?? "neutral"}>{item.category}</Badge>
-              </td>
-              <td className="border-b border-border px-2.5 py-2">{item.rationale}</td>
-              <td className="border-b border-border px-2.5 py-2 text-fg-muted">{item.nextStep}</td>
+      <ScrollArea label="Triage">
+        <table aria-label="Triage" className="w-full text-xs">
+          <thead>
+            <tr className="text-left text-fg-muted">
+              {["Case", "Call", "Why", "Next step"].map((label) => (
+                <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
+                  {label}
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {items.map((item) => (
+              <tr key={item.caseId} className="align-top">
+                <td className="border-b border-border px-2.5 py-2 font-mono text-[11px]">{item.caseId}</td>
+                <td className="border-b border-border px-2.5 py-2">
+                  <Badge tone={CATEGORY_TONE[item.category as keyof typeof CATEGORY_TONE] ?? "neutral"}>{item.category}</Badge>
+                </td>
+                <td className="border-b border-border px-2.5 py-2">{item.rationale}</td>
+                <td className="border-b border-border px-2.5 py-2 text-fg-muted">{item.nextStep}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </ScrollArea>
       {job.status === "review" && (
         <div className="px-3.5 py-2.5">
           <Button onPress={() => act(() => agentApi.acknowledge(job.id))}>
@@ -267,7 +266,7 @@ function TextJob({ job, onDone }: { job: Job; onDone: () => void }) {
   const current = flat[selected];
 
   return (
-    <div className="grid items-start gap-3 xl:grid-cols-[260px_minmax(0,1fr)_280px]">
+    <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3 xl:grid-cols-[260px_minmax(0,1fr)_280px]">
       <Panel padding="none" title={`Drafted cases · ${flat.length}`}>
         <ul>
           {flat.map(({ proposal }, index) => (
@@ -308,7 +307,7 @@ function TextJob({ job, onDone }: { job: Job; onDone: () => void }) {
                     <X aria-hidden="true" />
                     Reject
                   </Button>
-                  <Button size="sm" onPress={() => (setDecision({ ...decision, [selected]: "accept" }), setSelected(Math.min(selected + 1, flat.length - 1)))}>
+                  <Button size="sm" variant="secondary" onPress={() => (setDecision({ ...decision, [selected]: "accept" }), setSelected(Math.min(selected + 1, flat.length - 1)))}>
                     <Check aria-hidden="true" />
                     Accept
                   </Button>
@@ -434,7 +433,7 @@ function WriteJob({
   };
 
   return (
-    <div className="grid items-start gap-3 xl:grid-cols-[260px_minmax(0,1fr)_280px]">
+    <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3 xl:grid-cols-[260px_minmax(0,1fr)_280px]">
       <Panel padding="none" title={`Files · ${files.length}`} aside={keys.length ? `${approved}/${keys.length} approved` : undefined}>
         <ul>
           {files.map((item, index) => {
@@ -451,7 +450,7 @@ function WriteJob({
                   )}
                 >
                   <StatusIcon outcome={state === "approve" ? "passed" : state === "reject" ? "failed" : "none"} label={state === "approve" ? "approved" : state === "reject" ? "has rejected hunks" : "not reviewed"} />
-                  <span className="min-w-0 flex-1 font-mono text-[11px] break-all">{item.path}</span>
+                  <span className="min-w-0 flex-1 font-mono text-[11px] [overflow-wrap:anywhere]">{item.path}</span>
                 </button>
               </li>
             );
@@ -473,7 +472,7 @@ function WriteJob({
           <>
             <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2.5 text-xs">
               <Badge tone="ai">✦ Generated by agent</Badge>
-              <span className="font-mono text-[11px] break-all">{file.path}</span>
+              <span className="min-w-0 font-mono text-[11px] [overflow-wrap:anywhere]">{file.path}</span>
               <span className="text-fg-muted">
                 {file.hunks.length} hunk{file.hunks.length === 1 ? "" : "s"}
               </span>
@@ -502,7 +501,7 @@ function WriteJob({
                     aria-label={`Hunk ${index + 1} of ${file.hunks.length}`}
                     className={cx("overflow-hidden rounded-lg border font-mono text-[11px] leading-[1.65]", state === "reject" ? "border-danger-fg" : "border-border")}
                   >
-                    <div className="flex items-center gap-2 bg-info-subtle px-2.5 py-1 font-bold text-heading">
+                    <div className="flex flex-wrap items-center gap-2 bg-info-subtle px-2.5 py-1 font-bold text-heading">
                       <span className="min-w-0 flex-1 truncate">
                         hunk {index + 1} of {file.hunks.length} · {hunk.header}
                       </span>
@@ -541,7 +540,7 @@ function WriteJob({
                 <Button size="sm" variant="secondary" isDisabled={busy} onPress={removeRejected}>
                   Remove from the change
                 </Button>
-                <Button size="sm" isDisabled={busy} onPress={() => setDialog("changes")}>
+                <Button size="sm" variant="secondary" isDisabled={busy} onPress={() => setDialog("changes")}>
                   Send back with a note
                 </Button>
               </div>
@@ -579,7 +578,7 @@ function WriteJob({
             <b className="w-14">Commit</b>
             {job.commitSha ? <Badge tone="success">Done</Badge> : <span className="text-fg-muted">{verified ? "Ready" : "After a passing run"}</span>}
             {job.status === "review" && (
-              <Button size="sm" isDisabled={!verified} onPress={() => setDialog("commit")}>
+              <Button size="sm" variant={verified ? "primary" : "secondary"} isDisabled={!verified} onPress={() => setDialog("commit")}>
                 <GitCommitHorizontal aria-hidden="true" />
                 Commit
               </Button>

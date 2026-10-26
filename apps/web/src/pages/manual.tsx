@@ -5,13 +5,18 @@ import {
   type BadgeTone,
   Button,
   cx,
+  EmptyState,
+  ErrorBlock,
   Kbd,
+  LinkButton,
+  Loading,
   Menu,
   MenuItem,
   MenuTrigger,
   PageHeader,
   Panel,
   ResultBar,
+  ScrollArea,
   SectionLabel,
   SegmentedControl,
   Select,
@@ -19,9 +24,10 @@ import {
 } from "@test-bench/ui";
 import { api, errorMessage } from "../api";
 import { type Cycle, type CycleItem, type ItemStatus, type StepResult, testApi } from "../api-testing";
-import { FormDialog, formatTime } from "../components";
+import { FormDialog, formatTime, LoadState, NoProject } from "../components";
 import { ExportDialog } from "../export-dialog";
 import { useResource } from "../hooks";
+import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href, navigate } from "../router";
 import { ago } from "../run-ui";
@@ -64,23 +70,13 @@ function Glyph({ status, current }: { status: ItemStatus; current?: boolean }) {
 }
 
 export function ManualPage({ cycleId }: { cycleId?: string }) {
-  const { projectId, loading } = useProject();
+  const { projectId } = useProject();
   if (cycleId) return <CyclePage cycleId={cycleId} />;
   if (!projectId)
     return (
       <>
         <PageHeader title="Manual QC" />
-        {!loading && (
-          <Panel>
-            <p className="text-[13px] text-fg-muted">
-              Create a project first on{" "}
-              <a className="font-bold text-accent-fg underline" href={href("projects")}>
-                Projects
-              </a>
-              .
-            </p>
-          </Panel>
-        )}
+        <NoProject />
       </>
     );
   return <ProjectCycles projectId={projectId} />;
@@ -89,6 +85,7 @@ export function ManualPage({ cycleId }: { cycleId?: string }) {
 const total = (cycle: Cycle) => Object.values(cycle.counts).reduce((a, b) => a + b, 0);
 
 function ProjectCycles({ projectId }: { projectId: string }) {
+  const { can } = useMe();
   const cycles = useResource(() => testApi.cycles(projectId), projectId);
   const plans = useResource(() => testApi.plans(projectId), projectId);
   const environments = useResource(() => api.environments(projectId), projectId);
@@ -116,13 +113,23 @@ function ProjectCycles({ projectId }: { projectId: string }) {
         }
       />
       <Panel padding="none" title="Cycles" aside={cycles.data ? `${open.length} open · ${cycles.data.length} total` : undefined}>
-        {cycles.error ? (
-          <p role="alert" className="px-4 pb-3 text-xs text-danger-fg">
-            {errorMessage(cycles.error)}
-          </p>
-        ) : !cycles.data?.length ? (
-          <p className="px-4 pb-3.5 text-xs text-fg-muted">{cycles.loading ? "Loading…" : "No cycles yet. Create one from the cases you want to test by hand."}</p>
-        ) : (
+        <LoadState
+          loading={cycles.loading}
+          error={cycles.error}
+          onRetry={cycles.reload}
+          inset
+          empty={!cycles.data?.length}
+          emptyText="No cycles yet. Create one from the cases you want to test by hand."
+          emptyAction={
+            can(projectId, "manual.execute") && (
+              <Button variant="secondary" size="sm" onPress={() => setDialog("cycle")}>
+                <Plus aria-hidden="true" />
+                New cycle
+              </Button>
+            )
+          }
+        >
+          <ScrollArea label="Cycles">
           <table aria-label="Cycles" className="w-full text-xs">
             <thead>
               <tr className="text-left text-fg-muted">
@@ -134,7 +141,7 @@ function ProjectCycles({ projectId }: { projectId: string }) {
               </tr>
             </thead>
             <tbody>
-              {cycles.data.map((cycle) => {
+              {(cycles.data ?? []).map((cycle) => {
                 const all = total(cycle);
                 const done = all - cycle.counts.untested;
                 return (
@@ -170,7 +177,8 @@ function ProjectCycles({ projectId }: { projectId: string }) {
               })}
             </tbody>
           </table>
-        )}
+          </ScrollArea>
+        </LoadState>
       </Panel>
 
       <FormDialog
@@ -363,9 +371,10 @@ function CyclePage({ cycleId }: { cycleId: string }) {
 
   if (cycle.error)
     return (
-      <p role="alert" className="text-xs text-danger-fg">
-        {errorMessage(cycle.error)}
-      </p>
+      <>
+        <PageHeader title="Cycle" />
+        <ErrorBlock onRetry={cycle.reload}>{errorMessage(cycle.error)}</ErrorBlock>
+      </>
     );
   const data = cycle.data;
   const counts = data?.counts ?? { passed: 0, failed: 0, blocked: 0, skipped: 0, untested: 0 };
@@ -451,19 +460,21 @@ function CyclePage({ cycleId }: { cycleId: string }) {
       )}
 
       {cycle.loading && !data ? (
-        <p className="text-xs text-fg-muted">Loading…</p>
+        <Loading />
       ) : !items.length ? (
         <Panel>
-          <p className="text-xs text-fg-muted">
-            No cases in this cycle.{" "}
-            <a href={href("import")} className="font-bold text-accent-fg underline">
-              Import cases
-            </a>{" "}
-            or create another cycle.
-          </p>
+          <EmptyState
+            action={
+              <LinkButton variant="secondary" size="sm" href={href("import")}>
+                Import cases
+              </LinkButton>
+            }
+          >
+            No cases in this cycle. Import cases or create another cycle.
+          </EmptyState>
         </Panel>
       ) : (
-        <div className="grid min-h-0 items-start gap-3.5 lg:grid-cols-[300px_minmax(0,1fr)]">
+        <div className="grid min-h-0 grid-cols-1 items-start gap-3.5 lg:grid-cols-[300px_minmax(0,1fr)]">
           <Panel
             padding="none"
             title={(data?.name ?? "") + " cases"}
@@ -526,36 +537,44 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                 </div>
               )}
               {current.case.steps.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table aria-label="Steps, expected and actual" className="w-full text-xs">
-                    <thead>
-                      <tr className="text-left text-fg-muted">
-                        <th scope="col" className="w-7 border-b border-border px-2.5 py-[7px] font-bold">
+                <ScrollArea label="Steps, expected and actual">
+                  {/* Below md each step stacks (Step, Expected, Actual, Status) so the result buttons need no sideways scroll; the roles keep the table semantics when display changes. */}
+                  <table role="table" aria-label="Steps, expected and actual" className="w-full text-xs max-md:block">
+                    <thead role="rowgroup" className="max-md:sr-only">
+                      <tr role="row" className="text-left text-fg-muted">
+                        <th role="columnheader" scope="col" className="w-7 border-b border-border px-2.5 py-[7px] font-bold">
                           #
                         </th>
-                        <th scope="col" className="w-[28%] border-b border-border px-2.5 py-[7px] font-bold">
+                        <th role="columnheader" scope="col" className="w-[28%] border-b border-border px-2.5 py-[7px] font-bold">
                           Step
                         </th>
-                        <th scope="col" className="w-[26%] border-b border-border px-2.5 py-[7px] font-bold">
+                        <th role="columnheader" scope="col" className="w-[26%] border-b border-border px-2.5 py-[7px] font-bold">
                           Expected
                         </th>
-                        <th scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
+                        <th role="columnheader" scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
                           Actual
                         </th>
-                        <th scope="col" className="w-[150px] border-b border-border px-2.5 py-[7px] font-bold">
+                        <th role="columnheader" scope="col" className="w-[150px] border-b border-border px-2.5 py-[7px] font-bold">
                           Status
                         </th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody role="rowgroup" className="max-md:block">
                       {current.case.steps.map((item, position) => {
                         const result = draft.steps[position] ?? { status: "untested" as ItemStatus, actual: "" };
+                        // Padding-free base: cx does not resolve conflicting utilities, so each cell adds its own.
+                        const cell = "border-b border-border px-2.5 max-md:col-start-2 max-md:border-b-0 max-md:py-1 max-md:before:block max-md:before:text-[11px] max-md:before:font-bold max-md:before:text-fg-muted";
                         return (
-                          <tr key={position} onClick={() => setStep(position)} className={cx("align-top", position === step && !closed && "bg-info-subtle")}>
-                            <td className="border-b border-border px-2.5 py-2">{position + 1}</td>
-                            <td className="border-b border-border px-2.5 py-2">{item.action}</td>
-                            <td className="border-b border-border px-2.5 py-2 text-fg-muted">{item.expected}</td>
-                            <td className={cx("border-b border-border px-2.5 py-1.5", result.status === "failed" && "text-danger-fg")}>
+                          <tr
+                            key={position}
+                            role="row"
+                            onClick={() => setStep(position)}
+                            className={cx("align-top max-md:grid max-md:grid-cols-[2rem_minmax(0,1fr)] max-md:border-b max-md:border-border max-md:py-1", position === step && !closed && "bg-info-subtle")}
+                          >
+                            <td role="cell" className="border-b border-border px-2.5 py-2 max-md:col-start-1 max-md:row-span-4 max-md:border-b-0 max-md:py-1">{position + 1}</td>
+                            <td role="cell" className={cx(cell, "py-2 max-md:before:content-['Step']")}>{item.action}</td>
+                            <td role="cell" className={cx(cell, "py-2 text-fg-muted max-md:before:content-['Expected']")}>{item.expected}</td>
+                            <td role="cell" className={cx(cell, "py-1.5 max-md:before:content-['Actual']", result.status === "failed" && "text-danger-fg")}>
                               {closed ? (
                                 result.actual || "—"
                               ) : (
@@ -569,7 +588,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                                 />
                               )}
                             </td>
-                            <td className="border-b border-border px-2.5 py-1.5">
+                            <td role="cell" className={cx(cell, "py-1.5 max-md:before:content-['Status']")}>
                               <SegmentedControl
                                 label={`Status, step ${position + 1}`}
                                 value={result.status === "untested" ? "" : result.status}
@@ -582,7 +601,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                       })}
                     </tbody>
                   </table>
-                </div>
+                </ScrollArea>
               ) : (
                 <p className="text-xs text-fg-muted">This case has no steps; P, F, B or S records the whole case.</p>
               )}
@@ -591,12 +610,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                 <TextField label="Defect" placeholder="PROJ-123" value={draft.defect} onChange={(defect) => setDraft({ ...draft, defect })} isDisabled={closed} />
               </div>
               {failure && (
-                <p role="alert" className="flex items-center gap-2 text-xs text-danger-fg">
-                  Not saved: {failure}
-                  <Button variant="secondary" size="sm" onPress={() => void save(draft, false)}>
-                    Retry
-                  </Button>
-                </p>
+                <ErrorBlock onRetry={() => void save(draft, false)}>Not saved: {failure}</ErrorBlock>
               )}
               {!closed && (
                 <div className="mt-1 flex flex-wrap items-center gap-2">

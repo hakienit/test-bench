@@ -5,8 +5,10 @@ import { errorMessage } from "../api";
 import { testApi } from "../api-testing";
 import { FormDialog, formatTime, LoadState } from "../components";
 import { useResource } from "../hooks";
+import { useMe } from "../me-context";
 
 export function Integrations({ projectId }: { projectId: string }) {
+  const { hosted } = useMe();
   const tracker = useResource(() => testApi.tracker(projectId), projectId + "-tracker");
   const tokens = useResource(() => testApi.ingestTokens(projectId), projectId + "-tokens");
   const quarantine = useResource(() => testApi.quarantine(projectId), projectId + "-quarantine");
@@ -15,6 +17,14 @@ export function Integrations({ projectId }: { projectId: string }) {
   const [creatingToken, setCreatingToken] = useState(false);
   const [failure, setFailure] = useState<string>();
   const [kind, setKind] = useState<"gitlab" | "jira">("gitlab");
+
+  // Focusable so keyboard users can scroll the long command.
+  const command = (
+    <pre tabIndex={0} aria-label="Upload command" className="overflow-x-auto rounded-md bg-surface-muted p-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus">
+      curl -X POST -H "Authorization: Bearer $TEST_BENCH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @junit.xml
+      "{location.origin}/api/v1/ingest?label=Pipeline"
+    </pre>
+  );
 
   return (
     <div className="flex flex-col gap-4">
@@ -48,14 +58,33 @@ export function Integrations({ projectId }: { projectId: string }) {
       </Panel>
 
       <Panel title="CI uploads">
-        <p className="text-sm text-fg-muted">
-          A pipeline on this computer can send JUnit XML or CTRF JSON results with a project token:
-        </p>
-        {/* Focusable so keyboard users can scroll the long command. */}
-        <pre tabIndex={0} aria-label="Upload command" className="overflow-x-auto rounded-md bg-surface-muted p-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus">
-          curl -X POST -H "Authorization: Bearer $TEST_BENCH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @junit.xml
-          "{location.origin}/api/v1/ingest?label=Pipeline"
-        </pre>
+        {hosted ? (
+          <>
+            <p className="text-sm text-fg-muted">
+              A pipeline can send JUnit XML or CTRF JSON results to this instance with a project token. The CI runner must be able to reach this instance.
+            </p>
+            <ol className="list-decimal space-y-1 pl-5 text-sm">
+              <li>Create a token with New token below. It is shown once: copy it then.</li>
+              <li>
+                Store it in the pipeline as a masked variable named <span className="font-mono">TEST_BENCH_TOKEN</span>.
+              </li>
+              <li className="space-y-2">
+                <p>Run this command after the tests, with your result file:</p>
+                {command}
+              </li>
+              <li>Read the result under Run history.</li>
+            </ol>
+            <p className="text-sm text-fg-muted">
+              <span className="font-mono">label</span> names the run (default "CI upload"); add <span className="font-mono">&amp;suiteId=&lt;suite id&gt;</span> to file it under a suite. Both are optional.
+            </p>
+            <p className="text-sm text-fg-muted">Use one token per pipeline. Revoke a token to stop its uploads. A token uploads into this project only.</p>
+          </>
+        ) : (
+          <>
+            <p className="text-sm text-fg-muted">A pipeline on this computer can send JUnit XML or CTRF JSON results with a project token:</p>
+            {command}
+          </>
+        )}
         {newToken && (
           <div role="status" className="rounded-md bg-warning-subtle p-3 text-sm text-warning-fg">
             Copy this token now; it is not shown again: <code className="font-mono break-all">{newToken}</code>

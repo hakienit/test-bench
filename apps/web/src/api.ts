@@ -265,7 +265,7 @@ export const RUN_ERRORS: Record<string, string> = {
   "server-restarted": "Test Bench restarted during the run.",
   "server-stopped": "Test Bench stopped before the run started.",
   "runner-unavailable": "The isolated runner is not available, so the suite was not started. Ask an admin to check the runner service.",
-  "repository-not-allowed": "On this instance the repository must be its own folder directly under /data/repos, not used by another project.",
+  "repository-not-allowed": "The repository was refused. On this instance it must be a real folder directly under /data/repos, used by no other project. Possible causes: the path is not directly under /data/repos; the folder is missing on the VM or is a link; another project uses the same folder. Ask whoever operates the VM.",
   "confinement-failed": "The run could not be isolated, so the suite was not started. Ask an admin to check the runner service.",
 };
 

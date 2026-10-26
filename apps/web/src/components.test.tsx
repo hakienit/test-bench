@@ -95,19 +95,20 @@ describe("NoProject", () => {
     expect(link().getAttribute("href")).toMatch(/#\/?projects$/);
   });
 
-  it("hosted admin: same copy as local", () => {
+  it("TB-002 AC22: hosted admin: same copy as local, with the link", () => {
     mocks.me = { hosted: true, user: { admin: true } };
     render(<NoProject />);
     expect(screen.getByText("No project yet. Create one on Projects to start testing.")).toBeTruthy();
-    expect(link()).toBeTruthy();
+    expect(link().getAttribute("href")).toMatch(/#\/?projects$/);
   });
 
-  it("hosted member: asks an admin, still links to Projects, no create wording", () => {
+  it("TB-002 AC8: hosted member: asks an admin, no create wording, no link and no button", () => {
     mocks.me = { hosted: true, user: { admin: false } };
     render(<NoProject />);
     expect(screen.getByText("No project yet. Ask an admin to add you to one.")).toBeTruthy();
     expect(screen.queryByText(/Create one/)).toBeNull();
-    expect(link().getAttribute("href")).toMatch(/#\/?projects$/);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });
 

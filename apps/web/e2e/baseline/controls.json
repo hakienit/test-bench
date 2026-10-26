@@ -52,6 +52,12 @@
       "links": [
         "Open latest run",
         "▶ Run suites",
+        "Open Settings",
+        "Go to Projects",
+        "Open Repositories",
+        "Open Environments",
+        "Open Run suites",
+        "Open Integrations",
         "#TAG · TIME",
         "AI draftJOB-IDCheckout casesAI job",
         "Resume QC ›",
@@ -2249,7 +2255,6 @@
       ],
       "links": [
         "Open latest run",
-        "▶ Run suites",
         "#TAG · TIME",
         "AI draftJOB-IDCheckout casesAI job",
         "Resume QC ›",
@@ -2827,7 +2832,6 @@
       ],
       "links": [
         "Open latest run",
-        "▶ Run suites",
         "#TAG · TIME",
         "AI draftJOB-IDCheckout casesAI job",
         "Resume QC ›",

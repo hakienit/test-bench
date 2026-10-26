@@ -81,7 +81,7 @@ export function Checkbox({ children, className, ...props }: CheckboxProps) {
     <AriaCheckbox
       {...props}
       className={cx(
-        "group flex items-center gap-2 text-xs text-fg outline-none data-disabled:opacity-50",
+        "group flex min-h-6 min-w-6 items-center gap-2 text-xs text-fg outline-none data-disabled:opacity-50",
         className,
       )}
     >
@@ -122,7 +122,7 @@ export function Switch({ children, className, ...props }: SwitchProps) {
         aria-hidden="true"
         className="flex h-5 w-9 shrink-0 items-center rounded-full bg-border-strong p-0.5 transition-colors group-data-focus-visible:ring-2 group-data-focus-visible:ring-focus group-data-focus-visible:ring-offset-2 group-data-focus-visible:ring-offset-canvas group-data-selected:bg-accent"
       >
-        <span className="size-4 rounded-full bg-white shadow-sm transition-transform group-data-selected:translate-x-4" />
+        <span className="size-4 rounded-full bg-on-accent shadow-sm transition-transform group-data-selected:translate-x-4" />
       </span>
       {children}
     </AriaSwitch>

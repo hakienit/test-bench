@@ -32,7 +32,7 @@ export function MenuItem({
     <AriaMenuItem
       {...props}
       className={cx(
-        "flex cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none data-disabled:opacity-50 data-focused:bg-surface-muted [&_svg]:size-4",
+        "flex cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none max-lg:min-h-11 data-disabled:opacity-50 data-focused:bg-surface-muted [&_svg]:size-4",
         tone === "danger" ? "text-danger-fg" : "text-fg",
         className,
       )}

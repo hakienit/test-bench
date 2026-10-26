@@ -6,13 +6,27 @@ import {
   Checkbox,
   Dialog,
   DialogTrigger,
+  EmptyState,
+  ErrorBlock,
+  LinkButton,
+  Loading,
+  PageHeader,
+  PageTitle,
+  Panel,
+  ScrollArea,
   Select,
   Switch,
   Tab,
   TabList,
   TabPanel,
   Tabs,
+  Table,
+  TableBody,
   TextField,
+  Cell,
+  Column,
+  Row,
+  TableHeader,
 } from "./index";
 
 describe("ui components", () => {
@@ -102,5 +116,173 @@ describe("ui components", () => {
     expect(screen.getByRole("dialog", { name: "Rename project" })).toBeTruthy();
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  // TB-001 shared components.
+
+  it("EmptyState shows its sentence and the action; padding only with inset", () => {
+    const { container, rerender } = render(<EmptyState action={<Button>Add suite</Button>}>No suites.</EmptyState>);
+    expect(screen.getByText("No suites.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add suite" })).toBeTruthy();
+    expect(container.firstElementChild?.className).not.toContain("px-4");
+    rerender(<EmptyState inset>No suites.</EmptyState>);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(container.firstElementChild?.className).toContain("px-4");
+    expect(container.firstElementChild?.className).toContain("py-3");
+  });
+
+  it("ErrorBlock is an alert with a hidden icon, the message, and Retry only with onRetry", async () => {
+    const onRetry = vi.fn();
+    const { container, rerender } = render(<ErrorBlock>Server said no.</ErrorBlock>);
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toBe("Server said no.");
+    expect(alert.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    rerender(
+      <ErrorBlock onRetry={onRetry} inset>
+        Server said no.
+      </ErrorBlock>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alert").className).toContain("mx-4");
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  });
+
+  it("Loading is a status with the default or a given label", () => {
+    const { rerender } = render(<Loading />);
+    expect(screen.getByRole("status").textContent).toBe("Loading…");
+    expect(screen.getByRole("status").querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    rerender(<Loading label="Loading runs…" />);
+    expect(screen.getByRole("status").textContent).toBe("Loading runs…");
+  });
+
+  it("the three states share one type size", () => {
+    render(
+      <>
+        <EmptyState>Empty</EmptyState>
+        <ErrorBlock>Broken</ErrorBlock>
+        <Loading />
+      </>,
+    );
+    for (const node of [screen.getByText("Empty").parentElement!, screen.getByRole("alert"), screen.getByRole("status")])
+      expect(node.className).toContain("text-[13px]");
+  });
+
+  it("LinkButton is a link with the Button height, and a secondary variant differs from primary", () => {
+    render(
+      <>
+        <Button>Act</Button>
+        <LinkButton href="#projects">Go to Projects</LinkButton>
+        <LinkButton href="#x" variant="secondary" size="lg">
+          Other
+        </LinkButton>
+      </>,
+    );
+    const link = screen.getByRole("link", { name: "Go to Projects" });
+    expect(link.getAttribute("href")).toBe("#projects");
+    expect(link.className).toContain("h-8");
+    expect(link.className).toBe(screen.getByRole("button", { name: "Act" }).className);
+    expect(link.className).toContain("bg-accent");
+    const other = screen.getByRole("link", { name: "Other" });
+    expect(other.className).not.toContain("bg-accent");
+    expect(other.className).toContain("h-9");
+  });
+
+  it("LinkButton takes keyboard focus and Enter follows it", async () => {
+    location.hash = "";
+    render(<LinkButton href="#projects">Go to Projects</LinkButton>);
+    await userEvent.tab();
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "Go to Projects" }));
+    await userEvent.keyboard("{Enter}");
+    expect(location.hash).toBe("#projects");
+    location.hash = "";
+  });
+
+  it("Table sits in a focusable, named scroll region; ScrollArea takes a label", async () => {
+    render(
+      <>
+        <Table aria-label="Suites">
+          <TableHeader>
+            <Column isRowHeader>Name</Column>
+          </TableHeader>
+          <TableBody>
+            <Row id="a">
+              <Cell>Unit</Cell>
+            </Row>
+          </TableBody>
+        </Table>
+        <ScrollArea label="Diff">
+          <pre>x</pre>
+        </ScrollArea>
+      </>,
+    );
+    const region = screen.getByRole("region", { name: "Suites" });
+    expect(region.getAttribute("tabindex")).toBe("0");
+    expect(region.className).toContain("overflow-x-auto");
+    expect(region.contains(screen.getByRole("grid", { name: "Suites" }))).toBe(true);
+    expect(screen.getByRole("region", { name: "Diff" }).getAttribute("tabindex")).toBe("0");
+    await userEvent.tab();
+    expect(document.activeElement).toBe(region);
+  });
+
+  it("an unnamed Table still gets a region name", () => {
+    render(
+      <Table>
+        <TableHeader>
+          <Column isRowHeader>Name</Column>
+        </TableHeader>
+        <TableBody>
+          <Row id="a">
+            <Cell>Unit</Cell>
+          </Row>
+        </TableBody>
+      </Table>,
+    );
+    expect(screen.getByRole("region", { name: "Table" })).toBeTruthy();
+  });
+
+  it("PageHeader renders exactly one h1 that can take focus; PageTitle matches its class", () => {
+    const { container } = render(
+      <>
+        <PageHeader title="Reports" description="Exports" actions={<Button>Go</Button>} />
+        <Panel title="Inner">x</Panel>
+      </>,
+    );
+    const heads = screen.getAllByRole("heading", { level: 1 });
+    expect(heads).toHaveLength(1);
+    expect(heads[0]?.textContent).toBe("Reports");
+    expect(heads[0]?.getAttribute("tabindex")).toBe("-1");
+    const title = render(<PageTitle>Run</PageTitle>).container.querySelector("h1");
+    expect(title?.className).toBe(heads[0]?.className);
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+  });
+
+  it("controls in a page header actions slot share one height whether button or link", () => {
+    render(<PageHeader title="Overview" actions={<><Button variant="secondary">A</Button><LinkButton href="#b" variant="secondary">B</LinkButton></>} />);
+    const a = screen.getByRole("button", { name: "A" });
+    const b = screen.getByRole("link", { name: "B" });
+    expect(a.className).toContain("h-8");
+    expect(b.className).toContain("h-8");
+  });
+
+  it("Checkbox keeps a 24px minimum target", () => {
+    render(<Checkbox>Select all</Checkbox>);
+    const label = screen.getByRole("checkbox", { name: "Select all" }).closest("label");
+    expect(label?.className).toContain("min-h-6");
+    expect(label?.className).toContain("min-w-6");
+  });
+
+  it("Tab list scrolls inside itself and tabs do not shrink", () => {
+    render(
+      <Tabs>
+        <TabList aria-label="Project">
+          <Tab id="a">Environments</Tab>
+        </TabList>
+        <TabPanel id="a">x</TabPanel>
+      </Tabs>,
+    );
+    expect(screen.getByRole("tablist").className).toContain("overflow-x-auto");
+    expect(screen.getByRole("tab").className).toContain("shrink-0");
   });
 });

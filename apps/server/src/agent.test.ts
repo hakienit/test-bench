@@ -10,6 +10,7 @@ import type { Provider } from "@test-bench/agent";
 import {
   createProject,
   createRepository,
+  createRun,
   createSuite,
   type Db,
   getJob,
@@ -18,8 +19,10 @@ import {
   listCases,
   openDb,
   prepareDataDir,
+  saveResults,
   setAiEnabled,
   updateJob,
+  updateRunStatus,
 } from "@test-bench/core";
 import { MemoryProvider, Vault } from "@test-bench/vault";
 import { AgentManager } from "./agent.ts";
@@ -308,4 +311,31 @@ test("stop cancels every running agent", async () => {
     agent.providerSource = original;
     await agent.providers(true);
   }
+});
+
+test("AC10: triage history counts the later of two tied oldest runs", async () => {
+  const project = createProject(db, { name: "Tie history" });
+  const suite = createSuite(db, project.id, { name: "Tie", kind: "vitest" });
+  const finish = (createdAt: string, status: "passed" | "failed") => {
+    const run = createRun(db, { projectId: project.id, suiteId: suite.id, label: "Tie", createdAt });
+    updateRunStatus(db, run.id, "running");
+    saveResults(db, run.id, [{ caseId: "X", title: "X", file: null, status, durationMs: 1, retries: 0, flaky: false, errorCode: status === "failed" ? "assertion-failed" : null, message: null }]);
+    updateRunStatus(db, run.id, status);
+    return run;
+  };
+  const tied = "2026-03-01T10:00:00.000Z";
+  finish(tied, "failed"); // A, oldest, tied with B
+  finish(tied, "passed"); // B
+  for (let minute = 1; minute <= 18; minute++) finish(new Date(Date.parse(tied) + minute * 60_000).toISOString(), "passed");
+  const newest = finish(new Date(Date.parse(tied) + 19 * 60_000).toISOString(), "failed"); // 21 runs in all
+  const prompt = (agent as unknown as { prompt(job: { scenario: string; projectId: string; input: Record<string, unknown> }): string }).prompt({
+    scenario: "triage-failures",
+    projectId: project.id,
+    input: { runId: newest.id },
+  });
+  const block = /<data name="history-last-20-runs">\n([\s\S]*?)\n<\/data>/.exec(prompt);
+  assert.ok(block, "the prompt holds the history block");
+  const history = JSON.parse(block[1]!) as Array<{ caseId: string; passed: number; failed: number }>;
+  const x = history.find((row) => row.caseId === "X")!;
+  assert.deepEqual([x.failed, x.passed], [1, 19], "window holds newest, 18 between, and B; A is outside");
 });

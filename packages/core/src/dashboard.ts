@@ -147,7 +147,7 @@ export function projectDashboard(db: Db, projectId: string) {
   const suites = (db.prepare("SELECT id, name, kind FROM suites WHERE project_id = ? ORDER BY name COLLATE NOCASE").all(projectId) as Row[]).map((suite) => {
     const runs = db
       .prepare(
-        "SELECT id, label, status, total, passed, failed, skipped, flaky, created_at AS createdAt, duration_ms AS durationMs, target FROM runs WHERE suite_id = ? AND case_filter IS NULL ORDER BY created_at DESC LIMIT 12",
+        "SELECT id, label, status, total, passed, failed, skipped, flaky, created_at AS createdAt, duration_ms AS durationMs, target FROM runs WHERE suite_id = ? AND case_filter IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 12",
       )
       .all(suite.id as string) as Row[];
     return { id: suite.id as string, name: suite.name as string, kind: suite.kind as string, last: runs[0] ?? null, history: [...runs].reverse() };
@@ -202,7 +202,7 @@ export function projectDashboard(db: Db, projectId: string) {
     };
   }
   const recent = db
-    .prepare("SELECT id, label, status, total, passed, failed, created_at AS createdAt FROM runs WHERE project_id = ? ORDER BY created_at DESC LIMIT 5")
+    .prepare("SELECT id, label, status, total, passed, failed, created_at AS createdAt FROM runs WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 5")
     .all(projectId) as Row[];
   return {
     counts: {

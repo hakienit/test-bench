@@ -231,3 +231,69 @@ test("ingest tokens are stored hashed and map to their project", async () => {
     await rm(base, { recursive: true, force: true });
   }
 });
+
+const TIE = "2026-03-01T10:00:00.000Z";
+
+test("AC3: traceability shows the later of two tied runs for a case that passed then failed", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const suite = createSuite(db, project.id, { name: "S", kind: "vitest" });
+    createCase(db, project.id, { key: "X01", title: "X", steps: [step] });
+    const a = createRun(db, { projectId: project.id, suiteId: suite.id, label: "S", createdAt: TIE });
+    const b = createRun(db, { projectId: project.id, suiteId: suite.id, label: "S", createdAt: TIE });
+    // The old query passed only by accident of the runs_project index scan order (rowid ascending inside a tie).
+    // This pins the rule (later run wins a tie) so a planner change cannot flip it.
+    for (const [run, status] of [[b, "failed"], [a, "passed"]] as const) {
+      updateRunStatus(db, run.id, "running");
+      saveResults(db, run.id, [{ caseId: "X01", title: "X", file: null, status, durationMs: 1, retries: 0, flaky: false, errorCode: null, message: null }]);
+      updateRunStatus(db, run.id, status);
+    }
+    const row = traceability(db, project.id).unlinkedCases.find((c) => c.key === "X01")!;
+    assert.equal(row.automated?.status, "failed");
+    assert.equal(row.automated?.runId, b.id);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("traceability shows the last saved result when one run saves the same case twice", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const suite = createSuite(db, project.id, { name: "S", kind: "vitest" });
+    createCase(db, project.id, { key: "X01", title: "X", steps: [step] });
+    const run = createRun(db, { projectId: project.id, suiteId: suite.id, label: "S", createdAt: TIE });
+    updateRunStatus(db, run.id, "running");
+    const result = (status: "passed" | "failed") => ({ caseId: "X01", title: "X", file: null, status, durationMs: 1, retries: 0, flaky: false, errorCode: null, message: null });
+    saveResults(db, run.id, [result("passed"), result("failed")]);
+    updateRunStatus(db, run.id, "failed");
+    const row = traceability(db, project.id).unlinkedCases.find((c) => c.key === "X01")!;
+    assert.equal(row.automated?.status, "failed");
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("AC4: traceability picks per case, so a case only in the earlier tied run keeps that run", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const suite = createSuite(db, project.id, { name: "S", kind: "vitest" });
+    createCase(db, project.id, { key: "X01", title: "X01", steps: [step] });
+    const finish = (caseId: string) => {
+      const run = createRun(db, { projectId: project.id, suiteId: suite.id, label: "S", createdAt: TIE });
+      updateRunStatus(db, run.id, "running");
+      saveResults(db, run.id, [{ caseId, title: caseId, file: null, status: "passed", durationMs: 1, retries: 0, flaky: false, errorCode: null, message: null }]);
+      updateRunStatus(db, run.id, "passed");
+      return run;
+    };
+    const a = finish("X01");
+    finish("Z01");
+    const row = traceability(db, project.id).unlinkedCases.find((c) => c.key === "X01")!;
+    assert.equal(row.automated?.runId, a.id);
+    assert.equal(row.automated?.status, "passed");
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});

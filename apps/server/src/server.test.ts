@@ -5,7 +5,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { bootstrapAdmin, createRun, openDb, prepareDataDir, updateRunStatus, type Db } from "@test-bench/core";
+import { bootstrapAdmin, createProject, createRun, createSuite, openDb, prepareDataDir, updateRunStatus, type Db } from "@test-bench/core";
 import { MemoryProvider, Vault } from "@test-bench/vault";
 import { AgentManager } from "./agent.ts";
 import { RunManager } from "./runs.ts";
@@ -325,4 +325,28 @@ test("TB-008 B3: a hosted image route answers 404 while the run is live; a local
     updateRunStatus(db, run.id, "running");
     assert.equal((await get(`/api/v1/runs/${run.id}/images/0`)).status, 200, "local mode: unchanged");
   });
+});
+
+/** The overview entry of a fresh project holding the given suites, each with runs inserted in order as [createdAt, ...]. */
+async function overviewLatest(runsBySuite: string[][]) {
+  const project = createProject(db, { name: "Overview ties " + randomUUID().slice(0, 8) });
+  const suites = runsBySuite.map((stamps, i) => {
+    const suite = createSuite(db, project.id, { name: "S" + i, kind: "vitest" });
+    return { suite, ids: stamps.map((createdAt) => createRun(db, { projectId: project.id, suiteId: suite.id, label: "S", createdAt }).id) };
+  });
+  const reply = await call("GET", "/api/v1/overview");
+  assert.equal(reply.status, 200);
+  const entry = (JSON.parse(reply.body) as Array<{ project: { id: string }; suites: Array<{ suite: { id: string }; latestRun: { id: string } | null }> }>).find((item) => item.project.id === project.id)!;
+  return suites.map(({ suite, ids }) => ({ ids, latest: entry.suites.filter((s) => s.suite.id === suite.id).map((s) => s.latestRun?.id) }));
+}
+
+test("AC1: overview latest run of a suite with tied runs is the later insertion", async () => {
+  const tied = "2026-03-01T10:00:00.000Z";
+  const { ids, latest } = (await overviewLatest([[tied, tied]]))[0]!;
+  assert.deepEqual(latest, [ids[1]]);
+});
+
+test("AC2: overview latest run is the newest created_at even when inserted earlier", async () => {
+  const { ids, latest } = (await overviewLatest([["2026-03-01T10:00:05.000Z", "2026-03-01T10:00:00.000Z"]]))[0]!;
+  assert.deepEqual(latest, [ids[0]]);
 });

@@ -124,7 +124,7 @@ export function buildReportData(db: Db, request: ReportRequest): ReportData {
   // Per suite: finished full runs (passed or failed) inside the range, newest last. A queued, running,
   // cancelled or errored run never stands in for the latest result.
   const finishedRuns = db.prepare(
-    "SELECT id FROM runs WHERE suite_id = ? AND status IN ('passed', 'failed') AND case_filter IS NULL AND created_at >= ? AND created_at < ? ORDER BY created_at DESC LIMIT 10",
+    "SELECT id FROM runs WHERE suite_id = ? AND status IN ('passed', 'failed') AND case_filter IS NULL AND created_at >= ? AND created_at < ? ORDER BY created_at DESC, rowid DESC LIMIT 10",
   );
   const suites = projectDashboard(db, project.id).suites.map((suite) => {
     const own = (finishedRuns.all(suite.id, from, to) as Array<{ id: string }>).map((row) => toRun(db, getRun(db, row.id))).reverse();

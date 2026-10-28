@@ -151,6 +151,13 @@ multi-workspace mode can partition data from there.
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
 | System | `meta` (vault salt, wrapped data key, settings), `audit_log` |
 
+Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
+latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run
+inserted later is the newer one. No new index is needed: `runs_project` and `runs_suite` order by
+`created_at`, and SQLite sorts only the tied rows by rowid. The rule holds while rowids stay stable: the
+live database is never vacuumed. Backups use `VACUUM INTO`,
+which may renumber rowids, so a restored backup can swap two tied runs; no other order changes.
+
 ### Secrets
 
 ```mermaid

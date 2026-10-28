@@ -199,7 +199,7 @@ export class AgentManager {
         const history = db
           .prepare(
             `SELECT r.case_id AS caseId, SUM(r.status = 'passed') AS passed, SUM(r.status = 'failed') AS failed, SUM(r.flaky) AS retried
-               FROM results r JOIN (SELECT id FROM runs WHERE suite_id IS ? AND status IN ('passed','failed') ORDER BY created_at DESC LIMIT 20) u ON u.id = r.run_id
+               FROM results r JOIN (SELECT id FROM runs WHERE suite_id IS ? AND status IN ('passed','failed') ORDER BY created_at DESC, rowid DESC LIMIT 20) u ON u.id = r.run_id
               GROUP BY r.case_id`,
           )
           .all(run.suiteId) as Array<{ caseId: string; passed: number; failed: number; retried: number }>;

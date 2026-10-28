@@ -231,8 +231,12 @@ export function traceability(db: Db, projectId: string) {
     (
       db
         .prepare(
-          `SELECT r.case_id AS caseKey, r.status, u.id AS runId, u.created_at AS at FROM results r JOIN runs u ON u.id = r.run_id
-            WHERE u.project_id = ? AND u.created_at = (SELECT MAX(u2.created_at) FROM results r2 JOIN runs u2 ON u2.id = r2.run_id WHERE u2.project_id = u.project_id AND r2.case_id = r.case_id)`,
+          `SELECT caseKey, status, runId, at FROM (
+             SELECT r.case_id AS caseKey, r.status, u.id AS runId, u.created_at AS at,
+                    ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY u.created_at DESC, u.rowid DESC, r.seq DESC) AS rn
+               FROM results r JOIN runs u ON u.id = r.run_id
+              WHERE u.project_id = ?)
+            WHERE rn = 1`,
         )
         .all(projectId) as Array<{ caseKey: string; status: string; runId: string; at: string }>
     ).map((row) => [row.caseKey, row]),

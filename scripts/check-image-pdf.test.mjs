@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import * as script from "./check-image-pdf.mjs";
 
 // Static checks for TB-004 (ADR 0002): no Docker. The image-level runs are done by scripts/check-image-pdf.mjs.
@@ -279,4 +280,48 @@ test("TB-009 AC5: the first docker call sees DOCKER_HOST, DOCKER_TLS_VERIFY and 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// TB-016: no Docker is reached; each case stops at the usage error or never runs the main block.
+const USAGE = "Usage: node scripts/check-image-pdf.mjs <image>";
+const bareEnv = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot };
+/** Copies the script to <root>/real/scripts and links <root>/link to <root>/real; the fn gets the real, linked and importer paths. */
+async function withCopy(fn) {
+  const root = await mkdtemp(join(tmpdir(), "check-image-pdf-"));
+  try {
+    mkdirSync(join(root, "real", "scripts"), { recursive: true });
+    const real = join(root, "real", "scripts", "check-image-pdf.mjs");
+    await copyFile(path("scripts/check-image-pdf.mjs"), real);
+    symlinkSync(join(root, "real"), join(root, "link"), process.platform === "win32" ? "junction" : "dir");
+    const importer = join(root, "real", "importer.mjs");
+    writeFileSync(importer, `import ${JSON.stringify(pathToFileURL(real).href)};\n`);
+    return await fn({ real, link: join(root, "link", "scripts", "check-image-pdf.mjs"), importer });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+const startScript = (file) => spawnSync(process.execPath, [file], { env: bareEnv, encoding: "utf8" });
+
+test("TB-016 AC1: started through a symlinked path with no image, it prints the usage and exits 1", async () => {
+  // Without realpath the main block was skipped and the script exited 0 having checked nothing.
+  await withCopy(({ link }) => {
+    const result = startScript(link);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.ok(result.stderr.includes(USAGE), result.stderr);
+  });
+});
+
+test("TB-016 AC2: started by its real path with no image, it prints the usage and exits 1", async () => {
+  await withCopy(({ real }) => {
+    const result = startScript(real);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.ok(result.stderr.includes(USAGE), result.stderr);
+  });
+});
+
+test("TB-016 AC3: a module that imports the script prints nothing and exits 0", async () => {
+  await withCopy(({ importer }) => {
+    const result = startScript(importer);
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, "", ""]);
+  });
 });

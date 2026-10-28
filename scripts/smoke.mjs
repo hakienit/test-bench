@@ -4,6 +4,7 @@
 // retried until one deadline, because the app may still be starting behind Caddy.
 // Output is one line per attempt ("<check> <status or error code>") and a last line, SMOKE OK or
 // SMOKE FAILED. It never prints headers, bodies, cookies or the environment.
+import { realpathSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -103,4 +104,4 @@ async function main() {
   return result.ok ? 0 : 1;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = await main();
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = await main();

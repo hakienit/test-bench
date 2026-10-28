@@ -8,7 +8,7 @@
 // always removed.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -50,7 +50,7 @@ export function pdfLine(stdout) {
 const docker = (args, options = {}) => spawnSync("docker", args, { encoding: "utf8", ...options });
 const why = (result) => (result.stderr || result.error?.message || "").trim();
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const image = process.argv[2];
   if (!image || process.argv.length > 3) throw new Error("Usage: node scripts/check-image-pdf.mjs <image>");
   if (image.startsWith("-")) throw new Error("The image must not start with '-': " + image);

@@ -44,7 +44,7 @@ export function pnpmCommand(execpath, args) {
 }
 
 // realpath: node resolves the main module's symlinks, argv[1] keeps them, so compare the real paths.
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const pnpm = process.env.npm_execpath;
   if (!pnpm) throw new Error("Run through pnpm: pnpm licences");
   const [command, args] = pnpmCommand(pnpm, ["-r", "licenses", "list", "--prod", "--json"]);

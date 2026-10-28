@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { smoke } from "./smoke.mjs";
 
 const cli = fileURLToPath(new URL("./smoke.mjs", import.meta.url));
@@ -401,4 +404,68 @@ for (const [name, routes] of Object.entries({
 test("AC14: the unset-variable message holds no environment value", async () => {
   const out = await runCli(["STG_URL"], { AZURE_CLIENT_SECRET: CANARY });
   assert.ok(!(out.stdout + out.stderr).includes(CANARY));
+});
+
+// TB-016: started through a symlink, by its real path (a Mac tmpdir is itself a symlink), or imported. No server is involved.
+const bareEnv = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot };
+/** Copies the script to <root>/real/scripts and links <root>/link to <root>/real; the fn gets the real, linked and importer paths. */
+async function withCopy(fn) {
+  const root = await mkdtemp(join(tmpdir(), "smoke-"));
+  try {
+    await mkdir(join(root, "real", "scripts"), { recursive: true });
+    const real = join(root, "real", "scripts", "smoke.mjs");
+    await copyFile(cli, real);
+    await symlink(join(root, "real"), join(root, "link"), process.platform === "win32" ? "junction" : "dir");
+    const importer = join(root, "real", "importer.mjs");
+    await writeFile(importer, `import ${JSON.stringify(pathToFileURL(real).href)};\n`);
+    return await fn({ real, link: join(root, "link", "scripts", "smoke.mjs"), importer });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+const startScript = (args, env = {}) => spawnSync(process.execPath, args, { env: { ...bareEnv, ...env }, encoding: "utf8" });
+const unlistened = async () => ({ SMOKE_URL: `http://127.0.0.1:${await freePort()}`, SMOKE_RETRY_SECONDS: "1" });
+
+test("TB-016 AC4: started through a symlinked path with no variable name, it fails and exits 1", async () => {
+  // Without realpath the main block was skipped and the script exited 0 having checked nothing.
+  await withCopy(({ link }) => {
+    const result = startScript([link]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(result.stdout.trim(), "SMOKE FAILED: variable name is not set");
+  });
+});
+
+test("TB-016 AC4b: with --preserve-symlinks-main the symlinked start still checks and exits 1", async () => {
+  // The flag keeps the symlinked path in import.meta.url; a one-sided realpath made the sides differ and skipped main.
+  await withCopy(({ link }) => {
+    const result = startScript(["--preserve-symlinks-main", link]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(result.stdout.trim(), "SMOKE FAILED: variable name is not set");
+  });
+});
+
+test("TB-016 AC5: started through a symlinked path against an address nothing listens on, it fails on healthz", async () => {
+  // Without realpath the main block was skipped and the script exited 0 having checked nothing.
+  const env = await unlistened();
+  await withCopy(({ link }) => {
+    const result = startScript([link, "SMOKE_URL"], env);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(lastLine(result.stdout), "SMOKE FAILED: healthz");
+  });
+});
+
+test("TB-016 AC6: started by its real path against an address nothing listens on, it fails on healthz", async () => {
+  const env = await unlistened();
+  await withCopy(({ real }) => {
+    const result = startScript([real, "SMOKE_URL"], env);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(lastLine(result.stdout), "SMOKE FAILED: healthz");
+  });
+});
+
+test("TB-016 AC7: a module that imports the script prints nothing and exits 0", async () => {
+  await withCopy(({ importer }) => {
+    const result = startScript([importer]);
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, "", ""]);
+  });
 });

@@ -48,7 +48,7 @@ export async function findCoupling(root, patterns = GENERIC_PATTERNS) {
 }
 
 // realpath: a symlinked path must not skip the scan and exit 0 silently.
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const denylist = await loadDenylist(root);
   if (!denylist.length)

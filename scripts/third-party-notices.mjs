@@ -67,7 +67,7 @@ export async function render(byLicence) {
   ].join("\n");
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const gate = platformGate(process.argv.includes("--check"));
   if (gate) {
     process.stderr.write(gate.message + "\n");

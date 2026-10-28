@@ -328,3 +328,57 @@ test("TB-008 B3: a hosted images() is empty while the run is live and lists them
   updateRunStatus(db, run.id, "passed");
   assert.deepEqual((await hosted.images(run.id)).map((image) => image.name), ["shot.png"]);
 });
+
+// TB-003: repository jobs (clone, install) share the one slot with runs, in their own lane served first.
+test("TB-003: a repository job queued behind an active run runs before the runs queued after it; one job per repository", async () => {
+  const suite = createSuite(db, projectId, { name: "Lane", kind: "vitest", repositoryId });
+  const order: string[] = [];
+  const first = runs.enqueue({ suiteId: suite.id });
+  const second = runs.enqueue({ suiteId: suite.id });
+  const other = createRepository(db, projectId, { name: "lane-other", location: SAMPLE + "-lane" }).id;
+  runs.enqueueRepositoryJob(other, async () => void order.push("job:" + getRun(db, second.id).status), () => void order.push("dropped"));
+  assert.equal(runs.repositoryBusy(other), true);
+  assert.throws(() => runs.enqueueRepositoryJob(other, async () => {}, () => {}), (error: unknown) => error instanceof Error && error.message === "repository-busy");
+  await runs.whenIdle();
+  assert.deepEqual(order, ["job:queued"], "the job ran while the second run still waited");
+  assert.equal(getRun(db, first.id).status === "passed" || getRun(db, first.id).status === "failed", true);
+  assert.equal(runs.repositoryBusy(other), false);
+});
+
+test("TB-003: stop() ends the job that runs and tells each pending job it never ran", async () => {
+  const one = createRepository(db, projectId, { name: "stop-one", location: SAMPLE + "-stop1" }).id;
+  const two = createRepository(db, projectId, { name: "stop-two", location: SAMPLE + "-stop2" }).id;
+  const events: string[] = [];
+  let started!: () => void;
+  const running = new Promise<void>((done) => (started = done));
+  runs.enqueueRepositoryJob(
+    one,
+    (signal) => new Promise<void>((done) => {
+      started();
+      signal.addEventListener("abort", () => (events.push("aborted"), done()), { once: true });
+    }),
+    () => void events.push("dropped-one"),
+  );
+  await running;
+  runs.enqueueRepositoryJob(two, async () => void events.push("ran-two"), () => void events.push("dropped-two"));
+  await runs.stop();
+  assert.deepEqual(events.sort(), ["aborted", "dropped-two"]);
+  assert.equal(runs.repositoryBusy(one) || runs.repositoryBusy(two), false);
+});
+
+test("TB-003 AC58: a connected repository whose code is not on the VM refuses a run at enqueue with repository-not-ready; ready, it is accepted", async () => {
+  const repository = createRepository(db, projectId, { name: "not-ready", location: SAMPLE }).id;
+  const suite = createSuite(db, projectId, { name: "Not ready", kind: "vitest", repositoryId: repository });
+  const insert = db.prepare(
+    "INSERT INTO repository_git (repository_id, url, token_version, token_sealed, state, dependencies, created_at) VALUES (?, 'https://gitlab.example.com/g/p.git', 1, ?, ?, 'none', ?)",
+  );
+  insert.run(repository, Buffer.from("sealed"), "cloning", new Date().toISOString());
+  for (const state of ["cloning", "waiting", "failed"]) {
+    db.prepare("UPDATE repository_git SET state = ? WHERE repository_id = ?").run(state, repository);
+    assert.throws(() => runs.enqueue({ suiteId: suite.id }), (error: unknown) => error instanceof Error && error.message === "repository-not-ready", state);
+  }
+  db.prepare("UPDATE repository_git SET state = 'up-to-date', commit_id = '0123456789ab' WHERE repository_id = ?").run(repository);
+  const run = runs.enqueue({ suiteId: suite.id });
+  await runs.whenIdle();
+  assert.notEqual(getRun(db, run.id).errorCode, "repository-not-ready");
+});

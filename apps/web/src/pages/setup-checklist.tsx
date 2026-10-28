@@ -8,12 +8,8 @@ import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href } from "../router";
 
-// Same shape as REPOSITORY_NAME in packages/runners/src/launcher.ts: a direct child of /data/repos.
-// Keep both in step; the web app does not import the runners package.
-const VM_REPOSITORY = /^\/data\/repos\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-
 const REPOSITORY_TEXT =
-  "Whoever operates the VM puts the checkout in /data/repos/<name>: a real folder directly under /data/repos, not a link, with a name of letters, digits, ., _ or -. They install its dependencies, and the Playwright browsers for Playwright suites, with the runner's prepare step (deploy/README.md, \"Running suites on a hosted instance\"). Then add the repository on the project's Repositories tab with that path. Test Bench cannot check that the folder exists on the VM: a run that ends with \"repository-not-allowed\" means it is missing or wrong.";
+  "Connect GitLab on the project's Repositories tab: enter the repository's https address and a read-only token, and Test Bench copies the code to /data/repos/<folder> on the VM and installs its dependencies. A folder already prepared on the VM can be added with \"Already on the VM\" (deploy/README.md, \"Running suites on a hosted instance\").";
 
 interface Step {
   title: string;
@@ -59,9 +55,10 @@ export function SetupChecklist({ projectId, suites }: { projectId: string | null
       link: { label: "Go to Projects", href: href("projects") },
     },
     {
-      title: "Put the repository on the VM",
+      title: "Connect the repository",
       text: REPOSITORY_TEXT + lacksProject,
-      done: Boolean(repositories.data?.some((repository) => VM_REPOSITORY.test(repository.location))),
+      // One rule for "the code is on the VM": the folder is there, and a GitLab connection (if any) has finished.
+      done: Boolean(repositories.data?.some((repository) => repository.presence === "on-vm" && (!repository.git || repository.git.ready))),
       link: scoped("Open Repositories", "repositories"),
     },
     {

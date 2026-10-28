@@ -10,6 +10,7 @@ import {
   DataDirError,
   InputError,
   defaultDataDir,
+  gitHostList,
   isTemporaryDir,
   openDb,
   prepareDataDir,
@@ -53,6 +54,8 @@ const { values } = parseArgs({
     "pdf-socket": { type: "string" },
     // Hosted: run suites in a container per run through the `runner` service's socket (ADR 0005).
     "run-socket": { type: "string" },
+    // Hosted: hosts a GitLab token may be sent to (TB-003, VM setting TB_GIT_HOSTS); "" refuses every connect.
+    "git-hosts": { type: "string" },
     "insecure-memory-key": { type: "boolean", default: false },
     "insecure-token": { type: "string" },
     // Tests: text-agent.mjs and write-agent.mjs in this folder stand in for real agent CLIs.
@@ -67,6 +70,8 @@ if (publicOrigin !== undefined && (!URL.canParse(publicOrigin) || new URL(public
   fail("--public-origin must be an HTTPS origin such as https://test-bench.example.com, without a path.");
 if (publicOrigin === undefined && (values["bootstrap-admin"] !== undefined || values["bootstrap-password-file"] !== undefined))
   fail("--bootstrap-admin is for hosted instances: it needs --public-origin.");
+
+const gitHosts = gitHostList(values["git-hosts"] ?? "") ?? fail("--git-hosts must be host names such as gitlab.example.com.");
 
 let dataDir: string;
 try {
@@ -158,6 +163,8 @@ const { server, token, origin } = createBenchServer({
   token: values["insecure-token"],
   publicOrigin,
   pdfSocket: values["pdf-socket"],
+  // Connections exist only on hosted instances.
+  gitHosts: publicOrigin ? gitHosts : [],
 });
 
 server.on("error", () => fail(`Port ${port} is busy or unavailable.`));

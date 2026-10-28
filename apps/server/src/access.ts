@@ -12,11 +12,12 @@ import { HttpError } from "./http.ts";
  * - view: any member of the route's project
  * - view-internal: internal members of the route's project (external accounts never see it)
  * - a permission: members whose project role grants it
+ * - a list of permissions: members whose project role grants any of them
  *
  * Rules are checked in order on the path after /api/v1/. A route that matches none is for admins only,
  * so a new route stays closed until it is listed here.
  */
-type Need = "user" | "internal" | "admin" | "view" | "view-internal" | Permission;
+type Need = "user" | "internal" | "admin" | "view" | "view-internal" | Permission | Permission[];
 
 const ID = "[0-9a-f-]{36}";
 const RUN = "RUN-[0-9TZ]+-[A-F0-9]{8}";
@@ -40,6 +41,12 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["DELETE", new RegExp(`^repositories/${ID}$`), "settings.manage"],
   ["GET PUT", new RegExp(`^repositories/${ID}/remote$`), "settings.manage"],
   ["GET", new RegExp(`^${P}/repositories$`), "view-internal"],
+  // GitLab connections (TB-003): connect and change by settings.manage; "Try again" and "Install again" also by
+  // runs.start; the state codes (no name, address or output) by every member, external accounts included.
+  ["POST", new RegExp(`^${P}/repositories/connect$`), "settings.manage"],
+  ["PUT DELETE", new RegExp(`^repositories/${ID}/git$`), "settings.manage"],
+  ["POST", new RegExp(`^repositories/${ID}/git/jobs$`), ["runs.start", "settings.manage"]],
+  ["GET", new RegExp(`^${P}/repository-states$`), "view"],
   ["GET PUT", new RegExp(`^${P}/secrets$`), "secrets.manage"],
   ["DELETE", new RegExp(`^secrets/${ID}$`), "secrets.manage"],
   ["GET POST", new RegExp(`^${P}/ingest-tokens$`), "integrations.manage"],
@@ -128,7 +135,8 @@ export function authorize(c: ApiContext, method: string, fullPath: string) {
   const granted = projectId ? projectAccess(c.db, user).get(projectId) : undefined;
   if (!granted) throw new HttpError(404, "not-found");
   if (need === "view") return;
-  if (need === "view-internal" ? user.kind !== "internal" : !granted.has(need)) throw new HttpError(403, "forbidden");
+  if (need === "view-internal" ? user.kind !== "internal" : !(Array.isArray(need) ? need : [need]).some((permission) => granted.has(permission)))
+    throw new HttpError(403, "forbidden");
 }
 
 /** The projects a list may show: null for everything (local instance or admin). */

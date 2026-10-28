@@ -48,6 +48,13 @@ const EXPECTED: Record<string, string> = {
   "PUT projects/:id/members": "members.manage",
   "GET projects/:id/secrets": "secrets.manage",
   "GET projects/:id/repositories": "view-internal",
+  // TB-003 (criterion 68): connect, change and disconnect need settings.manage, install again either permission,
+  // and the state codes are for every member, external accounts included.
+  "POST projects/:id/repositories/connect": "settings.manage",
+  "PUT repositories/:id/git": "settings.manage",
+  "DELETE repositories/:id/git": "settings.manage",
+  "POST repositories/:id/git/jobs": "runs.start,settings.manage",
+  "GET projects/:id/repository-states": "view",
   "GET projects/:id/ingest-tokens": "integrations.manage",
   "PATCH projects/:id": "settings.manage",
   "POST projects/:id/suites": "suites.manage",
@@ -71,7 +78,8 @@ test("every API route has an explicit rule; admin-only routes are exactly the li
     seen.push(name);
     if (ADMIN.has(name)) assert.equal(need, "admin", name);
     else assert.notEqual(need, "admin", name + " falls through to admin-only: add a rule in access.ts");
-    if (EXPECTED[name]) assert.equal(need, EXPECTED[name], name);
+    // A need that any of several permissions meets is a list; it is compared as "a,b".
+    if (EXPECTED[name]) assert.equal(String(need), EXPECTED[name], name);
   }
   for (const name of [...ADMIN, ...Object.keys(EXPECTED)]) assert.ok(seen.includes(name), name + " is not a route any more");
 });

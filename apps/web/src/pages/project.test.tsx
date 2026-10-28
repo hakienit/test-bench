@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -101,29 +101,58 @@ describe("deep link ?tab= (AC6)", () => {
     expect(selected()).toEqual(["Environments"]);
   });
 
-  it("AC6, AC20: an external account never gets Repositories or Integrations, whatever ?tab= says", async () => {
+  it("AC6, AC20, TB-003 AC65: an external account never gets Integrations, whatever ?tab= says, but gets Repositories with state codes only", async () => {
     stubServer({ user: user({ kind: "external", expiresAt: "2099-01-01" }), permissions: [] });
-    await renderProject("?tab=repositories");
-    expect(screen.queryByRole("tab", { name: "Repositories" })).toBeNull();
+    await renderProject("?tab=integrations");
     expect(screen.queryByRole("tab", { name: "Integrations" })).toBeNull();
     expect(selected()).toEqual(["Environments"]);
+    cleanup();
+    stubServer({ user: user({ kind: "external", expiresAt: "2099-01-01" }), permissions: [] });
+    await renderProject("?tab=repositories");
+    expect(selected()).toEqual(["Repositories"]);
+    // Only the state route is asked: the repository list is for internal members.
+    const asked = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(asked.some((url) => url.endsWith(`/projects/${P}/repository-states`))).toBe(true);
+    expect(asked.some((url) => url.endsWith(`/projects/${P}/repositories`))).toBe(false);
   });
 });
 
 describe("repository wording (AC14, AC15, AC22, AC23)", () => {
   const HOSTED_HINT = "/data/repos/<name> on this instance, prepared on the VM. https URLs and other paths do not run suites here. Never include a token.";
   const LOCAL_HINT = "Absolute local path, https URL or git@host:group/repo.git. Never include a token.";
-  const HOSTED_EMPTY = "No repositories. Add the folder under /data/repos that your suites run from.";
+  const HOSTED_EMPTY = "No repositories. Connect GitLab to clone one, or add a folder already under /data/repos.";
   const LOCAL_EMPTY = "No repositories. Add the code your suites and AI jobs work on.";
 
-  it("AC14: hosted: the Location hint names /data/repos/<name>, this instance, and that https URLs and other paths do not run suites", async () => {
+  it("TB-003 AC69, AC70, AC71: hosted: Add repository opens on Connect GitLab with its six fields, a masked token, a user name placeholder oauth2 and both help lines", async () => {
     stubServer(admin);
     await renderProject("?tab=repositories");
     await userEvent.click(await screen.findByRole("button", { name: "Add repository" }));
     const dialog = await screen.findByRole("dialog");
+    const source = within(dialog).getByRole("radio", { name: "Connect GitLab" });
+    expect(source.getAttribute("aria-checked") ?? "true").toBe("true");
+    expect(within(dialog).getByRole("radio", { name: "Already on the VM" })).toBeTruthy();
+    for (const label of ["Name", "Folder", "GitLab address", "Read-only token", "Token user name", "Branch"]) expect(within(dialog).getByLabelText(label), label).toBeTruthy();
+    expect(within(dialog).getByLabelText("Read-only token").getAttribute("type")).toBe("password");
+    expect(within(dialog).getByLabelText("Token user name").getAttribute("placeholder")).toBe("oauth2");
+    expect((within(dialog).getByLabelText("Token user name") as HTMLInputElement).value).toBe("");
+    expect(within(dialog).getByLabelText("Branch").getAttribute("placeholder")).toBe("GitLab default branch");
+    expect(within(dialog).getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(dialog.textContent).toMatch(/Deploy token:.*read_repository.*user name/);
+    expect(dialog.textContent).toMatch(/Project access token:.*read_repository/);
+    expect(dialog.textContent).not.toContain("Absolute local path");
+  });
+
+  it("AC14, TB-003 AC69: hosted: 'Already on the VM' shows the path form, with the Location hint naming /data/repos/<name> and that https URLs and other paths do not run suites", async () => {
+    stubServer(admin);
+    await renderProject("?tab=repositories");
+    await userEvent.click(await screen.findByRole("button", { name: "Add repository" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("radio", { name: "Already on the VM" }));
     expect(dialog.textContent).toContain(HOSTED_HINT);
     expect(dialog.textContent).not.toContain("Absolute local path");
     expect(dialog.textContent).not.toMatch(/\bAI\b|Workbench/);
+    expect(within(dialog).queryByLabelText("Read-only token")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Add repository" })).toBeTruthy();
   });
 
   it("AC14, AC22: local: the Location hint is today's text", async () => {

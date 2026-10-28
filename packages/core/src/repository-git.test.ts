@@ -1,0 +1,323 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  createProject,
+  createRepository,
+  deleteProject,
+  deleteRepository,
+  folderInUse,
+  folderName,
+  folderOwner,
+  gitHostList,
+  getRepository,
+  getRepositoryGit,
+  gitBranch,
+  gitHostAllowed,
+  gitReady,
+  gitToken,
+  gitUrl,
+  gitUsername,
+  gitView,
+  InputError,
+  insertRepositoryGit,
+  listRepositoryGit,
+  markGitInterrupted,
+  MIGRATIONS,
+  openDb,
+  prepareDataDir,
+  recordFolderOwner,
+  repositoryStates,
+  sameGitAddress,
+  setDefaultBranch,
+  updateRepositoryGit,
+  type Db,
+} from "./index.ts";
+
+async function withDb(work: (db: Db, dataDir: string) => void | Promise<void>) {
+  const base = await mkdtemp(join(tmpdir(), "tb-repository-git-"));
+  try {
+    const dataDir = await prepareDataDir(join(base, "data"));
+    const db = openDb(dataDir);
+    try {
+      await work(db, dataDir);
+    } finally {
+      if (db.isOpen) db.close();
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+}
+
+const refused = (work: () => unknown, field: string, code: string) =>
+  assert.throws(work, (error) => error instanceof InputError && error.field === field && error.code === code, `${field} ${code}`);
+
+const SEALED = new Uint8Array([1, 2, 3]);
+
+function connect(db: Db, projectId: string, folder: string, state: "waiting" | "adopted" = "waiting") {
+  const repository = createRepository(db, projectId, { name: folder, location: "/data/repos/" + folder }, { hosted: true });
+  insertRepositoryGit(db, repository.id, {
+    url: "https://gitlab.example.com/g/" + folder + ".git",
+    branch: null,
+    tokenVersion: 1,
+    tokenSealed: SEALED,
+    adopted: state === "adopted",
+    state,
+  });
+  return repository;
+}
+
+test("migration 9: a new database has repository_git; a v8 database with repositories upgrades and keeps them", async () => {
+  await withDb(async (db, dataDir) => {
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
+    assert.equal(MIGRATIONS.length, 9);
+    const project = createProject(db, { name: "Old" });
+    const repository = createRepository(db, project.id, { name: "web", location: "/data/repos/web" });
+    const later = createProject(db, { name: "Later" });
+    createRepository(db, later.id, { name: "web", location: "/data/repos/web" });
+    createRepository(db, later.id, { name: "api", location: "/data/repos/api" });
+    createRepository(db, later.id, { name: "local", location: "/srv/local" });
+    db.exec("DROP TABLE repository_folders; DROP TABLE repository_git; PRAGMA user_version = 8;");
+    db.close();
+
+    const upgraded = openDb(dataDir);
+    try {
+      assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
+      assert.deepEqual(getRepository(upgraded, repository.id), repository);
+      assert.equal(getRepositoryGit(upgraded, repository.id), null, "an existing repository is not connected");
+      const columns = (upgraded.prepare("PRAGMA table_info(repository_git)").all() as Array<{ name: string }>).map((column) => column.name);
+      assert.ok(columns.includes("token_sealed"));
+      assert.ok(!columns.some((name) => /username/.test(name)), "the token user name is sealed with the token, never a column");
+      assert.deepEqual(
+        upgraded.prepare("SELECT location, project_id FROM repository_folders ORDER BY location").all().map((row) => ({ ...row })),
+        [
+          { location: "/data/repos/api", project_id: later.id },
+          { location: "/data/repos/web", project_id: project.id },
+        ],
+        "hosted folders only, each owned by its first creator",
+      );
+    } finally {
+      upgraded.close();
+    }
+    assert.match((await readdir(join(dataDir, "backups")))[0]!, /^bench\.db\.v8-\d{14}\.bak$/);
+  });
+});
+
+test("gitUrl: only an https address without user info, query, fragment or empty path", () => {
+  assert.equal(gitUrl("https://GitLab.Example.com/group/project.git"), "https://gitlab.example.com/group/project.git");
+  for (const value of [
+    "http://gitlab.example.com/g/p.git",
+    "ssh://git@gitlab.example.com/g/p.git",
+    "git@gitlab.example.com:g/p.git",
+    "file:///srv/p.git",
+    "ext::sh -c touch% /tmp/x",
+    "https://user:password@gitlab.example.com/g/p.git",
+    "https://oauth2@gitlab.example.com/g/p.git",
+    "https://gitlab.example.com/g/p .git",
+    "-https://gitlab.example.com/g/p.git",
+    "https://gitlab.example.com/" + "a".repeat(1024),
+    "https://gitlab.example.com/g/p.git?x=1",
+    "https://gitlab.example.com/g/p.git#x",
+    "https://gitlab.example.com/",
+    "https://gitlab.example.com/g/p\u0001.git",
+    "",
+    42,
+    undefined,
+  ])
+    refused(() => gitUrl(value), "url", "invalid-address");
+});
+
+test("gitHostAllowed: the address's host with its port unless 443, against the deployment list", () => {
+  assert.ok(gitHostAllowed(gitUrl("https://GITLAB.example.com/g/p"), ["gitlab.example.com"]));
+  assert.ok(gitHostAllowed(gitUrl("https://gitlab.example.com:443/g/p"), ["gitlab.example.com"]));
+  assert.ok(gitHostAllowed(gitUrl("https://gitlab.example.com:8443/g/p"), ["gitlab.example.com:8443"]));
+  assert.ok(!gitHostAllowed(gitUrl("https://gitlab.example.com:8443/g/p"), ["gitlab.example.com"]));
+  assert.ok(!gitHostAllowed(gitUrl("https://evil.example.com/g/p"), ["gitlab.example.com"]));
+  assert.ok(!gitHostAllowed(gitUrl("https://gitlab.example.com/g/p"), []), "an empty list refuses everything");
+});
+
+test("gitToken: printable ASCII without spaces, 8 to 512 characters", () => {
+  assert.equal(gitToken("glpat-abc_DEF.123~!"), "glpat-abc_DEF.123~!");
+  assert.equal(gitToken("x".repeat(8)).length, 8);
+  assert.equal(gitToken("x".repeat(512)).length, 512);
+  for (const value of ["", " ", "x", "short", "x".repeat(7), "has space", "tab\there", "line\nbreak", "\u0000x", "x".repeat(513), "é-token", null, undefined, 5])
+    refused(() => gitToken(value), "token", "invalid-token");
+});
+
+test("gitUsername: empty means oauth2; a deploy token's name is kept; anything that could break the Basic header is refused", () => {
+  for (const value of [undefined, null, ""]) assert.equal(gitUsername(value), "oauth2");
+  assert.equal(gitUsername("gitlab+deploy-token-12"), "gitlab+deploy-token-12");
+  assert.equal(gitUsername("a"), "a");
+  assert.equal(gitUsername("A".repeat(255)).length, 255);
+  for (const value of ["user:name", "user name", "user\u0007", "user@host", "user/x", ".user", "+user", "-user", "A".repeat(256), " oauth2", 7])
+    refused(() => gitUsername(value), "tokenUsername", "invalid-username");
+});
+
+test("folderName: letters, digits, ., _ and - starting with a letter or digit", () => {
+  for (const value of ["web", "Web_2", "a.b-c", "a".repeat(100)]) assert.equal(folderName(value), value);
+  for (const value of [".", "..", ".hidden", "-x", "a/b", "a b", "a".repeat(101), "", null])
+    refused(() => folderName(value), "folder", "invalid-name");
+});
+
+test("gitBranch: empty means the GitLab default branch; git's unsafe names are refused", () => {
+  for (const value of [undefined, null, ""]) assert.equal(gitBranch(value), null);
+  for (const value of ["main", "release/1.2", "feature+x", "a".repeat(255)]) assert.equal(gitBranch(value), value);
+  for (const value of [
+    "-main",
+    "/main",
+    "main/",
+    "main.",
+    "main.lock",
+    "a..b",
+    "a//b",
+    "a@{b",
+    "a~1",
+    "a^",
+    "a:b",
+    "a?",
+    "a*",
+    "a[b",
+    "a\\b",
+    "a b",
+    "a\u0000",
+    "a".repeat(256),
+    3,
+  ])
+    refused(() => gitBranch(value), "branch", "invalid-branch");
+});
+
+test("createRepository: hosted accepts only /data/repos/<folder>; local keeps every location", async () => {
+  await withDb((db) => {
+    const project = createProject(db, { name: "P" });
+    for (const location of ["/srv/web", "/data/repos/a/b", "/data/repos/../x", "/data/repos/", "https://gitlab.example.com/g/p.git"])
+      refused(() => createRepository(db, project.id, { name: "x", location }, { hosted: true }), "location", "invalid-location");
+    assert.equal(createRepository(db, project.id, { name: "vm", location: "/data/repos/web" }, { hosted: true }).location, "/data/repos/web");
+    assert.equal(createRepository(db, project.id, { name: "local", location: "/srv/web" }).location, "/srv/web");
+  });
+});
+
+test("folderInUse: any repository of any project resolving to the folder, except the one named", async () => {
+  await withDb((db) => {
+    const one = createProject(db, { name: "One" });
+    const two = createProject(db, { name: "Two" });
+    const web = createRepository(db, one.id, { name: "web", location: "/data/repos/web/" });
+    assert.ok(folderInUse(db, "/data/repos/web"));
+    assert.ok(folderInUse(db, "/data/repos/x/../web"));
+    assert.ok(!folderInUse(db, "/data/repos/web", web.id));
+    assert.ok(!folderInUse(db, "/data/repos/api"));
+    createRepository(db, two.id, { name: "web", location: "/data/repos/web" });
+    assert.ok(folderInUse(db, "/data/repos/web", web.id), "another project's repository still counts");
+  });
+});
+
+test("sameGitAddress: scheme and host case, user info, a trailing slash and .git do not matter; anything unreadable never matches", () => {
+  const url = "https://gitlab.example.com/g/p.git";
+  for (const origin of ["https://GitLab.example.com/g/p", "https://gitlab.example.com/g/p/", "https://oauth2:x@gitlab.example.com/g/p.git"])
+    assert.ok(sameGitAddress(origin, url), origin);
+  for (const origin of [null, "", "git@gitlab.example.com:g/p.git", "https://gitlab.example.com/g/other.git", "https://evil.example.com/g/p.git", "https://gitlab.example.com/G/p.git"])
+    assert.ok(!sameGitAddress(origin, url), String(origin));
+});
+
+test("state: ready rule, interrupted at start, field-by-field views and the five-code state list", async () => {
+  await withDb((db) => {
+    const project = createProject(db, { name: "P" });
+    const waiting = connect(db, project.id, "web");
+    const adopted = connect(db, project.id, "old", "adopted");
+    const plain = createRepository(db, project.id, { name: "plain", location: "/srv/elsewhere" });
+
+    assert.ok(!gitReady(getRepositoryGit(db, waiting.id)!), "no checkout yet");
+    assert.ok(gitReady(getRepositoryGit(db, adopted.id)!), "an adopted folder is ready");
+    updateRepositoryGit(db, waiting.id, { state: "up-to-date", commit: "0123456789ab", checkedOutBranch: "main", updatedAt: "2026-10-28T00:00:00.000Z" });
+    assert.ok(gitReady(getRepositoryGit(db, waiting.id)!));
+    updateRepositoryGit(db, waiting.id, { state: "cloning" });
+    assert.ok(!gitReady(getRepositoryGit(db, waiting.id)!), "not while it copies");
+    updateRepositoryGit(db, waiting.id, { state: "failed", reason: "network-failed" });
+    assert.ok(gitReady(getRepositoryGit(db, waiting.id)!), "a failure keeps the last good commit");
+
+    updateRepositoryGit(db, waiting.id, { state: "cloning", dependencies: "waiting" });
+    updateRepositoryGit(db, adopted.id, { dependencies: "installing" });
+    markGitInterrupted(db);
+    const after = getRepositoryGit(db, waiting.id)!;
+    assert.deepEqual([after.state, after.reason, after.dependencies, after.dependenciesReason, after.commit], ["failed", "interrupted", "failed", "interrupted", "0123456789ab"]);
+    assert.deepEqual([getRepositoryGit(db, adopted.id)!.state, getRepositoryGit(db, adopted.id)!.dependencies], ["adopted", "failed"]);
+
+    updateRepositoryGit(db, waiting.id, { output: ["fatal: x"] });
+    const git = getRepositoryGit(db, waiting.id)!;
+    assert.deepEqual(Object.keys(gitView(git, false)).sort(), ["dependencies", "dependenciesReason", "ready", "reason", "state", "updatedAt"]);
+    const member = gitView(git, true);
+    assert.deepEqual(member.output, ["fatal: x"]);
+    assert.equal(member.url, "https://gitlab.example.com/g/web.git");
+    assert.ok(!("tokenSealed" in member) && !("tokenUsername" in member) && !("tokenVersion" in member));
+    assert.deepEqual([...listRepositoryGit(db, project.id).keys()].sort(), [waiting.id, adopted.id].sort());
+
+    const states = repositoryStates(db, project.id, new Set(["web"]));
+    assert.deepEqual(states, [
+      { presence: "on-vm", state: "failed", reason: "interrupted", dependencies: "failed", dependenciesReason: "interrupted" },
+      { presence: "missing", state: "adopted", reason: null, dependencies: "failed", dependenciesReason: "interrupted" },
+      { presence: "not-runnable", state: null, reason: null, dependencies: null, dependenciesReason: null },
+    ]);
+    assert.equal(repositoryStates(db, project.id, null)[0]!.presence, "unknown", "no answer from the launcher is never missing");
+
+    deleteRepository(db, plain.id);
+    deleteRepository(db, adopted.id);
+    assert.equal(getRepositoryGit(db, adopted.id), null, "the sealed credential goes with the repository");
+  });
+});
+
+test("deleteProject: refused while a repository job waits or runs", async () => {
+  await withDb((db) => {
+    const project = createProject(db, { name: "P" });
+    const repository = connect(db, project.id, "web");
+    refused(() => deleteProject(db, project.id), "project", "project-busy");
+    updateRepositoryGit(db, repository.id, { state: "failed", dependencies: "installing" });
+    refused(() => deleteProject(db, project.id), "project", "project-busy");
+    updateRepositoryGit(db, repository.id, { dependencies: "failed" });
+    deleteProject(db, project.id);
+  });
+});
+
+test("folder owner: the first hosted creator, taken over by a connect, kept after the repository and the project are deleted", async () => {
+  await withDb((db) => {
+    const one = createProject(db, { name: "One" });
+    const two = createProject(db, { name: "Two" });
+    assert.equal(folderOwner(db, "/data/repos/web"), null);
+    createRepository(db, one.id, { name: "local", location: "/data/repos/web" });
+    assert.equal(folderOwner(db, "/data/repos/web"), null, "a local instance records nothing");
+    const web = createRepository(db, one.id, { name: "web", location: "/data/repos/web" }, { hosted: true });
+    assert.equal(folderOwner(db, "/data/repos/web"), one.id);
+    const hand = createRepository(db, two.id, { name: "web", location: "/data/repos/web" }, { hosted: true });
+    assert.equal(folderOwner(db, "/data/repos/web"), one.id, "a later hand row does not take the folder over");
+    deleteRepository(db, web.id);
+    deleteRepository(db, hand.id);
+    assert.equal(folderOwner(db, "/data/repos/web"), one.id, "kept after the repository is deleted");
+    deleteProject(db, one.id);
+    assert.equal(folderOwner(db, "/data/repos/web"), one.id, "kept after the project is deleted");
+    recordFolderOwner(db, "/data/repos/web", two.id);
+    assert.equal(folderOwner(db, "/data/repos/web"), two.id, "a connect takes it over");
+    const plan = db.prepare("EXPLAIN QUERY PLAN SELECT project_id FROM repository_folders WHERE location = ?").all("x") as Array<{ detail: string }>;
+    assert.match(plan[0]!.detail, /USING INDEX/);
+  });
+});
+
+test("setDefaultBranch: GitLab's default branch becomes the repository's and is protected; an invalid name is refused", async () => {
+  await withDb((db) => {
+    const project = createProject(db, { name: "P" });
+    const repository = createRepository(db, project.id, { name: "web", location: "/data/repos/web" }, { hosted: true });
+    setDefaultBranch(db, repository.id, "master");
+    const after = getRepository(db, repository.id);
+    assert.deepEqual([after.defaultBranch, after.protectedBranches], ["master", ["master", "main"]]);
+    setDefaultBranch(db, repository.id, "master");
+    assert.deepEqual(getRepository(db, repository.id).protectedBranches, ["master", "main"], "listed once");
+    refused(() => setDefaultBranch(db, repository.id, "feature+x"), "defaultBranch", "invalid-branch");
+  });
+});
+
+test("gitHostList: lower case, :443 dropped as URL.host drops it, other ports kept; anything else refused", () => {
+  assert.deepEqual(gitHostList(" GitLab.example.com:443 , gitlab.example.com:8443,,"), ["gitlab.example.com", "gitlab.example.com:8443"]);
+  assert.ok(gitHostAllowed(gitUrl("https://gitlab.example.com:443/g/p"), gitHostList("gitlab.example.com:443")!));
+  assert.deepEqual(gitHostList(""), []);
+  for (const value of ["https://gitlab.example.com", "gitlab.example.com/x", "user@gitlab.example.com", "-gitlab.example.com", "gitlab.example.com:"])
+    assert.equal(gitHostList(value), null, value);
+});

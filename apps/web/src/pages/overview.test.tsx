@@ -236,7 +236,7 @@ const Q = "22222222-2222-4222-8222-222222222222";
 const PROJECT_B = { ...PROJECT, id: Q, name: "Blog" };
 const checklist = () => screen.getByRole("heading", CHECKLIST).closest("section")!;
 const stepsIn = (root: HTMLElement) => within(root).queryAllByRole("listitem");
-const projectSteps = /^(Put the repository on the VM|Add an environment|Add a suite|Create a CI upload token)$/;
+const projectSteps = /^(Connect the repository|Add an environment|Add a suite|Create a CI upload token)$/;
 const projectStepsDone = (root: HTMLElement) => stepsIn(root).filter((li) => within(li).queryByText(projectSteps) && within(li).queryByText("Done"));
 
 describe("checklist follows the chosen project and survives failed reads (fix round 1)", () => {
@@ -246,7 +246,7 @@ describe("checklist follows the chosen project and survives failed reads (fix ro
   }
 
   it("TB-002: switching project drops project A's Done steps and suite count, then shows B's failed read next to step 3 as To do", async () => {
-    const ready = { repositories: [{ id: "r1", projectId: P, name: "web", location: "/data/repos/web", defaultBranch: "main", protectedBranches: [] }], environments: [{ id: "e1", projectId: P, name: "staging", baseUrl: "https://a.example.test", allowedOrigins: [] }], tokens: [{ id: "t1", name: "CI", createdAt: "2026-01-01T00:00:00Z", lastUsedAt: null }] };
+    const ready = { repositories: [{ id: "r1", projectId: P, name: "web", location: "/data/repos/web", defaultBranch: "main", protectedBranches: [], presence: "on-vm", git: null }], environments: [{ id: "e1", projectId: P, name: "staging", baseUrl: "https://a.example.test", allowedOrigins: [] }], tokens: [{ id: "t1", name: "CI", createdAt: "2026-01-01T00:00:00Z", lastUsedAt: null }] };
     // Project B's reads wait until `release()`; its repositories read then fails.
     const waiting: Array<() => void> = [];
     const later = (response: () => Response) => new Promise<Response>((resolve) => waiting.push(() => resolve(response())));
@@ -298,7 +298,7 @@ describe("checklist follows the chosen project and survives failed reads (fix ro
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
     const steps = stepsIn(checklist());
     expect(steps).toHaveLength(6);
-    const repositoryStep = steps.find((li) => within(li).queryByText("Put the repository on the VM"))!;
+    const repositoryStep = steps.find((li) => within(li).queryByText("Connect the repository"))!;
     expect(within(repositoryStep).getByText("To do")).toBeTruthy();
     expect(within(repositoryStep).queryByText("Done")).toBeNull();
     expect(alert.compareDocumentPosition(within(checklist()).getByRole("list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

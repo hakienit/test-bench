@@ -113,8 +113,13 @@ export function deleteProject(db: Db, id: string) {
   const { name } = getProject(db, id);
   // Queued or running work still writes to rows the delete would cascade away.
   const busy = db
-    .prepare("SELECT 1 FROM runs WHERE project_id = ? AND status IN ('queued', 'running') UNION ALL SELECT 1 FROM agent_jobs WHERE project_id = ? AND status = 'running'")
-    .get(id, id);
+    .prepare(
+      `SELECT 1 FROM runs WHERE project_id = ? AND status IN ('queued', 'running')
+       UNION ALL SELECT 1 FROM agent_jobs WHERE project_id = ? AND status = 'running'
+       UNION ALL SELECT 1 FROM repository_git g JOIN repositories r ON r.id = g.repository_id
+        WHERE r.project_id = ? AND (g.state IN ('waiting', 'cloning') OR g.dependencies IN ('waiting', 'installing'))`,
+    )
+    .get(id, id, id);
   if (busy) throw new InputError("project", "project-busy");
   db.prepare("DELETE FROM projects WHERE id = ?").run(id);
   audit(db, "project.delete", id, { name });
@@ -202,10 +207,15 @@ export function repositoryShared(db: Db, id: string): boolean {
   return others.some((row) => resolve(row.location) === resolve(current.location));
 }
 
-export function createRepository(db: Db, projectId: string, input: Record<string, unknown>): Repository {
+/** Hosted: the only locations the runner runs suites in, a real folder directly under /data/repos (ADR 0005). */
+export const VM_REPOSITORY = /^\/data\/repos\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/;
+
+/** `hosted`: the location must be /data/repos/<folder> (TB-003 criterion 57); local instances keep every kind. */
+export function createRepository(db: Db, projectId: string, input: Record<string, unknown>, options: { hosted?: boolean } = {}): Repository {
   getProject(db, projectId);
   const id = randomUUID();
   const name = text(input.name, "name", 80);
+  if (options.hosted && !VM_REPOSITORY.test(typeof input.location === "string" ? input.location.trim() : "")) throw new InputError("location", "invalid-location");
   const location = repositoryLocation(input.location, "location");
   const defaultBranch = branch(input.defaultBranch ?? "main", "defaultBranch");
   const protectedBranches = branches(input.protectedBranches ?? [defaultBranch], "protectedBranches");
@@ -220,8 +230,18 @@ export function createRepository(db: Db, projectId: string, input: Record<string
         .run(id, projectId, name, location, defaultBranch, JSON.stringify(protectedBranches), new Date().toISOString()),
     "name",
   );
+  // A hosted folder keeps the first project that named it until a connect takes it over (TB-003).
+  if (options.hosted) db.prepare("INSERT OR IGNORE INTO repository_folders (location, project_id) VALUES (?, ?)").run(location, projectId);
   audit(db, "repository.create", id, { projectId, name });
   return getRepository(db, id);
+}
+
+/** Sets the default branch (GitLab's, after a clone without a branch); like any default branch it is protected. */
+export function setDefaultBranch(db: Db, id: string, value: unknown) {
+  const current = getRepository(db, id);
+  const name = branch(value, "defaultBranch");
+  const protectedBranches = current.protectedBranches.includes(name) ? current.protectedBranches : [name, ...current.protectedBranches];
+  db.prepare("UPDATE repositories SET default_branch = ?, protected_branches = ? WHERE id = ?").run(name, JSON.stringify(protectedBranches), id);
 }
 
 export function deleteRepository(db: Db, id: string) {

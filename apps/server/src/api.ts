@@ -41,6 +41,14 @@ import { agentRoutes } from "./routes-agent.ts";
 import { dashboardRoutes } from "./routes-dashboard.ts";
 import { reportRoutes } from "./routes-reports.ts";
 import { managementRoutes } from "./routes-management.ts";
+import {
+  connectRepository,
+  disconnectRepository,
+  listProjectRepositories,
+  listRepositoryStates,
+  repositoryJob,
+  setRepositoryGit,
+} from "./repositories.ts";
 import type { RunManager } from "./runs.ts";
 
 export interface ApiContext {
@@ -55,6 +63,8 @@ export interface ApiContext {
   session?: string;
   /** Hosted: the `pdf` container's socket (`--pdf-socket`); unset prints with a local browser. */
   pdfSocket?: string;
+  /** Hosted: hosts a GitLab token may be sent to (`--git-hosts`); empty or unset refuses every connect. */
+  gitHosts?: string[];
 }
 
 /** A binary answer (run screenshots) instead of JSON. */
@@ -157,7 +167,16 @@ export const routes: Route[] = [
   ],
   ["GET", new RegExp(`^/api/v1/projects/${ID}$`), (c, [id]) => getProject(c.db, id!)],
   ["PATCH", new RegExp(`^/api/v1/projects/${ID}$`), async (c, [id], r) => updateProject(c.db, id!, await readJson(r))],
-  ["DELETE", new RegExp(`^/api/v1/projects/${ID}$`), (c, [id]) => deleteProject(c.db, id!), 204],
+  [
+    "DELETE",
+    new RegExp(`^/api/v1/projects/${ID}$`),
+    (c, [id]) => {
+      // The queue knows jobs the rows do not show (an adopt keeps its state): any of them keeps the project.
+      if (listRepositories(c.db, id!).some((repository) => c.runs.repositoryBusy(repository.id))) throw new InputError("project", "project-busy");
+      deleteProject(c.db, id!);
+    },
+    204,
+  ],
   [
     "GET",
     new RegExp(`^/api/v1/projects/${ID}/export$`),
@@ -183,14 +202,29 @@ export const routes: Route[] = [
     async (c, [id], r) => updateEnvironment(c.db, id!, await readJson(r)),
   ],
   ["DELETE", new RegExp(`^/api/v1/environments/${ID}$`), (c, [id]) => deleteEnvironment(c.db, id!), 204],
-  ["GET", new RegExp(`^/api/v1/projects/${ID}/repositories$`), (c, [id]) => listRepositories(c.db, id!)],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/repositories$`), listProjectRepositories],
   [
     "POST",
     new RegExp(`^/api/v1/projects/${ID}/repositories$`),
-    async (c, [id], r) => createRepository(c.db, id!, await readJson(r)),
+    async (c, [id], r) => createRepository(c.db, id!, await readJson(r), { hosted: Boolean(c.user) }),
     201,
   ],
-  ["DELETE", new RegExp(`^/api/v1/repositories/${ID}$`), (c, [id]) => deleteRepository(c.db, id!), 204],
+  [
+    "DELETE",
+    new RegExp(`^/api/v1/repositories/${ID}$`),
+    (c, [id]) => {
+      // A clone or install still writes into the row and the folder.
+      if (c.runs.repositoryBusy(id!)) throw new HttpError(409, "repository-busy");
+      deleteRepository(c.db, id!);
+    },
+    204,
+  ],
+  // Hosted GitLab connections (TB-003); a local instance answers 404.
+  ["POST", new RegExp(`^/api/v1/projects/${ID}/repositories/connect$`), connectRepository, 201],
+  ["PUT", new RegExp(`^/api/v1/repositories/${ID}/git$`), setRepositoryGit],
+  ["DELETE", new RegExp(`^/api/v1/repositories/${ID}/git$`), disconnectRepository, 204],
+  ["POST", new RegExp(`^/api/v1/repositories/${ID}/git/jobs$`), repositoryJob, 202],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/repository-states$`), listRepositoryStates],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/secrets$`), (c, [id]) => c.vault.list(id!)],
   [
     "PUT",

@@ -334,6 +334,36 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX project_members_user ON project_members (user_id);
   `,
+  // Hosted repositories connected to GitLab (TB-003, ADR 0007). The token and its user name are sealed together by the
+  // vault (AAD repository-token|<repository id>|<token_version>) and stored nowhere else. No CHECK on state or
+  // dependencies, so a later state needs no migration.
+  `
+  CREATE TABLE repository_git (
+    repository_id TEXT PRIMARY KEY REFERENCES repositories(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    branch TEXT,
+    token_version INTEGER NOT NULL,
+    token_sealed BLOB NOT NULL,
+    adopted INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL,
+    reason TEXT,
+    checked_out_branch TEXT,
+    commit_id TEXT,
+    updated_at TEXT,
+    dependencies TEXT NOT NULL DEFAULT 'none',
+    dependencies_reason TEXT,
+    output TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+  );
+  -- The project that last created or connected a hosted folder. Kept when its repository or project is deleted, so a
+  -- checkout left on the VM is never adopted or reused by another project. Existing rows: the first creator owns it.
+  CREATE TABLE repository_folders (
+    location TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL
+  );
+  INSERT OR IGNORE INTO repository_folders (location, project_id)
+    SELECT location, project_id FROM repositories WHERE location LIKE '/data/repos/%' ORDER BY created_at, rowid;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

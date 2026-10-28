@@ -80,7 +80,8 @@ const caller =
 /** Everything the pages read: repository, environment, secret, suite, finished runs by ingest, requirement, cases, a cycle, an AI job. */
 async function seed(call: Call, origin: string, projectId: string): Promise<Ids> {
   const P = `/projects/${projectId}`;
-  const repo = (await call("POST", P + "/repositories", { name: "sample", location: SAMPLE })) as { id: string };
+  // A hosted instance only takes /data/repos/<name> (TB-003); this one has no runner service, so the folder reads "cannot check now".
+  const repo = (await call("POST", P + "/repositories", { name: "sample", location: origin === HOSTED ? "/data/repos/sample" : SAMPLE })) as { id: string };
   await call("POST", P + "/environments", { name: "staging", baseUrl: "https://staging.example.test", allowedOrigins: [] });
   await call("PUT", P + "/secrets", { name: "API_TOKEN", value: "baseline" });
   const suite = (await call("POST", P + "/suites", { name: "Unit", kind: "vitest", repositoryId: repo.id })) as { id: string };

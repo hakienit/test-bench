@@ -4,56 +4,24 @@
 //   repo <name> -- <command> [args...]   runs the command in /data/repos/<name> (created when missing)
 //   browsers <name> [browser...]         installs that repository's Playwright browsers into /data/ms-playwright/<name>
 import { join } from "node:path";
-import { resolveTool } from "./execute.ts";
 import {
   checkRepository,
-  type Host,
+  ensureFolder,
   inspectHost,
+  installBrowsers,
   LauncherError,
   launcherOptions,
-  type LauncherOptions,
-  RUN_ENV,
   REPOSITORY_NAME,
-  removeContainer,
-  runInContainer,
-  runTemplate,
+  step,
+  type StepResult,
+  type Steps,
   volumeMount,
 } from "./launcher.ts";
 
-/** Runs one fixed command in the template; output goes to this terminal. Returns its exit code. */
-async function inContainer(options: LauncherOptions, host: Host, input: Omit<Parameters<typeof runTemplate>[1], "labels">): Promise<number> {
-  const config = runTemplate(host, { ...input, labels: { "test-bench.run-of": host.project, "test-bench.prepare": "1" } });
-  const controller = new AbortController();
-  const stop = () => controller.abort();
-  process.once("SIGINT", stop).once("SIGTERM", stop);
-  let id: string | null = null;
-  try {
-    const sink = (stream: "stdout" | "stderr", text: string) => {
-      const out = stream === "stdout" ? process.stdout : process.stderr;
-      return out.write(text) ? undefined : new Promise<void>((done) => out.once("drain", done));
-    };
-    const outcome = await runInContainer(options, config, `${host.project}-prepare-${Date.now()}`, sink, controller.signal, (started) => (id = started)).catch(
-      (error) => {
-        id = (error as { id?: string }).id ?? id;
-        throw error;
-      },
-    );
-    id = outcome.id;
-    if (outcome.result === "confinement-failed") throw new LauncherError(500, "confinement-failed");
-    return outcome.result === "aborted" ? 130 : outcome.result;
-  } finally {
-    process.off("SIGINT", stop).off("SIGTERM", stop);
-    if (id) await removeContainer(options.docker, id);
-  }
-}
-
-/** Creates a folder of the data volume as uid 1000 with a fixed command; nothing of a project runs here. */
-async function ensureFolder(options: LauncherOptions, host: Host, path: string) {
-  const code = await inContainer(options, host, {
-    mounts: [volumeMount(host, host.volumeRoot, false)],
-    cmd: ["-", host.volumeRoot, "/usr/bin/mkdir", "-p", "--", path],
-  });
-  if (code !== 0) throw new LauncherError(500, "mkdir-failed");
+/** A step's exit code; output went to this terminal. */
+function exitCode(result: StepResult): number {
+  if (result === "confinement-failed") throw new LauncherError(500, "confinement-failed");
+  return result === "aborted" ? 130 : result;
 }
 
 export async function prepare(args: string[]): Promise<number> {
@@ -69,24 +37,33 @@ export async function prepare(args: string[]): Promise<number> {
   if (!REPOSITORY_NAME.test(name)) throw new LauncherError(400, "repository-not-allowed");
   const host = await inspectHost(options);
   const repository = join(host.volumeRoot, "repos", name);
-  if (mode === "repo") {
-    await checkRepository(host, repository).catch(() => ensureFolder(options, host, repository));
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.once("SIGINT", stop).once("SIGTERM", stop);
+  const steps: Steps = {
+    options,
+    host,
+    labels: { "test-bench.run-of": host.project, "test-bench.prepare": "1" },
+    name: () => `${host.project}-prepare-${Date.now()}`,
+    sink: (stream, text) => {
+      const out = stream === "stdout" ? process.stdout : process.stderr;
+      return out.write(text) ? undefined : new Promise<void>((done) => out.once("drain", done));
+    },
+    signal: controller.signal,
+  };
+  try {
+    if (mode === "repo") {
+      await checkRepository(host, repository).catch(async () => {
+        if (exitCode(await ensureFolder(steps, "mkdir", repository)) !== 0) throw new LauncherError(500, "mkdir-failed");
+      });
+      await checkRepository(host, repository);
+      return exitCode(await step(steps, "repo", { mounts: [volumeMount(host, repository, false)], cmd: ["-", repository, ...command] }));
+    }
     await checkRepository(host, repository);
-    return inContainer(options, host, { mounts: [volumeMount(host, repository, false)], cmd: ["-", repository, ...command] });
+    return exitCode(await installBrowsers(steps, repository, browsers.length ? browsers : ["chromium"]));
+  } finally {
+    process.off("SIGINT", stop).off("SIGTERM", stop);
   }
-  await checkRepository(host, repository);
-  const tool = resolveTool("playwright", repository);
-  if (!tool?.startsWith(repository + "/")) throw new LauncherError(400, "tool-not-installed");
-  // One folder per repository, so no project can change the browsers another project's runs start; runs mount
-  // their own folder read-only at the shared path (launcher.ts), which suites name in PLAYWRIGHT_BROWSERS_PATH.
-  const shared = join(host.volumeRoot, "ms-playwright");
-  const own = join(shared, name);
-  await ensureFolder(options, host, own);
-  return inContainer(options, host, {
-    mounts: [volumeMount(host, repository, true), volumeMount(host, own, false, shared)],
-    env: [...RUN_ENV, "PLAYWRIGHT_BROWSERS_PATH=" + shared],
-    cmd: ["-", repository, process.execPath, tool, "install", ...(browsers.length ? browsers : ["chromium"])],
-  });
 }
 
 if (import.meta.main) {

@@ -7,10 +7,13 @@ import {
   type Db,
   getEnvironment,
   getRepository,
+  getRepositoryGit,
+  gitReady,
   getRun,
   getSuite,
   InputError,
   listResults,
+  markGitInterrupted,
   repositoryShared,
   type Run,
   type RunOptions,
@@ -20,6 +23,7 @@ import {
 } from "@test-bench/core";
 import { executeRun, type ProgressEvent, readContained, runnerReady } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
+import { HttpError } from "./http.ts";
 
 export const MAX_QUEUE = 20;
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
@@ -46,9 +50,25 @@ export function optionArgs(kind: string, options: RunOptions): string[] {
 /** Thrown before a run starts; the run ends with this code. */
 class Refusal extends Error {}
 
+/** A hosted repository's clone, adopt or install sequence (TB-003); `dropped` records why it never ran. */
+interface RepositoryJob {
+  repositoryId: string;
+  work: (signal: AbortSignal) => Promise<void>;
+  dropped: () => void;
+}
+
+/** False when a connected repository's code is not on the VM yet; true for every other repository. */
+function repositoryReady(db: Db, repositoryId: string | null): boolean {
+  const git = repositoryId ? getRepositoryGit(db, repositoryId) : null;
+  return !git || gitReady(git);
+}
+
 /**
  * One run at a time, the rest wait in order. The queue lives in the database: a restart marks
  * running runs `server-restarted` and drops queued ones.
+ *
+ * Hosted repository jobs (TB-003) share the one launcher slot in their own lane, served before runs: they are
+ * short and bounded (one per repository), and runs queued behind a clone then run on the new code.
  */
 export class RunManager {
   private readonly db: Db;
@@ -57,6 +77,8 @@ export class RunManager {
   private active: Active | null = null;
   private queue: string[] = [];
   private idle: Promise<void> = Promise.resolve();
+  private jobs: RepositoryJob[] = [];
+  private activeJob: { repositoryId: string; controller: AbortController } | null = null;
   private readonly confinement: { socket?: string; required?: boolean };
 
   /**
@@ -72,6 +94,7 @@ export class RunManager {
       new Date().toISOString(),
     );
     db.prepare("UPDATE runs SET status = 'cancelled', error_code = 'server-restarted' WHERE status = 'queued'").run();
+    markGitInterrupted(db);
   }
 
   progress(runId: string) {
@@ -82,9 +105,24 @@ export class RunManager {
     return [...this.queue];
   }
 
-  /** Resolves when no run is active and the queue is empty (tests and shutdown). */
+  /** Resolves when no run or repository job is active and both queues are empty (tests and shutdown). */
   async whenIdle(): Promise<void> {
-    while (this.active || this.queue.length) await this.idle;
+    while (this.active || this.queue.length || this.activeJob || this.jobs.length) await this.idle;
+  }
+
+  /** True while a job of this repository waits or runs. */
+  repositoryBusy(repositoryId: string): boolean {
+    return this.activeJob?.repositoryId === repositoryId || this.jobs.some((job) => job.repositoryId === repositoryId);
+  }
+
+  /**
+   * Queues a repository job; at most one per repository. When the slot is free the job starts before this returns,
+   * so `work` can mark its state synchronously.
+   */
+  enqueueRepositoryJob(repositoryId: string, work: RepositoryJob["work"], dropped: RepositoryJob["dropped"]) {
+    if (this.repositoryBusy(repositoryId)) throw new HttpError(409, "repository-busy");
+    this.jobs.push({ repositoryId, work, dropped });
+    this.pump();
   }
 
   enqueue(input: {
@@ -106,6 +144,7 @@ export class RunManager {
     if (environmentId && getEnvironment(this.db, environmentId).projectId !== suite.projectId)
       throw new InputError("environmentId", "invalid");
     if (this.queue.length >= MAX_QUEUE) throw new InputError("queue", "queue-full");
+    if (!input.worktree && !repositoryReady(this.db, suite.repositoryId)) throw new HttpError(409, "repository-not-ready");
     if (input.worktree && !resolve(input.worktree).startsWith(join(this.dataDir, "worktrees") + sep))
       throw new InputError("worktree", "invalid");
     const run = createRun(this.db, {
@@ -166,11 +205,14 @@ export class RunManager {
     });
   }
 
-  /** Drops the queue and cancels the active run; resolves once its process tree has ended. */
+  /** Drops both queues and cancels the active run or job; resolves once its process tree has ended. */
   stop(): Promise<void> {
     for (const id of this.queue) updateRunStatus(this.db, id, "cancelled", "server-stopped");
     this.queue = [];
+    for (const job of this.jobs) job.dropped();
+    this.jobs = [];
     this.active?.controller.abort();
+    this.activeJob?.controller.abort();
     return this.whenIdle();
   }
 
@@ -184,7 +226,19 @@ export class RunManager {
   }
 
   private pump() {
-    if (this.active || !this.queue.length) return;
+    if (this.active || this.activeJob) return;
+    const job = this.jobs.shift();
+    if (job) {
+      const controller = new AbortController();
+      this.activeJob = { repositoryId: job.repositoryId, controller };
+      // The job records its own failures; a throw here must not stall the slot.
+      this.idle = job.work(controller.signal).catch(() => {}).finally(() => {
+        this.activeJob = null;
+        this.pump();
+      });
+      return;
+    }
+    if (!this.queue.length) return;
     const runId = this.queue.shift()!;
     const controller = new AbortController();
     this.active = { runId, controller, progress: { completed: 0, total: null, currentCaseId: null, passed: 0, failed: 0, flaky: 0 } };
@@ -206,6 +260,8 @@ export class RunManager {
       if (!suite.repositoryId) throw new Refusal("repository-required");
       const repository = getRepository(this.db, suite.repositoryId);
       if (!isAbsolute(repository.location)) throw new Refusal("repository-not-local");
+      // Checked again at the run's turn: a clone may have started or failed since it was queued.
+      if (!run.worktree && !repositoryReady(this.db, repository.id)) throw new Refusal("repository-not-ready");
       // One checkout per project: a folder another project also points at could carry that project's code into this run.
       if (socket && repositoryShared(this.db, repository.id)) throw new Refusal("repository-not-allowed");
       const root = run.worktree ?? repository.location;
@@ -279,6 +335,11 @@ export class RunManager {
     } catch (error) {
       updateRunStatus(this.db, runId, "error", error instanceof Refusal ? error.message : "runner-failed");
     }
+  }
+
+  /** The hosted launcher's socket (`--run-socket`); repository jobs and the presence check go through it. */
+  get socket(): string | undefined {
+    return this.confinement.socket;
   }
 
   /** Runs execute in containers through the launcher (ADR 0005); files they wrote are then read only through readContained. */

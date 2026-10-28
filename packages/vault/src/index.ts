@@ -8,4 +8,5 @@ export {
   VaultError,
   type SecretInfo,
   type SecretKind,
+  type GitCredential,
 } from "./vault.ts";

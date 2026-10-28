@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import { type FakeLauncher, startFakeLauncher } from "./fake-launcher";
 import { axe, caller } from "./helpers";
 
 // TB-002 on its own hosted server with a fresh data directory. The tests run in order: the first ones see an
@@ -11,12 +12,14 @@ const PORT = 4401;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const TEMPORARY = "onboarding temporary password";
 const OWN = "onboarding own password";
-const TITLES = ["Add accounts and roles", "Create a project", "Put the repository on the VM", "Add an environment", "Add a suite", "Create a CI upload token"];
+const TITLES = ["Add accounts and roles", "Create a project", "Connect the repository", "Add an environment", "Add a suite", "Create a CI upload token"];
 const LINKS = ["Open Settings", "Go to Projects", "Open Repositories", "Open Environments", "Open Run suites", "Open Integrations"];
 
 test.describe.configure({ mode: "serial" });
 
 let server: ChildProcess;
+// TB-003: the instance asks the `runner` service which folders exist; this one answers from a script.
+let fake: FakeLauncher;
 let admin: Page;
 let call: ReturnType<typeof caller>;
 let project = "";
@@ -40,9 +43,11 @@ test.beforeAll(async ({ browser }) => {
   test.setTimeout(120_000);
   const scratch = mkdtempSync(join(tmpdir(), "tb-web-onboarding-hosted-"));
   writeFileSync(join(scratch, "admin_password"), TEMPORARY + "\n");
+  fake = await startFakeLauncher(join(scratch, "r.sock"), join(scratch, "data"));
   server = spawn(
     process.execPath,
     ["../server/src/main.ts", "--port", String(PORT), "--data-dir", join(scratch, "data"), "--insecure-memory-key",
+      "--run-socket", fake.socket, "--git-hosts", "gitlab.example.com",
       "--public-origin", "https://bench.example.test", "--bootstrap-admin", "admin", "--bootstrap-password-file", join(scratch, "admin_password")],
     { stdio: "ignore" },
   );
@@ -57,6 +62,7 @@ test.beforeAll(async ({ browser }) => {
 test.afterAll(async () => {
   await admin?.close();
   server?.kill();
+  await fake?.close();
 });
 
 /** A fresh session for one account; `requests` collects every request from the first page load on. */
@@ -176,11 +182,18 @@ test("AC3, AC7: each step turns done from its data; all six collapse to one line
   await overview(page);
   await state(0, "Done");
 
-  // A repository two levels under /data/repos does not count.
-  await call("POST", `/projects/${project}/repositories`, { name: "deep", location: "/data/repos/a/b" });
+  // TB-003 AC73: a location under /data/repos is not enough; the runner service must see the folder.
+  const repository = (await call("POST", `/projects/${project}/repositories`, { name: "web", location: "/data/repos/web" })) as { id: string };
   await overview(page);
   await state(2, "To do");
-  const repository = (await call("POST", `/projects/${project}/repositories`, { name: "web", location: "/data/repos/web" })) as { id: string };
+  fake.repositories.set("web", { origin: null, managed: false });
+  await overview(page);
+  await state(2, "Done");
+  // ... and not when the runner service cannot be asked.
+  fake.down = true;
+  await overview(page);
+  await state(2, "To do");
+  fake.down = false;
   await overview(page);
   await state(2, "Done");
 
@@ -220,11 +233,14 @@ test("AC3, AC7: each step turns done from its data; all six collapse to one line
   await page.context().close();
 });
 
-test("AC14: the Add repository dialog shows the hosted Location hint", async ({ browser }) => {
+test("AC14, TB-003 AC69: the Add repository dialog opens on Connect GitLab; Already on the VM shows the hosted Location hint", async ({ browser }) => {
   const page = await as(browser, "admin");
   await go(page, `projects/${project}?tab=repositories`);
   await page.getByRole("button", { name: "Add repository" }).click();
   const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("radio", { name: "Connect GitLab" })).toBeChecked();
+  await expect(dialog.getByLabel("Read-only token")).toHaveAttribute("type", "password");
+  await dialog.getByRole("radio", { name: "Already on the VM" }).check();
   await expect(dialog).toContainText("/data/repos/<name> on this instance, prepared on the VM. https URLs and other paths do not run suites here. Never include a token.");
   await expect(dialog).not.toContainText("Absolute local path");
   await page.context().close();

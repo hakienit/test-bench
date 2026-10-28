@@ -14,7 +14,12 @@ const user = (id: string, username: string, admin = false) => ({
 const ADA = user("22222222-2222-4222-8222-222222222222", "ada", true);
 const BOB = user("33333333-3333-4333-8333-333333333333", "bob");
 const PERMISSIONS = ["cases.write", "runs.start", "suites.manage", "settings.manage", "secrets.manage", "integrations.manage", "members.manage"];
-const repo = (location: string, name = "web") => ({ id: "r-" + location, projectId: P, name, location, defaultBranch: "main", protectedBranches: [] });
+// Hosted shape (TB-003): where the runner service sees the folder, and the GitLab connection when there is one.
+const repo = (location: string, name = "web", extra: Record<string, unknown> = {}) => ({
+  id: "r-" + location, projectId: P, name, location, defaultBranch: "main", protectedBranches: [], presence: "on-vm", git: null, ...extra,
+});
+const connected = (git: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+  repo("/data/repos/web", "web", { git: { state: "up-to-date", reason: null, ready: true, updatedAt: "2026-01-01T00:00:00Z", dependencies: "installed", dependenciesReason: null, ...git }, ...extra });
 const environment = { id: "e1", projectId: P, name: "staging", baseUrl: "https://staging.example.test", allowedOrigins: [] };
 const token = { id: "t1", name: "CI", createdAt: "2026-01-01T00:00:00Z", lastUsedAt: null };
 
@@ -74,7 +79,7 @@ const state = (title: string) => (within(step(title)).queryByText("Done") ? "Don
 const TITLES = [
   "Add accounts and roles",
   "Create a project",
-  "Put the repository on the VM",
+  "Connect the repository",
   "Add an environment",
   "Add a suite",
   "Create a CI upload token",
@@ -144,32 +149,33 @@ describe("done states come only from existing data (AC3)", () => {
     expect(state("Create a project")).toBe("Done");
   });
 
+  // TB-003 criterion 73: done only when the runner sees the folder and a GitLab connection (if any) has finished.
   it.each([
-    ["/data/repos/web", "Done"],
-    ["/data/repos/web-1.2_x", "Done"],
-    ["/data/repos/a/b", "To do"],
-    ["/data/repos/", "To do"],
-    ["/data/repos/.hidden", "To do"],
-    ["/data/repos/-dash", "To do"],
-    ["/data/repos/sp ace", "To do"],
-    ["/data/repos/" + "a".repeat(100), "Done"],
-    ["/data/repos/" + "a".repeat(101), "To do"],
-    ["/srv/web", "To do"],
-    ["/data/repos", "To do"],
-    ["https://git.example.test/data/repos/web.git", "To do"],
-    ["git@git.example.test:data/repos/web.git", "To do"],
-  ])("AC3: repository at %s is %s", async (location, expected) => {
-    stubServer(world({ repositories: [repo(location)] }));
+    ["on the VM, not connected (hand clone)", repo("/data/repos/web"), "Done"],
+    ["on the VM, GitLab up to date", connected({}), "Done"],
+    ["on the VM, adopted folder", connected({ state: "adopted" }), "Done"],
+    ["on the VM, install failed (the code is there)", connected({ dependencies: "failed", dependenciesReason: "install-failed" }), "Done"],
+    ["connected, still cloning", connected({ state: "cloning", ready: false }, { presence: "missing" }), "To do"],
+    ["connected, waiting", connected({ state: "waiting", ready: false }), "To do"],
+    ["a failed first clone", connected({ state: "failed", reason: "authentication-failed", ready: false }), "To do"],
+    ["a failed first clone whose folder somehow exists", connected({ state: "failed", reason: "clone-failed", ready: false }), "To do"],
+    ["missing on the VM", repo("/data/repos/web", "web", { presence: "missing" }), "To do"],
+    ["cannot check now", repo("/data/repos/web", "web", { presence: "unknown" }), "To do"],
+    ["not runnable on this instance", repo("/srv/web", "web", { presence: "not-runnable" }), "To do"],
+    ["a location that starts with /data/repos but the folder is not seen", repo("/data/repos/web", "web", { presence: "missing", git: null }), "To do"],
+    ["no presence field at all (a location alone proves nothing)", { ...repo("/data/repos/web"), presence: undefined }, "To do"],
+  ])("AC73: repository %s is %s", async (_label, repository, expected) => {
+    stubServer(world({ repositories: [repository] }));
     renderChecklist({ projectId: P, suites: 0 });
     await ready();
-    expect(state("Put the repository on the VM")).toBe(expected);
+    expect(state("Connect the repository")).toBe(expected);
   });
 
-  it("AC3: repository: one matching repository among others is enough", async () => {
-    stubServer(world({ repositories: [repo("/srv/web", "old"), repo("/data/repos/web")] }));
+  it("AC73: repository: one ready repository among others is enough", async () => {
+    stubServer(world({ repositories: [repo("/srv/web", "old", { presence: "not-runnable" }), repo("/data/repos/old", "gone", { presence: "missing" }), repo("/data/repos/web")] }));
     renderChecklist({ projectId: P, suites: 0 });
     await ready();
-    expect(state("Put the repository on the VM")).toBe("Done");
+    expect(state("Connect the repository")).toBe("Done");
   });
 
   it("AC3: environment: zero is to do, one is done", async () => {
@@ -209,29 +215,36 @@ describe("done states come only from existing data (AC3)", () => {
   });
 });
 
-describe("repository step text (AC4, AC5)", () => {
+describe("repository step text (AC73)", () => {
   const TEXT = [
-    "/data/repos/<name>",
-    "a real folder directly under /data/repos, not a link",
-    "letters, digits, ., _ or -",
-    "dependencies",
-    "Playwright browsers for Playwright suites",
-    "prepare step",
+    "Connect GitLab",
+    "Repositories tab",
+    "https address",
+    "read-only token",
+    "/data/repos/<folder>",
+    "installs its dependencies",
+    "Already on the VM",
     "Running suites on a hosted instance",
-    "Test Bench cannot check that the folder exists on the VM",
-    "repository-not-allowed",
+  ];
+  const GONE = [
+    "Test Bench cannot check that the folder exists",
+    "cannot check that the folder",
+    "ask whoever operates the VM",
+    "Whoever operates the VM",
+    "prepare step",
   ];
 
   it.each([
     ["to do", []],
     ["done", [repo("/data/repos/web")]],
-  ])("AC4, AC5: the text names the path form, the name rule, the prepare step, the runbook section and says it cannot check the folder when the step is %s", async (_label, repositories) => {
+  ])("AC73: the text says Connect GitLab and drops the operator and 'cannot confirm' wording when the step is %s", async (label, repositories) => {
     stubServer(world({ repositories }));
     renderChecklist({ projectId: P, suites: 0 });
     await ready();
-    const text = step("Put the repository on the VM").textContent!;
+    const text = step("Connect the repository").textContent!;
     for (const part of TEXT) expect(text, part).toContain(part);
-    expect(state("Put the repository on the VM")).toBe(_label === "done" ? "Done" : "To do");
+    for (const part of GONE) expect(text, part).not.toContain(part);
+    expect(state("Connect the repository")).toBe(label === "done" ? "Done" : "To do");
   });
 });
 
@@ -243,7 +256,7 @@ describe("links (AC6)", () => {
     const links: Array<[string, string, string]> = [
       ["Add accounts and roles", "Open Settings", "#/settings"],
       ["Create a project", "Go to Projects", "#/projects"],
-      ["Put the repository on the VM", "Open Repositories", `#/projects/${P}?tab=repositories`],
+      ["Connect the repository", "Open Repositories", `#/projects/${P}?tab=repositories`],
       ["Add an environment", "Open Environments", `#/projects/${P}?tab=environments`],
       ["Add a suite", "Open Run suites", "#/run"],
       ["Create a CI upload token", "Open Integrations", `#/projects/${P}?tab=integrations`],

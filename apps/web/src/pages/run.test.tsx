@@ -36,26 +36,44 @@ describe("RunPage", () => {
   });
 });
 
+function stubRun(id: string, errorCode: string, status = "failed") {
+  const run = {
+    id, projectId: "P1", suiteId: null, label: "Unit", target: "default", environmentId: null, status, errorCode, rerunOf: null,
+    caseFilter: null, source: "native", createdAt: "2026-10-01T09:00:00Z", startedAt: null, finishedAt: "2026-10-01T09:00:01Z",
+    total: 0, passed: 0, failed: 0, skipped: 0, flaky: 0, durationMs: 0,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const path = new URL(url, "http://localhost").pathname;
+      const body = path.endsWith("/runs/" + id) ? run : path.endsWith("/events") ? [] : path.includes("/results") ? { items: [], total: 0 } : {};
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    }),
+  );
+}
+
 describe("RunPage refusal reason", () => {
-  it("TB-002 AC16: a run that ends repository-not-allowed lists the three causes and says to ask whoever operates the VM", async () => {
-    const run = {
-      id: "R2", projectId: "P1", suiteId: null, label: "Unit", target: "default", environmentId: null, status: "failed", errorCode: "repository-not-allowed", rerunOf: null,
-      caseFilter: null, source: "native", createdAt: "2026-10-01T09:00:00Z", startedAt: null, finishedAt: "2026-10-01T09:00:01Z",
-      total: 0, passed: 0, failed: 0, skipped: 0, flaky: 0, durationMs: 0,
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        const path = new URL(url, "http://localhost").pathname;
-        const body = path.endsWith("/runs/R2") ? run : path.endsWith("/events") ? [] : path.includes("/results") ? { items: [], total: 0 } : {};
-        return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
-      }),
-    );
+  it("TB-003 AC74: a run that ends repository-not-allowed first points to the repository's state, then to the folder rule, and asks whoever operates the VM last", async () => {
+    stubRun("R2", "repository-not-allowed");
     render(<RunPage runId="R2" />);
     const reason = await screen.findByText(/The repository was refused\./);
-    expect(reason.textContent).toBe(
-      "The repository was refused. On this instance it must be a real folder directly under /data/repos, used by no other project. Possible causes: the path is not directly under /data/repos; the folder is missing on the VM or is a link; another project uses the same folder. Ask whoever operates the VM.",
-    );
-    expect(reason.textContent).not.toMatch(/\bAI\b|Workbench/);
+    const text = reason.textContent!;
+    expect(text).toContain("Repositories tab");
+    expect(text).toContain("Missing on the VM: connect it");
+    expect(text).toContain("a real folder directly under /data/repos");
+    expect(text).toMatch(/ask whoever operates the VM\.$/);
+    // The state pointer comes before the operator, which is the last resort.
+    expect(text.indexOf("Missing on the VM: connect it")).toBeLessThan(text.indexOf("ask whoever operates the VM"));
+    expect(text.indexOf("Repositories tab")).toBeLessThan(text.indexOf("ask whoever operates the VM"));
+    expect(text).not.toMatch(/\bAI\b|Workbench/);
+  });
+
+  it("TB-003 AC58: a run that ends repository-not-ready says the code was not on the VM and points to the Repositories tab", async () => {
+    stubRun("R3", "repository-not-ready", "error");
+    render(<RunPage runId="R3" />);
+    const reason = await screen.findByText(/not on the VM when the run started/);
+    expect(reason.textContent).toContain("being copied from GitLab");
+    expect(reason.textContent).toContain("Repositories tab");
+    expect(reason.textContent).not.toContain("repository-not-ready");
   });
 });

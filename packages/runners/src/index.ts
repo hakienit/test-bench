@@ -1,5 +1,5 @@
 export { executeRun, resolveTool, type RunnerKind, type RunOutcome, type RunSpec } from "./execute.ts";
-export { type Refusal, runnerReady } from "./confined.ts";
+export { type JobResult, type Refusal, repositoryOrigin, repositoryPresence, runJob, runnerReady, writeRunEnv } from "./confined.ts";
 export { readContained } from "./contained.ts";
 export { redactor } from "./redact.ts";
 export {

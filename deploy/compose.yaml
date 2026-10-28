@@ -26,6 +26,8 @@ services:
     environment:
       TB_PUBLIC_ORIGIN: https://${TB_HOSTNAME}
       TB_ADMIN_USERNAME: ${TB_ADMIN_USERNAME:?}
+      # Hosts a GitLab token may be sent to (entrypoint.sh passes --git-hosts); empty refuses every connect.
+      TB_GIT_HOSTS: ${TB_GIT_HOSTS:-}
     volumes:
       - data:/data
       # The pdf service's socket (entrypoint.sh passes --pdf-socket /run/pdf/print.sock). Read-only: connecting

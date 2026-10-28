@@ -118,6 +118,10 @@ test("hosted: the first admin signs in, adds accounts and a project; a lead adds
   await expect(page.getByRole("tab", { name: "Environments" })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Members" })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: "Secrets" })).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: "Repositories" })).toHaveCount(0);
+  // TB-003 (criterion 65): the Repositories tab is there for an external account, with state codes only.
+  await expect(page.getByRole("tab", { name: "Repositories" })).toHaveCount(1);
+  await page.getByRole("tab", { name: "Repositories" }).click();
+  await expect(page.getByText("No repositories.")).toBeVisible();
+  expect(await api(page, "GET", `/api/v1/projects/${await page.evaluate(() => location.hash.match(/projects\/([0-9a-f-]{36})/)?.[1])}/repositories`)).toBe(403);
   expect(await api(page, "GET", "/api/v1/users")).toBe(403);
 });

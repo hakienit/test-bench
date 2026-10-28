@@ -88,6 +88,52 @@ export function repositoryLocation(value: unknown, field: string): string {
   throw new InputError(field, "invalid-location");
 }
 
+// Hosted GitLab repositories (TB-003, ADR 0007). Each value ends up in a git call or a Basic header, so the rules are
+// allowlists: anything they do not name is refused.
+
+const BLANK_OR_CONTROL = /[\s\u0000-\u001f\u007f-\u009f]/;
+
+/** A GitLab `https` address without user info, query or fragment; stored as `URL.href`. */
+export function gitUrl(value: unknown, field = "url"): string {
+  if (typeof value !== "string" || value.length > 1024 || BLANK_OR_CONTROL.test(value) || !value.startsWith("https://") || !URL.canParse(value))
+    throw new InputError(field, "invalid-address");
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || /[?#]/.test(value) || url.pathname.length < 2) throw new InputError(field, "invalid-address");
+  return url.href;
+}
+
+/** A read-only GitLab token: 8 to 512 printable ASCII characters without spaces. */
+export function gitToken(value: unknown, field = "token"): string {
+  if (typeof value !== "string" || !/^[\x21-\x7e]{8,512}$/.test(value)) throw new InputError(field, "invalid-token");
+  return value;
+}
+
+/** The token's user name for the Basic header: a deploy token's (`gitlab+deploy-token-12`), or `oauth2` when empty. Never holds `:`. */
+export function gitUsername(value: unknown, field = "tokenUsername"): string {
+  if (value === undefined || value === null || value === "") return "oauth2";
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._+-]{0,254}$/.test(value)) throw new InputError(field, "invalid-username");
+  return value;
+}
+
+/** A folder directly under /data/repos (the launcher's repository name rule). */
+export function folderName(value: unknown, field = "folder"): string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value)) throw new InputError(field, "invalid-name");
+  return value;
+}
+
+/** A branch to clone; empty means the GitLab default branch (null). */
+export function gitBranch(value: unknown, field = "branch"): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (
+    typeof value !== "string" ||
+    value.length > 255 ||
+    BLANK_OR_CONTROL.test(value) ||
+    /^[-/]|[/.]$|\.lock$|\.\.|\/\/|@\{|[~^:?*[\\]/.test(value)
+  )
+    throw new InputError(field, "invalid-branch");
+  return value;
+}
+
 export function secretName(value: unknown, field = "name"): string {
   if (typeof value !== "string" || !/^[A-Z][A-Z0-9_]{0,63}$/.test(value))
     throw new InputError(field, "invalid-secret-name");

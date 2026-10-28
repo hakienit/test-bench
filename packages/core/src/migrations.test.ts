@@ -3,20 +3,20 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createCase, createCycle, createProject, createRun, cycleItems, getCase, getRun, listRoles, MIGRATIONS, openDb, prepareDataDir } from "./index.ts";
+import { createCase, createCycle, createProject, createRepository, createRun, cycleItems, getCase, getRun, listRoles, MIGRATIONS, openDb, prepareDataDir } from "./index.ts";
 
 test("v6 to v8 upgrade a v5 database: existing rows get the defaults and a backup is kept", async () => {
   const base = await mkdtemp(join(tmpdir(), "tb-migrate-"));
   try {
     const dataDir = await prepareDataDir(join(base, "data"));
-    // A v5 database with data: today's schema without the v6 and v7 columns and the v8 account tables.
+    // A v5 database with data: today's schema without the v6 and v7 columns, the v8 account tables and the v9 repository_git.
     let db = openDb(dataDir);
     const project = createProject(db, { name: "Old" });
     const item = createCase(db, project.id, { key: "M01", title: "Old case", steps: [{ action: "a", expected: "b" }] });
     const cycle = createCycle(db, project.id, { name: "Old cycle", caseIds: [item.id] });
     const run = createRun(db, { projectId: project.id, suiteId: null, label: "Old run" });
     db.exec(
-      "DROP TABLE project_members; DROP TABLE roles; DROP TABLE sessions; DROP TABLE users;" +
+      "DROP TABLE repository_folders; DROP TABLE repository_git; DROP TABLE project_members; DROP TABLE roles; DROP TABLE sessions; DROP TABLE users;" +
         "ALTER TABLE cycle_items DROP COLUMN step_results; ALTER TABLE cases DROP COLUMN owner; ALTER TABLE runs DROP COLUMN options; PRAGMA user_version = 5;",
     );
     db.close();
@@ -37,6 +37,60 @@ test("v6 to v8 upgrade a v5 database: existing rows get the defaults and a backu
     db.exec(`PRAGMA user_version = ${MIGRATIONS.length + 1}`);
     db.close();
     assert.throws(() => openDb(dataDir), /database-newer-than-app/);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+// TB-003 (ADR 0007): migration 9 adds repository_git and rewrites nothing.
+const GIT_COLUMNS = [
+  "adopted", "branch", "checked_out_branch", "commit_id", "created_at", "dependencies", "dependencies_reason", "output",
+  "reason", "repository_id", "state", "token_sealed", "token_version", "updated_at", "url",
+];
+
+test("TB-003: a v8 database with repositories upgrades to the current version: repository_git exists, old rows are untouched, a backup is kept", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-migrate-git-"));
+  try {
+    const dataDir = await prepareDataDir(join(base, "data"));
+    let db = openDb(dataDir);
+    const project = createProject(db, { name: "Old" });
+    const first = createRepository(db, project.id, { name: "web", location: "/data/repos/web" });
+    const second = createRepository(db, project.id, { name: "api", location: "/srv/legacy/api" });
+    db.exec("DROP TABLE repository_folders; DROP TABLE repository_git; PRAGMA user_version = 8;");
+    db.close();
+
+    db = openDb(dataDir);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
+    assert.ok(MIGRATIONS.length >= 9);
+    const columns = (db.prepare("PRAGMA table_info(repository_git)").all() as Array<{ name: string }>).map((column) => column.name).sort();
+    assert.deepEqual(columns, GIT_COLUMNS, "the contract's columns, and no plain token or token user name column");
+    assert.equal((db.prepare("SELECT count(*) AS n FROM repository_git").get() as { n: number }).n, 0);
+    assert.deepEqual(
+      db.prepare("SELECT id, name, location FROM repositories ORDER BY name").all().map((row) => ({ ...row })),
+      [{ id: second.id, name: "api", location: "/srv/legacy/api" }, { id: first.id, name: "web", location: "/data/repos/web" }],
+    );
+    db.close();
+    assert.ok((await readdir(join(dataDir, "backups"))).some((name) => /^bench\.db\.v8-\d{14}\.bak$/.test(name)));
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("TB-003: a new database has repository_git, tied to its repository by cascade", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-migrate-git-new-"));
+  try {
+    const db = openDb(await prepareDataDir(join(base, "data")));
+    const columns = (db.prepare("PRAGMA table_info(repository_git)").all() as Array<{ name: string }>).map((column) => column.name).sort();
+    assert.deepEqual(columns, GIT_COLUMNS);
+    const project = createProject(db, { name: "New" });
+    const repository = createRepository(db, project.id, { name: "web", location: "/data/repos/web" });
+    db.prepare("INSERT INTO repository_git (repository_id, url, token_version, token_sealed, state, created_at) VALUES (?, ?, 1, ?, 'waiting', ?)")
+      .run(repository.id, "https://gitlab.example.com/g/web.git", Buffer.from("sealed"), new Date().toISOString());
+    const stored = db.prepare("SELECT dependencies, output, adopted FROM repository_git").get() as { dependencies: string; output: string; adopted: number };
+    assert.deepEqual({ ...stored }, { dependencies: "none", output: "[]", adopted: 0 }, "the contract's defaults");
+    db.prepare("DELETE FROM repositories WHERE id = ?").run(repository.id);
+    assert.equal((db.prepare("SELECT count(*) AS n FROM repository_git").get() as { n: number }).n, 0, "deleting the repository deletes its sealed token");
+    db.close();
   } finally {
     await rm(base, { recursive: true, force: true });
   }

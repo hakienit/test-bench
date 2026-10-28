@@ -29,6 +29,7 @@ import { useMe } from "../me-context";
 import { Integrations } from "./integrations";
 import { readLocation } from "../router";
 import { Members } from "./members";
+import { AddRepositoryDialog, ExternalRepositories, HostedRepositories } from "./repositories";
 
 type Pending =
   | { kind: "environment"; item: Environment }
@@ -40,17 +41,19 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   const { can, hosted, user } = useMe();
   // Hosted: hide what the role does not allow; the server refuses it anyway.
   const manage = can(projectId, "settings.manage");
-  const showRepositories = user?.kind !== "external";
+  // Hosted: external accounts get the tab too, with state codes only (repository-states).
+  const external = hosted && user?.kind === "external";
+  const canRun = can(projectId, "runs.start") || manage;
   const showSecrets = can(projectId, "secrets.manage");
   const project = useResource(() => api.project(projectId), projectId);
   const environments = useResource(() => api.environments(projectId), projectId);
-  const repositories = useResource(() => (showRepositories ? api.repositories(projectId) : Promise.resolve([])), projectId);
+  const repositories = useResource(() => (external ? Promise.resolve([]) : api.repositories(projectId)), projectId);
   const secrets = useResource(() => (showSecrets ? api.secrets(projectId) : Promise.resolve([])), projectId);
   const canDelete = !hosted || Boolean(user?.admin);
   // `?tab=` picks a tab only if this account sees it; anything else keeps the first tab.
   const showIntegrations = can(projectId, "integrations.manage");
   const showMembers = hosted && user?.kind === "internal";
-  const shown = ["environments", showRepositories && "repositories", showSecrets && "secrets", showIntegrations && "integrations", showMembers && "members"];
+  const shown = ["environments", "repositories", showSecrets && "secrets", showIntegrations && "integrations", showMembers && "members"];
   const requestedTab = readLocation().query.get("tab");
   const defaultTab = shown.find((key) => key && key === requestedTab) || undefined;
   const [dialog, setDialog] = useState<"environment" | "repository" | "secret" | null>(null);
@@ -118,7 +121,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
       <Tabs defaultSelectedKey={defaultTab}>
         <TabList aria-label="Project settings">
           <Tab id="environments">Environments</Tab>
-          {showRepositories && <Tab id="repositories">Repositories</Tab>}
+          <Tab id="repositories">Repositories</Tab>
           {showSecrets && <Tab id="secrets">Secrets</Tab>}
           {showIntegrations && <Tab id="integrations">Integrations</Tab>}
           {showMembers && <Tab id="members">Members</Tab>}
@@ -175,64 +178,79 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         </TabPanel>
 
         <TabPanel id="repositories" className="flex flex-col gap-4">
-          {manage && (
-            <div>
-              <Button size="sm" onPress={() => setDialog("repository")}>
-                <Plus aria-hidden="true" />
-                Add repository
-              </Button>
-            </div>
+          {external ? (
+            <ExternalRepositories projectId={projectId} />
+          ) : hosted ? (
+            <HostedRepositories
+              repositories={repositories}
+              manage={manage}
+              canRun={canRun}
+              onAdd={() => setDialog("repository")}
+              onDelivery={setDelivery}
+              onDelete={(item) => setPending({ kind: "repository", item })}
+            />
+          ) : (
+            <>
+              {manage && (
+                <div>
+                  <Button size="sm" onPress={() => setDialog("repository")}>
+                    <Plus aria-hidden="true" />
+                    Add repository
+                  </Button>
+                </div>
+              )}
+              <LoadState
+                loading={repositories.loading}
+                error={repositories.error}
+                onRetry={repositories.reload}
+                empty={!repositories.data?.length}
+                emptyText="No repositories. Add the code your suites and AI jobs work on."
+              >
+                <Table aria-label="Repositories">
+                  <TableHeader>
+                    <Column isRowHeader>Name</Column>
+                    <Column>Location</Column>
+                    <Column>Protected branches</Column>
+                    <Column>
+                      <span className="sr-only">Actions</span>
+                    </Column>
+                  </TableHeader>
+                  <TableBody items={repositories.data ?? []}>
+                    {(repo) => (
+                      <Row id={repo.id}>
+                        <Cell className="font-semibold">{repo.name}</Cell>
+                        <Cell className="[overflow-wrap:anywhere]">{repo.location}</Cell>
+                        <Cell>
+                          <div className="flex flex-wrap gap-1">
+                            {repo.protectedBranches.map((branch) => (
+                              <Badge key={branch}>{branch}</Badge>
+                            ))}
+                          </div>
+                        </Cell>
+                        <Cell className="text-right">
+                          {manage && (
+                            <>
+                              <Button variant="ghost" size="sm" onPress={() => setDelivery(repo)}>
+                                Delivery
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={"Delete repository " + repo.name}
+                                onPress={() => setPending({ kind: "repository", item: repo })}
+                              >
+                                <Trash2 aria-hidden="true" />
+                              </Button>
+                            </>
+                          )}
+                        </Cell>
+                      </Row>
+                    )}
+                  </TableBody>
+                </Table>
+              </LoadState>
+            </>
           )}
-          <LoadState
-            loading={repositories.loading}
-            error={repositories.error}
-            onRetry={repositories.reload}
-            empty={!repositories.data?.length}
-            emptyText={hosted ? "No repositories. Add the folder under /data/repos that your suites run from." : "No repositories. Add the code your suites and AI jobs work on."}
-          >
-            <Table aria-label="Repositories">
-              <TableHeader>
-                <Column isRowHeader>Name</Column>
-                <Column>Location</Column>
-                <Column>Protected branches</Column>
-                <Column>
-                  <span className="sr-only">Actions</span>
-                </Column>
-              </TableHeader>
-              <TableBody items={repositories.data ?? []}>
-                {(repo) => (
-                  <Row id={repo.id}>
-                    <Cell className="font-semibold">{repo.name}</Cell>
-                    <Cell className="[overflow-wrap:anywhere]">{repo.location}</Cell>
-                    <Cell>
-                      <div className="flex flex-wrap gap-1">
-                        {repo.protectedBranches.map((branch) => (
-                          <Badge key={branch}>{branch}</Badge>
-                        ))}
-                      </div>
-                    </Cell>
-                    <Cell className="text-right">
-                      {manage && (
-                        <>
-                          <Button variant="ghost" size="sm" onPress={() => setDelivery(repo)}>
-                            Delivery
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label={"Delete repository " + repo.name}
-                            onPress={() => setPending({ kind: "repository", item: repo })}
-                          >
-                            <Trash2 aria-hidden="true" />
-                          </Button>
-                        </>
-                      )}
-                    </Cell>
-                  </Row>
-                )}
-              </TableBody>
-            </Table>
-          </LoadState>
         </TabPanel>
 
         <TabPanel id="secrets" className="flex flex-col gap-4">
@@ -349,10 +367,18 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         )}
       </FormDialog>
 
+      {hosted && (
+        <AddRepositoryDialog
+          projectId={projectId}
+          isOpen={dialog === "repository"}
+          onOpenChange={(open) => setDialog(open ? "repository" : null)}
+          onAdded={repositories.reload}
+        />
+      )}
       <FormDialog
         title="Add repository"
         submitLabel="Add repository"
-        isOpen={dialog === "repository"}
+        isOpen={!hosted && dialog === "repository"}
         onOpenChange={(open) => setDialog(open ? "repository" : null)}
         onSubmit={async (values) => {
           await api.createRepository(projectId, {
@@ -370,11 +396,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
             <TextField
               name="location"
               label="Location"
-              description={
-                hosted
-                  ? "/data/repos/<name> on this instance, prepared on the VM. https URLs and other paths do not run suites here. Never include a token."
-                  : "Absolute local path, https URL or git@host:group/repo.git. Never include a token."
-              }
+              description="Absolute local path, https URL or git@host:group/repo.git. Never include a token."
               isInvalid={!!errors.location}
               errorMessage={errors.location}
             />

@@ -46,7 +46,7 @@ flowchart LR
 | CI of tested projects | Uploads JUnit XML or CTRF results with a per-project upload token |
 | Applications under test | Suites run against environment base URLs; credentials go only to allowed origins |
 | GitLab / Jira | Defects are opened or linked; tokens are vault secrets |
-| GitLab repositories | Local repositories for suites; agent branches are pushed and merge requests opened |
+| GitLab repositories | Local repositories for suites; agent branches are pushed and merge requests opened. Hosted: cloned over HTTPS with a read-only token (section 5) |
 | AI CLIs | Text and code jobs; enabled per workspace, used only after the escape probe passes |
 
 ## 3. Building blocks
@@ -61,7 +61,7 @@ flowchart TB
     access[Access policy: roles and permissions]
     api[REST API /api/v1]
     ingest[Ingest endpoint]
-    runmgr[RunManager: queue, one active run]
+    runmgr[RunManager: queue, one active run or repository job]
     agentmgr[AgentManager: up to 2 jobs]
   end
   subgraph pkgs[Packages]
@@ -131,25 +131,33 @@ Administrators). The server refuses to start if it is a link or readable by othe
 | `backups/` | `bench.db.v<N>-<timestamp>.bak`, taken automatically before pending migrations |
 | `artifacts/<runId>/` | Reports, traces and screenshots a run left behind |
 | `worktrees/<jobId>/` | Git worktrees of AI code jobs |
-| `tmp/<runId>/` | Scratch files of a run (owner-only secret files), removed afterwards |
+| `tmp/<runId>/`, `tmp/<jobId>/` | Scratch files of a run or a repository job (owner-only secret files), removed afterwards |
 
 Hosted default: `/data/test-bench` in the container, bind-mounted from `/srv/test-bench/data` on the VM.
+Beside it on the same volume: `/data/repos/<folder>` (repository checkouts), `/data/git/<folder>` (git
+directories of repositories connected to GitLab, ADR 0007; never edited by hand) and
+`/data/ms-playwright/<folder>` (each repository's browsers).
 
 ### Schema
 
-The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 8 steps). Each step runs
+The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 9 steps). Each step runs
 under `BEGIN IMMEDIATE` and is skipped if another process already applied it. `projects`, `users` and
 `roles` carry a `workspace_id` (default `local`); every other table hangs off a project, so a later
 multi-workspace mode can partition data from there.
 
 | Area | Tables |
 | ---- | ------ |
-| Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets` |
+| Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection and clone state, v9), `repository_folders` (owner of each hosted folder, v9) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine` |
 | Test management | `cases`, `case_versions`, `requirements`, `case_requirements`, `plans`, `cycles`, `cycle_items`, `defects` |
 | AI | `agent_jobs`, `agent_events` |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
 | System | `meta` (vault salt, wrapped data key, settings), `audit_log` |
+
+Migration 9 also creates `repository_folders` (`location`, `project_id`): the project that last created or connected
+each hosted folder under `/data/repos`. It has no foreign key, so the owner survives the deletion of its repository
+or project. The migration backfills it from existing `/data/repos` rows, the first creator owning each folder.
+A connect of a folder present on the VM whose owner is another project answers `409 folder-in-use`.
 
 Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
 latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run
@@ -171,6 +179,9 @@ flowchart LR
 - The API accepts values and never returns them. Exports and the audit log hold names only.
 - A run receives only the secrets its suite names, as environment variables or owner-only files, and
   only for URLs inside the environment's allowed origins. Everything stored is redacted.
+- A hosted repository's GitLab token and its user name are sealed together in `repository_git`
+  (AAD `repository-token|<repository id>|<version>`), never in `secrets`: no suite can name them, and no
+  response, audit entry, log line or launcher request holds either.
 - Hosted mode uses the passphrase: losing it makes every stored secret unrecoverable. Keep it in Key
   Vault (section 9.5).
 
@@ -211,6 +222,26 @@ On a hosted instance the runner child is not a child of the server: the server s
 ([ADR 0005](adr/0005-hosted-runs-in-a-container-per-run.md)). Cancel, timeout and a server restart stop and
 remove that container. Without the `runner` service a hosted run ends `error / runner-unavailable`; when the
 container cannot confine itself, `error / confinement-failed`.
+
+### Repository from GitLab (hosted)
+
+A member with `settings.manage` connects a repository on the Repositories tab: folder, HTTPS address, read-only
+token (8 to 512 printable characters), the deploy token's user name (else `oauth2`), optional branch
+([ADR 0007](adr/0007-hosted-git-fetch-into-a-git-directory-no-run-can-write.md)). The address's host must be in
+`--git-hosts`, checked on connect, address change, token change and "Try again". The server asks the launcher
+what the folder holds (`GET /repositories/<name>`): absent means a clone (fresh only if the job finds it absent, see below); Test Bench's own git directory
+with the same origin, a clone into it; a hand clone with the same origin is adopted (its `origin` rewritten
+token-free); any other origin, or a folder on the VM that another project owns, answers `409 folder-in-use`.
+
+Jobs (`POST /job`: `clone`, `adopt`, `install`, `browsers`) share the one launcher slot with runs, in their own
+lane served first, at most one per repository (`409 repository-busy`), 10 minutes per step. A clone is a
+*fetch* container (git directory `/data/git/<folder>` and the job's scratch folder, token, no checkout) then a
+*checkout* container (git directory read-only, checkout read-write, no token); on success the same slot
+installs dependencies (`pnpm` or `npm` lockfile, else `manual / no-lockfile`) and the repository's Playwright
+chromium. Failures keep the last good commit and store a reason code with the last 50 redacted output lines.
+A clone is fresh only when the launcher finds `/data/repos/<folder>` absent at job time (never when it does not answer): it cleans both folders before the fetch and after a failure. Any other clone, an address
+change included, reuses them; a present hand clone that was never adopted is never checked out over and ends `failed` with `folder-in-use`. After a clone of a connection without a branch, the checked-out branch becomes the repository's default branch and joins its protected branches. A suite on a connected repository starts only when its code is ready (`409
+repository-not-ready`, also re-checked at the run's turn). Restart marks waiting and running jobs `interrupted`.
 
 ### CI ingest
 
@@ -259,7 +290,7 @@ prints with chromium's sandbox on under its own seccomp profile, with no network
 | Admin role | Possible | Never |
 | Project roles | Any role | Viewer only |
 | End date | None | Required; after it the account cannot sign in and its sessions stop working |
-| Hidden even when a member | — | Project members, repositories, secrets, CI tokens, tracker settings, AI jobs, users, roles |
+| Hidden even when a member | — | Project members, repositories (except their state codes), secrets, CI tokens, tracker settings, AI jobs, users, roles |
 
 - Usernames: 3-40 characters, lower case letters, digits, `.`, `_`, `-`. Names are optional.
 - Passwords: at least 12 characters, hashed with scrypt (N = 2^15, r = 8, p = 1, random salt).
@@ -301,13 +332,13 @@ once for the instance by admins and used in every project.
 | ---------- | ------ |
 | `cases.write` | Create, edit, delete and import cases and requirements |
 | `manual.execute` | Plans and cycles: create, record results, close, delete |
-| `runs.start` | Start, cancel and rerun suite runs |
+| `runs.start` | Start, cancel and rerun suite runs; retry a hosted repository's clone or install |
 | `defects.write` | Link and open defects |
 | `quarantine.manage` | Quarantine cases (affects the release gate) |
 | `suites.manage` | Add, change and delete suites (their commands run with project secrets) |
 | `ai.use` | AI jobs: start, review, accept or reject proposals |
 | `ai.deliver` | Verify, commit, push and open merge requests for AI code jobs |
-| `settings.manage` | Project details, environments, repositories and remotes, tracker, project export |
+| `settings.manage` | Project details, environments, repositories and remotes (hosted: connect, change and disconnect GitLab, retry clone or install), tracker, project export |
 | `secrets.manage` | List secret names, set and delete secrets |
 | `integrations.manage` | CI upload tokens |
 | `members.manage` | Add, change and remove project members |
@@ -318,12 +349,15 @@ creating and deleting projects, the audit log, AI provider verification and the 
 ### Enforcement
 
 `apps/server/src/access.ts` holds one rule per route: who may call it (any account, internal accounts,
-admins, project members, internal project members, or a permission) and how the project is found from
+admins, project members, internal project members, a permission, or any of several permissions) and how the project is found from
 the path. A route without a rule is admin-only, so new routes stay closed until they are classified.
-`apps/server/src/access.test.ts` walks every route of the server (114 today) and fails when one falls
+`apps/server/src/access.test.ts` walks every route of the server (119 today) and fails when one falls
 through to admin-only by accident. Lists that span projects (projects, overview, runs, queue, live runs)
 show only the projects the account belongs to. A project the account is no member of answers 404, so its
-existence stays hidden.
+existence stays hidden. Every member, external accounts included, may read
+`GET projects/:id/repository-states`: per repository only presence, state, reason and dependency codes, no
+name, address or commit. The GitLab address, branch, commit and failure output reach members whose role is
+not Viewer, and admins.
 
 The web app reads `GET /api/v1/me` (account, and each project with its permissions) to show only what
 the account may do; the server checks every call regardless.
@@ -339,7 +373,8 @@ the account may do; the server checks every call regardless.
 | Server process | Starts with a safe environment (PATH, HOME, TMPDIR and system directories only); configuration arrives as arguments; the passphrase through stdin, the first admin's password from a file |
 | Data at rest | Owner-only data directory on an encrypted managed disk; secrets additionally AES-256-GCM; passwords and session tokens only as hashes |
 | Test tools | Child processes get only the variables and secrets of their suite; output is redacted. Hosted: each run executes in its own container (ADR 0005): uid 1000, no capability, its own PID and network namespace, only its repository, its own scratch and artifact folders and its repository's own Playwright browsers mounted. It cannot read the vault passphrase, the admin password, the database, backups or other projects' folders, cannot see the server's processes, cannot reach the server's or Caddy's loopback ports, the `pdf` socket, the instance metadata endpoint or Azure's host endpoint (168.63.129.16). It reaches every other address the VM reaches (the VM itself and Caddy's published 80 and 443 included, as any client could), may write into its own repository checkout, and leaves nothing behind for the next run. Its short root start stage gets a constant environment and blocks the two addresses; the suite's variables and secrets reach the command only after the drop to uid 1000, from a 0600 file in the run's scratch folder; without the confinement check the run ends `confinement-failed`. The server reads files a run could have written only as regular files whose real path, checked on the open descriptor, is inside the run's folder or the repository |
-| Run launcher (hosted) | The `runner` service alone holds the Docker socket: uid 1000 with the socket's group, no capability, no network, read-only; accepts one request type from `app` over a Unix socket, builds each container from a fixed template, mounts only subpaths of the data volume, and prepares repositories and browsers in the same kind of container (`docker compose exec runner`); no project code runs in `app` |
+| Run launcher (hosted) | The `runner` service alone holds the Docker socket: uid 1000 with the socket's group, no capability, no network, read-only; accepts two request types from `app` over a Unix socket, `POST /run` and `POST /job` (closed operation set, exact keys per operation, commands built from fixed paths, never an argument list from `app`), plus the read-only `GET /repositories` and `GET /repositories/<name>` (an untrusted `.git/config` is read through `readContained` and parsed fail-closed); builds each container from a fixed template, mounts only subpaths of the data volume, and prepares repositories and browsers in the same kind of container (`docker compose exec runner`); no project code runs in `app` |
+| GitLab tokens (hosted) | ADR 0007: sent only to hosts in `--git-hosts`; decrypted only for a fetch and handed over in the job's 0600 `run.env`; only the network git calls of the fetch container get it, as a host-scoped header; that container mounts no checkout and runs no project code. `/data/git/<folder>` is never mounted into run, install or browser containers, and only read-only into the checkout container, so a `.git` a run plants is never read. Output is redacted before it is stored |
 | Uploaded files | Parsed in a permission-restricted worker with limits |
 | PDF printing (hosted) | Chromium sandbox on, in the separate `pdf` container: no network, data or secrets, no capability except `SYS_CHROOT` (unusable by uid 1000), read-only; `app` reaches its socket over a read-only mount; `app` keeps Docker's default seccomp |
 | AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates |
@@ -359,6 +394,7 @@ the account may do; the server checks every call regardless.
 | `--bootstrap-password-file <file>` | unset | That admin's temporary password |
 | `--pdf-socket <path>` | unset | Hosted: print PDFs through the `pdf` container's socket instead of a local browser; `entrypoint.sh` passes `/run/pdf/print.sock` |
 | `--run-socket <path>` | unset | Run suites through the `runner` service's socket, one container per run (ADR 0005); `entrypoint.sh` passes `/run/runner/run.sock`. With `--public-origin` and without it, runs end `runner-unavailable` |
+| `--git-hosts <host[,host...]>` | empty | Hosted: hosts (`host` or `host:port`; a `:443` entry is accepted and its port dropped) a GitLab token may be sent to; empty refuses every connect with `host-not-allowed`; ignored without `--public-origin` |
 
 ### Container environment (`deploy/entrypoint.sh`)
 
@@ -370,6 +406,7 @@ the account may do; the server checks every call regardless.
 | `TB_DATA_DIR` | `/data/test-bench` | `--data-dir` |
 | `TB_PORT` | `4319` | `--port` |
 | `TB_PASSPHRASE_FILE` | `/run/secrets/vault_passphrase` | stdin of `--passphrase-stdin` |
+| `TB_GIT_HOSTS` | empty | `--git-hosts` |
 
 The server deletes every other environment variable at start, so secrets passed as variables would not
 reach it anyway.
@@ -377,7 +414,8 @@ reach it anyway.
 ### VM settings (`/opt/test-bench/.env`, template `deploy/env.example`)
 
 `TB_ROOT`, `TB_DATA`, `TB_HOSTNAME`, `TB_ADMIN_USERNAME`, `TB_DOCKER_GID` (group of
-`/var/run/docker.sock`, given to the `runner` service).
+`/var/run/docker.sock`, given to the `runner` service), `TB_GIT_HOSTS` (optional, comma-separated; normally
+the company GitLab host).
 
 ## 9. Deployment
 
@@ -401,8 +439,8 @@ flowchart LR
 | `caddy` | `caddy:2.10` | TLS (ACME or company certificate), compression, reverse proxy to loopback |
 | `app` | `<acr>/test-bench:<commit>` | Test Bench server and web app; `network_mode: service:caddy` |
 | `pdf` | same image | Prints report PDFs for `app` over the `pdf-socket` tmpfs volume (`app` mounts it read-only); no network, data or secrets; `deploy/pdf-seccomp.json` (ADR 0002) |
-| `runner` | same image | Starts one container per suite run for `app` over the `runner-socket` tmpfs volume (`app` mounts it read-only); holds the Docker socket and the data volume read-only; no network (ADR 0005) |
-| run containers | same image | One per active run, created and removed by `runner`, on the `<project>-runs` network; not compose services |
+| `runner` | same image | Starts one container per suite run or repository job step for `app` over the `runner-socket` tmpfs volume (`app` mounts it read-only); holds the Docker socket and the data volume read-only; no network (ADR 0005, ADR 0007) |
+| run containers | same image | One per active run or job step, created and removed by `runner`, on the `<project>-runs` network; not compose services |
 
 The data disk is mounted through the named volume `data` (a bind of `TB_DATA`), so `runner` can mount
 parts of it into run containers by subpath. Docker Engine 26 or newer.
@@ -468,6 +506,7 @@ account rules in section 6 are built for.
 | Image reference (registry digest) | GitLab CI | `/opt/test-bench/release/image.env`, written by `deploy.sh` |
 | Accounts, roles, members | Admins and leads, in the UI | `bench.db` (passwords hashed) |
 | Project secrets (tokens for apps under test, trackers) | Leads, in the UI | Encrypted in `bench.db` |
+| Read-only GitLab tokens of connected repositories | Leads, in the UI | Encrypted in `bench.db` (`repository_git`) |
 
 Rotating the passphrase is not supported in the MVP; treat it like a root key.
 
@@ -583,7 +622,7 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | CI ingest of JUnit or CTRF | Yes | Needs the instance reachable from CI runners |
 | Run history, comparison, flaky cases, quarantine, release gate | Yes | |
 | Reports in every format | Yes | PDF through the bundled Chromium |
-| Running suites on the server | Operator setup | The repository must be cloned on the data disk directly under `/data/repos` (`/data/repos/<name>`, a real folder, not a link) with its dependencies installed, and its own Playwright browsers in `/data/ms-playwright/<name>`, both through `runner`'s prepare command (`deploy/README.md` section 4), never inside `app`; then add it in the UI with that path. Each run executes in its own container (ADR 0005, section 7): it sees only that repository, its own run folders and that repository's browsers, and reaches the network the VM reaches except the metadata endpoint, Azure's host endpoint and the server's own ports. Any other folder (`/data/repos/a/b`, a link) or a folder another project already uses ends the run `repository-not-allowed` |
+| Running suites on the server | Yes, once `TB_GIT_HOSTS` is set | "Connect GitLab" on the Repositories tab clones the repository into `/data/repos/<folder>` with a read-only token, installs its dependencies (pnpm or npm lockfile) and its Playwright chromium, and shows its state (section 5). Other cases (Yarn, other browsers, no GitLab) stay operator setup: clone directly under `/data/repos` (a real folder, not a link), dependencies and browsers (`/data/ms-playwright/<name>`) through `runner`'s prepare command (`deploy/README.md` section 4), never inside `app`, then "Already on the VM" in the UI; connecting such a folder with the same address adopts it. Each run executes in its own container (ADR 0005, section 7): it sees only that repository, its own run folders and that repository's browsers, and reaches the network the VM reaches except the metadata endpoint, Azure's host endpoint and the server's own ports. Any other folder (`/data/repos/a/b`, a link) or a folder another project already uses ends the run `repository-not-allowed` |
 | AI text and code jobs | Off | Turn AI off with the workspace switch on the Workbench page after the first start. The image has no agent CLI; agents need credentials and an isolation provider in the container |
 | MCP server | Local only | stdio, for agents on a developer machine |
 
@@ -608,6 +647,7 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | No multi-factor authentication or company-wide brute-force limit (lockout is per account) | MFA for admins first; rate limits per source address in front of sign-in |
 | One process, SQLite, no horizontal scaling | PostgreSQL store behind the same `core` functions; job queue outside the process; then Container Apps or Kubernetes |
 | Vault master key from a passphrase file | Azure Key Vault key (wrap and unwrap the data key with a managed identity) |
-| Suites need repositories prepared by hand on the VM | Clone and dependency install from the UI, per suite |
+| Connected repositories are cloned once; they are not updated before runs | Update before every run and "Update now" (TB-004) |
+| Connected checkouts have no `.git`, so a suite that calls `git` fails there; no company TLS root for GitLab; install and browsers only for pnpm or npm lockfiles and chromium | Read-only mount of `/data/git/<folder>` into runs; a CA setting; other package managers and browsers stay with `prepare.ts` |
 | AI jobs off on hosted instances | Container isolation provider (decision Q11) and per-workspace agent credentials |
 | No retention for artifacts and run events | Retention settings per project |

@@ -22,6 +22,41 @@ export interface Repository {
   location: string;
   defaultBranch: string;
   protectedBranches: string[];
+  /** Hosted instances only. */
+  presence?: Presence;
+  git?: Git | null;
+}
+
+/** Hosted: whether the folder is a real directory on the VM, as the runner service sees it. */
+export type Presence = "on-vm" | "missing" | "unknown" | "not-runnable";
+export type GitState = "waiting" | "cloning" | "up-to-date" | "adopted" | "failed";
+export type Dependencies = "none" | "waiting" | "installing" | "installed" | "failed" | "manual";
+
+/** GitLab connection of a hosted repository. The server never sends the token or the token user name. */
+export interface Git {
+  state: GitState;
+  reason: string | null;
+  /** The code is on the VM: a clone finished or an existing folder was adopted, and nothing is copying now. */
+  ready: boolean;
+  updatedAt: string | null;
+  dependencies: Dependencies;
+  dependenciesReason: string | null;
+  // Only for members whose role is not Viewer.
+  url?: string;
+  branch?: string | null;
+  checkedOutBranch?: string | null;
+  commit?: string | null;
+  adopted?: boolean;
+  output?: string[];
+}
+
+/** What an external account sees of a hosted repository: codes only. */
+export interface RepositoryState {
+  presence: Presence;
+  state: GitState | null;
+  reason: string | null;
+  dependencies: Dependencies | null;
+  dependenciesReason: string | null;
 }
 
 export interface SecretInfo {
@@ -92,6 +127,12 @@ export const api = {
   repositories: (id: string) => request<Repository[]>("GET", `/projects/${id}/repositories`),
   createRepository: (id: string, input: Input) => request<Repository>("POST", `/projects/${id}/repositories`, input),
   deleteRepository: (id: string) => request<void>("DELETE", `/repositories/${id}`),
+  // Hosted instances only; a local server answers 404.
+  connectRepository: (projectId: string, input: Input) => request<Repository>("POST", `/projects/${projectId}/repositories/connect`, input),
+  setRepositoryGit: (id: string, input: Input) => request<Repository>("PUT", `/repositories/${id}/git`, input),
+  disconnectRepository: (id: string) => request<void>("DELETE", `/repositories/${id}/git`),
+  repositoryJob: (id: string, kind: "clone" | "install") => request<Repository>("POST", `/repositories/${id}/git/jobs`, { kind }),
+  repositoryStates: (projectId: string) => request<RepositoryState[]>("GET", `/projects/${projectId}/repository-states`),
   secrets: (id: string) => request<SecretInfo[]>("GET", `/projects/${id}/secrets`),
   setSecret: (id: string, input: Input) => request<SecretInfo>("PUT", `/projects/${id}/secrets`, input),
   deleteSecret: (id: string) => request<void>("DELETE", `/secrets/${id}`),
@@ -123,6 +164,20 @@ export const MESSAGES: Record<string, string> = {
   "secret-as-variable": "This name is a secret; do not repeat it as a plain variable.",
   "unknown-key": "Origin keys must be listed as secrets or variables.",
   "relative-path-required": "Use a path inside the repository, like apps/web.",
+  "invalid-address": "Enter the repository's https address, like https://gitlab.example.com/group/project.git, without a user name or token.",
+  "host-not-allowed": "This instance may not send a token to that host. Ask whoever operates the VM to add it to TB_GIT_HOSTS.",
+  "invalid-token": "Paste the token as it is: up to 512 characters, no spaces.",
+  "invalid-name": "Use letters, digits, ., _ or -, starting with a letter or digit.",
+  // The server's `invalid-username` also means a bad account name (api-accounts.ts); the GitLab forms remap it to this key.
+  "invalid-token-username": "Enter the user name GitLab showed with the deploy token, like gitlab+deploy-token-12, or leave it empty for an access token.",
+  "folder-in-use": "This folder is used by another repository or holds other code. Choose another folder.",
+  "token-required": "A new address or token user name needs a new token.",
+  "branch-change-not-supported": "The branch changes only together with a new address.",
+  "repository-busy": "A job for this repository is already running or waiting.",
+  "repository-not-ready": "The repository's code is not on the VM yet. Check its state on the project's Repositories tab.",
+  "runner-unavailable": "The runner service is not available. Ask an admin to check it.",
+  // The "Already on the VM" form: invalid-location reads differently where only /data/repos/<name> runs suites.
+  "invalid-location-hosted": "On this instance use /data/repos/<name>.",
 };
 
 export function errorMessage(error: unknown): string {
@@ -265,7 +320,10 @@ export const RUN_ERRORS: Record<string, string> = {
   "server-restarted": "Test Bench restarted during the run.",
   "server-stopped": "Test Bench stopped before the run started.",
   "runner-unavailable": "The isolated runner is not available, so the suite was not started. Ask an admin to check the runner service.",
-  "repository-not-allowed": "The repository was refused. On this instance it must be a real folder directly under /data/repos, used by no other project. Possible causes: the path is not directly under /data/repos; the folder is missing on the VM or is a link; another project uses the same folder. Ask whoever operates the VM.",
+  "repository-not-allowed":
+    "The repository was refused. Check its state on the project's Repositories tab: \"Missing on the VM: connect it\" means its code is not on the VM. On this instance it must be a real folder directly under /data/repos, used by no other project. If the state looks right, ask whoever operates the VM.",
+  "repository-not-ready":
+    "The repository's code was not on the VM when the run started (it was being copied from GitLab, or the copy failed). Check its state on the project's Repositories tab.",
   "confinement-failed": "The run could not be isolated, so the suite was not started. Ask an admin to check the runner service.",
 };
 

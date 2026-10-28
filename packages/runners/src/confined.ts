@@ -63,20 +63,56 @@ export async function runConfined(options: {
   signal: AbortSignal;
   onLine: (line: string, stream: "stdout" | "stderr") => void;
 }): Promise<ConfinedResult> {
-  const { clean, ...result } = await new Promise<Omit<ConfinedResult, "idle"> & { clean: boolean }>((resolve) => {
-    const state = { timedOut: false, cancelled: false, outputLimited: false, exitCode: null as number | null, refused: null as Refusal | null, settled: false };
+  const body = { runId: options.runId, repository: options.repository, cwd: options.cwd, argv: options.argv };
+  const { started: _started, ...result } = await post("/run", body, options, (code) => (code === "repository-not-allowed" ? code : "runner-unavailable"));
+  return result as ConfinedResult;
+}
+
+/** Codes the launcher refuses a job with before any container (400 and 409); anything else is runner-unavailable. */
+const JOB_REFUSALS = new Set(["invalid", "repository-not-allowed", "no-lockfile", "tool-not-installed", "busy", "folder-in-use"]);
+
+export interface JobResult extends Omit<ConfinedResult, "refused"> {
+  refused: string | null;
+  /** The launcher accepted the job (200); a stream that then ends without an exit line means it was interrupted. */
+  started: boolean;
+}
+
+/**
+ * Sends one repository job (POST /job, ADR 0007) and streams its output back like runConfined. `refused` is a
+ * launcher refusal code (JOB_REFUSALS), "runner-unavailable" or "confinement-failed"; `exitCode` is the job's
+ * exit line (for a clone: the fetch's code, or 20 when the checkout failed).
+ */
+export function runJob(options: {
+  socket: string;
+  body: Record<string, unknown>;
+  timeoutMs: number;
+  maxOutputBytes: number;
+  signal: AbortSignal;
+  onLine: (line: string, stream: "stdout" | "stderr") => void;
+}): Promise<JobResult> {
+  return post("/job", options.body, options, (code) => (typeof code === "string" && JOB_REFUSALS.has(code) ? code : "runner-unavailable"));
+}
+
+async function post(
+  path: string,
+  payload: Record<string, unknown>,
+  options: { socket: string; timeoutMs: number; maxOutputBytes: number; signal: AbortSignal; onLine: (line: string, stream: "stdout" | "stderr") => void },
+  refusal: (code: unknown) => string,
+): Promise<JobResult> {
+  const { clean, ...result } = await new Promise<Omit<JobResult, "idle"> & { clean: boolean }>((resolve) => {
+    const state = { timedOut: false, cancelled: false, outputLimited: false, exitCode: null as number | null, refused: null as string | null, started: false, settled: false };
     if (options.signal.aborted) return resolve({ ...state, cancelled: true, clean: true });
-    const body = JSON.stringify({ runId: options.runId, repository: options.repository, cwd: options.cwd, argv: options.argv });
+    const body = JSON.stringify(payload);
     const call = request({
       socketPath: options.socket,
       method: "POST",
-      path: "/run",
+      path,
       headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
     });
     let answered = false;
 
     // `clean`: the launcher's own last word, sent only after it removed the container (or never made one).
-    const finish = (refused: Refusal | null = null, clean = false) => {
+    const finish = (refused: string | null = null, clean = false) => {
       if (state.settled) return;
       state.settled = true;
       clearTimeout(timer);
@@ -85,7 +121,7 @@ export async function runConfined(options: {
       const ended = state.timedOut || state.cancelled || state.outputLimited;
       // Nothing came back and the run was not ended here: the launcher went away.
       const reason = state.refused ?? refused ?? (!ended && state.exitCode === null ? "runner-unavailable" : null);
-      resolve({ timedOut: state.timedOut, cancelled: state.cancelled, outputLimited: state.outputLimited, exitCode: state.exitCode, refused: reason, clean });
+      resolve({ timedOut: state.timedOut, cancelled: state.cancelled, outputLimited: state.outputLimited, exitCode: state.exitCode, refused: reason, started: state.started, clean });
     };
     const hangUp = (flag: "timedOut" | "cancelled" | "outputLimited") => {
       state[flag] = true;
@@ -111,10 +147,11 @@ export async function runConfined(options: {
           } catch {
             code = null;
           }
-          finish(code === "repository-not-allowed" ? "repository-not-allowed" : "runner-unavailable", true);
+          finish(refusal(code), true);
         });
         return;
       }
+      state.started = true;
       response.on("data", (chunk: string) => {
         buffer += chunk;
         const messages = buffer.split("\n");
@@ -144,6 +181,44 @@ export async function runConfined(options: {
     call.end(body);
   });
   return { ...result, idle: clean || (await get(options.socket, "/idle", IDLE_TIMEOUT_MS)) };
+}
+
+function getJson(socket: string, path: string, timeoutMs: number): Promise<unknown> {
+  return new Promise((resolve) => {
+    const call = request({ socketPath: socket, path, timeout: timeoutMs }, (response) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      response.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > MAX_MESSAGE) call.destroy();
+        else chunks.push(chunk);
+      });
+      response.on("end", () => {
+        try {
+          resolve(response.statusCode === 200 ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : null);
+        } catch {
+          resolve(null);
+        }
+      });
+      response.on("error", () => resolve(null));
+    });
+    call.on("timeout", () => call.destroy());
+    call.on("error", () => resolve(null));
+    call.end();
+  });
+}
+
+/** Names of the repository folders the launcher sees under /data/repos; null when it did not answer in time. */
+export async function repositoryPresence(socket: string, timeoutMs = 3000): Promise<Set<string> | null> {
+  const body = (await getJson(socket, "/repositories", timeoutMs)) as { present?: unknown } | null;
+  return Array.isArray(body?.present) && body.present.every((name) => typeof name === "string") ? new Set(body.present as string[]) : null;
+}
+
+/** Whether /data/repos/<name> exists and its origin as the launcher reads it; null when unavailable. */
+export async function repositoryOrigin(socket: string, name: string, timeoutMs = 3000): Promise<{ present: boolean; origin: string | null; managed: boolean } | null> {
+  const body = (await getJson(socket, "/repositories/" + encodeURIComponent(name), timeoutMs)) as Record<string, unknown> | null;
+  if (typeof body?.present !== "boolean" || typeof body.managed !== "boolean" || (body.origin !== null && typeof body.origin !== "string")) return null;
+  return { present: body.present, origin: body.origin as string | null, managed: body.managed };
 }
 
 /**

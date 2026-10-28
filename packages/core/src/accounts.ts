@@ -357,7 +357,7 @@ export function listMembers(db: Db, projectId: string): Member[] {
 const leads = (db: Db, projectId: string) =>
   (db.prepare("SELECT COUNT(*) AS n FROM project_members WHERE project_id = ? AND role_id = ?").get(projectId, LEAD) as { n: number }).n;
 
-function memberRole(db: Db, projectId: string, userId: string): string | null {
+export function memberRole(db: Db, projectId: string, userId: string): string | null {
   return (db.prepare("SELECT role_id FROM project_members WHERE project_id = ? AND user_id = ?").get(projectId, userId) as { role_id: string } | undefined)?.role_id ?? null;
 }
 

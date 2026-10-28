@@ -651,6 +651,7 @@
       "buttons": [
         "Project actions",
         "Add repository",
+        "Connect GitLab",
         "Delivery",
         "Delete repository sample"
       ],
@@ -1423,6 +1424,7 @@
       "buttons": [
         "Project actions",
         "Add repository",
+        "Connect GitLab",
         "Delivery",
         "Delete repository sample"
       ],
@@ -3305,7 +3307,31 @@
         "Settings"
       ],
       "tabs": [
-        "Environments"
+        "Environments",
+        "Repositories"
+      ],
+      "radios": [],
+      "buttons": [],
+      "links": []
+    },
+    "projects/:id#Repositories": {
+      "nav": [
+        "Overview",
+        "Run suites",
+        "Live runs",
+        "Manual QC, 2",
+        "Test cases, 2",
+        "Failing, 0",
+        "Never run, 0",
+        "Flaky, 0",
+        "Run history",
+        "Reports & exports",
+        "Projects",
+        "Settings"
+      ],
+      "tabs": [
+        "Environments",
+        "Repositories"
       ],
       "radios": [],
       "buttons": [],

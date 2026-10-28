@@ -54,6 +54,14 @@ function aad(projectId: string, environmentId: string | null, name: string, vers
   return ["secret", projectId, environmentId ?? "*", name, String(version)].join("|");
 }
 
+/** A GitLab token and the user name it is sent with (`oauth2` for access tokens). */
+export interface GitCredential {
+  token: string;
+  username: string;
+}
+
+const repositoryAad = (repositoryId: string, version: number) => ["repository-token", repositoryId, String(version)].join("|");
+
 type Row = {
   id: string;
   project_id: string;
@@ -164,6 +172,31 @@ export class Vault {
     if (!row) throw new NotFoundError("secret");
     this.db.prepare("DELETE FROM secrets WHERE id = ?").run(id);
     audit(this.db, "secret.delete", id, { projectId: row.project_id, environmentId: row.environment_id, name: row.name });
+  }
+
+  /**
+   * Seals a hosted repository's GitLab credential (TB-003, ADR 0007): the token and its user name together, bound to
+   * the repository and version like secrets are to their row. It never enters `secrets`, so no suite can name it.
+   */
+  sealRepositoryToken(repositoryId: string, version: number, credential: GitCredential): Buffer {
+    const plain = Buffer.from(JSON.stringify({ token: credential.token, username: credential.username }), "utf8");
+    try {
+      return seal(this.dek, plain, repositoryAad(repositoryId, version));
+    } finally {
+      plain.fill(0);
+    }
+  }
+
+  /** Opens it for one fetch only. */
+  openRepositoryToken(repositoryId: string, version: number, sealed: Uint8Array): GitCredential {
+    const plain = unseal(this.dek, sealed, repositoryAad(repositoryId, version));
+    try {
+      const { token, username } = JSON.parse(plain.toString("utf8")) as GitCredential;
+      audit(this.db, "repository.token-resolve", repositoryId, { repositoryId });
+      return { token, username };
+    } finally {
+      plain.fill(0);
+    }
   }
 
   /**

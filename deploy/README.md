@@ -57,7 +57,7 @@ Replace `<env>` with `dev`, `staging` or `production`.
 
    ```sh
    cd /opt/test-bench
-   cp <repo>/deploy/env.example .env && vi .env && chmod 600 .env    # TB_HOSTNAME, TB_ADMIN_USERNAME, TB_DOCKER_GID
+   cp <repo>/deploy/env.example .env && vi .env && chmod 600 .env    # TB_HOSTNAME, TB_ADMIN_USERNAME, TB_DOCKER_GID, TB_GIT_HOSTS
    stat -c %g /var/run/docker.sock    # the value of TB_DOCKER_GID
    az login --identity
    for name in vault-passphrase admin-password; do
@@ -68,6 +68,12 @@ Replace `<env>` with `dev`, `staging` or `production`.
 
    `secrets/admin_password` is read only on the first start, while the instance has no accounts. Keep the
    file in place (compose mounts it); its value no longer matters once the admin has changed the password.
+
+   `TB_GIT_HOSTS` lists the hosts Test Bench may send a GitLab token to, comma-separated host names with an
+   optional port (normally the company GitLab host, for example `gitlab.example.com`). It is optional: empty
+   or missing, every "Connect GitLab" is refused with `host-not-allowed` and the instance behaves as before.
+   Set it before the first connect (section 4); a change takes effect when `app` is recreated (next deploy, or
+   the compose prefix of section 2 with `up -d app`).
 
    `TB_DOCKER_GID` is the group of the Docker socket, which the `runner` service gets as an extra group: it
    is the only service that can start containers (ADR 0005). Compose refuses to start the stack without it.
@@ -221,20 +227,62 @@ Leads manage the members of their project on the project's **Members** tab.
 ## 4. Running suites on a hosted instance
 
 Suites run the project's own test tools from a checkout on the data disk, directly under `/data/repos`
-(`/data/repos/<name>`, a real folder, not a link; `<name>` is letters, digits, `.`, `_`, `-`). Prepare it
-once per repository with the `runner` service's prepare command. It runs each step in a run container (the
-same confinement as a suite run, working directory `/data/repos/<name>`, created when missing), so no
-project code, install script or download ever runs in `app`. Never prepare through `exec app`.
+(`/data/repos/<folder>`, a real folder, not a link; `<folder>` is letters, digits, `.`, `_`, `-`). The first
+path is **Connect GitLab** in the app: nothing to run on the VM. `prepare.ts` (below) stays for what Connect
+does not cover.
+
+**Connect GitLab (first path).** Needs `TB_GIT_HOSTS` to name the GitLab host (section 1 step 4). On the
+project's Repositories tab, "Add repository" with source "Connect GitLab": name, folder, the repository's
+https address, a read-only token and, for a deploy token, its user name; optionally a branch (default: the
+repository's default branch). Only an admin or the project's lead can connect. The token is sealed in the
+vault with its user name and shown nowhere afterwards; to change it, enter a new token (with its user name).
+
+Create the token in GitLab; a project Maintainer is needed to create either kind:
+
+- A **deploy token** (project Settings > Repository > Deploy tokens, scope `read_repository`). Not tied to a
+  person, so preferred. Enter the user name GitLab shows with it (such as `gitlab+deploy-token-<n>`) in
+  "Token user name".
+- A **project access token** (Settings > Access tokens, role Reporter, scope `read_repository`). Leave
+  "Token user name" empty: Test Bench sends `oauth2`.
+
+What Test Bench does, one job at a time on the `runner` service (so no project code, token or download runs
+in `app`):
+
+1. Copies the repository into `/data/repos/<folder>` (shallow, no tags, no submodules, no git LFS files:
+   pointer files stay as they are; at most 10 minutes and 2 GB). The git data lives apart, in
+   `/data/git/<folder>`, which no run, install or browser container can write: never delete or edit either
+   folder by hand (use "Try again" in the app, or disconnect and connect again). Disconnecting forgets the
+   token but leaves both folders on the disk.
+2. Installs dependencies in a container without the token: `pnpm install --frozen-lockfile` when the
+   repository has a `pnpm-lock.yaml`, else `npm ci` with a `package-lock.json`; with neither, the Repositories
+   tab says to install by hand (Yarn and other managers: the `prepare.ts` commands below).
+3. Installs the browsers for Playwright suites: chromium only (other browsers: `p browsers`, below).
+
+A folder you cloned by hand earlier is **adopted** when you connect it with the same https address as its
+`origin`: nothing is copied again, and the token is removed from its `.git/config` (`origin` keeps the plain
+address). Its code stays as it is until you update it by hand (below) or clone again. A folder with another
+`origin`, or one that is not a git checkout, is refused (`folder-in-use`).
+
+Do not put a token in a clone URL any more: git keeps it in `.git/config`, which that project's runs can
+read.
+
+**`prepare.ts` (Yarn, other browsers, hand clones).** It runs each step in a run container (the same
+confinement as a suite run, working directory `/data/repos/<name>`, created when missing), so no project code,
+install script or download ever runs in `app`. Never prepare through `exec app`.
 
 ```sh
 cd /opt/test-bench
 c() { docker compose --project-directory . --env-file .env --env-file release/image.env -f release/compose.yaml "$@"; }
 p() { c exec runner node /app/packages/runners/src/prepare.ts "$@"; }
-p repo <name> -- git clone <https-url-with-read-token> .
-p repo <name> -- corepack pnpm install --frozen-lockfile   # or: p repo <name> -- npm ci
+p repo <name> -- <install command>                        # for a manager Connect GitLab does not install for, such as Yarn
+p repo <name> -- git pull                                  # update a checkout (a hand clone, or an adopted one)
 # Playwright suites: this repository's browsers on the data disk (/data/ms-playwright/<name>), so they survive a redeploy
 p browsers <name>                                          # chromium; or name the browsers: p browsers <name> chromium firefox
 ```
+
+A hand clone is still possible: `p repo <name> -- git clone <https-url> .` with a plain address for a public
+repository, then connect the folder in the app to adopt it. Do not clone a private repository by hand with a
+token in the address.
 
 The container's root is read-only: use `corepack pnpm ...` (or `npx pnpm ...`), not `corepack enable`,
 which writes to `/usr/local/bin`. `HOME` and `/tmp` are emptied after each step, so tool caches are not
@@ -245,11 +293,9 @@ install replace the browsers another project's runs execute. Run it again for ea
 Playwright upgrade in it.
 A step ends with the command's exit code; `prepare: <code>` on stderr is the launcher refusing it (section 6).
 
-Then add the repository in the project with the path `/data/repos/<name>`, and give Playwright suites
-the plain variable `PLAYWRIGHT_BROWSERS_PATH=/data/ms-playwright` (a run sees its own repository's folder,
-read-only, at that path). Use a read-only deploy token in the
-clone URL (git keeps it in `.git/config` in the checkout, which that project's runs can read). Update the
-checkout with `p repo <name> -- git pull` and a fresh install when the project changes.
+Then (for a folder not connected through the app) add the repository in the project with the path
+`/data/repos/<name>`. Give Playwright suites the plain variable `PLAYWRIGHT_BROWSERS_PATH=/data/ms-playwright`
+(a run sees its own repository's folder, read-only, at that path).
 
 Each run executes in its own container (ADR 0005): it sees only its repository, its own run folders and its
 repository's browsers (read-only), runs as uid 1000 with no capability, and reaches the network the VM reaches except the
@@ -289,6 +335,17 @@ ports. A hosted run never runs in `app`: when `runner` is down, it ends `runner-
 | A suite run ends `error` with `runner-unavailable` | `app` could not hand the run to the `runner` service; nothing ran and no secret was decrypted. Status prefix of section 2 with `ps runner` (must be `healthy`) and `logs --tail 50 runner`: `launcher: engine-unreachable` is a wrong `TB_DOCKER_GID` or a missing `/var/run/docker.sock`; `engine-too-old` is Docker Engine below 26 (upgrade, then refresh `pdf-seccomp.json`); `launcher-not-in-compose` is `runner` started outside this compose file or without the `data` volume; `network-mismatch` is a Docker network `test-bench-runs` with other settings than the launcher's (remove it with `docker network rm test-bench-runs` while no run is active; `runner` creates it again). `restart runner` if it is stopped. Never point the repository elsewhere or run the suite in `app` instead |
 | A suite run ends `error` with `repository-not-allowed` | The project's repository path is not a real folder directly under `/data/repos` (a subfolder such as `/data/repos/a/b`, a link, or another place), or another project's repository points at the same folder. Prepare it as `/data/repos/<name>` (section 4) and change the path in the project |
 | `app` logs `runner: scratch-kept <runId>` | The launcher did not confirm within 30 s that the run's container was removed, so the run's scratch folder (with its secret files) was kept on disk rather than removed while still mounted. Check that no container of that run is left (`docker ps -a --filter label=test-bench.run-id=<runId>`; remove it with `docker rm -f` if so), then delete `/srv/test-bench/data/test-bench/tmp/<runId>` on the host |
+| Connect answers `host-not-allowed` ("This instance may not send a token to that host") | The address's host is not in `TB_GIT_HOSTS` (empty means every connect is refused). Add the host (and `:port` when it is not 443) to `/opt/test-bench/.env`, then recreate `app` (compose prefix of section 2 with `up -d app`); no secret changes |
+| Repository state `failed`, reason `authentication-failed` | GitLab refused the token: wrong, expired or revoked, no `read_repository` scope, or a deploy token sent with the wrong user name. The user name is not shown anywhere, so enter the token again together with its user name (deploy token: the name GitLab showed with it; access token: leave it empty). Then "Try again" |
+| Reason `repository-not-found` | The address is wrong, or the token has no access to that project (GitLab answers 404 for both). Check the address and the token's project, then "Try again" |
+| Reason `branch-not-found` | The branch does not exist in that repository. Connect again with another branch, or empty for the default branch |
+| Reason `network-failed` | The VM cannot reach the GitLab host (DNS, firewall, TLS certificate). Test from the VM with `curl -I https://<host>` |
+| Reasons `timeout` and `too-large` | The copy took over 10 minutes or the git data passed 2 GB; the partial files were removed. Use a smaller repository or branch; there is no setting to raise the limits |
+| Reasons `interrupted`, `runner-unavailable`, `confinement-failed` | `app` or `runner` restarted during the job, or the launcher refused or could not isolate it. "Try again"; if it repeats, see the `runner-unavailable` and `confinement-failed` rows above |
+| Reason `folder-in-use` | The folder under `/data/repos` already holds a checkout with another `origin` (or another project uses it). Pick another folder; on the VM, move the old one aside only if you know it is unused |
+| Reasons `clone-failed` and `adopt-failed` | `clone-failed`: anything else, including the checkout step; the failed step's last lines are in the repository's "Output". `adopt-failed`: the folder's `.git/config` could not be rewritten; look at `logs --tail 50 runner`, or clone it again |
+| Dependencies `failed` (`install-failed`, `timeout`) or `manual` (`no-lockfile`) | The install step failed or took over 10 minutes (read its output on the Repositories tab; "Install again" after fixing), or the repository has neither `pnpm-lock.yaml` nor `package-lock.json`: install by hand with `p repo <name> -- ...` (section 4) |
+| `app` logs `runner: scratch-kept JOB-...` | Like `scratch-kept <runId>` above, for a repository job: the job's scratch folder `/srv/test-bench/data/test-bench/tmp/JOB-...` was kept because the container may still be running. Check for a leftover container (`docker ps -a --filter label=test-bench.job-id=JOB-...`; `docker rm -f` it), then delete the folder. It can hold the job's token file for a moment: if `run.env` is still in it, treat the token as exposed and revoke it in GitLab |
 | A Playwright suite fails with `Executable doesn't exist at /data/ms-playwright/...` | That repository has no browsers of its own, or not for its Playwright version: `p browsers <name>` (section 4). Browsers installed for one repository are never seen by another, and the shared folder from before ADR 0005 (browser folders directly in `/srv/test-bench/data/ms-playwright`, such as `chromium-<n>`) is no longer used: delete those folders on the VM once, keeping the per-repository `<name>` folders |
 | A suite run ends `error` with `confinement-failed`, or `prepare: confinement-failed` | The run container could not confine itself, so the command never started. `logs --tail 50 runner` shows `launcher: <container> confinement-failed "<stderr>"`: `test-bench: confinement-failed` means `run-entry.sh` could not add the metadata routes (`NET_ADMIN` missing); `run-exec: not-confined <checks>` names what was not dropped (`uid`, `groups`, `capprm`, `no-new-privs`, `seccomp`, `route-169.254.169.254`, ...). Usually a changed Docker setup (userns-remap, a seccomp or AppArmor policy). Do not loosen the template or run suites elsewhere; escalate to the EM |
 | `pdf` logs "No usable sandbox" on the VM while the image check passes | AppArmor blocks unprivileged user namespaces (Ubuntu 24.04 `kernel.apparmor_restrict_unprivileged_userns`; not checked on a VM yet). Do not use `apparmor=unconfined` or `seccomp=unconfined`, add `SYS_ADMIN`, or change the host sysctl: each opens far more than chromium needs. PDF export stays down; escalate to the EM, who decides with the architect and the PM (a new ADR: a host AppArmor profile for `pdf` or the `--no-sandbox` fallback, ADR 0002) |
@@ -367,6 +424,8 @@ secrets/vault_passphrase    generated in step 3
 secrets/admin_password      generated in step 3
 ```
 
+To try Connect GitLab in the trial, add `TB_GIT_HOSTS=<gitlab host>` to the trial's `.env` (the line is not in
+the helper above; the trial's containers must reach that host). Without it every connect is refused.
 The trial gets the `pdf` service (PDF export) and the `runner` service (suite runs, one container each)
 from `compose.yaml` like a VM; they need no step of their own.
 `TB_DATA` is ignored in the trial: `local.yaml` replaces the `data` volume with the `tb-data` volume in `app`

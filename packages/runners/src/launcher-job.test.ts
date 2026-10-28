@@ -1,0 +1,392 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, rmSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, request, type Server } from "node:http";
+import type { Duplex } from "node:stream";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { repositoryOrigin, repositoryPresence, runJob } from "./confined.ts";
+import { parseOrigin, REPO_JOB, RUN_ENTRY, RUN_ENV, SENTINEL, startLauncher } from "./launcher.ts";
+
+// Repository jobs of the hosted launcher (ADR 0007) against a stand-in Docker Engine that also carries out the
+// fixed mkdir and rm commands on the test's folders, so the launcher's own folder checks see their effect.
+const JOB_ID = "JOB-20261028T101500Z-0A1B2C3D";
+const PROJECT = "tbjob";
+let base: string;
+let volumeRoot: string;
+let dataDir: string;
+let repos: string;
+let gitRoot: string;
+let scratch: string;
+let engineSocket: string;
+let engineServer: Server;
+let launcher: ReturnType<typeof startLauncher>;
+let launcherSocket: string;
+
+interface Container {
+  id: string;
+  name: string;
+  body: any;
+  stream?: Duplex;
+  removed: boolean;
+}
+const containers: Container[] = [];
+/** How a container behaves, by its step (the last part of its name); default: sentinel and exit 0. */
+let behave: (step: string) => { output?: Array<[1 | 2, string]>; exit?: number; keepOpen?: boolean } = () => ({});
+const stepOf = (container: Container) => container.name.slice(`${PROJECT}-job-${JOB_ID}-`.length);
+
+const pipe = (name: string) => (process.platform === "win32" ? `\\\\.\\pipe\\tb-${name}-${randomUUID()}` : join(base, name + ".sock"));
+const frame = (type: 1 | 2, text: string) => {
+  const data = Buffer.from(text);
+  const header = Buffer.alloc(8);
+  header[0] = type;
+  header.writeUInt32BE(data.length, 4);
+  return Buffer.concat([header, data]);
+};
+
+function engineHandler(req: IncomingMessage, body: string): [number, unknown] {
+  const url = new URL(req.url ?? "", "http://engine");
+  const key = `${req.method} ${url.pathname}`;
+  if (key === "GET /version") return [200, { ApiVersion: "1.47" }];
+  if (key === "GET /v1.45/containers/self-id/json")
+    return [200, { Image: "sha256:launcher-image", Mounts: [{ Type: "volume", Name: "tbjob_data", Destination: volumeRoot }], Config: { Labels: { "com.docker.compose.project": PROJECT } } }];
+  if (key === `GET /v1.45/networks/${PROJECT}-runs`)
+    return [200, { Driver: "bridge", EnableIPv6: false, Internal: false, Options: { "com.docker.network.bridge.enable_icc": "false" }, Labels: { "test-bench.runs": PROJECT } }];
+  if (key === "GET /v1.45/containers/json") return [200, []];
+  if (key === "POST /v1.45/containers/create") {
+    const container = { id: "j" + containers.length, name: url.searchParams.get("name")!, body: JSON.parse(body), removed: false };
+    containers.push(container);
+    return [201, { Id: container.id }];
+  }
+  let match = /^\/v1\.45\/containers\/([^/]+)\/(start|wait|stop)$/.exec(url.pathname);
+  const container = match && containers.find((item) => item.id === match![1]);
+  if (req.method === "POST" && match && container) {
+    const how = { output: [[1, SENTINEL + "\n"]] as Array<[1 | 2, string]>, exit: 0, keepOpen: false, ...behave(stepOf(container)) };
+    if (match[2] === "start") {
+      // The fixed folder commands act on the real folders, as uid 1000 would in the container.
+      const [, , program, ...args] = container.body.Cmd as string[];
+      if (program === "/usr/bin/mkdir") for (const path of args.slice(2)) mkdirSync(path, { recursive: true });
+      if (program === "/usr/bin/rm") for (const path of args.slice(2)) rmSync(path, { recursive: true, force: true });
+      for (const [type, text] of how.output) container.stream?.write(frame(type, text));
+      if (!how.keepOpen) container.stream?.end();
+      return [204, null];
+    }
+    if (match[2] === "wait") return [200, { StatusCode: how.exit }];
+    container.stream?.end();
+    return [204, null];
+  }
+  match = /^\/v1\.45\/containers\/([^/]+)$/.exec(url.pathname);
+  if (req.method === "DELETE" && match) {
+    const found = containers.find((item) => item.id === match![1]);
+    if (found) found.removed = true;
+    return [204, null];
+  }
+  return [404, { message: "unexpected " + key }];
+}
+
+function call(path: string, body?: unknown, onResponse?: () => void) {
+  let req: ReturnType<typeof request>;
+  const done = new Promise<{ status: number; text: string; lines: any[] }>((resolve, reject) => {
+    req = request({ socketPath: launcherSocket, method: body === undefined ? "GET" : "POST", path }, (res) => {
+      onResponse?.();
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        const lines = res.headers["content-type"] === "application/x-ndjson" ? text.split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+        resolve({ status: res.statusCode ?? 0, text, lines });
+      });
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+  return { done, abort: () => req.destroy() };
+}
+
+async function until(check: () => boolean) {
+  for (let i = 0; i < 100 && !check(); i++) await new Promise((done) => setTimeout(done, 50));
+  assert.ok(check(), "condition not reached");
+}
+
+const URL_OK = "https://gitlab.example.com/group/app.git";
+const clone = (name: string, overrides: Record<string, unknown> = {}) => ({ op: "clone", jobId: JOB_ID, repository: join(repos, name), url: URL_OK, branch: null, fresh: false, ...overrides });
+const mounts = (container: Container) => container.body.HostConfig.Mounts.map((mount: any) => `${mount.Target}:${mount.VolumeOptions.Subpath}:${mount.ReadOnly ? "ro" : "rw"}`);
+const exists = (path: string) => stat(path).then(() => true, () => false);
+
+before(async () => {
+  base = await realpath(await mkdtemp(join(tmpdir(), "tb-launcher-job-")));
+  volumeRoot = join(base, "data");
+  dataDir = join(volumeRoot, "test-bench");
+  repos = join(volumeRoot, "repos");
+  gitRoot = join(volumeRoot, "git");
+  scratch = join(dataDir, "tmp", JOB_ID);
+  for (const dir of [join(repos, "web", "node_modules", "@playwright", "test"), join(repos, "plain"), join(gitRoot, "web"), scratch]) await mkdir(dir, { recursive: true });
+  await writeFile(join(repos, "web", "node_modules", "@playwright", "test", "cli.js"), "");
+  engineSocket = pipe("engine");
+  engineServer = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const [status, body] = engineHandler(req, Buffer.concat(chunks).toString("utf8"));
+      res.writeHead(status, { "Content-Type": "application/json" }).end(body === null ? undefined : JSON.stringify(body));
+    });
+  });
+  engineServer.on("upgrade", (req: IncomingMessage, stream: Duplex) => {
+    const id = /containers\/([^/]+)\/attach/.exec(req.url ?? "")?.[1];
+    const container = containers.find((item) => item.id === id);
+    if (!container) return void stream.destroy();
+    stream.on("error", () => {});
+    container.stream = stream;
+    stream.write("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
+  });
+  await new Promise<void>((done) => engineServer.listen(engineSocket, done));
+  launcherSocket = pipe("launcher");
+  launcher = startLauncher(launcherSocket, { docker: engineSocket, dataDir, self: "self-id" });
+  await new Promise<void>((done) => (launcher.server.listening ? done() : launcher.server.once("listening", done)));
+});
+after(async () => {
+  await launcher.close();
+  await new Promise((done) => engineServer.close(done));
+  await rm(base, { recursive: true, force: true });
+});
+
+test("validation per operation: exact keys, job ID, repository shape, address, branch; no container for any refusal", async () => {
+  await mkdir(join(repos, "hand", ".git"), { recursive: true });
+  const linked = join(repos, "linked");
+  const canLink = await symlink(dataDir, linked, "dir").then(() => true, () => false);
+  const cases: Array<[unknown, number, string]> = [
+    [{ ...clone("web"), extra: 1 }, 400, "invalid"],
+    [{ ...clone("web"), op: "update" }, 400, "invalid"],
+    [{ ...clone("web"), op: "run" }, 400, "invalid"],
+    [{ op: "clone", jobId: JOB_ID }, 400, "invalid"],
+    [clone("web", { jobId: "RUN-20261028T101500Z-0A1B2C3D" }), 400, "invalid"],
+    [clone("web", { jobId: "JOB-1-../../x" }), 400, "invalid"],
+    [clone("web", { url: "https://oauth2:secret@gitlab.example.com/group/app.git" }), 400, "invalid"],
+    [clone("web", { url: "http://gitlab.example.com/group/app.git" }), 400, "invalid"],
+    [clone("web", { url: "ext::sh -c id" }), 400, "invalid"],
+    [clone("web", { branch: "-upload-pack=x" }), 400, "invalid"],
+    [clone("web", { branch: "a..b" }), 400, "invalid"],
+    [clone("web", { fresh: "yes" }), 400, "invalid"],
+    [clone("web", { jobId: "JOB-20261028T101500Z-FFFFFFFF" }), 400, "invalid"],
+    [clone("web", { repository: join(repos, "..", "web") }), 400, "repository-not-allowed"],
+    [clone("web", { repository: join(repos, "web", "nested") }), 400, "repository-not-allowed"],
+    [clone("web", { repository: "repos/web" }), 400, "repository-not-allowed"],
+    [clone("hand", { fresh: true }), 409, "folder-in-use"],
+    [{ op: "adopt", jobId: JOB_ID, repository: join(repos, "missing"), url: URL_OK }, 400, "repository-not-allowed"],
+    [{ op: "adopt", jobId: JOB_ID, repository: join(repos, "web"), url: URL_OK, branch: null }, 400, "invalid"],
+    [{ op: "install", jobId: JOB_ID, repository: join(repos, "plain") }, 400, "no-lockfile"],
+    [{ op: "browsers", jobId: JOB_ID, repository: join(repos, "plain") }, 400, "tool-not-installed"],
+    [{ op: "install", jobId: JOB_ID, repository: join(repos, "plain"), argv: ["sh"] }, 400, "invalid"],
+  ];
+  if (canLink) {
+    cases.push([clone("linked"), 400, "repository-not-allowed"]);
+    cases.push([{ op: "install", jobId: JOB_ID, repository: linked }, 400, "repository-not-allowed"]);
+  }
+  const before = containers.length;
+  for (const [body, status, code] of cases) {
+    const reply = await call("/job", body).done;
+    assert.deepEqual([reply.status, JSON.parse(reply.text).error], [status, code], JSON.stringify(body));
+  }
+  assert.equal(containers.length, before, "no container created");
+  assert.ok(await exists(join(repos, "hand", ".git")), "a hand clone is never touched");
+});
+
+test("clone: fetch holds the git directory and run.env but no checkout; checkout holds the git directory read-only and no env file", async () => {
+  behave = () => ({});
+  const start = containers.length;
+  const reply = await call("/job", clone("web", { branch: "feature/x" })).done;
+  assert.equal(reply.status, 200, reply.text);
+  assert.deepEqual(reply.lines.at(-1), { exit: 0 });
+  const steps = containers.slice(start);
+  assert.deepEqual(steps.map(stepOf), ["fetch", "checkout"]);
+  const [fetch, checkout] = steps as [Container, Container];
+  const gitDir = join(gitRoot, "web");
+  const repo = join(repos, "web");
+  assert.deepEqual(mounts(fetch), [`${gitDir}:git/web:rw`, `${scratch}:test-bench/tmp/${JOB_ID}:rw`]);
+  assert.deepEqual(fetch.body.Cmd, [join(scratch, "run.env"), "/tmp", process.execPath, REPO_JOB, "fetch", gitDir, URL_OK, "feature/x"]);
+  assert.deepEqual(mounts(checkout), [`${gitDir}:git/web:ro`, `${repo}:repos/web:rw`]);
+  assert.deepEqual(checkout.body.Cmd, ["-", "/tmp", process.execPath, REPO_JOB, "checkout", gitDir, repo, "1"]);
+  for (const container of steps) {
+    assert.equal(container.name, `${PROJECT}-job-${JOB_ID}-${stepOf(container)}`);
+    assert.deepEqual(container.body.Labels, { "test-bench.run-of": PROJECT, "test-bench.job-id": JOB_ID });
+    assert.deepEqual(container.body.Env, RUN_ENV, "constant environment: the credential only travels in run.env");
+    assert.deepEqual(container.body.Entrypoint, [RUN_ENTRY]);
+    assert.ok(!JSON.stringify(container.body).includes("TB_GIT"), "no credential variable in the configuration");
+    assert.ok(container.removed);
+  }
+  // Default branch: an empty argument, the script asks GitLab.
+  const next = containers.length;
+  await call("/job", clone("web")).done;
+  assert.equal(containers[next]!.body.Cmd.at(-1), "");
+});
+
+test("clone: the fetch's code when it fails (no checkout), 20 when the checkout fails, confinement-failed as its own line", async () => {
+  behave = (step) => (step === "fetch" ? { exit: 10 } : {});
+  let start = containers.length;
+  assert.deepEqual((await call("/job", clone("web")).done).lines.at(-1), { exit: 10 });
+  assert.deepEqual(containers.slice(start).map(stepOf), ["fetch"]);
+  behave = (step) => (step === "checkout" ? { exit: 1 } : {});
+  assert.deepEqual((await call("/job", clone("web")).done).lines.at(-1), { exit: 20 });
+  behave = (step) => (step === "fetch" ? { output: [[1, "not the sentinel\n"]] } : {});
+  start = containers.length;
+  assert.deepEqual((await call("/job", clone("web")).done).lines, [{ error: "confinement-failed" }]);
+  assert.deepEqual(containers.slice(start).map(stepOf), ["fetch"]);
+  assert.ok(containers.slice(start).every((item) => item.removed));
+});
+
+test("fresh clone: cleans first, creates both folders, and removes them again after a failure", async () => {
+  behave = (step) => (step === "fetch" ? { output: [[1, SENTINEL + "\n"], [2, "fatal: repository not found\n"]], exit: 11 } : {});
+  await mkdir(join(repos, "new", "partial"), { recursive: true });
+  const start = containers.length;
+  const reply = await call("/job", clone("new", { fresh: true })).done;
+  assert.deepEqual(reply.lines.at(-1), { exit: 11 });
+  assert.ok(reply.lines.some((line) => line.s === "stderr" && line.d.includes("not found")));
+  const steps = containers.slice(start);
+  assert.deepEqual(steps.map(stepOf), ["pre-clean", "folders", "fetch", "post-clean"]);
+  assert.deepEqual(mounts(steps[0]!), [`${repos}:repos:rw`, `${gitRoot}:git:rw`]);
+  assert.deepEqual(steps[0]!.body.Cmd, ["-", repos, "/usr/bin/rm", "-rf", "--", join(repos, "new"), join(gitRoot, "new")]);
+  assert.deepEqual(steps[1]!.body.Cmd, ["-", volumeRoot, "/usr/bin/mkdir", "-p", "--", join(repos, "new"), join(gitRoot, "new")]);
+  assert.ok(!(await exists(join(repos, "new"))) && !(await exists(join(gitRoot, "new"))), "nothing left that could count as on the VM");
+
+  behave = () => ({});
+  assert.deepEqual((await call("/job", clone("new", { fresh: true })).done).lines.at(-1), { exit: 0 });
+  assert.ok((await exists(join(repos, "new"))) && (await exists(join(gitRoot, "new"))), "kept after success");
+});
+
+test("fresh clone: a hang-up during the fetch still removes the folders inside the slot; /idle waits for it", async () => {
+  behave = (step) => (step === "fetch" ? { keepOpen: true } : {});
+  await rm(join(repos, "hang"), { recursive: true, force: true });
+  let opened!: () => void;
+  const started = new Promise<void>((done) => (opened = done));
+  const start = containers.length;
+  const job = call("/job", clone("hang", { fresh: true }), () => opened());
+  await started;
+  await until(() => containers.slice(start).some((item) => stepOf(item) === "fetch"));
+  assert.ok(await exists(join(repos, "hang")));
+  job.abort();
+  await job.done.catch(() => {});
+  assert.equal((await call("/idle").done).status, 200);
+  const steps = containers.slice(start);
+  assert.deepEqual(steps.map(stepOf), ["pre-clean", "folders", "fetch", "post-clean"]);
+  assert.ok(steps.every((item) => item.removed), "every container removed before /idle answered");
+  assert.ok(!(await exists(join(repos, "hang"))) && !(await exists(join(gitRoot, "hang"))));
+  behave = () => ({});
+});
+
+test("adopt, install and browsers: fixed commands, the checkout only, never the git directory", async () => {
+  behave = () => ({});
+  await writeFile(join(repos, "web", "pnpm-lock.yaml"), "");
+  await writeFile(join(repos, "plain", "package-lock.json"), "{}");
+  const run = async (body: Record<string, unknown>) => {
+    const start = containers.length;
+    const reply = await call("/job", { jobId: JOB_ID, ...body }).done;
+    assert.deepEqual(reply.lines.at(-1), { exit: 0 }, reply.text);
+    return containers.slice(start);
+  };
+  const [adopt] = await run({ op: "adopt", repository: join(repos, "web"), url: URL_OK });
+  assert.deepEqual(adopt!.body.Cmd, ["-", "/tmp", process.execPath, REPO_JOB, "adopt", join(repos, "web"), URL_OK]);
+  assert.deepEqual(mounts(adopt!), [`${join(repos, "web")}:repos/web:rw`]);
+  const [pnpm] = await run({ op: "install", repository: join(repos, "web") });
+  assert.deepEqual(pnpm!.body.Cmd, ["-", join(repos, "web"), "corepack", "pnpm", "install", "--frozen-lockfile"]);
+  assert.deepEqual(mounts(pnpm!), [`${join(repos, "web")}:repos/web:rw`]);
+  const [npm] = await run({ op: "install", repository: join(repos, "plain") });
+  assert.deepEqual(npm!.body.Cmd, ["-", join(repos, "plain"), "npm", "ci"]);
+  const steps = await run({ op: "browsers", repository: join(repos, "web") });
+  assert.deepEqual(steps.map(stepOf), ["browsers-folder", "browsers"]);
+  const browsers = steps[1]!;
+  assert.deepEqual(mounts(browsers), [`${join(repos, "web")}:repos/web:ro`, `${join(volumeRoot, "ms-playwright")}:ms-playwright/web:rw`]);
+  assert.deepEqual(browsers.body.Cmd, ["-", join(repos, "web"), process.execPath, join(repos, "web", "node_modules", "@playwright", "test", "cli.js"), "install", "chromium"]);
+  assert.ok(browsers.body.Env.includes("PLAYWRIGHT_BROWSERS_PATH=" + join(volumeRoot, "ms-playwright")));
+  for (const container of [adopt!, pnpm!, npm!, ...steps]) assert.ok(!mounts(container).some((mount: string) => mount.includes(":git/")), "no git directory");
+});
+
+test("busy: a job and a run share the one slot", async () => {
+  behave = (step) => (step === "fetch" ? { keepOpen: true } : {});
+  let opened!: () => void;
+  const started = new Promise<void>((done) => (opened = done));
+  const job = call("/job", clone("web"), () => opened());
+  await started;
+  const busy = await call("/job", { op: "install", jobId: JOB_ID, repository: join(repos, "web") }).done;
+  assert.deepEqual([busy.status, JSON.parse(busy.text).error], [409, "busy"]);
+  assert.equal((await call("/run", {}).done).status, 409);
+  job.abort();
+  await job.done.catch(() => {});
+  assert.equal((await call("/idle").done).status, 200);
+  behave = () => ({});
+});
+
+test("GET /repositories lists real folders only; GET /repositories/<name> reads the origin fail-closed", async () => {
+  await writeFile(join(repos, "a-file"), "");
+  await symlink(join(repos, "web"), join(repos, "web-link"), "dir").catch(() => {});
+  const list = await call("/repositories").done;
+  assert.equal(list.status, 200);
+  const present: string[] = JSON.parse(list.text).present;
+  assert.ok(present.includes("web") && present.includes("plain"));
+  assert.ok(!present.includes("a-file") && !present.includes("web-link"));
+
+  await writeFile(join(gitRoot, "web", "config"), `[core]\n\tbare = true\n[remote "origin"]\n\turl = ${URL_OK}\n`);
+  assert.deepEqual(JSON.parse((await call("/repositories/web").done).text), { present: true, origin: URL_OK, managed: true });
+  await writeFile(join(repos, "hand", ".git", "config"), `[remote "origin"]\n\turl = https://oauth2:glpat-x@gitlab.example.com/group/hand.git\n`);
+  assert.deepEqual(JSON.parse((await call("/repositories/hand").done).text), { present: true, origin: "https://gitlab.example.com/group/hand.git", managed: false }, "user info stripped");
+  assert.deepEqual(JSON.parse((await call("/repositories/plain").done).text), { present: true, origin: null, managed: false });
+  assert.deepEqual(JSON.parse((await call("/repositories/nothing").done).text), { present: false, origin: null, managed: false });
+  // A config that is a link is never read.
+  await rm(join(repos, "hand", ".git", "config"));
+  await symlink(join(gitRoot, "web", "config"), join(repos, "hand", ".git", "config")).catch(() => {});
+  assert.equal(JSON.parse((await call("/repositories/hand").done).text).origin, null);
+  for (const name of ["..", ".git", "a%2Fb", "-x"]) assert.equal((await call("/repositories/" + name).done).status, 400, name);
+});
+
+test("origin parser: anything unusual reads as no origin", () => {
+  const good = `[core]\n\tbare = false\n[remote "origin"]\n\turl = ${URL_OK}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
+  assert.equal(parseOrigin(good), URL_OK);
+  assert.equal(parseOrigin(`[REMOTE "origin"]\n\tURL = ${URL_OK}\n`), URL_OK, "section and key names are case-insensitive");
+  for (const bad of [
+    "",
+    `[remote "origin"]\n\turl = ${URL_OK}\n[remote "origin"]\n\turl = ${URL_OK}\n`,
+    `[remote "origin"]\n\turl = ${URL_OK}\n[remote "origin"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
+    `[remote "origin"]\n\turl = ${URL_OK}\n\turl = https://other.example.com/x\n`,
+    `[include]\n\tpath = /etc/other\n[remote "origin"]\n\turl = ${URL_OK}\n`,
+    `[includeIf "gitdir:/"]\n\tpath = x\n[remote "origin"]\n\turl = ${URL_OK}\n`,
+    `[remote "origin"]\n\turl = "${URL_OK}"\n`,
+    `[remote "origin"]\n\turl = ${URL_OK}\\\n`,
+    `[remote "origin"]\n\turl = ${URL_OK} # comment\n`,
+    `[remote "origin"]\n\turl = ${URL_OK}#x\n`,
+    `[remote.origin]\n\turl = ${URL_OK}\n`,
+    `[remote "Origin"]\n\turl = ${URL_OK}\n`,
+    `url = ${URL_OK}\n[remote "origin"]\n`,
+    `[remote "origin"] url = ${URL_OK}\n`,
+    `[core]\n\tsshCommand = "evil"\n[remote "origin"]\n\turl = ${URL_OK}\n`,
+    `[remote "origin"]\n\turl = ${URL_OK}\n\tpushurl = https://oauth2:tok@gitlab.example.com/group/app.git\n`,
+    `[url "https://oauth2:tok@gitlab.example.com/"]\n\tinsteadOf = https://gitlab.example.com/\n[remote "origin"]\n\turl = ${URL_OK}\n`,
+    `[remote "origin"]\n\turl = ${URL_OK}\n[remote "other"]\n\turl = https://tok@gitlab.example.com/x.git\n`,
+    `[http]\n\textraHeader = Authorization: Basic abc\n[remote "origin"]\n\turl = ${URL_OK}\n`,
+    `[remote "origin"]\n\turl = ${URL_OK}\n\tExtraHeader = x\n`,
+    `[remote "origin"]\n\turl = git@gitlab.example.com:group/app.git\n`,
+  ])
+    assert.equal(parseOrigin(bad), null, bad);
+});
+
+test("app side: runJob streams and reports refusals; presence and origin, null when the launcher is unavailable", async () => {
+  behave = (step) => (step === "fetch" ? { output: [[1, SENTINEL + '\nTEST_BENCH_RESULT {"branch":"main","commit":"0123456789ab"}\n']] } : {});
+  const lines: string[] = [];
+  const options = { socket: launcherSocket, timeoutMs: 60_000, maxOutputBytes: 1024 * 1024, signal: new AbortController().signal, onLine: (line: string) => void lines.push(line) };
+  const done = await runJob({ ...options, body: clone("web") });
+  assert.deepEqual([done.exitCode, done.refused, done.started, done.idle], [0, null, true, true]);
+  assert.ok(lines.includes('TEST_BENCH_RESULT {"branch":"main","commit":"0123456789ab"}'));
+  const refused = await runJob({ ...options, body: clone("hand", { fresh: true }) });
+  assert.deepEqual([refused.exitCode, refused.refused, refused.started], [null, "folder-in-use", false]);
+  assert.equal((await runJob({ ...options, body: { op: "install", jobId: JOB_ID, repository: join(repos, "nothing-here") } })).refused, "repository-not-allowed");
+  const gone = await runJob({ ...options, socket: pipe("nobody"), body: clone("web") });
+  assert.deepEqual([gone.refused, gone.started], ["runner-unavailable", false]);
+
+  assert.ok((await repositoryPresence(launcherSocket))!.has("web"));
+  assert.equal(await repositoryPresence(pipe("nobody")), null);
+  assert.deepEqual(await repositoryOrigin(launcherSocket, "web"), { present: true, origin: URL_OK, managed: true });
+  assert.equal(await repositoryOrigin(launcherSocket, "../x"), null, "400 is no answer");
+  assert.equal(await repositoryOrigin(pipe("nobody"), "web"), null);
+  behave = () => ({});
+});

@@ -33,7 +33,11 @@ const engine = {
   version: "1.56",
   network: null as Record<string, unknown> | null,
   networkCreated: null as Record<string, unknown> | null,
-  leftovers: [{ Id: "leftover-1" }] as Array<{ Id: string }>,
+  leftovers: [
+    { Id: "leftover-1", Labels: { "test-bench.run-id": RUN_ID } },
+    { Id: "leftover-job", Labels: { "test-bench.job-id": "JOB-20261023T101500Z-0A1B2C3D" } },
+    { Id: "leftover-prepare", Labels: { "test-bench.prepare": "1" } },
+  ] as Array<{ Id: string; Labels: Record<string, string> }>,
   removedLeftovers: [] as string[],
   containers: [] as Container[],
   // What the next container prints and how it ends.
@@ -176,9 +180,9 @@ test("health: creates the runs network with IPv6 and inter-container traffic off
   assert.equal(engine.networkCreated?.EnableIPv6, false);
   assert.equal(engine.networkCreated?.Internal, false);
   assert.deepEqual(engine.networkCreated?.Options, { "com.docker.network.bridge.enable_icc": "false" });
-  assert.deepEqual(engine.removedLeftovers, ["leftover-1"]);
-  // Run containers only: a prepare container has no run ID and is left alone.
-  assert.deepEqual(JSON.parse(engine.leftoverFilter!), { label: [`test-bench.run-of=${PROJECT}`, "test-bench.run-id"] });
+  // Run and job containers: an operator's prepare container is left alone.
+  assert.deepEqual(engine.removedLeftovers, ["leftover-1", "leftover-job"]);
+  assert.deepEqual(JSON.parse(engine.leftoverFilter!), { label: [`test-bench.run-of=${PROJECT}`] });
 });
 
 test("health: refuses an Engine older than API 1.45 and a runs network that differs", async () => {

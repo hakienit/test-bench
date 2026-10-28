@@ -123,3 +123,88 @@ test("a project with queued or running work cannot be deleted", async () => {
     await rm(base, { recursive: true, force: true });
   }
 });
+
+const TIE = "2026-03-01T10:00:00.000Z";
+
+/** A finished run with a fixed created_at; runs made in a row with one timestamp are tied, the later call has the higher rowid. */
+function finishedRun(db: Awaited<ReturnType<typeof setup>>["db"], projectId: string, suiteId: string, createdAt: string, results: ReturnType<typeof result>[] = [result("T01", "passed")]) {
+  const run = createRun(db, { projectId, suiteId, label: "S", createdAt });
+  updateRunStatus(db, run.id, "running");
+  saveResults(db, run.id, results);
+  updateRunStatus(db, run.id, results.some((r) => r.status === "failed") ? "failed" : "passed");
+  return run;
+}
+
+test("AC5: listRuns lists runs created in the same millisecond newest insertion first", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const suite = createSuite(db, project.id, { name: "S", kind: "vitest" });
+    const [a, b, c] = [1, 2, 3].map(() => finishedRun(db, project.id, suite.id, TIE));
+    const page = listRuns(db, { suiteId: suite.id });
+    assert.equal(page.total, 3);
+    assert.deepEqual(page.items.map((r) => r.id), [c!.id, b!.id, a!.id]);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("AC6: paging tied runs one at a time shows each run once and total stays 3", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const suite = createSuite(db, project.id, { name: "S", kind: "vitest" });
+    const [a, b, c] = [1, 2, 3].map(() => finishedRun(db, project.id, suite.id, TIE));
+    const pages = [0, 1, 2].map((offset) => listRuns(db, { projectId: project.id, limit: 1, offset }));
+    assert.deepEqual(pages.map((p) => p.total), [3, 3, 3]);
+    assert.deepEqual(pages.map((p) => p.items.map((r) => r.id)), [[c!.id], [b!.id], [a!.id]]);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("AC7: a filtered page of tied runs with limit 2 and offset 1 holds the middle and oldest run", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const suite = createSuite(db, project.id, { name: "S", kind: "vitest" });
+    const [a, b] = [1, 2, 3].map(() => finishedRun(db, project.id, suite.id, TIE));
+    for (const filter of [{ suiteId: suite.id }, { status: "passed", projectId: project.id }]) {
+      const page = listRuns(db, { ...filter, limit: 2, offset: 1 });
+      assert.equal(page.total, 3);
+      assert.deepEqual(page.items.map((r) => r.id), [b!.id, a!.id], JSON.stringify(filter));
+    }
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("AC8: flakyCases with window 1 counts only the later of two tied runs", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const suite = createSuite(db, project.id, { name: "S", kind: "vitest" });
+    finishedRun(db, project.id, suite.id, TIE, [result("X", "passed", true)]); // A: flaky
+    finishedRun(db, project.id, suite.id, TIE, [result("X", "passed")]); // B: clean
+    assert.deepEqual(flakyCases(db, suite.id, 1), []);
+    assert.deepEqual(flakyCases(db, suite.id, 2).map((c) => c.caseId), ["X"], "window 2 counts both runs");
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("AC9: flakyCases with window 2 counts both tied runs", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const suite = createSuite(db, project.id, { name: "S", kind: "vitest" });
+    finishedRun(db, project.id, suite.id, TIE, [result("X", "passed")]);
+    finishedRun(db, project.id, suite.id, TIE, [result("X", "failed")]);
+    const found = flakyCases(db, suite.id, 2).find((c) => c.caseId === "X");
+    assert.deepEqual(found && [found.passed, found.failed], [1, 1]);
+    // Window 1 keeps only the later run, which failed.
+    assert.deepEqual(flakyCases(db, suite.id, 1), []);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});

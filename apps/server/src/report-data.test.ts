@@ -60,3 +60,51 @@ test("summary and gate read the newest finished run of each suite inside the ran
     await rm(base, { recursive: true, force: true });
   }
 });
+
+/** A project with a fixed report range and a helper that finishes a run of one suite at a fixed created_at. */
+async function tieProject() {
+  const base = await mkdtemp(join(tmpdir(), "tb-report-data-"));
+  const db = openDb(await prepareDataDir(join(base, "data")));
+  const project = createProject(db, { name: "Tie" });
+  const range = { from: "2026-10-01T00:00:00.000Z", to: "2026-10-15T00:00:00.000Z", now: new Date("2026-10-15T00:00:00.000Z") };
+  const finish = (suiteId: string, createdAt: string, status: "passed" | "failed") => {
+    const run = createRun(db, { projectId: project.id, suiteId, label: "S", createdAt });
+    updateRunStatus(db, run.id, "running");
+    saveResults(db, run.id, [result(status === "failed" ? "TIE01" : "OK01", status)]);
+    updateRunStatus(db, run.id, status);
+    return run;
+  };
+  return { base, db, project, range, finish };
+}
+
+test("AC11: report last run and failures come from the later of two tied runs", async () => {
+  const { base, db, project, range, finish } = await tieProject();
+  try {
+    const suite = createSuite(db, project.id, { name: "Two", kind: "vitest" });
+    const tiedAt = "2026-10-10T10:00:00.000Z";
+    finish(suite.id, tiedAt, "passed"); // A
+    const b = finish(suite.id, tiedAt, "failed"); // B
+    const data = buildReportData(db, { projectId: project.id, kind: "gate", ...range });
+    assert.equal(data.suites.find((s) => s.name === "Two")!.last?.id, b.id);
+    assert.deepEqual(data.failures.map((f) => [f.suite, f.caseId]), [["Two", "TIE01"]]);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("AC12: report history of 10 marks starts at the later of two tied oldest runs", async () => {
+  const { base, db, project, range, finish } = await tieProject();
+  try {
+    const suite = createSuite(db, project.id, { name: "Eleven", kind: "vitest" });
+    finish(suite.id, "2026-10-02T10:00:00.000Z", "failed"); // A
+    finish(suite.id, "2026-10-02T10:00:00.000Z", "passed"); // B
+    for (let day = 3; day <= 11; day++) finish(suite.id, `2026-10-${String(day).padStart(2, "0")}T10:00:00.000Z`, "passed");
+    const history = buildReportData(db, { projectId: project.id, kind: "gate", ...range }).suites.find((s) => s.name === "Eleven")!.history;
+    assert.equal(history.length, 10);
+    assert.equal(history[0], "P", "oldest mark is B (passed), not A (failed)");
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});

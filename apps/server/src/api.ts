@@ -98,7 +98,8 @@ function overview(db: Db, visible: Set<string> | null) {
   const latest = db
     .prepare(
       `SELECT r.* FROM runs r
-        WHERE r.suite_id IS NOT NULL AND r.created_at = (SELECT MAX(created_at) FROM runs WHERE suite_id = r.suite_id)`,
+        WHERE r.suite_id IS NOT NULL
+          AND r.rowid = (SELECT rowid FROM runs WHERE suite_id = r.suite_id ORDER BY created_at DESC, rowid DESC LIMIT 1)`,
     )
     .all() as Array<Record<string, unknown>>;
   return listProjects(db)

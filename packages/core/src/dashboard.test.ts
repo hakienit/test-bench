@@ -139,3 +139,51 @@ test("catalog orders runs with equal created_at by insertion, newest first", asy
     await rm(base, { recursive: true, force: true });
   }
 });
+
+const TIE = "2026-03-01T10:00:00.000Z";
+const outcome = { title: "T01", file: null, durationMs: 1, retries: 0, flaky: false, errorCode: null, message: null };
+
+test("AC13: a suite's 12-run history keeps the later of two tied oldest runs", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-dash-"));
+  const db = openDb(await prepareDataDir(join(base, "data")));
+  try {
+    const project = createProject(db, { name: "P" });
+    const suite = createSuite(db, project.id, { name: "UI", kind: "playwright" });
+    const ids = Array.from({ length: 13 }, (_, i) => {
+      // The two oldest (A, B) are tied; each later run is one minute newer.
+      const createdAt = i < 2 ? TIE : new Date(Date.parse(TIE) + i * 60_000).toISOString();
+      const run = createRun(db, { projectId: project.id, suiteId: suite.id, label: "UI", createdAt });
+      updateRunStatus(db, run.id, "running");
+      saveResults(db, run.id, [{ ...outcome, caseId: "T01", status: "passed" }]);
+      updateRunStatus(db, run.id, "passed");
+      return run.id;
+    });
+    const history = projectDashboard(db, project.id).suites.find((s) => s.id === suite.id)!.history;
+    assert.equal(history.length, 12);
+    assert.equal(history[0]!.id, ids[1], "oldest shown is B, not A");
+    assert.equal(history.at(-1)!.id, ids[12]);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("AC14: recent runs keep the later of two tied oldest runs", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-dash-"));
+  const db = openDb(await prepareDataDir(join(base, "data")));
+  try {
+    const project = createProject(db, { name: "P" });
+    const suite = createSuite(db, project.id, { name: "UI", kind: "playwright" });
+    const ids = Array.from({ length: 6 }, (_, i) => {
+      const createdAt = i < 2 ? TIE : new Date(Date.parse(TIE) + i * 60_000).toISOString();
+      return createRun(db, { projectId: project.id, suiteId: suite.id, label: "UI", createdAt }).id;
+    });
+    const { recent } = projectDashboard(db, project.id);
+    assert.equal(recent.length, 5);
+    assert.equal(recent.at(-1)!.id, ids[1], "oldest shown is B, not A");
+    assert.equal(recent[0]!.id, ids[5]);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});

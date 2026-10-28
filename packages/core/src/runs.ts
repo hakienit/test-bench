@@ -164,7 +164,7 @@ export function listRuns(
   const offset = Math.max(filters.offset ?? 0, 0);
   const { n } = db.prepare("SELECT COUNT(*) AS n FROM runs" + clause).get(...values) as { n: number };
   const rows = db
-    .prepare("SELECT * FROM runs" + clause + " ORDER BY created_at DESC LIMIT ? OFFSET ?")
+    .prepare("SELECT * FROM runs" + clause + " ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?")
     .all(...values, limit, offset) as Row[];
   return { total: n, items: rows.map(run) };
 }
@@ -274,7 +274,7 @@ export function flakyCases(db: Db, suiteId: string, window = 20) {
       `SELECT r.case_id AS caseId, MAX(r.title) AS title,
               SUM(r.status = 'passed') AS passed, SUM(r.status = 'failed') AS failed, SUM(r.flaky) AS retried
          FROM results r
-         JOIN (SELECT id FROM runs WHERE suite_id = ? AND status IN ('passed', 'failed') ORDER BY created_at DESC LIMIT ?) recent
+         JOIN (SELECT id FROM runs WHERE suite_id = ? AND status IN ('passed', 'failed') ORDER BY created_at DESC, rowid DESC LIMIT ?) recent
            ON recent.id = r.run_id
         GROUP BY r.case_id
        HAVING (SUM(r.status = 'passed') > 0 AND SUM(r.status = 'failed') > 0) OR SUM(r.flaky) > 0

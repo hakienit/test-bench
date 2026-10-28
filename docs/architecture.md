@@ -193,7 +193,10 @@ sequenceDiagram
 ```
 
 Cancel, timeout and shutdown end the whole process tree (`taskkill /T` on Windows, process group on
-Linux, SIGKILL 5 s after SIGTERM). On restart, runs still marked running become `error /
+Linux and macOS, SIGKILL 5 s after SIGTERM). AI agent jobs kill their tree or group at once. On Linux
+and macOS a descendant that deliberately leaves the group (its own session or process group) is not
+reached and may outlive the run or job; an agent job still ends with `agent-timeout` or `cancelled`
+within 3 s of the stop (TB-014). On restart, runs still marked running become `error /
 server-restarted` and queued runs are cancelled.
 
 On a hosted instance the runner child is not a child of the server: the server sends the command to the

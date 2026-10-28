@@ -42,11 +42,11 @@ export function catalog(db: Db, projectId: string): CatalogEntry[] {
   const rows = db
     .prepare(
       `SELECT case_id, title, file, status, flaky, run_id, created_at, suite FROM (
-         SELECT r.case_id, r.title, r.file, r.status, r.flaky, r.run_id, u.created_at, s.name AS suite,
-                ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY u.created_at DESC) AS rn
+         SELECT r.case_id, r.title, r.file, r.status, r.flaky, r.run_id, u.created_at, s.name AS suite, u.rowid AS seq,
+                ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY u.created_at DESC, u.rowid DESC) AS rn
            FROM results r JOIN runs u ON u.id = r.run_id LEFT JOIN suites s ON s.id = u.suite_id
           WHERE u.project_id = ? AND u.status IN ('passed', 'failed'))
-        WHERE rn <= 10 ORDER BY created_at DESC, case_id`,
+        WHERE rn <= 10 ORDER BY created_at DESC, seq DESC, case_id`,
     )
     .all(projectId) as Row[];
   const automated = new Map<string, { title: string; file: string | null; suite: string | null; history: CatalogEntry["history"]; at: string }>();

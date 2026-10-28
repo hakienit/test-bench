@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -44,6 +44,22 @@ test("a missing denylist fails in CI and only warns locally", async () => {
     assert.equal(run({}), 0);
     assert.equal(run({ CI: "true" }), 1);
     assert.equal(run({ CI: "true", TEST_BENCH_DENYLIST: "acme corp" }), 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the guard scans when started through a symlinked path", async () => {
+  // Without realpath the main block was skipped and the guard exited 0 without scanning; CI with no denylist must exit 1.
+  const root = await mkdtemp(join(tmpdir(), "coupling-guard-"));
+  try {
+    await mkdir(join(root, "real", "scripts"), { recursive: true });
+    await copyFile(fileURLToPath(new URL("coupling-guard.mjs", import.meta.url)), join(root, "real", "scripts", "coupling-guard.mjs"));
+    await symlink(join(root, "real"), join(root, "link"), process.platform === "win32" ? "junction" : "dir");
+    const result = spawnSync(process.execPath, [join(root, "link", "scripts", "coupling-guard.mjs")], {
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, CI: "true" },
+    });
+    assert.equal(result.status, 1);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

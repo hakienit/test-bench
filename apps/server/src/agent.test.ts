@@ -71,10 +71,13 @@ process.stdin.on("end", () => {
   );
   const writer = await script(
     "write-agent",
-    `import { writeFileSync } from "node:fs";
+    `import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 let prompt = "";
+const present = (path) => { try { return !!lstatSync(path); } catch { return false; } };
 process.stdin.on("data", (c) => (prompt += c));
 process.stdin.on("end", () => {
+  // What a reworking agent can see before it writes anything.
+  if (prompt.includes("Reviewer feedback")) console.log("seen test-results=" + present("test-results") + " node_modules=" + present("node_modules") + " package-changed=" + (readFileSync("package.json", "utf8") === "{}"));
   writeFileSync("tests/ai.test.mjs", 'import { it, expect } from "vitest";\\nit("AI01 added by the agent", () => expect(2 + 2).toBe(4));\\n');
   if (prompt.includes("TWO-FILES")) writeFileSync("tests/extra.test.mjs", 'import { it } from "vitest";\\nit("extra", () => {});\\n');
   if (prompt.includes("FAIL-RERUN")) process.exit(3);
@@ -97,9 +100,10 @@ process.stdin.on("end", () => {
   agent.providerSource = async () => [fake("script-write", "write", writer), fake("script-text", "text", text)];
 
   // A git copy of the sample project, its packages linked from the original, and a bare remote.
+  // Git-ignored output of earlier runs in the original (test-results after a local e2e run) stays out of the commit.
   const repo = join(base, "repo");
   remote = join(base, "remote.git");
-  await cp(SAMPLE, repo, { recursive: true, filter: (source) => !source.includes("node_modules") });
+  await cp(SAMPLE, repo, { recursive: true, filter: (source) => !/node_modules|test-results/.test(source) });
   await symlink(join(SAMPLE, "node_modules"), join(repo, "node_modules"), process.platform === "win32" ? "junction" : "dir");
   await writeFile(join(repo, ".gitignore"), "node_modules\n");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
@@ -249,7 +253,9 @@ test("a reviewer rejects one hunk and asks for changes; the agent works on in th
   assert.equal(reviewed.worktree, done.worktree);
   // The stand-in agent follows its original prompt (TWO-FILES) again and adds the fix.
   assert.deepEqual((await agent.diff(job.id)).files.map((file) => file.path).sort(), ["tests/ai.test.mjs", "tests/extra.test.mjs", "tests/fixed.test.mjs"]);
-  // The agent's second pass ran without the run output, the changed tracked file or the node_modules link.
+  // The agent's second pass saw neither the run output, the changed tracked file nor the node_modules link.
+  assert.equal(String(reviewed.output!.summary).split("\n")[0], "seen test-results=false node_modules=false package-changed=false");
+  // They are also gone after it.
   assert.equal(await stat(join(done.worktree!, "test-results")).then(() => true, () => false), false);
   assert.notEqual(await readFile(join(done.worktree!, "package.json"), "utf8"), "{}");
   assert.equal(await stat(join(done.worktree!, "node_modules")).then(() => true, () => false), false);

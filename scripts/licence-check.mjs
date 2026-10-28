@@ -1,5 +1,6 @@
 // Fails when a production dependency of any workspace package has a non-permissive licence (AC6).
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 export const ALLOWED = new Set([
@@ -34,11 +35,20 @@ export function disallowed(byLicence) {
     .flatMap(([licence, packages]) => packages.map((item) => item.name + " (" + licence + ")"));
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  // Run through pnpm's own entry: Windows cannot spawn pnpm.cmd without a shell.
+/**
+ * Command and arguments that run pnpm from `npm_execpath`. A JS entry runs through node because Windows
+ * cannot spawn pnpm.cmd without a shell; a native pnpm binary (standalone install) runs directly.
+ */
+export function pnpmCommand(execpath, args) {
+  return /\.[cm]?js$/i.test(execpath) ? [process.execPath, [execpath, ...args]] : [execpath, args];
+}
+
+// realpath: node resolves the main module's symlinks, argv[1] keeps them, so compare the real paths.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const pnpm = process.env.npm_execpath;
   if (!pnpm) throw new Error("Run through pnpm: pnpm licences");
-  const output = execFileSync(process.execPath, [pnpm, "-r", "licenses", "list", "--prod", "--json"], {
+  const [command, args] = pnpmCommand(pnpm, ["-r", "licenses", "list", "--prod", "--json"]);
+  const output = execFileSync(command, args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   });

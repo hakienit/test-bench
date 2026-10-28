@@ -73,9 +73,9 @@ export function previousRun(db: Db, run: Run): Run | null {
   if (!run.suiteId) return null;
   const row = db
     .prepare(
-      "SELECT id FROM runs WHERE suite_id = ? AND target = ? AND created_at < ? AND status IN ('passed', 'failed') AND case_filter IS NULL ORDER BY created_at DESC LIMIT 1",
+      "SELECT id FROM runs WHERE suite_id = ? AND target = ? AND (created_at, rowid) < (?, (SELECT rowid FROM runs WHERE id = ?)) AND status IN ('passed', 'failed') AND case_filter IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1",
     )
-    .get(run.suiteId, run.target, run.createdAt) as { id: string } | undefined;
+    .get(run.suiteId, run.target, run.createdAt, run.id) as { id: string } | undefined;
   return row ? getRun(db, row.id) : null;
 }
 
@@ -101,9 +101,9 @@ export function compareRun(db: Db, runId: string) {
       ? (
           db
             .prepare(
-              "SELECT DISTINCT r.case_id AS caseId FROM results r JOIN runs u ON u.id = r.run_id WHERE u.suite_id = ? AND u.created_at < ? AND r.status = 'failed'",
+              "SELECT DISTINCT r.case_id AS caseId FROM results r JOIN runs u ON u.id = r.run_id WHERE u.suite_id = ? AND (u.created_at, u.rowid) < (?, (SELECT rowid FROM runs WHERE id = ?)) AND r.status = 'failed'",
             )
-            .all(run.suiteId, run.createdAt) as Array<{ caseId: string }>
+            .all(run.suiteId, run.createdAt, run.id) as Array<{ caseId: string }>
         ).map((row) => row.caseId)
       : [],
   );

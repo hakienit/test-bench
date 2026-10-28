@@ -1,9 +1,11 @@
 // Writes THIRD_PARTY_NOTICES.md: every production dependency with its licence and the licence and
 // NOTICE texts it ships. `--check` fails when the file is out of date (run in pnpm check and CI).
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pnpmCommand } from "./licence-check.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const OUTPUT = join(ROOT, "THIRD_PARTY_NOTICES.md");
@@ -17,6 +19,25 @@ async function texts(dir) {
     if (body) parts.push("#### " + name + "\n\n```text\n" + body.replaceAll("```", "'''") + "\n```");
   }
   return parts;
+}
+
+// `pnpm licenses list` reports only the platform packages installed on the host, and their shipped texts
+// exist only there, so the file describes one platform: the image (and CI `check`), linux x64 on glibc.
+// The lockfile has no libc field, so any linux x64 install gets both the -gnu and the -musl packages and the
+// file lists both; musl hosts need no special case.
+export const IMAGE_PLATFORM = "linux-x64";
+
+export function onImagePlatform(platform = process.platform, arch = process.arch) {
+  return `${platform}-${arch}` === IMAGE_PLATFORM;
+}
+
+/** Null when this platform may run the command; else the message and exit code to stop with. */
+export function platformGate(check, platform = process.platform, arch = process.arch, ci = process.env.CI) {
+  if (onImagePlatform(platform, arch)) return null;
+  if (check && ci) return { exitCode: 1, message: `notices check must run on linux x64 in CI, not ${platform} ${arch}: THIRD_PARTY_NOTICES.md describes the ${IMAGE_PLATFORM} image.` };
+  return check
+    ? { exitCode: 0, message: `notices check skipped: THIRD_PARTY_NOTICES.md describes the ${IMAGE_PLATFORM} image; CI checks it.` }
+    : { exitCode: 1, message: `Refusing to write THIRD_PARTY_NOTICES.md on ${platform} ${arch}: it describes the linux x64 image. Run it in a linux/amd64 container (see README.md).` };
 }
 
 /** Input: `pnpm licenses list --json` output (keyed by licence). */
@@ -46,11 +67,16 @@ export async function render(byLicence) {
   ].join("\n");
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  // Run through pnpm's own entry: Windows cannot spawn pnpm.cmd without a shell.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const gate = platformGate(process.argv.includes("--check"));
+  if (gate) {
+    process.stderr.write(gate.message + "\n");
+    process.exit(gate.exitCode);
+  }
   const pnpm = process.env.npm_execpath;
   if (!pnpm) throw new Error("Run through pnpm: pnpm notices");
-  const json = execFileSync(process.execPath, [pnpm, "-r", "licenses", "list", "--prod", "--json"], {
+  const [command, args] = pnpmCommand(pnpm, ["-r", "licenses", "list", "--prod", "--json"]);
+  const json = execFileSync(command, args, {
     cwd: ROOT,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,

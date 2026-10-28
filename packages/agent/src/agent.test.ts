@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { openDb, prepareDataDir } from "@test-bench/core";
 import {
   agentBranch,
@@ -38,6 +39,15 @@ async function script(name: string, body: string) {
   const path = join(base, name + ".mjs");
   await writeFile(path, body);
   return path;
+}
+
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function provider(command: string, capability: "text" | "write"): Provider {
@@ -101,17 +111,48 @@ test("runAgent: text answers come back as JSON, write agents change only their f
   await assert.rejects(runAgent({ provider: provider(marking, "text"), prompt: "x", signal: AbortSignal.abort() }), /agent-cancelled/);
   assert.equal(await stat(marker).then(() => true, () => false), false, "a job cancelled before it started never runs");
 
-  // Like the codex npm shim on Windows: the wrapper's own child holds stdout open, so only a tree kill ends the job.
+  // The wrapper's own child holds stdout open, so only a tree kill ends the job. Detached on Windows only (like the codex npm shim);
+  // on POSIX it stays in the agent's process group, which the kill reaches.
   const pidFile = join(base, "grandchild.pid");
   const wrapper = await script(
     "wrapper",
     `import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(pidFile)}, String(spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: "inherit", detached: true }).pid));
+writeFileSync(${JSON.stringify(pidFile)}, String(spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: "inherit", detached: process.platform === "win32" }).pid));
 setTimeout(() => {}, 60_000);`,
   );
   await assert.rejects(runAgent({ provider: provider(wrapper, "text"), prompt: "x", signal, timeoutMs: 1000 }), /agent-timeout/);
   const grandchild = Number(await readFile(pidFile, "utf8"));
-  assert.throws(() => process.kill(grandchild, 0), "the wrapper's child ends with the job");
+  try {
+    // A killed process can stay a zombie until it is reaped, so poll briefly.
+    for (let i = 0; i < 40 && alive(grandchild); i++) await sleep(50);
+    assert.equal(alive(grandchild), false, "the wrapper's child ends with the job");
+  } finally {
+    if (alive(grandchild)) process.kill(grandchild, "SIGKILL");
+  }
+});
+
+test("runAgent: a deliberately detached descendant may outlive the job, which still ends with agent-timeout", { skip: process.platform === "win32" }, async () => {
+  const pidFile = join(base, "detached.pid");
+  const wrapper = await script(
+    "detached-wrapper",
+    `import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(pidFile)}, String(spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: "inherit", detached: true }).pid));
+setTimeout(() => {}, 60_000);`,
+  );
+  const started = Date.now();
+  try {
+    await assert.rejects(runAgent({ provider: provider(wrapper, "text"), prompt: "x", signal: new AbortController().signal, timeoutMs: 1000 }), /agent-timeout/);
+    assert.ok(Date.now() - started <= 1000 + 5000, "the job ends within the deadline plus the 3 s grace, not when the detached child exits");
+  } finally {
+    const pid = Number(await readFile(pidFile, "utf8").catch(() => "0"));
+    if (pid) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  }
 });
 
 test("the escape probe passes a contained agent and fails one that breaks out", async () => {

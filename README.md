@@ -157,7 +157,11 @@ repository:
   by Test Bench ends with one "Contributors" section naming Test Bench, and nothing else is credited.
 - Private notes (benchmarks, pilot-client material, the denylist) live outside the repository; link
   them for local work with `pnpm private:link <folder>` (git ignores `private/`).
-- After changing dependencies, run `pnpm notices` and commit `THIRD_PARTY_NOTICES.md`.
+- After changing dependencies, regenerate `THIRD_PARTY_NOTICES.md` and commit it. The file describes the
+  linux x64 image, so `pnpm notices` writes it only on linux x64 and `pnpm notices --check` is skipped
+  elsewhere (CI checks it). On another machine, run it in a container from a copy of the checkout
+  without `node_modules`, then copy the file back:
+  `docker run --rm --platform linux/amd64 -v "$COPY":/w -w /w node:24.22.1-bookworm-slim sh -c "corepack enable && pnpm install --frozen-lockfile --ignore-scripts && pnpm notices"`
 
 ## License
 

@@ -1,3 +1,4 @@
+import "../../scripts/realpath-tmpdir.mjs";
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +20,7 @@ const GIT_SAMPLE = join(scratch, "sample-repo");
 const sample = resolve(here, "../../examples/sample-project");
 if (!process.env.TB_E2E_PREPARED) {
   process.env.TB_E2E_PREPARED = "1";
-  cpSync(sample, GIT_SAMPLE, { recursive: true, filter: (source) => !source.includes("node_modules") });
+  cpSync(sample, GIT_SAMPLE, { recursive: true, filter: (source) => !/node_modules|test-results/.test(source) });
   symlinkSync(join(sample, "node_modules"), join(GIT_SAMPLE, "node_modules"), process.platform === "win32" ? "junction" : "dir");
   writeFileSync(join(GIT_SAMPLE, ".gitignore"), "node_modules\n");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd });

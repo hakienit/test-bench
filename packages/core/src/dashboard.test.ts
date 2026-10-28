@@ -114,3 +114,28 @@ test("catalog keeps hash-suffixed case IDs in time order under their title ID", 
     await rm(base, { recursive: true, force: true });
   }
 });
+
+test("catalog orders runs with equal created_at by insertion, newest first", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-dash-"));
+  const db = openDb(await prepareDataDir(join(base, "data")));
+  try {
+    const project = createProject(db, { name: "P" });
+    const suite = createSuite(db, project.id, { name: "UI", kind: "playwright" });
+    const statuses = ["passed", "failed", "passed", "failed", "passed"] as const;
+    const ids = statuses.map((status) => {
+      const run = createRun(db, { projectId: project.id, suiteId: suite.id, label: "UI" });
+      updateRunStatus(db, run.id, "running");
+      saveResults(db, run.id, [{ caseId: "T01", title: "T01", file: null, status, durationMs: 1, retries: 0, flaky: false, errorCode: null, message: null }]);
+      updateRunStatus(db, run.id, status);
+      return run.id;
+    });
+    db.prepare("UPDATE runs SET created_at = '2026-01-01T00:00:00.000Z' WHERE project_id = ?").run(project.id);
+    const entry = catalog(db, project.id).find((item) => item.key === "T01")!;
+    assert.deepEqual(entry.history.map((item) => item.runId), [...ids].reverse());
+    assert.equal(entry.latestRunId, ids[4]);
+    assert.equal(entry.flips, 4);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});

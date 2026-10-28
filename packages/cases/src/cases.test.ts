@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { runSandboxed } from "../import/worker-process.mjs";
 import { caseTemplate, EXPORT_FORMATS, exportCases, extractText, importCases, runReport, sandboxDeadlineMs, useTestDeadline } from "./index.ts";
 
@@ -58,17 +60,38 @@ test("rejects unknown formats, bad schemas, deep JSON and oversized uploads with
   assert.equal(await code("xlsx", "not a zip"), "ZIP_INVALID");
 });
 
+test("TB-014 AC7-9: the worker refuses variables outside its list and tolerates the macOS one on darwin only", () => {
+  // Started directly with a controlled environment, so Linux CI proves the non-darwin refusal.
+  const worker = fileURLToPath(new URL("../import/import-worker.mjs", import.meta.url));
+  const body = JSON.stringify({ schemaVersion: 1, cases: [{ id: "LOGIN-01", module: "Auth", title: "Sign in", category: "functional", priority: "high", preconditions: [], steps: [{ action: "a", expected: "e" }], tags: [] }] });
+  const answer = (extra: Record<string, string>) => {
+    const out = spawnSync(process.execPath, [worker, "json"], { input: body, env: { PATH: process.env.PATH ?? "", ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}), ...extra }, encoding: "utf8" });
+    const parsed = JSON.parse(out.stdout);
+    return parsed.ok ? "ok" : parsed.code;
+  };
+  assert.equal(answer({}), "ok");
+  assert.equal(answer({ TEST_BENCH_PROBE_SECRET: "synthetic" }), "ENV_BLOCKED");
+  assert.equal(answer({ __CF_USER_TEXT_ENCODING: "0x1F5:0x0:0x0" }), process.platform === "darwin" ? "ok" : "ENV_BLOCKED");
+  assert.equal(answer({ __CF_USER_TEXT_ENCODING: "0x1F5:0x0:0x0", TEST_BENCH_PROBE_SECRET: "synthetic" }), "ENV_BLOCKED");
+});
+
 test("the sandbox gets only safe variables and stops at its deadline", async () => {
   process.env.TEST_BENCH_PROBE_SECRET = "synthetic";
+  const encoding = process.env.__CF_USER_TEXT_ENCODING;
+  process.env.__CF_USER_TEXT_ENCODING = encoding ?? "0x1F5:0x0:0x0";
   try {
     const probe = await runSandboxed("sandbox-probe.fixture.mjs", [], Buffer.alloc(0));
     assert.ok(!(probe.keys as string[]).includes("TEST_BENCH_PROBE_SECRET"));
+    // TB-014 AC10: the parent does not pass it; only macOS itself adds it to the new process.
+    if (process.platform !== "darwin") assert.ok(!(probe.keys as string[]).includes("__CF_USER_TEXT_ENCODING"));
     assert.deepEqual(await runSandboxed("sandbox-probe.fixture.mjs", ["hang"], Buffer.alloc(0), { timeoutMs: 300 }), {
       ok: false,
       code: "TIMEOUT",
     });
   } finally {
     delete process.env.TEST_BENCH_PROBE_SECRET;
+    if (encoding === undefined) delete process.env.__CF_USER_TEXT_ENCODING;
+    else process.env.__CF_USER_TEXT_ENCODING = encoding;
   }
 });
 

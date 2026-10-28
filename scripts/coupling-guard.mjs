@@ -1,6 +1,7 @@
 // Fails when Test Bench source refers to a specific project or names another testing product.
 // Generic patterns live here; client and vendor names come from a private denylist, so the guard
 // itself never names them: private/denylist.txt locally, TEST_BENCH_DENYLIST (one pattern per line) in CI.
+import { realpathSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { extname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,7 +47,8 @@ export async function findCoupling(root, patterns = GENERIC_PATTERNS) {
   return hits;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// realpath: a symlinked path must not skip the scan and exit 0 silently.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const denylist = await loadDenylist(root);
   if (!denylist.length)

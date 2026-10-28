@@ -331,6 +331,9 @@ async function main() {
     "PATH", "HOME", "TMPDIR", "SystemRoot", "windir", "TEMP", "TMP", "USERPROFILE",
     "HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "SYSTEMDRIVE", "USERDOMAIN", "USERNAME",
   ]);
+  // macOS adds __CF_USER_TEXT_ENCODING to every new process itself; the parent never passes it and
+  // the worker never reads it. Tolerated on darwin only, so other platforms keep the set above.
+  if (process.platform === "darwin") allowed.add("__CF_USER_TEXT_ENCODING");
   if (Object.keys(process.env).some((key) => !allowed.has(key)))
     fail("ENV_BLOCKED");
   const format = process.argv[2];

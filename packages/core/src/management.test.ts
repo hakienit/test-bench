@@ -161,6 +161,36 @@ test("run comparison, failure groups and the quarantine gate", async () => {
   }
 });
 
+test("run comparison orders runs with equal or back-dated created_at by insertion", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const suite = createSuite(db, project.id, { name: "UI", kind: "playwright" });
+    const run = (status: "passed" | "failed", createdAt: string, caseId = "A01") => {
+      const r = createRun(db, { projectId: project.id, suiteId: suite.id, label: "UI" });
+      updateRunStatus(db, r.id, "running");
+      saveResults(db, r.id, [{ caseId, title: caseId, file: null, status, durationMs: 1, retries: 0, flaky: false, errorCode: status === "failed" ? "assertion-failed" : null, message: null }]);
+      updateRunStatus(db, r.id, status);
+      db.prepare("UPDATE runs SET created_at = ? WHERE id = ?").run(createdAt, r.id);
+      return r;
+    };
+    const t = "2026-01-01T00:00:00.000Z";
+    const first = run("failed", t);
+    const second = run("failed", t);
+    assert.equal(compareRun(db, second.id).previousRunId, first.id);
+    assert.equal(compareRun(db, first.id).previousRunId, null);
+    // Earlier-inserted run with the same timestamp failed A01 already: not a first-time failure.
+    assert.deepEqual(compareRun(db, second.id).firstTimeFailures, []);
+    assert.deepEqual(compareRun(db, first.id).firstTimeFailures.map((c) => c.caseId), ["A01"]);
+    // Back-dated run inserted later: the previous run is the latest created_at, not the latest insert.
+    run("passed", "2025-06-01T00:00:00.000Z");
+    const third = run("passed", "2026-02-01T00:00:00.000Z");
+    assert.equal(compareRun(db, third.id).previousRunId, second.id);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
 test("traceability joins requirements, cases, automation, manual results and defects", async () => {
   const { base, db, project } = await setup();
   try {

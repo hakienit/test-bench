@@ -2,28 +2,40 @@ import { Badge, CountChip, EmptyState, ErrorBlock, HistoryStrip, LinkButton, Loa
 import { dashboardApi, errorMessage, type Dashboard } from "../api";
 import { NoProject } from "../components";
 import { useResource } from "../hooks";
+import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href, navigate } from "../router";
 import { ago, runTag, usePolling } from "../run-ui";
+import { SetupChecklist } from "./setup-checklist";
 
 const link = "rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus";
 
 /** Draft 1 frame (a): the morning glance for the chosen project. */
 export function OverviewPage() {
-  const { projects, projectId } = useProject();
-  if (!projectId)
-    return (
-      <>
-        <PageHeader title="Overview" />
-        <NoProject />
-      </>
-    );
-  return <ProjectOverview projectId={projectId} name={projects?.find((project) => project.id === projectId)?.name ?? ""} />;
+  const { projects, projectId, loading, reload } = useProject();
+  const { hosted, user } = useMe();
+  if (projectId) return <ProjectOverview key={projectId} projectId={projectId} name={projects?.find((project) => project.id === projectId)?.name ?? ""} />;
+  return (
+    <>
+      <PageHeader title="Overview" />
+      {noProjectBody()}
+    </>
+  );
+
+  // A hosted admin with no project gets the setup checklist; everyone else keeps NoProject.
+  function noProjectBody() {
+    if (!hosted || !user?.admin) return <NoProject />;
+    if (!projects && loading) return <Loading inset />;
+    // The list read failed; the checklist would spin with no error and no way to retry.
+    if (!projects) return <ErrorBlock onRetry={reload}>The project list could not be loaded.</ErrorBlock>;
+    return <SetupChecklist projectId={null} suites={0} />;
+  }
 }
 
 function ProjectOverview({ projectId, name }: { projectId: string; name: string }) {
   const dashboard = useResource(() => dashboardApi.dashboard(projectId), "dashboard:" + projectId);
   const data = dashboard.data;
+  const { hosted, user, can } = useMe();
   usePolling(true, dashboard.reload, 5000);
   const latest = data?.recent[0];
   return (
@@ -46,12 +58,15 @@ function ProjectOverview({ projectId, name }: { projectId: string; name: string 
               </LinkButton>
             )}
             {/* With no runs the empty block below holds the page's one primary. */}
-            <LinkButton variant={data && !data.recent.length ? "secondary" : "primary"} href={href("run")}>
-              ▶ Run suites
-            </LinkButton>
+            {can(projectId, "runs.start") && (
+              <LinkButton variant={data && !data.recent.length ? "secondary" : "primary"} href={href("run")}>
+                ▶ Run suites
+              </LinkButton>
+            )}
           </>
         }
       />
+      {hosted && user?.admin && <SetupChecklist projectId={projectId} suites={data?.suites.length ?? (dashboard.error !== undefined ? 0 : undefined)} />}
       {dashboard.error !== undefined && (
         <ErrorBlock onRetry={dashboard.reload}>
           {errorMessage(dashboard.error)}
@@ -61,14 +76,42 @@ function ProjectOverview({ projectId, name }: { projectId: string; name: string 
       {!data ? (
         !dashboard.error && <Loading />
       ) : (
-        <Loaded data={data} />
+        <Loaded data={data} projectId={projectId} />
       )}
     </>
   );
 }
 
-function Loaded({ data }: { data: Dashboard }) {
+function Loaded({ data, projectId }: { data: Dashboard; projectId: string }) {
+  const { can } = useMe();
   const noRuns = !data.recent.length;
+  const canRun = can(projectId, "runs.start");
+  const canManage = can(projectId, "suites.manage");
+  const hasSuites = data.suites.length > 0;
+  // Local mode can do everything, so it always takes the first branch of each case.
+  const askLead = "No suites yet. Ask a Lead or an admin to add one.";
+  const notRunner = "Runs are started by someone with permission to run suites.";
+  const emptyText = hasSuites
+    ? canRun
+      ? `No runs yet. Run ${data.suites[0]!.name} to set a baseline.`
+      : "No runs yet. " + notRunner
+    : canManage
+      ? "No suites yet. Add one to run tests from Test Bench."
+      : canRun
+        ? askLead
+        : askLead + " " + notRunner;
+  const emptyAction = (hasSuites ? canRun : canManage) ? (
+    <LinkButton href={href("run")}>{hasSuites ? "▶ Run suites" : "Add a suite"}</LinkButton>
+  ) : canRun ? undefined : (
+    <>
+      <LinkButton variant="secondary" href={href("history")}>
+        Run history
+      </LinkButton>
+      <LinkButton variant="secondary" href={href("cases")}>
+        Test cases
+      </LinkButton>
+    </>
+  );
   return (
     <>
       <div role="group" aria-label="Catalog filters" className="flex flex-wrap items-center gap-2.5">
@@ -81,13 +124,7 @@ function Loaded({ data }: { data: Dashboard }) {
 
       {noRuns && (
         <Panel>
-          <EmptyState
-            action={
-              <LinkButton href={href("run")}>{data.suites.length ? "▶ Run suites" : "Add a suite"}</LinkButton>
-            }
-          >
-            {data.suites.length ? `No runs yet. Run ${data.suites[0]!.name} to set a baseline.` : "No suites yet. Add one to run tests from Test Bench."}
-          </EmptyState>
+          <EmptyState action={emptyAction}>{emptyText}</EmptyState>
         </Panel>
       )}
 

@@ -180,10 +180,11 @@ export function NoProject() {
   const { hosted, user } = useMe();
   const { projects, loading } = useProject();
   if (!projects && loading) return <Loading inset />;
+  const mayCreate = !hosted || user?.admin;
   return (
     <Panel padding="none">
-      <EmptyState inset action={<LinkButton href={href("projects")}>Go to Projects</LinkButton>}>
-        {!hosted || user?.admin ? "No project yet. Create one on Projects to start testing." : "No project yet. Ask an admin to add you to one."}
+      <EmptyState inset action={mayCreate ? <LinkButton href={href("projects")}>Go to Projects</LinkButton> : undefined}>
+        {mayCreate ? "No project yet. Create one on Projects to start testing." : "No project yet. Ask an admin to add you to one."}
       </EmptyState>
     </Panel>
   );

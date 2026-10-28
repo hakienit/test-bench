@@ -27,6 +27,7 @@ import { useResource } from "../hooks";
 import { agentApi } from "../api-agent";
 import { useMe } from "../me-context";
 import { Integrations } from "./integrations";
+import { readLocation } from "../router";
 import { Members } from "./members";
 
 type Pending =
@@ -46,6 +47,12 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   const repositories = useResource(() => (showRepositories ? api.repositories(projectId) : Promise.resolve([])), projectId);
   const secrets = useResource(() => (showSecrets ? api.secrets(projectId) : Promise.resolve([])), projectId);
   const canDelete = !hosted || Boolean(user?.admin);
+  // `?tab=` picks a tab only if this account sees it; anything else keeps the first tab.
+  const showIntegrations = can(projectId, "integrations.manage");
+  const showMembers = hosted && user?.kind === "internal";
+  const shown = ["environments", showRepositories && "repositories", showSecrets && "secrets", showIntegrations && "integrations", showMembers && "members"];
+  const requestedTab = readLocation().query.get("tab");
+  const defaultTab = shown.find((key) => key && key === requestedTab) || undefined;
   const [dialog, setDialog] = useState<"environment" | "repository" | "secret" | null>(null);
   const [secretTarget, setSecretTarget] = useState<SecretInfo | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -108,13 +115,13 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         }
       />
 
-      <Tabs>
+      <Tabs defaultSelectedKey={defaultTab}>
         <TabList aria-label="Project settings">
           <Tab id="environments">Environments</Tab>
           {showRepositories && <Tab id="repositories">Repositories</Tab>}
           {showSecrets && <Tab id="secrets">Secrets</Tab>}
-          {can(projectId, "integrations.manage") && <Tab id="integrations">Integrations</Tab>}
-          {hosted && user?.kind === "internal" && <Tab id="members">Members</Tab>}
+          {showIntegrations && <Tab id="integrations">Integrations</Tab>}
+          {showMembers && <Tab id="members">Members</Tab>}
         </TabList>
 
         <TabPanel id="environments" className="flex flex-col gap-4">
@@ -181,7 +188,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
             error={repositories.error}
             onRetry={repositories.reload}
             empty={!repositories.data?.length}
-            emptyText="No repositories. Add the code your suites and AI jobs work on."
+            emptyText={hosted ? "No repositories. Add the folder under /data/repos that your suites run from." : "No repositories. Add the code your suites and AI jobs work on."}
           >
             <Table aria-label="Repositories">
               <TableHeader>
@@ -363,7 +370,11 @@ export function ProjectPage({ projectId }: { projectId: string }) {
             <TextField
               name="location"
               label="Location"
-              description="Absolute local path, https URL or git@host:group/repo.git. Never include a token."
+              description={
+                hosted
+                  ? "/data/repos/<name> on this instance, prepared on the VM. https URLs and other paths do not run suites here. Never include a token."
+                  : "Absolute local path, https URL or git@host:group/repo.git. Never include a token."
+              }
               isInvalid={!!errors.location}
               errorMessage={errors.location}
             />

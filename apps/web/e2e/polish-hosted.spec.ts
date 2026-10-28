@@ -216,13 +216,13 @@ test.describe("accounts that may not act", () => {
     expect(counts["viewer.one"]!.newProject).toBe(0);
   });
 
-  test("an account with no project is asked to see an admin, with a link to Projects (11)", async ({ browser }) => {
+  test("an account with no project is asked to see an admin, with no link to Projects (11, TB-002 8)", async ({ browser }) => {
     const page = await as(browser, "loner");
     await go(page, "history");
     const block = page.locator("main");
     await expect(block.getByText("No project yet. Ask an admin to add you to one.")).toBeVisible();
     await expect(block.getByText(/Create one on Projects/)).toHaveCount(0);
-    await expect(block.getByRole("link", { name: "Go to Projects" })).toHaveAttribute("href", "#/projects");
+    await expect(block.getByRole("link", { name: "Go to Projects" })).toHaveCount(0);
     await page.context().close();
   });
 

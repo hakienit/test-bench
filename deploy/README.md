@@ -214,6 +214,8 @@ Replace `<env>` with `dev`, `staging` or `production`.
 | Extend an external account | Edit its end date |
 | Lost every admin password | On the VM, stop the stack and restore from backup, or ask a developer to reset an account in `bench.db`; there is no back door by design |
 
+On a new instance each admin's Overview shows a setup checklist in this order: accounts and roles, project, repository on the VM (section 4), environment, suite, CI upload token.
+
 Leads manage the members of their project on the project's **Members** tab.
 
 ## 4. Running suites on a hosted instance

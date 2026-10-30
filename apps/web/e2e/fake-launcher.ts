@@ -7,7 +7,8 @@ import { join } from "node:path";
 // "down" switch, and a record of every request. It never starts a container.
 // Like the real launcher (packages/runners/src/launcher.ts) it validates every POST /job body before it answers:
 // exact key set per operation, jobId shape, `url` equal to its own URL.href with the https rules, `branch` null or a
-// valid name, `repository` /data/repos/<name>, a clone's scratch folder tmp/<jobId> present; it keeps one slot (a
+// valid name, `repository` /data/repos/<name>, a clone's or update's scratch folder tmp/<jobId> present; an update's
+// `base` null or 12 hex digits and its folder present on the fake VM (TB-004, plan 2.5); it keeps one slot (a
 // request while another is active answers 409 busy). Refusal codes: invalid, repository-not-allowed, no-lockfile,
 // tool-not-installed, busy, folder-in-use, runner-unavailable; `{"error":"confinement-failed"}` as a last line.
 // Used by apps/server/src/repositories.test.ts (own server process) and apps/web/e2e/repositories-hosted.spec.ts.
@@ -56,6 +57,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 /** Exact key sets of POST /job bodies, by operation (plan 2.7). */
 const KEYS: Record<string, string> = {
   clone: "branch,fresh,jobId,op,repository,url",
+  update: "base,branch,jobId,op,repository,url",
   adopt: "jobId,op,repository,url",
   install: "jobId,op,repository",
   browsers: "jobId,op,repository",
@@ -80,10 +82,13 @@ function validBranch(branch: unknown): boolean {
   );
 }
 
-/** The last line of a successful clone: what repo-job.mjs prints (plan 2.7). */
-export const resultLine = (branch: string, commit: string): [stream: "stdout", text: string] => [
+/**
+ * The last line of a successful clone or update: what repo-job.mjs prints (plan 2.7). `lockfileChanged` is the
+ * update's flag (TB-004); left out, the line has no such key (the app then counts it as true).
+ */
+export const resultLine = (branch: string, commit: string, lockfileChanged?: boolean): [stream: "stdout", text: string] => [
   "stdout",
-  "TEST_BENCH_RESULT " + JSON.stringify({ branch, commit }) + "\n",
+  "TEST_BENCH_RESULT " + JSON.stringify(lockfileChanged === undefined ? { branch, commit } : { branch, commit, lockfileChanged }) + "\n",
 ];
 
 export class FakeLauncher {
@@ -132,7 +137,7 @@ export class FakeLauncher {
     this.busy = false;
   }
 
-  /** Answers the next POST /job of this operation (`clone`, `adopt`, `install`, `browsers`) or POST /run (`run`) with this. */
+  /** Answers the next POST /job of this operation (`clone`, `update`, `adopt`, `install`, `browsers`) or POST /run (`run`) with this. */
   script(operation: string, ...replies: Script[]): void {
     this.scripts.set(operation, [...(this.scripts.get(operation) ?? []), ...replies]);
   }
@@ -161,6 +166,7 @@ export class FakeLauncher {
   private next(operation: string, body: Record<string, unknown>): Reply {
     const queued = this.scripts.get(operation)?.shift();
     if (queued) return typeof queued === "function" ? queued(body) : queued;
+    if (operation === "update") return { lines: [resultLine(typeof body.branch === "string" ? body.branch : "main", "0123456789ab", false)] };
     return operation === "clone" ? { lines: [resultLine("main", "0123456789ab")] } : {};
   }
 
@@ -172,11 +178,14 @@ export class FakeLauncher {
     if (!JOB_ID.test(String(body.jobId))) return "invalid";
     if ("url" in body && !validUrl(body.url)) return "invalid";
     if (operation === "clone" && ((body.branch !== null && !validBranch(body.branch)) || typeof body.fresh !== "boolean")) return "invalid";
+    if (operation === "update" && ((body.branch !== null && !validBranch(body.branch)) || (body.base !== null && !(typeof body.base === "string" && /^[0-9a-f]{12}$/.test(body.base))))) return "invalid";
     const repository = body.repository;
     const name = typeof repository === "string" && repository.startsWith("/data/repos/") ? repository.slice("/data/repos/".length) : "";
     if (!NAME.test(name)) return "repository-not-allowed";
-    // A clone writes its token into tmp/<jobId>/run.env first; the folder must be there.
-    if (operation === "clone" && this.dataDir) {
+    // An update never creates the checkout folder: a missing one is refused, as the real launcher does.
+    if (operation === "update" && !this.repositories.has(name)) return "repository-not-allowed";
+    // A clone or update writes its token into tmp/<jobId>/run.env first; the folder must be there.
+    if ((operation === "clone" || operation === "update") && this.dataDir) {
       try {
         if (!statSync(join(this.dataDir, "tmp", String(body.jobId))).isDirectory()) return "invalid";
       } catch {

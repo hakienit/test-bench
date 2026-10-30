@@ -364,6 +364,11 @@ export const MIGRATIONS: readonly string[] = [
   INSERT OR IGNORE INTO repository_folders (location, project_id)
     SELECT location, project_id FROM repositories WHERE location LIKE '/data/repos/%' ORDER BY created_at, rowid;
   `,
+  // The code a hosted run used (TB-004, ADR 0008): JSON {phase, commit, updateReason, dependenciesReason}. Null for every
+  // run on a repository not connected to GitLab and for every run before this migration.
+  `
+  ALTER TABLE runs ADD COLUMN code TEXT;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

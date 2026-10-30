@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { Badge, type BadgeTone } from "@test-bench/ui";
-import type { Project, RunStatus } from "./api";
+import type { Project, RunCode, RunStatus } from "./api";
 import { useProject } from "./project-context";
 
 const STATUS: Record<RunStatus, [BadgeTone, string]> = {
@@ -54,4 +54,74 @@ export function ago(iso: string, now = Date.now()) {
   if (minutes < 60) return minutes + "m ago";
   const hours = Math.round(minutes / 60);
   return hours < 24 ? hours + "h ago" : Math.round(hours / 24) + "d ago";
+}
+
+// Hosted repositories (TB-003, TB-004): reason texts shared by the Repositories tab and the run pages.
+export const REASONS: Record<string, string> = {
+  "authentication-failed":
+    "GitLab refused the token user name and token: the token may be wrong, expired or revoked, or lack the read_repository scope; a deploy token needs the user name GitLab showed with it.",
+  "repository-not-found": "GitLab found no repository at this address that the token can see. Check the address, and that the token has access to the project.",
+  "branch-not-found": "The branch does not exist in GitLab.",
+  "network-failed": "GitLab could not be reached from this instance.",
+  timeout: "Copying took longer than 10 minutes and was stopped.",
+  "too-large": "The repository is larger than 2 GB and was not copied.",
+  interrupted: "Test Bench or its runner restarted during the job. Try again.",
+  "runner-unavailable": "The runner service is not available. Ask an admin to check it.",
+  "confinement-failed": "The job could not be isolated, so it did not start. Ask an admin to check the runner service.",
+  "folder-in-use": "The folder already holds another checkout. Choose another folder.",
+  "clone-failed": "Copying from GitLab failed.",
+  "adopt-failed": "The existing folder could not be adopted.",
+};
+
+/** Wording of a failed update, used when the code is on the VM; the other reasons keep `REASONS`. */
+export const UPDATE_REASONS: Record<string, string> = {
+  "update-failed": "Updating from GitLab failed.",
+  "folder-missing": "The folder is missing on the VM. Use Try again to copy it again.",
+  "host-not-allowed": "This instance may no longer send a token to this host. Ask whoever operates the VM to add it to TB_GIT_HOSTS.",
+  timeout: "The update took longer than 10 minutes and was stopped.",
+  "too-large": "The repository's git data is larger than 2 GB, so the update was stopped.",
+  interrupted: "The update was stopped before it finished: Test Bench or its runner restarted, or its run was cancelled.",
+};
+
+export const DEPENDENCY_REASONS: Record<string, string> = {
+  "install-failed": "Install failed.",
+  timeout: "Install took longer than 10 minutes and was stopped.",
+  "no-lockfile": 'No pnpm-lock.yaml or package-lock.json: install it on the VM (deploy/README.md, "Running suites on a hosted instance").',
+};
+
+export const updateReasonText = (reason: string | null) => (reason && (UPDATE_REASONS[reason] ?? REASONS[reason])) || UPDATE_REASONS["update-failed"]!;
+export const dependencyReasonText = (reason: string | null) => (reason && (DEPENDENCY_REASONS[reason] ?? REASONS[reason])) || DEPENDENCY_REASONS["install-failed"]!;
+
+const OLDER_CODE = "Ran on older code because the update failed";
+const BAD_DEPENDENCIES = "Ran with dependencies that failed to install";
+
+/** Run lists: the warnings as text lines under the status badge. Renders nothing without a warning. */
+export function CodeNotes({ code }: { code?: RunCode }) {
+  if (!code?.updateReason && !code?.dependenciesReason) return null;
+  return (
+    <div className="mt-1 text-[11px] text-warning-fg">
+      {code.updateReason && <p>{OLDER_CODE}</p>}
+      {code.dependenciesReason && <p>{BAD_DEPENDENCIES}</p>}
+    </div>
+  );
+}
+
+/** Run page: the same warnings with their reasons. */
+export function CodeWarnings({ code }: { code?: RunCode }) {
+  if (!code?.updateReason && !code?.dependenciesReason) return null;
+  const box = "rounded-xl border border-warning bg-warning-subtle px-4 py-2.5 text-xs text-warning-fg";
+  return (
+    <>
+      {code.updateReason && (
+        <div role="status" className={box}>
+          {OLDER_CODE}. {updateReasonText(code.updateReason)}
+        </div>
+      )}
+      {code.dependenciesReason && (
+        <div role="status" className={box}>
+          {BAD_DEPENDENCIES}. {dependencyReasonText(code.dependenciesReason)}
+        </div>
+      )}
+    </>
+  );
 }

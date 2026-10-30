@@ -4,8 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  auditGit,
   createProject,
   createRepository,
+  createRun,
+  getRun,
+  listAudit,
+  runCode,
+  runCodes,
+  setRunCode,
   deleteProject,
   deleteRepository,
   folderInUse,
@@ -72,19 +79,19 @@ function connect(db: Db, projectId: string, folder: string, state: "waiting" | "
 test("migration 9: a new database has repository_git; a v8 database with repositories upgrades and keeps them", async () => {
   await withDb(async (db, dataDir) => {
     assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
-    assert.equal(MIGRATIONS.length, 9);
+    assert.ok(MIGRATIONS.length >= 9);
     const project = createProject(db, { name: "Old" });
     const repository = createRepository(db, project.id, { name: "web", location: "/data/repos/web" });
     const later = createProject(db, { name: "Later" });
     createRepository(db, later.id, { name: "web", location: "/data/repos/web" });
     createRepository(db, later.id, { name: "api", location: "/data/repos/api" });
     createRepository(db, later.id, { name: "local", location: "/srv/local" });
-    db.exec("DROP TABLE repository_folders; DROP TABLE repository_git; PRAGMA user_version = 8;");
+    db.exec("DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 8;");
     db.close();
 
     const upgraded = openDb(dataDir);
     try {
-      assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
+      assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
       assert.deepEqual(getRepository(upgraded, repository.id), repository);
       assert.equal(getRepositoryGit(upgraded, repository.id), null, "an existing repository is not connected");
       const columns = (upgraded.prepare("PRAGMA table_info(repository_git)").all() as Array<{ name: string }>).map((column) => column.name);
@@ -263,6 +270,89 @@ test("state: ready rule, interrupted at start, field-by-field views and the five
     deleteRepository(db, plain.id);
     deleteRepository(db, adopted.id);
     assert.equal(getRepositoryGit(db, adopted.id), null, "the sealed credential goes with the repository");
+  });
+});
+
+test("TB-004 ready rule: an update waiting or running keeps the last good code runnable; a clone or no code never is", async () => {
+  await withDb((db) => {
+    const project = createProject(db, { name: "P" });
+    const repository = connect(db, project.id, "web");
+    const adopted = connect(db, project.id, "old", "adopted");
+    const ready = (id: string) => gitReady(getRepositoryGit(db, id)!);
+    const table: Array<[string, string | null, string, boolean]> = [
+      ["waiting", "0123456789ab", "web", true],
+      ["updating", "0123456789ab", "web", true],
+      ["failed", "0123456789ab", "web", true],
+      ["cloning", "0123456789ab", "web", false],
+      ["waiting", null, "web", false],
+      ["updating", null, "web", false],
+      ["failed", null, "web", false],
+      ["updating", null, "old", true],
+      ["cloning", null, "old", false],
+    ];
+    for (const [state, commit, name, expected] of table) {
+      const id = name === "web" ? repository.id : adopted.id;
+      updateRepositoryGit(db, id, { state: state as "waiting", commit });
+      assert.equal(ready(id), expected, `${name} ${state} ${commit}`);
+    }
+  });
+});
+
+test("TB-004 interrupted at start: an update waiting or running ends failed / interrupted and keeps its commit", async () => {
+  await withDb((db) => {
+    const project = createProject(db, { name: "P" });
+    const updating = connect(db, project.id, "a");
+    const waiting = connect(db, project.id, "b");
+    const done = connect(db, project.id, "c");
+    updateRepositoryGit(db, updating.id, { state: "updating", commit: "0123456789ab", checkedOutBranch: "main", updatedAt: "2026-10-28T00:00:00.000Z" });
+    updateRepositoryGit(db, waiting.id, { state: "waiting", commit: "ba9876543210" });
+    updateRepositoryGit(db, done.id, { state: "up-to-date", commit: "aaaaaaaaaaaa" });
+    markGitInterrupted(db);
+    const a = getRepositoryGit(db, updating.id)!;
+    assert.deepEqual([a.state, a.reason, a.commit, a.checkedOutBranch, a.updatedAt], ["failed", "interrupted", "0123456789ab", "main", "2026-10-28T00:00:00.000Z"]);
+    assert.deepEqual([getRepositoryGit(db, waiting.id)!.state, getRepositoryGit(db, waiting.id)!.commit], ["failed", "ba9876543210"]);
+    assert.equal(getRepositoryGit(db, done.id)!.state, "up-to-date");
+  });
+});
+
+test("TB-004 auditGit: trigger and outcome; a run's job names the run instead of an account; no extra keys otherwise", async () => {
+  await withDb((db) => {
+    const project = createProject(db, { name: "P" });
+    const repository = connect(db, project.id, "web");
+    auditGit(db, "clone", repository.id, "lead.one", "up-to-date");
+    auditGit(db, "update", repository.id, "lead.one", "branch-not-found", { trigger: "manual" });
+    auditGit(db, "update", repository.id, "", "up-to-date", { trigger: "run", runId: "RUN-1" });
+    const [run, manual, clone] = listAudit(db, 3);
+    const base = { projectId: project.id, repository: "web" };
+    assert.deepEqual(clone!.detail, { ...base, user: "lead.one", outcome: "up-to-date" });
+    assert.deepEqual(manual!.detail, { ...base, trigger: "manual", user: "lead.one", outcome: "branch-not-found" });
+    assert.deepEqual(run!.detail, { ...base, trigger: "run", runId: "RUN-1", outcome: "up-to-date" });
+    assert.equal(run!.action, "repository.update");
+  });
+});
+
+test("TB-004 migration 10 and run code: a v9 database with runs upgrades with code null; set, read in one query, cleared", async () => {
+  await withDb(async (db, dataDir) => {
+    const project = createProject(db, { name: "P" });
+    const old = createRun(db, { projectId: project.id, suiteId: null, label: "Before" });
+    db.exec("ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 9;");
+    db.close();
+    const upgraded = openDb(dataDir);
+    try {
+      assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
+      assert.deepEqual(getRun(upgraded, old.id), old, "the Run shape does not change");
+      assert.equal(runCode(upgraded, old.id), null, "a run before the migration has no code");
+      const run = createRun(upgraded, { projectId: project.id, suiteId: null, label: "After" });
+      const code = { phase: "ready" as const, commit: "0123456789ab", updateReason: "network-failed", dependenciesReason: null };
+      setRunCode(upgraded, run.id, code);
+      assert.deepEqual(runCode(upgraded, run.id), code);
+      assert.deepEqual([...runCodes(upgraded, [old.id, run.id]).keys()], [run.id]);
+      assert.deepEqual(runCodes(upgraded, []).size, 0);
+      setRunCode(upgraded, run.id, null);
+      assert.equal(runCode(upgraded, run.id), null);
+    } finally {
+      upgraded.close();
+    }
   });
 });
 

@@ -6,7 +6,7 @@ import { getRepository, VM_REPOSITORY } from "./projects.ts";
 // Hosted repositories connected to GitLab (TB-003, ADR 0007). The sealed credential (token and user name) is read
 // only by the clone job; nothing here returns it.
 
-export type GitState = "waiting" | "cloning" | "up-to-date" | "adopted" | "failed";
+export type GitState = "waiting" | "cloning" | "updating" | "up-to-date" | "adopted" | "failed";
 export type Dependencies = "none" | "waiting" | "installing" | "installed" | "failed" | "manual";
 export type Presence = "on-vm" | "missing" | "unknown" | "not-runnable";
 
@@ -117,15 +117,18 @@ export function deleteRepositoryGit(db: Db, repositoryId: string): boolean {
   return db.prepare("DELETE FROM repository_git WHERE repository_id = ?").run(repositoryId).changes > 0;
 }
 
-/** The one rule for "the code is on the VM": a clone finished or a folder was adopted, and nothing copies now. */
+/**
+ * The one rule for "the code is on the VM": a clone finished or a folder was adopted, and no clone copies now. An
+ * update waiting or running keeps the last good code runnable (ADR 0008).
+ */
 export function gitReady(git: Pick<RepositoryGit, "commit" | "adopted" | "state">): boolean {
-  return (git.commit !== null || git.adopted) && git.state !== "waiting" && git.state !== "cloning";
+  return (git.commit !== null || git.adopted) && git.state !== "cloning";
 }
 
 /** Server start: jobs that were waiting or running are gone. */
 export function markGitInterrupted(db: Db) {
   db.exec(`
-    UPDATE repository_git SET state = 'failed', reason = 'interrupted' WHERE state IN ('waiting', 'cloning');
+    UPDATE repository_git SET state = 'failed', reason = 'interrupted' WHERE state IN ('waiting', 'cloning', 'updating');
     UPDATE repository_git SET dependencies = 'failed', dependencies_reason = 'interrupted' WHERE dependencies IN ('waiting', 'installing');
   `);
 }
@@ -158,10 +161,19 @@ export function gitHostList(value: string): string[] | null {
   return hosts.every((host) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$/.test(host)) ? hosts : null;
 }
 
-/** One entry per connection change or job; names and outcome only, never the token or its user name. */
-export function auditGit(db: Db, action: string, repositoryId: string, user: string, outcome: string) {
+/**
+ * One entry per connection change or job; names and outcome only, never the token or its user name. A job of a run's
+ * turn (TB-004) names the run instead of an account.
+ */
+export function auditGit(db: Db, action: string, repositoryId: string, user: string, outcome: string, extra: { trigger?: string; runId?: string } = {}) {
   const repository = getRepository(db, repositoryId);
-  audit(db, "repository." + action, repositoryId, { projectId: repository.projectId, repository: repository.name, user, outcome });
+  audit(db, "repository." + action, repositoryId, {
+    projectId: repository.projectId,
+    repository: repository.name,
+    ...(extra.trigger ? { trigger: extra.trigger } : {}),
+    ...(extra.runId ? { runId: extra.runId } : { user }),
+    outcome,
+  });
 }
 
 /** Built field by field, so nothing else of the row (the sealed credential) can reach a response. */

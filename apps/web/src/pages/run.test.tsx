@@ -36,17 +36,17 @@ describe("RunPage", () => {
   });
 });
 
-function stubRun(id: string, errorCode: string, status = "failed") {
+function stubRun(id: string, errorCode: string | null, status = "failed", extra: Record<string, unknown> = {}) {
   const run = {
     id, projectId: "P1", suiteId: null, label: "Unit", target: "default", environmentId: null, status, errorCode, rerunOf: null,
     caseFilter: null, source: "native", createdAt: "2026-10-01T09:00:00Z", startedAt: null, finishedAt: "2026-10-01T09:00:01Z",
-    total: 0, passed: 0, failed: 0, skipped: 0, flaky: 0, durationMs: 0,
+    total: 0, passed: 0, failed: 0, skipped: 0, flaky: 0, durationMs: 0, ...extra,
   };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
       const path = new URL(url, "http://localhost").pathname;
-      const body = path.endsWith("/runs/" + id) ? run : path.endsWith("/events") ? [] : path.includes("/results") ? { items: [], total: 0 } : {};
+      const body = path.endsWith("/runs/" + id) ? run : path.endsWith("/events") || path.endsWith("/environments") ? [] : path.includes("/results") ? { items: [], total: 0 } : {};
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     }),
   );
@@ -75,5 +75,46 @@ describe("RunPage refusal reason", () => {
     expect(reason.textContent).toContain("being copied from GitLab");
     expect(reason.textContent).toContain("Repositories tab");
     expect(reason.textContent).not.toContain("repository-not-ready");
+  });
+});
+
+describe("RunPage code (TB-004)", () => {
+  it("a run that used older code says so with the reason, and shows the commit", async () => {
+    stubRun("R4", null, "passed", { code: { phase: "ready", commit: "1a2b3c4d5e6f", updateReason: "network-failed", dependenciesReason: "install-failed" } });
+    render(<RunPage runId="R4" />);
+    expect((await screen.findByText(/Ran on older code because the update failed\./)).textContent).toContain("GitLab could not be reached");
+    expect(screen.getByText(/Ran with dependencies that failed to install\./).textContent).toContain("Install failed.");
+    expect(screen.getByText("Commit 1a2b3c4d5e6f")).toBeTruthy();
+  });
+
+  it("a run whose update worked has no warning; a run without code reads as before", async () => {
+    stubRun("R5", null, "passed", { code: { phase: "ready", updateReason: null, dependenciesReason: null } });
+    render(<RunPage runId="R5" />);
+    await screen.findByText(/Unit/);
+    expect(screen.queryByText(/older code/)).toBeNull();
+    expect(screen.queryByText(/^Commit /)).toBeNull();
+  });
+
+  it("shows the update phase and the queue text", async () => {
+    stubRun("R6", null, "running", { code: { phase: "updating", updateReason: null, dependenciesReason: null } });
+    render(<RunPage runId="R6" />);
+    expect(await screen.findByText("◉ Updating code")).toBeTruthy();
+    expect(screen.getByText("Updating code from GitLab.")).toBeTruthy();
+    cleanup();
+    stubRun("R7", null, "queued", { queuePosition: 2, code: { phase: "waiting", updateReason: null, dependenciesReason: null } });
+    render(<RunPage runId="R7" />);
+    expect(await screen.findByText("Waiting for another job: 2 runs ahead. Test Bench updates the code from GitLab before the run starts.")).toBeTruthy();
+  });
+
+  it("a run cancelled while queued keeps phase waiting but shows no phase text; a refused run shows no warning or commit", async () => {
+    stubRun("R8", "cancelled", "cancelled", { code: { phase: "waiting", updateReason: null, dependenciesReason: null } });
+    render(<RunPage runId="R8" />);
+    await screen.findByText(/Unit/);
+    expect(screen.queryByText(/Waiting for another job|Updating code|Installing dependencies/)).toBeNull();
+    cleanup();
+    stubRun("R9", "runner-unavailable", "error", { code: { phase: "ready", commit: null, updateReason: null, dependenciesReason: null } });
+    render(<RunPage runId="R9" />);
+    await screen.findByText(/Unit/);
+    expect(screen.queryByText(/older code|failed to install|^Commit /)).toBeNull();
   });
 });

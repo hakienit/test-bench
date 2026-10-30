@@ -16,14 +16,18 @@ import {
   markGitInterrupted,
   repositoryShared,
   type Run,
+  runCode,
   type RunOptions,
   runOptions,
   saveResults,
+  setRunCode,
+  transaction,
   updateRunStatus,
 } from "@test-bench/core";
 import { executeRun, type ProgressEvent, readContained, runnerReady } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
 import { HttpError } from "./http.ts";
+import { abortedBeforeInstall, installJob, JOB_TIMEOUT_MS, type Job, updateJob } from "./repositories.ts";
 
 export const MAX_QUEUE = 20;
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
@@ -79,13 +83,16 @@ export class RunManager {
   private idle: Promise<void> = Promise.resolve();
   private jobs: RepositoryJob[] = [];
   private activeJob: { repositoryId: string; controller: AbortController } | null = null;
-  private readonly confinement: { socket?: string; required?: boolean };
+  /** The repository whose code the active run is updating or installing (TB-004): busy like a lane job. */
+  private updating: string | null = null;
+  private readonly confinement: { socket?: string; required?: boolean; gitHosts?: readonly string[] };
 
   /**
    * `socket`: the hosted launcher's (`--run-socket`, ADR 0005); every run executes in its own container.
    * `required` (hosted): without a usable launcher, runs end `runner-unavailable` and nothing runs here.
+   * `gitHosts` (hosted, `--git-hosts`): the hosts a run's own update may send a GitLab token to.
    */
-  constructor(db: Db, vault: Vault, dataDir: string, confinement: { socket?: string; required?: boolean } = {}) {
+  constructor(db: Db, vault: Vault, dataDir: string, confinement: { socket?: string; required?: boolean; gitHosts?: readonly string[] } = {}) {
     this.db = db;
     this.vault = vault;
     this.dataDir = dataDir;
@@ -110,9 +117,9 @@ export class RunManager {
     while (this.active || this.queue.length || this.activeJob || this.jobs.length) await this.idle;
   }
 
-  /** True while a job of this repository waits or runs. */
+  /** True while a job of this repository waits or runs, or a run updates its code. */
   repositoryBusy(repositoryId: string): boolean {
-    return this.activeJob?.repositoryId === repositoryId || this.jobs.some((job) => job.repositoryId === repositoryId);
+    return this.updating === repositoryId || this.activeJob?.repositoryId === repositoryId || this.jobs.some((job) => job.repositoryId === repositoryId);
   }
 
   /**
@@ -147,16 +154,22 @@ export class RunManager {
     if (!input.worktree && !repositoryReady(this.db, suite.repositoryId)) throw new HttpError(409, "repository-not-ready");
     if (input.worktree && !resolve(input.worktree).startsWith(join(this.dataDir, "worktrees") + sep))
       throw new InputError("worktree", "invalid");
-    const run = createRun(this.db, {
-      projectId: suite.projectId,
-      suiteId: suite.id,
-      label: input.label ?? suite.name + (suite.targets.length > 1 ? " · " + target.label : "") + (input.caseFilter ? " · rerun" : ""),
-      worktree: input.worktree ?? null,
-      target: target.id,
-      environmentId,
-      caseFilter: input.caseFilter ?? null,
-      rerunOf: input.rerunOf ?? null,
-      options: runOptions(input.options ?? {}),
+    const run = transaction(this.db, () => {
+      const created = createRun(this.db, {
+        projectId: suite.projectId,
+        suiteId: suite.id,
+        label: input.label ?? suite.name + (suite.targets.length > 1 ? " · " + target.label : "") + (input.caseFilter ? " · rerun" : ""),
+        worktree: input.worktree ?? null,
+        target: target.id,
+        environmentId,
+        caseFilter: input.caseFilter ?? null,
+        rerunOf: input.rerunOf ?? null,
+        options: runOptions(input.options ?? {}),
+      });
+      // Hosted, on a GitLab-connected repository: the run updates its code in its turn (TB-004, ADR 0008).
+      if (this.confinement.socket && !input.worktree && suite.repositoryId && getRepositoryGit(this.db, suite.repositoryId))
+        setRunCode(this.db, created.id, { phase: "waiting", commit: null, updateReason: null, dependenciesReason: null });
+      return created;
     });
     this.queue.push(run.id);
     this.pump();
@@ -264,6 +277,12 @@ export class RunManager {
       if (!run.worktree && !repositoryReady(this.db, repository.id)) throw new Refusal("repository-not-ready");
       // One checkout per project: a folder another project also points at could carry that project's code into this run.
       if (socket && repositoryShared(this.db, repository.id)) throw new Refusal("repository-not-allowed");
+      // Before anything reads the checkout (the script pin below): the run's own update, then its install.
+      if (socket && runCode(this.db, runId)) {
+        const refusal = await this.updateCode(runId, repository.id, socket, controller.signal);
+        if (controller.signal.aborted) return updateRunStatus(this.db, runId, "cancelled", "cancelled");
+        if (refusal) throw new Refusal(refusal);
+      }
       const root = run.worktree ?? repository.location;
       const cwd = resolve(root, suite.workingDir);
       const rel = relative(root, cwd);
@@ -334,6 +353,55 @@ export class RunManager {
       updateRunStatus(this.db, runId, outcome.status, outcome.errorCode);
     } catch (error) {
       updateRunStatus(this.db, runId, "error", error instanceof Refusal ? error.message : "runner-failed");
+    }
+  }
+
+  /**
+   * The update in a run's turn (ADR 0008), then the install when a lockfile changed; nothing else takes the slot in
+   * between. A failed update lets the run go on with the last good commit and the warning, except when the launcher
+   * is down (the run's refusal code is returned). The 10-minute limit is the update's own, outside the suite's.
+   */
+  private async updateCode(runId: string, repositoryId: string, socket: string, signal: AbortSignal): Promise<string | null> {
+    const code = (phase: "updating" | "installing" | "ready", commit: string | null = null, updateReason: string | null = null, dependenciesReason: string | null = null) =>
+      setRunCode(this.db, runId, { phase, commit, updateReason, dependenciesReason });
+    const job: Job = {
+      db: this.db,
+      vault: this.vault,
+      dataDir: this.dataDir,
+      socket,
+      timeoutMs: JOB_TIMEOUT_MS,
+      user: "",
+      repositoryId,
+      signal,
+      gitHosts: this.confinement.gitHosts ?? [],
+      trigger: "run",
+      runId,
+    };
+    this.updating = repositoryId;
+    try {
+      code("updating");
+      const updated = await updateJob(job);
+      // Disconnected since the run was queued: no update, nothing to show.
+      if (!updated) {
+        setRunCode(this.db, runId, null);
+        return null;
+      }
+      if (abortedBeforeInstall(job, updated)) return null;
+      // As without a connection: the run ends runner-unavailable, with no warning.
+      if (updated.reason === "runner-unavailable") {
+        code("ready");
+        return "runner-unavailable";
+      }
+      if (updated.lockfileChanged) {
+        code("installing");
+        await installJob(job);
+        if (signal.aborted) return null;
+      }
+      const git = getRepositoryGit(this.db, repositoryId);
+      code("ready", git?.commit ?? null, updated.reason, git?.dependencies === "failed" ? (git.dependenciesReason ?? "install-failed") : null);
+      return null;
+    } finally {
+      this.updating = null;
     }
   }
 

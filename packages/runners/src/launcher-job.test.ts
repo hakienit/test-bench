@@ -113,6 +113,8 @@ async function until(check: () => boolean) {
 
 const URL_OK = "https://gitlab.example.com/group/app.git";
 const clone = (name: string, overrides: Record<string, unknown> = {}) => ({ op: "clone", jobId: JOB_ID, repository: join(repos, name), url: URL_OK, branch: null, fresh: false, ...overrides });
+const BASE = "0123456789ab";
+const update = (name: string, overrides: Record<string, unknown> = {}) => ({ op: "update", jobId: JOB_ID, repository: join(repos, name), url: URL_OK, branch: null, base: BASE, ...overrides });
 const mounts = (container: Container) => container.body.HostConfig.Mounts.map((mount: any) => `${mount.Target}:${mount.VolumeOptions.Subpath}:${mount.ReadOnly ? "ro" : "rw"}`);
 const exists = (path: string) => stat(path).then(() => true, () => false);
 
@@ -157,6 +159,10 @@ test("validation per operation: exact keys, job ID, repository shape, address, b
   await mkdir(join(repos, "hand", ".git"), { recursive: true });
   const linked = join(repos, "linked");
   const canLink = await symlink(dataDir, linked, "dir").then(() => true, () => false);
+  for (const name of ["git-file", "git-link"]) await mkdir(join(repos, name), { recursive: true });
+  await writeFile(join(gitRoot, "git-file"), "");
+  const gitLinked = canLink && (await symlink(join(gitRoot, "web"), join(gitRoot, "git-link"), "dir").then(() => true, () => false));
+  const { base: _base, ...noBase } = update("web");
   const cases: Array<[unknown, number, string]> = [
     [{ ...clone("web"), extra: 1 }, 400, "invalid"],
     [{ ...clone("web"), op: "update" }, 400, "invalid"],
@@ -180,11 +186,22 @@ test("validation per operation: exact keys, job ID, repository shape, address, b
     [{ op: "install", jobId: JOB_ID, repository: join(repos, "plain") }, 400, "no-lockfile"],
     [{ op: "browsers", jobId: JOB_ID, repository: join(repos, "plain") }, 400, "tool-not-installed"],
     [{ op: "install", jobId: JOB_ID, repository: join(repos, "plain"), argv: ["sh"] }, 400, "invalid"],
+    [noBase, 400, "invalid"],
+    [{ ...update("web"), fresh: false }, 400, "invalid"],
+    ...["", "0123456789AB", "0123456789a", "0123456789abc", "--all", "HEAD~1234567", 123456789012].map((base): [unknown, number, string] => [update("web", { base }), 400, "invalid"]),
+    [update("web", { branch: "-upload-pack=x" }), 400, "invalid"],
+    [update("web", { url: "https://oauth2:secret@gitlab.example.com/group/app.git" }), 400, "invalid"],
+    [update("web", { jobId: "JOB-20261028T101500Z-FFFFFFFF" }), 400, "invalid"],
+    [update("missing"), 400, "repository-not-allowed"],
+    [update("web", { repository: join(repos, "..", "web") }), 400, "repository-not-allowed"],
+    [update("git-file"), 400, "repository-not-allowed"],
   ];
   if (canLink) {
     cases.push([clone("linked"), 400, "repository-not-allowed"]);
     cases.push([{ op: "install", jobId: JOB_ID, repository: linked }, 400, "repository-not-allowed"]);
+    cases.push([update("linked"), 400, "repository-not-allowed"]);
   }
+  if (gitLinked) cases.push([update("git-link"), 400, "repository-not-allowed"]);
   const before = containers.length;
   for (const [body, status, code] of cases) {
     const reply = await call("/job", body).done;
@@ -206,9 +223,9 @@ test("clone: fetch holds the git directory and run.env but no checkout; checkout
   const gitDir = join(gitRoot, "web");
   const repo = join(repos, "web");
   assert.deepEqual(mounts(fetch), [`${gitDir}:git/web:rw`, `${scratch}:test-bench/tmp/${JOB_ID}:rw`]);
-  assert.deepEqual(fetch.body.Cmd, [join(scratch, "run.env"), "/tmp", process.execPath, REPO_JOB, "fetch", gitDir, URL_OK, "feature/x"]);
+  assert.deepEqual(fetch.body.Cmd, [join(scratch, "run.env"), "/tmp", process.execPath, REPO_JOB, "fetch", gitDir, URL_OK, "feature/x", ""]);
   assert.deepEqual(mounts(checkout), [`${gitDir}:git/web:ro`, `${repo}:repos/web:rw`]);
-  assert.deepEqual(checkout.body.Cmd, ["-", "/tmp", process.execPath, REPO_JOB, "checkout", gitDir, repo, "1"]);
+  assert.deepEqual(checkout.body.Cmd, ["-", "/tmp", process.execPath, REPO_JOB, "checkout", gitDir, repo, "1", ""]);
   for (const container of steps) {
     assert.equal(container.name, `${PROJECT}-job-${JOB_ID}-${stepOf(container)}`);
     assert.deepEqual(container.body.Labels, { "test-bench.run-of": PROJECT, "test-bench.job-id": JOB_ID });
@@ -220,7 +237,78 @@ test("clone: fetch holds the git directory and run.env but no checkout; checkout
   // Default branch: an empty argument, the script asks GitLab.
   const next = containers.length;
   await call("/job", clone("web")).done;
-  assert.equal(containers[next]!.body.Cmd.at(-1), "");
+  assert.equal(containers[next]!.body.Cmd.at(-2), "");
+});
+
+test("update: fetch and checkout from the base without clean, same mounts as a clone; an absent git directory is created first", async () => {
+  behave = () => ({});
+  const repo = join(repos, "web");
+  const gitDir = join(gitRoot, "web");
+  let start = containers.length;
+  const reply = await call("/job", update("web", { branch: "feature/x" })).done;
+  assert.deepEqual(reply.lines.at(-1), { exit: 0 }, reply.text);
+  let steps = containers.slice(start);
+  assert.deepEqual(steps.map(stepOf), ["fetch", "checkout"]);
+  const [fetch, checkout] = steps as [Container, Container];
+  assert.deepEqual(mounts(fetch), [`${gitDir}:git/web:rw`, `${scratch}:test-bench/tmp/${JOB_ID}:rw`]);
+  assert.deepEqual(fetch.body.Cmd, [join(scratch, "run.env"), "/tmp", process.execPath, REPO_JOB, "fetch", gitDir, URL_OK, "feature/x", BASE]);
+  assert.deepEqual(mounts(checkout), [`${gitDir}:git/web:ro`, `${repo}:repos/web:rw`]);
+  assert.deepEqual(checkout.body.Cmd, ["-", "/tmp", process.execPath, REPO_JOB, "checkout", gitDir, repo, "0", BASE]);
+  for (const container of steps) {
+    assert.deepEqual(container.body.Env, RUN_ENV);
+    assert.deepEqual(container.body.Labels, { "test-bench.run-of": PROJECT, "test-bench.job-id": JOB_ID });
+    assert.ok(container.removed);
+  }
+  start = containers.length;
+  await call("/job", update("web", { base: null })).done;
+  assert.deepEqual(containers.slice(start).map((item) => item.body.Cmd.slice(-2)), [["", ""], ["0", ""]], "no base: empty argument to both");
+
+  // An adopted hand clone's first update: only the git directory is made; the checkout and its .git stay.
+  await mkdir(join(repos, "adopted", ".git"), { recursive: true });
+  start = containers.length;
+  assert.deepEqual((await call("/job", update("adopted", { base: null })).done).lines.at(-1), { exit: 0 });
+  steps = containers.slice(start);
+  assert.deepEqual(steps.map(stepOf), ["folders", "fetch", "checkout"]);
+  assert.deepEqual(steps[0]!.body.Cmd, ["-", volumeRoot, "/usr/bin/mkdir", "-p", "--", join(gitRoot, "adopted")]);
+  assert.ok((await exists(join(gitRoot, "adopted"))) && (await exists(join(repos, "adopted", ".git"))));
+});
+
+test("update: the fetch's code (no checkout), 20, confinement-failed and a hang-up; never a clean or rm step, folders kept", async () => {
+  const repo = join(repos, "web");
+  await writeFile(join(repo, "written-by-run.txt"), "");
+  const start = containers.length;
+  const cases: Array<[(step: string) => ReturnType<typeof behave>, unknown[], string[]]> = [
+    [(step) => (step === "fetch" ? { exit: 12 } : {}), [{ exit: 12 }], ["fetch"]],
+    [(step) => (step === "fetch" ? { exit: 14 } : {}), [{ exit: 14 }], ["fetch"]],
+    [(step) => (step === "checkout" ? { exit: 1 } : {}), [{ exit: 20 }], ["fetch", "checkout"]],
+    [(step) => (step === "fetch" ? { output: [[1, "not the sentinel\n"]] } : {}), [{ error: "confinement-failed" }], ["fetch"]],
+  ];
+  for (const [how, lines, names] of cases) {
+    behave = how;
+    const from = containers.length;
+    const reply = await call("/job", update("web")).done;
+    assert.deepEqual(reply.lines.filter((line) => !("s" in line)), lines, reply.text);
+    assert.deepEqual(containers.slice(from).map(stepOf), names);
+  }
+  // A hang-up (cancel, restart, timeout) during the fetch: the container goes, nothing else runs.
+  behave = (step) => (step === "fetch" ? { keepOpen: true } : {});
+  let opened!: () => void;
+  const started = new Promise<void>((done) => (opened = done));
+  const from = containers.length;
+  const job = call("/job", update("web"), () => opened());
+  await started;
+  await until(() => containers.slice(from).some((item) => stepOf(item) === "fetch"));
+  job.abort();
+  await job.done.catch(() => {});
+  assert.equal((await call("/idle").done).status, 200);
+  assert.deepEqual(containers.slice(from).map(stepOf), ["fetch"]);
+  behave = () => ({});
+
+  const used = containers.slice(start);
+  assert.ok(used.every((item) => item.removed));
+  assert.ok(!used.some((item) => item.body.Cmd.includes("/usr/bin/rm") || /clean/.test(stepOf(item))), "no rm or clean container");
+  assert.ok(used.filter((item) => stepOf(item) === "checkout").every((item) => item.body.Cmd.at(-2) === "0"), "checkout never cleans");
+  assert.ok((await exists(join(repo, "written-by-run.txt"))) && (await exists(join(gitRoot, "web"))), "checkout and git directory kept");
 });
 
 test("clone: the fetch's code when it fails (no checkout), 20 when the checkout fails, confinement-failed as its own line", async () => {

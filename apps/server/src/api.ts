@@ -12,6 +12,8 @@ import {
   listResults,
   listRuns,
   listSuites,
+  type Run,
+  runCodes,
   updateSuite,
   createProject,
   createRepository,
@@ -44,6 +46,7 @@ import { managementRoutes } from "./routes-management.ts";
 import {
   connectRepository,
   disconnectRepository,
+  isMember,
   listProjectRepositories,
   listRepositoryStates,
   repositoryJob,
@@ -121,6 +124,23 @@ function overview(db: Db, visible: Set<string> | null) {
       return { suite: { id: suite.id, name: suite.name, kind: suite.kind }, latestRun: run ? getRun(db, run.id as string) : null };
     }),
   }));
+}
+
+/**
+ * Hosted runs on a GitLab-connected repository carry the code they used (TB-004); the commit id only for those who see
+ * the repository's commit. Every other run, and every local one, is returned as it was.
+ */
+function withCode<T extends Run>(c: ApiContext, runs: T[]): T[] {
+  if (!c.user) return runs;
+  const codes = runCodes(c.db, runs.map((run) => run.id));
+  const members = new Map<string, boolean>();
+  return runs.map((run) => {
+    const code = codes.get(run.id);
+    if (!code) return run;
+    if (!members.has(run.projectId)) members.set(run.projectId, isMember(c, run.projectId));
+    const { commit, ...rest } = code;
+    return { ...run, code: members.get(run.projectId) ? code : rest };
+  });
 }
 
 export type Handler = (
@@ -269,7 +289,7 @@ export const routes: Route[] = [
     (c, _, r) => {
       const q = query(r);
       const visible = visibleProjects(c);
-      return listRuns(c.db, {
+      const page = listRuns(c.db, {
         projectIds: visible ? [...visible] : undefined,
         projectId: q.get("projectId") ?? undefined,
         suiteId: q.get("suiteId") ?? undefined,
@@ -279,6 +299,7 @@ export const routes: Route[] = [
         limit: number(q.get("limit")),
         offset: number(q.get("offset")),
       });
+      return { ...page, items: withCode(c, page.items) };
     },
   ],
   [
@@ -292,7 +313,7 @@ export const routes: Route[] = [
   [
     "GET",
     new RegExp(`^/api/v1/runs/${RUN}$`),
-    (c, [id]) => ({ ...getRun(c.db, id!), progress: c.runs.progress(id!), queuePosition: c.runs.queued().indexOf(id!) }),
+    (c, [id]) => ({ ...withCode(c, [getRun(c.db, id!)])[0]!, progress: c.runs.progress(id!), queuePosition: c.runs.queued().indexOf(id!) }),
   ],
   [
     "GET",

@@ -9,7 +9,7 @@ test("v6 to v8 upgrade a v5 database: existing rows get the defaults and a backu
   const base = await mkdtemp(join(tmpdir(), "tb-migrate-"));
   try {
     const dataDir = await prepareDataDir(join(base, "data"));
-    // A v5 database with data: today's schema without the v6 and v7 columns, the v8 account tables and the v9 repository_git.
+    // A v5 database with data: today's schema without the v6 and v7 columns, the v8 account tables, the v9 repository_git and the v10 runs.code.
     let db = openDb(dataDir);
     const project = createProject(db, { name: "Old" });
     const item = createCase(db, project.id, { key: "M01", title: "Old case", steps: [{ action: "a", expected: "b" }] });
@@ -17,7 +17,7 @@ test("v6 to v8 upgrade a v5 database: existing rows get the defaults and a backu
     const run = createRun(db, { projectId: project.id, suiteId: null, label: "Old run" });
     db.exec(
       "DROP TABLE repository_folders; DROP TABLE repository_git; DROP TABLE project_members; DROP TABLE roles; DROP TABLE sessions; DROP TABLE users;" +
-        "ALTER TABLE cycle_items DROP COLUMN step_results; ALTER TABLE cases DROP COLUMN owner; ALTER TABLE runs DROP COLUMN options; PRAGMA user_version = 5;",
+        "ALTER TABLE cycle_items DROP COLUMN step_results; ALTER TABLE cases DROP COLUMN owner; ALTER TABLE runs DROP COLUMN options; ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 5;",
     );
     db.close();
 
@@ -56,7 +56,7 @@ test("TB-003: a v8 database with repositories upgrades to the current version: r
     const project = createProject(db, { name: "Old" });
     const first = createRepository(db, project.id, { name: "web", location: "/data/repos/web" });
     const second = createRepository(db, project.id, { name: "api", location: "/srv/legacy/api" });
-    db.exec("DROP TABLE repository_folders; DROP TABLE repository_git; PRAGMA user_version = 8;");
+    db.exec("DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 8;");
     db.close();
 
     db = openDb(dataDir);
@@ -90,6 +90,49 @@ test("TB-003: a new database has repository_git, tied to its repository by casca
     assert.deepEqual({ ...stored }, { dependencies: "none", output: "[]", adopted: 0 }, "the contract's defaults");
     db.prepare("DELETE FROM repositories WHERE id = ?").run(repository.id);
     assert.equal((db.prepare("SELECT count(*) AS n FROM repository_git").get() as { n: number }).n, 0, "deleting the repository deletes its sealed token");
+    db.close();
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+// TB-004 (ADR 0008): migration 10 adds runs.code and rewrites nothing.
+test("TB-004 AC70: a v9 database with runs upgrades to the current version: runs.code exists, every old run has code null, the other columns are untouched, a backup is kept", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-migrate-code-"));
+  try {
+    const dataDir = await prepareDataDir(join(base, "data"));
+    let db = openDb(dataDir);
+    const project = createProject(db, { name: "Old" });
+    const run = createRun(db, { projectId: project.id, suiteId: null, label: "Before TB-004" });
+    const other = createRun(db, { projectId: project.id, suiteId: null, label: "Also before" });
+    db.exec("ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 9;");
+    db.close();
+
+    db = openDb(dataDir);
+    assert.ok(MIGRATIONS.length >= 10);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
+    const columns = (db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string; type: string; notnull: number; dflt_value: unknown }>).filter((column) => column.name === "code");
+    assert.deepEqual(columns.map((column) => [column.name, column.type, column.notnull, column.dflt_value]), [["code", "TEXT", 0, null]], "a nullable TEXT column without a default");
+    assert.deepEqual(
+      db.prepare("SELECT id, label, code FROM runs ORDER BY label").all().map((row) => ({ ...row })),
+      [{ id: other.id, label: "Also before", code: null }, { id: run.id, label: "Before TB-004", code: null }],
+    );
+    assert.equal(getRun(db, run.id).label, "Before TB-004");
+    assert.ok(!("code" in getRun(db, run.id)), "the core Run type does not carry code");
+    db.close();
+    assert.ok((await readdir(join(dataDir, "backups"))).some((name) => /^bench\.db\.v9-\d{14}\.bak$/.test(name)));
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("TB-004: a new database has runs.code, and a new run starts with code null", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-migrate-code-new-"));
+  try {
+    const db = openDb(await prepareDataDir(join(base, "data")));
+    const project = createProject(db, { name: "New" });
+    const run = createRun(db, { projectId: project.id, suiteId: null, label: "New run" });
+    assert.equal((db.prepare("SELECT code FROM runs WHERE id = ?").get(run.id) as { code: string | null }).code, null);
     db.close();
   } finally {
     await rm(base, { recursive: true, force: true });

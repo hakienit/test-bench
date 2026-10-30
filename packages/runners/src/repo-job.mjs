@@ -1,8 +1,9 @@
 // The git steps of a hosted repository job (docs/adr/0007). The launcher starts this through run-exec.mjs in a
 // run-like container, one command per container; no argument list comes from `app`:
-//   fetch <gitDir> <url> <branch|"">   token container: git directory and scratch folder only, never a checkout
-//   checkout <gitDir> <repo> <0|1>     git directory read-only, checkout read-write, no token
-//   adopt <repo> <url>                 a hand clone's .git/config gets the token-free address as origin
+//   fetch <gitDir> <url> <branch|""> <base|"">      token container: git directory and scratch folder only, never a checkout
+//   checkout <gitDir> <repo> <0|1> <base|"">        git directory read-only, checkout read-write, no token
+//   adopt <repo> <url>                              a hand clone's .git/config gets the token-free address as origin
+// `base` is the commit the checkout last received (docs/adr/0008), "" for a first clone; it never comes from the checkout.
 // Every git call gets a fixed environment and configuration, so nothing from a checkout or the image steers it.
 // Exit codes (fetch): 0 ok, 10 authentication-failed, 11 repository-not-found, 12 branch-not-found,
 // 13 network-failed, 14 too-large, 19 anything else; checkout: 0 or 20; adopt: 0 or 19.
@@ -17,6 +18,8 @@ export const RESULT = "TEST_BENCH_RESULT";
 export const MAX_GIT_BYTES = 2 * 1024 ** 3;
 const USERNAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,254}$/;
 const MAX_CAPTURE = 64 * 1024;
+const BASE = /^[0-9a-f]{12}$/;
+const LOCKFILES = ["pnpm-lock.yaml", "package-lock.json"];
 /** Configuration every git call gets after its own (GIT_CONFIG_COUNT wins over files). */
 const SAFE_CONFIG = [
   ["core.hooksPath", "/dev/null"],
@@ -150,17 +153,26 @@ async function treeSize(root) {
 }
 
 const absolute = (path) => typeof path === "string" && isAbsolute(path) && normalize(path) === path && path !== "/";
+const validBase = (base) => base === "" || BASE.test(base);
+
+/** The full id of `base` when it names a commit in the git directory, else null (unknown, ambiguous or ""). */
+async function resolveBase(base, env, io) {
+  if (!base) return null;
+  const found = await git(["rev-parse", "--verify", "--quiet", `${base}^{commit}`], env, io);
+  const id = found.stdout.trim();
+  return found.code === 0 && /^[0-9a-f]{40,64}$/.test(id) ? id : null;
+}
 
 /**
- * fetch <gitDir> <url> <branch>: the credential comes from `env` (run.env) and goes only to the two git children
+ * fetch <gitDir> <url> <branch> <base>: the credential comes from `env` (run.env) and goes only to the two git children
  * that talk to the host, as a header scoped to it. `testEnv` is for tests only (a CA for the local server); main
  * never passes it.
  */
 export async function fetchCommand(args, env = process.env, options = {}) {
   const { write = defaultWrite, testEnv = {}, maxBytes = MAX_GIT_BYTES, intervalMs = 2000 } = options;
   const credential = takeCredential(env);
-  const [gitDir, url, branch] = args;
-  if (!credential || args.length !== 3 || !absolute(gitDir) || !validUrl(url) || (branch !== "" && !validBranch(branch))) return 19;
+  const [gitDir, url, branch, base] = args;
+  if (!credential || args.length !== 4 || !absolute(gitDir) || !validUrl(url) || (branch !== "" && !validBranch(branch)) || !validBase(base)) return 19;
   const redact = redactor(credential);
   const header = "Authorization: Basic " + Buffer.from(`${credential.username}:${credential.token}`).toString("base64");
   const local = { ...testEnv, ...gitEnv(env, { GIT_DIR: gitDir }) };
@@ -211,18 +223,27 @@ export async function fetchCommand(args, env = process.env, options = {}) {
   const head = await git(["rev-parse", "--verify", "HEAD^{commit}"], local, io);
   const commit = head.stdout.trim();
   if (head.code !== 0 || !/^[0-9a-f]{40,64}$/.test(commit)) return 19;
-  write("stdout", `${RESULT} ${JSON.stringify({ branch: name, commit: commit.slice(0, 12) })}\n`);
+  // Without a known base nothing says the lockfile stayed: the install runs.
+  const from = await resolveBase(base, local, io);
+  const lockfileChanged = !from || (await git(["diff-tree", "--quiet", from, commit, "--", ...LOCKFILES], local, io)).code !== 0;
+  write("stdout", `${RESULT} ${JSON.stringify({ branch: name, commit: commit.slice(0, 12), lockfileChanged })}\n`);
   return 0;
 }
 
-/** checkout <gitDir> <repo> <clean>: HEAD's files into the checkout with an index in /tmp; no token exists here. */
+/**
+ * checkout <gitDir> <repo> <clean> <base>: HEAD's files into the checkout with an index in /tmp; no token exists here.
+ * With a known base its tree is loaded into the index first, so files it tracked and HEAD does not are removed and
+ * untracked files stay (docs/adr/0008); without one HEAD's files are written and nothing is removed.
+ */
 export async function checkoutCommand(args, env = process.env, options = {}) {
   const { write = defaultWrite } = options;
-  const [gitDir, repo, clean] = args;
-  if (args.length !== 3 || !absolute(gitDir) || !absolute(repo) || (clean !== "0" && clean !== "1")) return 20;
+  const [gitDir, repo, clean, base] = args;
+  if (args.length !== 4 || !absolute(gitDir) || !absolute(repo) || (clean !== "0" && clean !== "1") || !validBase(base)) return 20;
   const scratch = mkdtempSync(join(tmpdir(), "tb-index-"));
   try {
     const local = gitEnv(env, { GIT_DIR: gitDir, GIT_WORK_TREE: repo, GIT_INDEX_FILE: join(scratch, "index") });
+    const from = await resolveBase(base, local, { write });
+    if (from && (await git(["read-tree", from], local, { write })).code !== 0) return 20;
     if ((await git(["read-tree", "--reset", "-u", "HEAD"], local, { write })).code !== 0) return 20;
     // Untracked files a run left behind go; ignored ones (node_modules) stay.
     if (clean === "1" && (await git(["clean", "-f", "-d"], local, { write })).code !== 0) return 20;

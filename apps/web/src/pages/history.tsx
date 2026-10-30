@@ -8,7 +8,7 @@ import { useProject } from "../project-context";
 import { href, type Location, navigate } from "../router";
 import type { ReportKind } from "@test-bench/reports/model";
 import { ExportDialog } from "../export-dialog";
-import { duration, runTag, StatusBadge } from "../run-ui";
+import { CodeNotes, duration, runTag, StatusBadge } from "../run-ui";
 
 const PAGE = 50;
 /** Local calendar day, so a run at 01:00 counts on the day the tester saw it. */
@@ -199,6 +199,7 @@ function History({ projectId, location }: { projectId: string; location: Locatio
                           {item.failed > 0 && <Badge tone="danger">{item.failed} failed</Badge>}
                           {item.flaky > 0 && <Badge tone="warning">{item.flaky} flaky</Badge>}
                         </span>
+                        <CodeNotes code={item.code} />
                       </td>
                       <td className="border-b border-border px-2.5 py-2 tabular-nums">{item.total ? `${item.passed}/${item.total}` : "—"}</td>
                       <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">{item.durationMs ? duration(item.durationMs) : "—"}</td>

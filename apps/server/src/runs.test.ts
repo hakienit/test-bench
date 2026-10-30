@@ -338,7 +338,7 @@ test("TB-008 B3: a hosted images() is empty while the run is live and lists them
   assert.deepEqual((await hosted.images(run.id)).map((image) => image.name), ["shot.png"]);
 });
 
-// TB-003: repository jobs (clone, install) share the one slot with runs, in their own lane served first.
+// TB-003: repository jobs (clone, install) share the one slot with runs in their own lane, taking turns (TB-019).
 test("TB-003: a repository job queued behind an active run runs before the runs queued after it; one job per repository", async () => {
   const suite = createSuite(db, projectId, { name: "Lane", kind: "vitest", repositoryId });
   const order: string[] = [];
@@ -723,3 +723,234 @@ test("TB-004 AC41, AC27: a job aborted after a fetch that changed the lockfile e
     assert.equal(abortedBeforeInstall(job(new AbortController().signal), { lockfileChanged: true }), false);
     assert.deepEqual(deps(), ["waiting", null]);
   }));
+
+// TB-019: lane jobs and runs take turns. Each test has its own database and manager (the turn memory lives in the
+// manager). The manager is hosted and `required` without a socket, so every run ends `runner-unavailable` at once;
+// the order is read from the moment each run turns `running` (hook on the database) and each job's `work` call.
+async function turns(options: { socket?: string; required?: boolean } = { required: true }) {
+  const dir = await mkdtemp(join(tmpdir(), "tb-turns-"));
+  const dataDir = await prepareDataDir(join(dir, "data"));
+  const own = openDb(dataDir);
+  const names = new Map<string, string>();
+  const order: string[] = [];
+  const prepare = own.prepare.bind(own);
+  own.prepare = ((sql: string) => {
+    const statement = prepare(sql);
+    if (!sql.startsWith("UPDATE runs SET status = ?, started_at")) return statement;
+    return { run: (...args: [string, string, string]) => (order.push(args[2]), statement.run(...args)) };
+  }) as typeof own.prepare;
+  const ownVault = Vault.open(own, new MemoryProvider());
+  const manager = new RunManager(own, ownVault, dataDir, options);
+  const project = createProject(own, { name: "Turns" }).id;
+  const repositories = new Map<string, string>();
+  const suites = new Map<string, string>();
+  const repository = (name: string, projectId = project) => {
+    if (!repositories.has(name)) repositories.set(name, createRepository(own, projectId, { name, location: "/lab/" + name }).id);
+    return repositories.get(name)!;
+  };
+  return {
+    db: own,
+    vault: ownVault,
+    manager,
+    project,
+    /** Turns so far, in start order (a run's name is known once `run()` returns, so ids are mapped here). */
+    get order() {
+      return order.map((entry) => names.get(entry) ?? entry);
+    },
+    repository,
+    /** A run named `name` on repository `repo` (own project when given). */
+    run(name: string, repo: string, projectId = project) {
+      const repositoryId = repository(repo, projectId);
+      if (!suites.has(repositoryId)) suites.set(repositoryId, createSuite(own, projectId, { name: "S-" + repo, kind: "vitest", repositoryId }).id);
+      const created = manager.enqueue({ suiteId: suites.get(repositoryId)! });
+      names.set(created.id, name);
+      return created;
+    },
+    /** A lane job named `name` on repository `repo`; `work` runs after its name is recorded. */
+    job(name: string, repo: string, work: (signal: AbortSignal) => Promise<void> = async () => {}) {
+      manager.enqueueRepositoryJob(repository(repo), async (signal) => (order.push(name), work(signal)), () => void order.push("dropped:" + name));
+    },
+    /** A job that holds the slot until `release()` (or `fail()`: its work throws). */
+    gated(name: string, repo: string) {
+      let release!: () => void;
+      let fail!: () => void;
+      const gate = new Promise<void>((resolve, reject) => ((release = resolve), (fail = () => reject(new Error("job failed")))));
+      this.job(name, repo, () => gate);
+      return { release, fail };
+    },
+    async done() {
+      await manager.whenIdle();
+      own.close();
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+test("TB-019 AC1: slot free and nothing waits: a lane job starts at once", async () => {
+  const lab = await turns();
+  let called = false;
+  lab.job("J1", "a", async () => void (called = true));
+  assert.equal(called, true, "work ran before enqueueRepositoryJob returned");
+  assert.deepEqual(lab.order, ["J1"]);
+  await lab.done();
+});
+
+test("TB-019 AC2: after a run's turn a waiting lane job goes before a waiting run", async () => {
+  const lab = await turns();
+  lab.run("R0", "z");
+  lab.run("R1", "z");
+  lab.job("J1", "a");
+  await lab.manager.whenIdle();
+  assert.deepEqual(lab.order, ["R0", "J1", "R1"]);
+  await lab.done();
+});
+
+test("TB-019 AC3: after a lane job's turn a waiting run goes before another waiting lane job", async () => {
+  const lab = await turns();
+  const gate = lab.gated("G", "g");
+  lab.job("J2", "b");
+  lab.run("R1", "z");
+  gate.release();
+  await lab.manager.whenIdle();
+  assert.deepEqual(lab.order, ["G", "R1", "J2"]);
+  await lab.done();
+});
+
+test("TB-019 AC4: the same when the lane job's turn ended failed", async () => {
+  const lab = await turns();
+  const gate = lab.gated("G", "g");
+  lab.job("J2", "b");
+  lab.run("R1", "z");
+  gate.fail();
+  await lab.manager.whenIdle();
+  assert.deepEqual(lab.order, ["G", "R1", "J2"]);
+  await lab.done();
+});
+
+test("TB-019 AC5: after a lane job's turn another lane job goes at once when no run waits", async () => {
+  const lab = await turns();
+  const gate = lab.gated("G", "g");
+  lab.job("J2", "b");
+  gate.release();
+  await lab.manager.whenIdle();
+  assert.deepEqual(lab.order, ["G", "J2"]);
+  await lab.done();
+});
+
+test("TB-019 AC6: after a run's turn the oldest waiting run goes when no lane job waits", async () => {
+  const lab = await turns();
+  lab.run("R0", "z");
+  lab.run("R1", "z");
+  lab.run("R2", "z");
+  await lab.manager.whenIdle();
+  assert.deepEqual(lab.order, ["R0", "R1", "R2"]);
+  await lab.done();
+});
+
+test("TB-019 AC7: three lane jobs and three runs waiting behind a run start J1, R1, J2, R2, J3, R3", async () => {
+  const lab = await turns();
+  lab.run("R0", "z");
+  for (const n of [1, 2, 3]) lab.job("J" + n, "j" + n);
+  for (const n of [1, 2, 3]) lab.run("R" + n, "z");
+  await lab.manager.whenIdle();
+  assert.deepEqual(lab.order, ["R0", "J1", "R1", "J2", "R2", "J3", "R3"]);
+  await lab.done();
+});
+
+test("TB-019 AC8: lane jobs waiting without a run start oldest first", async () => {
+  const lab = await turns();
+  const gate = lab.gated("G", "g");
+  for (const n of [1, 2, 3]) lab.job("J" + n, "j" + n);
+  gate.release();
+  await lab.manager.whenIdle();
+  assert.deepEqual(lab.order, ["G", "J1", "J2", "J3"]);
+  await lab.done();
+});
+
+test("TB-019 AC9: project A has three lane jobs and project B one run waiting behind a run: J1, B's run, J2, J3", async () => {
+  const lab = await turns();
+  const other = createProject(lab.db, { name: "Project B" }).id;
+  lab.run("R0", "z");
+  for (const n of [1, 2, 3]) lab.job("J" + n, "a" + n);
+  lab.run("RB", "b", other);
+  await lab.manager.whenIdle();
+  assert.deepEqual(lab.order, ["R0", "J1", "RB", "J2", "J3"]);
+  await lab.done();
+});
+
+test("TB-019 AC12: local mode (no socket, not required): queued runs start one at a time in queue order", async () => {
+  const lab = await turns({});
+  const ids = ["R1", "R2", "R3"].map((name) => lab.run(name, "z").id);
+  assert.deepEqual(lab.manager.queued(), ids.slice(1));
+  await lab.manager.whenIdle();
+  assert.deepEqual(lab.order, ["R1", "R2", "R3"]);
+  await lab.done();
+});
+
+test("TB-019 AC13: on the run's turn a run whose repository has a waiting lane job is skipped for the oldest other run, then keeps its place", async () => {
+  const lab = await turns();
+  const gate = lab.gated("G", "g");
+  lab.run("Rx", "x");
+  lab.run("Ry", "y");
+  lab.job("Jx", "x");
+  gate.release();
+  await lab.manager.whenIdle();
+  assert.deepEqual(lab.order, ["G", "Ry", "Jx", "Rx"]);
+  await lab.done();
+});
+
+test("TB-019 AC14: on the run's turn only runs of repositories with a waiting lane job wait: the oldest lane job starts", async () => {
+  const lab = await turns();
+  const gate = lab.gated("G", "g");
+  lab.run("Rx", "x");
+  lab.job("Jx", "x");
+  lab.job("J2", "b");
+  gate.release();
+  await lab.manager.whenIdle();
+  // Jx first although Rx is the only run; then Rx (its repository is free) takes the run turn before J2.
+  assert.deepEqual(lab.order, ["G", "Jx", "Rx", "J2"]);
+  await lab.done();
+});
+
+test("TB-019 AC10, AC11: while a lane job waits behind another turn its repository row and the queued run's code phase stay `waiting`", async () => {
+  const lab = await turns({ socket: join(tmpdir(), "tb-turns-no-socket-" + randomUUID() + ".sock"), required: true });
+  const x = createRepository(lab.db, lab.project, { name: "conn", location: "/data/repos/conn" }, { hosted: true });
+  recordFolderOwner(lab.db, x.location, lab.project);
+  insertRepositoryGit(lab.db, x.id, {
+    url: GITLAB, branch: null, tokenVersion: 1, adopted: false, state: "up-to-date",
+    tokenSealed: lab.vault.sealRepositoryToken(x.id, 1, { token: CANARY, username: USER_CANARY }),
+  });
+  updateRepositoryGit(lab.db, x.id, { commit: FULL_A, checkedOutBranch: "main", updatedAt: "2026-10-01T00:00:00.000Z", dependencies: "installed" });
+  const suite = createSuite(lab.db, lab.project, { name: "S-conn", kind: "vitest", repositoryId: x.id });
+  const gate = lab.gated("G", "g");
+  const rx = lab.manager.enqueue({ suiteId: suite.id });
+  lab.run("Ry", "y");
+  assert.equal(runCode(lab.db, rx.id)?.phase, "waiting");
+  updateRepositoryGit(lab.db, x.id, { state: "waiting" });
+  const seen: Array<string | undefined> = [];
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  lab.manager.enqueueRepositoryJob(
+    x.id,
+    async () => {
+      // Jx has the turn; Rx waited behind it and was not touched.
+      seen.push(getRun(lab.db, rx.id).status, runCode(lab.db, rx.id)?.phase, getRepositoryGit(lab.db, x.id)?.state);
+      await hold;
+    },
+    () => {},
+  );
+  assert.deepEqual(seen, [], "Jx waits behind G");
+  assert.equal(getRepositoryGit(lab.db, x.id)?.state, "waiting");
+  gate.release();
+  await expectPoll(() => seen.length === 3);
+  assert.deepEqual(seen, ["queued", "waiting", "waiting"]);
+  release();
+  await lab.manager.whenIdle();
+  assert.deepEqual(lab.order.slice(0, 2), ["G", "Ry"], "Ry took the run turn while Jx waited");
+  await lab.done();
+});
+
+async function expectPoll(check: () => boolean) {
+  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(check(), true);
+}

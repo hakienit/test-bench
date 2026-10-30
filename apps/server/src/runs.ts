@@ -398,7 +398,7 @@ export class RunManager {
         if (signal.aborted) return null;
       }
       const git = getRepositoryGit(this.db, repositoryId);
-      code("ready", git?.commit ?? null, updated.reason, git?.dependencies === "failed" ? (git.dependenciesReason ?? "install-failed") : null);
+      code("ready", git?.commit?.slice(0, 12) ?? null, updated.reason, git?.dependencies === "failed" ? (git.dependenciesReason ?? "install-failed") : null);
       return null;
     } finally {
       this.updating = null;

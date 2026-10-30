@@ -1,6 +1,6 @@
 # 0008: A hosted repository update syncs tracked files from the last good commit, inside the run's own turn
 
-Status: accepted
+Status: accepted (the form of `base` is amended by [ADR 0009](0009-hosted-update-base-is-the-full-commit-id.md))
 Ticket: TB-004
 
 ## Context

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type FakeLauncher, resultLine, startFakeLauncher } from "../../web/e2e/fake-launcher.ts";
+import { type FakeLauncher, full, resultLine, startFakeLauncher } from "../../web/e2e/fake-launcher.ts";
 
 // TB-004 adds update tests at the end of this file (Update now, a run's own update, branch change); the TB-003 test
 // of `branch-change-not-supported` is gone because the ticket lifts that rule.
@@ -267,7 +267,7 @@ test("AC1, AC2: an admin and a Lead who is no admin connect a repository: 201, a
   await fresh();
   for (const account of ["admin", "lead.one"]) {
     const gate = fake().gate();
-    fake().script("clone", { lines: [resultLine("main", "aaaaaaaaaaaa")], hold: gate });
+    fake().script("clone", { lines: [resultLine("main", full("aaaaaaaaaaaa"))], hold: gate });
     const body = spec({ tokenUsername: USER });
     const reply = await connect(body, account);
     assert.equal(reply.status, 201, account + ": " + reply.text);
@@ -286,7 +286,7 @@ test("AC1, AC2: an admin and a Lead who is no admin connect a repository: 201, a
 test("AC3: a finished clone leaves up-to-date with the branch, the short commit id and updatedAt", async () => {
   await fresh();
   const gate = fake().gate();
-  fake().script("clone", { lines: [resultLine("master", "9f8e7d6c5b4a")], hold: gate });
+  fake().script("clone", { lines: [resultLine("master", full("9f8e7d6c5b4a"))], hold: gate });
   const body = spec();
   assert.equal((await connect(body)).status, 201);
   await gate.reached;
@@ -564,7 +564,7 @@ test("AC21: a folder used by any repository of any project answers 409 folder-in
 
 test("AC22, AC23, AC24: an empty branch is sent as null and the real branch name is shown; a named branch is sent as given; bad names answer 400 invalid-branch", async () => {
   await fresh();
-  fake().script("clone", { lines: [resultLine("trunk", "111111111111")] });
+  fake().script("clone", { lines: [resultLine("trunk", full("111111111111"))] });
   const empty = spec({ branch: "" });
   assert.equal((await connect(empty)).status, 201);
   const done = await idle(empty.name);
@@ -572,7 +572,7 @@ test("AC22, AC23, AC24: an empty branch is sent as null and the real branch name
   assert.equal(done.git.checkedOutBranch, "trunk", "the real branch name, not a stored guess");
   assert.equal(fake().jobs("clone")[0]!.body!.branch, null);
 
-  fake().script("clone", { lines: [resultLine("release/1.2", "222222222222")] });
+  fake().script("clone", { lines: [resultLine("release/1.2", full("222222222222"))] });
   const named = spec({ branch: "release/1.2" });
   assert.equal((await connect(named)).status, 201);
   const second = await idle(named.name);
@@ -676,7 +676,7 @@ test("AC28, AC29: no response, error body, audit entry or /me holds the token or
 test("AC30, AC31, AC32, AC33: the token and the user name appear in no file of the data directory, no process list, no server output", async () => {
   await fresh();
   const gate = fake().gate();
-  fake().script("clone", { lines: [resultLine("main", "333333333333")], hold: gate });
+  fake().script("clone", { lines: [resultLine("main", full("333333333333"))], hold: gate });
   const body = spec({ tokenUsername: USER });
   assert.equal((await connect(body)).status, 201);
   await gate.reached;
@@ -807,7 +807,7 @@ test("AC43, AC44: a new address with a new token and no user name clones as oaut
   assert.equal((await connect(body)).status, 201);
   const done = await idle(body.name);
   fake().requests.length = 0;
-  fake().script("clone", { lines: [resultLine("main", "444444444444")] });
+  fake().script("clone", { lines: [resultLine("main", full("444444444444"))] });
   const moved = `${ADDRESS}moved-${seq}.git`;
   const reply = await hosted.call(as("lead.one"), "PUT", `/repositories/${done.id}/git`, { url: moved, token: NEW_TOKEN });
   assert.equal(reply.status, 200, reply.text);
@@ -873,7 +873,7 @@ test("AC46, AC47, AC48, AC49: no lockfile gives manual, no Playwright still inst
 test("AC50: while a clone or install runs, another job, a change, a disconnect and a delete answer 409 repository-busy", async () => {
   await fresh();
   const gate = fake().gate();
-  fake().script("clone", { hold: gate, lines: [resultLine("main", "555555555555")] });
+  fake().script("clone", { hold: gate, lines: [resultLine("main", full("555555555555"))] });
   const body = spec();
   const created = await connect(body);
   assert.equal(created.status, 201);
@@ -905,7 +905,7 @@ test("AC50: while a clone or install runs, another job, a change, a disconnect a
 test("AC51: another job holds the one slot: the second is waiting, starts when the first ends, and the first is not disturbed", async () => {
   await fresh();
   const gate = fake().gate();
-  fake().script("clone", { hold: gate, lines: [resultLine("main", "666666666666")] });
+  fake().script("clone", { hold: gate, lines: [resultLine("main", full("666666666666"))] });
   const first = spec();
   const second = spec();
   assert.equal((await connect(first)).json.git.state, "cloning");
@@ -1039,7 +1039,7 @@ test("AC25, AC56: connecting a hand-cloned row with the same address adopts it; 
 test("AC58: a run on a connected repository that is cloning, waiting or failed answers 409 repository-not-ready at start; ready, it is accepted", async () => {
   await fresh();
   const gate = fake().gate();
-  fake().script("clone", { hold: gate, lines: [resultLine("main", "777777777777")] });
+  fake().script("clone", { hold: gate, lines: [resultLine("main", full("777777777777"))] });
   const body = spec();
   const created = await connect(body);
   const suite = await hosted.call(as("lead.one"), "POST", `/projects/${P()}/suites`, { name: "suite-" + seq, kind: "vitest", repositoryId: created.json.id });
@@ -1154,7 +1154,7 @@ test("AC65: an external account reads each repository's state and reason only: f
   await fresh();
   const names: string[] = [];
   for (const exit of [10, 0, 11]) {
-    fake().script("clone", exit === 0 ? { lines: [resultLine("main", "888888888888")] } : { exit });
+    fake().script("clone", exit === 0 ? { lines: [resultLine("main", full("888888888888"))] } : { exit });
     const body = spec({ branch: "secret-branch", tokenUsername: USER });
     assert.equal((await connect(body)).status, 201);
     await idle(body.name);
@@ -1415,13 +1415,13 @@ test("TB-003 fix 4: stored output keeps a bare user name (and words that contain
 
 test("TB-003 fix 5: an empty branch connect shows the checked-out branch as the repository's default branch; a named branch stays", async () => {
   await fresh();
-  fake().script("clone", { lines: [resultLine("master", "abcdef012345")] });
+  fake().script("clone", { lines: [resultLine("master", full("abcdef012345"))] });
   const empty = spec({ branch: "" });
   assert.equal((await connect(empty)).status, 201);
   const done = await idle(empty.name);
   assert.equal(done.git.checkedOutBranch, "master");
   assert.equal(done.defaultBranch, "master", "the list shows the real default branch");
-  fake().script("clone", { lines: [resultLine("release/1.2", "abcdef012346")] });
+  fake().script("clone", { lines: [resultLine("release/1.2", full("abcdef012346"))] });
   const named = spec({ branch: "release/1.2" });
   assert.equal((await connect(named)).status, 201);
   assert.equal((await idle(named.name)).defaultBranch, "release/1.2");
@@ -1509,7 +1509,7 @@ const opsOf = () => fake().jobs().map((job) => `${job.body!.op}:${String(job.bod
 
 /** A connected repository whose clone and install ended at `commit`; the fake's record is emptied afterwards. */
 async function connected(commit = A1, extra: Record<string, unknown> = {}) {
-  fake().script("clone", { lines: [resultLine("main", commit)] });
+  fake().script("clone", { lines: [resultLine("main", full(commit))] });
   const body = spec({ tokenUsername: USER, ...extra });
   assert.equal((await connect(body)).status, 201);
   const row = await idle(body.name);
@@ -1542,7 +1542,7 @@ test("AC23, AC42, AC52: Update now by a Lead: 202 updating, then up-to-date with
   await fresh();
   const { body, id, row } = await connected();
   const gate = fake().gate();
-  fake().script("update", { lines: [resultLine("main", B2, false)], hold: gate });
+  fake().script("update", { lines: [resultLine("main", full(B2), false)], hold: gate });
   const reply = await press("lead.one", id);
   assert.equal(reply.status, 202, reply.text);
   assert.equal(reply.json.git.state, "updating");
@@ -1561,7 +1561,7 @@ test("AC23, AC42, AC52: Update now by a Lead: 202 updating, then up-to-date with
   assert.equal(done.git.ready, true);
   const [job] = updateJobs();
   assert.deepEqual(Object.keys(job!.body!).sort(), ["base", "branch", "jobId", "op", "repository", "url"]);
-  assert.equal(job!.body!.base, A1, "the last good commit is the base");
+  assert.equal(job!.body!.base, full(A1), "the last good commit is the base");
   assert.equal(job!.body!.branch, null);
   assert.equal(job!.body!.url, body.url);
   assert.equal(job!.body!.repository, "/data/repos/" + body.folder);
@@ -1580,7 +1580,7 @@ test("AC24: an adopted repository ends up-to-date with branch and commit after U
   const adopted = await idle(body.name);
   assert.equal(adopted.git.commit ?? null, null);
   fake().requests.length = 0;
-  fake().script("update", { lines: [resultLine("trunk", B2, false)] });
+  fake().script("update", { lines: [resultLine("trunk", full(B2), false)] });
   const reply = await press("member.one", adopted.id);
   assert.equal(reply.status, 202, reply.text);
   const done = await idle(body.name);
@@ -1617,11 +1617,11 @@ test("AC25, AC12, AC29 to AC33: every outcome of an update keeps the commit, bra
   }
   // From failed, with a commit, Update now updates (AC25).
   fake().requests.length = 0;
-  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  fake().script("update", { lines: [resultLine("main", full(B2), false)] });
   assert.equal((await press("lead.one", id)).status, 202);
   const done = await idle(body.name);
   assert.deepEqual([done.git.state, done.git.reason, done.git.commit], ["up-to-date", null, B2]);
-  assert.equal(updateJobs()[0]!.body!.base, A1, "the base is still the last good commit after failures");
+  assert.equal(updateJobs()[0]!.body!.base, full(A1), "the base is still the last good commit after failures");
 });
 
 test("AC64, AC55: a failed update keeps the last 50 redacted output lines for members; a Viewer and an external account read state and reason only", async () => {
@@ -1678,7 +1678,7 @@ test("AC27, AC40: while a clone, install or update of the repository runs or wai
   await fresh();
   const { body, id } = await connected();
   // Two at once on an idle repository.
-  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  fake().script("update", { lines: [resultLine("main", full(B2), false)] });
   const both = await Promise.all([press("lead.one", id), press("member.one", id)]);
   assert.deepEqual(both.map((reply) => reply.status).sort(), [202, 409]);
   assert.equal(both.find((reply) => reply.status === 409)!.json.error, "repository-busy");
@@ -1686,7 +1686,7 @@ test("AC27, AC40: while a clone, install or update of the repository runs or wai
   assert.equal(updateJobs().length, 1, "exactly one update was accepted");
   // While an update runs.
   const gate = fake().gate();
-  fake().script("update", { lines: [resultLine("main", C3, false)], hold: gate });
+  fake().script("update", { lines: [resultLine("main", full(C3), false)], hold: gate });
   assert.equal((await press("lead.one", id)).status, 202);
   await gate.reached;
   const lead = as("lead.one");
@@ -1706,7 +1706,7 @@ test("AC27, AC40: while a clone, install or update of the repository runs or wai
   await idle(body.name);
   // While the install after a changed lockfile runs, and while a clone runs.
   const install = fake().gate();
-  fake().script("update", { lines: [resultLine("main", D4, true)] });
+  fake().script("update", { lines: [resultLine("main", full(D4), true)] });
   fake().script("install", { hold: install });
   assert.equal((await press("lead.one", id)).status, 202);
   await install.reached;
@@ -1715,7 +1715,7 @@ test("AC27, AC40: while a clone, install or update of the repository runs or wai
   install.open();
   await idle(body.name);
   const clone = fake().gate();
-  fake().script("clone", { hold: clone, lines: [resultLine("main", A1)] });
+  fake().script("clone", { hold: clone, lines: [resultLine("main", full(A1))] });
   assert.equal((await press("lead.one", id, "clone")).status, 202);
   await clone.reached;
   assert.equal((await press("lead.one", id)).json.error, "repository-busy");
@@ -1731,7 +1731,7 @@ test("AC28, AC51: the server stops while an update is waiting or running: after 
     const lead = w.who["lead.one"]!;
     const rows = async () => (await h.call(w.who.admin!, "GET", `/projects/${w.ids.A}/repositories`)).json as any[];
     const make = async (commit: string) => {
-      h.fake.script("clone", { lines: [resultLine("main", commit)] });
+      h.fake.script("clone", { lines: [resultLine("main", full(commit))] });
       const body = spec();
       assert.equal((await h.call(lead, "POST", `/projects/${w.ids.A}/repositories/connect`, body)).status, 201);
       await until(body.name + " to be installed", async () => (await rows()).find((row) => row.name === body.name)?.git.dependencies === "installed");
@@ -1741,7 +1741,7 @@ test("AC28, AC51: the server stops while an update is waiting or running: after 
     const waiting = await make(B2);
     h.fake.requests.length = 0;
     const gate = h.fake.gate();
-    h.fake.script("update", { lines: [resultLine("main", C3, false)], hold: gate });
+    h.fake.script("update", { lines: [resultLine("main", full(C3), false)], hold: gate });
     assert.equal((await h.call(lead, "POST", jobsOf(running.id), { kind: "update" })).status, 202);
     await gate.reached;
     const queued = await h.call(lead, "POST", jobsOf(waiting.id), { kind: "update" });
@@ -1757,10 +1757,10 @@ test("AC28, AC51: the server stops while an update is waiting or running: after 
     // The next update starts from the last good commit, not from anything the stop left.
     h.fake.reset();
     h.fake.repositories.set(running.location.split("/").pop(), { origin: running.git.url, managed: true });
-    h.fake.script("update", { lines: [resultLine("main", D4, false)] });
+    h.fake.script("update", { lines: [resultLine("main", full(D4), false)] });
     assert.equal((await h.call(lead, "POST", jobsOf(running.id), { kind: "update" })).status, 202);
     await until("the update to end", async () => (await rows()).find((row) => row.id === running.id)?.git.state === "up-to-date");
-    assert.equal(h.fake.jobs("update")[0]!.body!.base, A1);
+    assert.equal(h.fake.jobs("update")[0]!.body!.base, full(A1));
     assert.equal((await rows()).find((row) => row.id === running.id).git.commit, D4);
   } finally {
     await h.close();
@@ -1794,7 +1794,7 @@ test("AC21, AC22: a missing folder fails folder-missing and Try again clones fre
   let failed = await idle(body.name);
   assert.deepEqual([failed.git.state, failed.git.reason, failed.git.commit, failed.git.ready, failed.presence], ["failed", "folder-missing", A1, true, "missing"]);
   assert.deepEqual(fake().jobs(), [], "no update, no clone");
-  fake().script("clone", { lines: [resultLine("main", B2)] });
+  fake().script("clone", { lines: [resultLine("main", full(B2))] });
   assert.equal((await press("lead.one", id, "clone")).status, 202, "Try again is offered and works");
   failed = await idle(body.name);
   assert.deepEqual([failed.git.state, failed.git.commit], ["up-to-date", B2]);
@@ -1827,7 +1827,7 @@ test("AC14, AC34, AC39: a host that left --git-hosts: Update now and a branch sa
     const w = await populate(h);
     const lead = w.who["lead.one"]!;
     const rows = async () => (await h.call(w.who.admin!, "GET", `/projects/${w.ids.A}/repositories`)).json as any[];
-    h.fake.script("clone", { lines: [resultLine("main", A1)] });
+    h.fake.script("clone", { lines: [resultLine("main", full(A1))] });
     const body = spec();
     assert.equal((await h.call(lead, "POST", `/projects/${w.ids.A}/repositories/connect`, body)).status, 201);
     const row = await until("the install", async () => (await rows()).find((item) => item.git?.dependencies === "installed"));
@@ -1867,9 +1867,9 @@ test("AC41, AC42: an update that changes a lockfile (or says nothing about it) i
   const { body, id } = await connected();
   const gate = fake().gate();
   const cases: Array<[ReturnType<typeof resultLine>, boolean]> = [
-    [resultLine("main", B2, true), true],
-    [resultLine("main", C3, false), false],
-    [resultLine("main", D4), true],
+    [resultLine("main", full(B2), true), true],
+    [resultLine("main", full(C3), false), false],
+    [resultLine("main", full(D4)), true],
   ];
   for (const [line, installs] of cases) {
     fake().requests.length = 0;
@@ -1886,7 +1886,7 @@ test("AC41, AC42: an update that changes a lockfile (or says nothing about it) i
   }
   // Dependencies read installing while the install holds the slot; the code is ready all the time.
   fake().requests.length = 0;
-  fake().script("update", { lines: [resultLine("main", A1, true)] });
+  fake().script("update", { lines: [resultLine("main", full(A1), true)] });
   fake().script("install", { hold: gate });
   assert.equal((await press("lead.one", id)).status, 202);
   await gate.reached;
@@ -1895,7 +1895,7 @@ test("AC41, AC42: an update that changes a lockfile (or says nothing about it) i
   gate.open();
   await idle(body.name);
   // A failing install after an update.
-  fake().script("update", { lines: [resultLine("main", B2, true)] });
+  fake().script("update", { lines: [resultLine("main", full(B2), true)] });
   fake().script("install", { exit: 1, lines: [["stderr", "ERR_PNPM_FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE\n"]] });
   assert.equal((await press("lead.one", id)).status, 202);
   const failed = await idle(body.name);
@@ -1906,11 +1906,11 @@ test("AC44, AC45, AC27: another job holds the one slot: Update now answers waiti
   await fresh();
   const target = await connected();
   const gate = fake().gate();
-  fake().script("clone", { hold: gate, lines: [resultLine("main", B2)] });
+  fake().script("clone", { hold: gate, lines: [resultLine("main", full(B2))] });
   const first = spec();
   assert.equal((await connect(first)).json.git.state, "cloning");
   await gate.reached;
-  fake().script("update", { lines: [resultLine("main", C3, false)] });
+  fake().script("update", { lines: [resultLine("main", full(C3), false)] });
   const reply = await press("lead.one", target.id);
   assert.equal(reply.status, 202, reply.text);
   assert.deepEqual([reply.json.git.state, reply.json.git.ready], ["waiting", true], "waiting, and still ready (AC46, AC47)");
@@ -1928,7 +1928,7 @@ test("AC35 to AC38: a branch saved alone updates the code to it; empty follows G
   const { body, id } = await connected(A1, { branch: "main" });
   const put = (payload: Record<string, unknown>, account = "lead.one") => hosted.call(as(account), "PUT", `/repositories/${id}/git`, payload);
   // AC35.
-  fake().script("update", { lines: [resultLine("staging", B2, false)] });
+  fake().script("update", { lines: [resultLine("staging", full(B2), false)] });
   const reply = await put({ branch: "staging" });
   assert.equal(reply.status, 200, reply.text);
   assert.ok(["waiting", "updating"].includes(reply.json.git.state), reply.json.git.state);
@@ -1936,10 +1936,10 @@ test("AC35 to AC38: a branch saved alone updates the code to it; empty follows G
   let done = await idle(body.name);
   assert.deepEqual([done.git.state, done.git.branch, done.git.checkedOutBranch, done.git.commit], ["up-to-date", "staging", "staging", B2]);
   let job = updateJobs()[0]!;
-  assert.deepEqual([job.body!.branch, job.body!.base, job.body!.op], ["staging", A1, "update"]);
+  assert.deepEqual([job.body!.branch, job.body!.base, job.body!.op], ["staging", full(A1), "update"]);
   assert.equal(job.env?.TB_GIT_TOKEN, TOKEN, "the stored token is used");
   // AC36: an empty branch follows the default branch and shows its real name.
-  fake().script("update", { lines: [resultLine("trunk", C3, false)] });
+  fake().script("update", { lines: [resultLine("trunk", full(C3), false)] });
   assert.equal((await put({ branch: "" })).status, 200);
   done = await idle(body.name);
   assert.equal(updateJobs()[1]!.body!.branch, null);
@@ -1963,7 +1963,7 @@ test("AC35 to AC38: a branch saved alone updates the code to it; empty follows G
   assert.equal((await one(body.name)).git.branch, "nope", "nothing changed");
   assert.equal(fake().jobs().length, before);
   // A new token in the same body is stored first: the update uses it.
-  fake().script("update", { lines: [resultLine("staging", D4, false)] });
+  fake().script("update", { lines: [resultLine("staging", full(D4), false)] });
   const both = await put({ branch: "staging", token: NEW_TOKEN, tokenUsername: NEW_USER });
   assert.equal(both.status, 200, both.text);
   clean("branch and token answer", both.text);
@@ -1979,7 +1979,7 @@ test("AC35: a branch saved on a repository without code starts a clone (Try agai
   const body = spec();
   assert.equal((await connect(body)).status, 201);
   const failed = await idle(body.name);
-  fake().script("clone", { lines: [resultLine("dev", B2)] });
+  fake().script("clone", { lines: [resultLine("dev", full(B2))] });
   assert.equal((await hosted.call(as("lead.one"), "PUT", `/repositories/${failed.id}/git`, { branch: "dev" })).status, 200);
   const done = await idle(body.name);
   assert.deepEqual([done.git.state, done.git.checkedOutBranch, done.git.commit], ["up-to-date", "dev", B2]);
@@ -2007,28 +2007,28 @@ test("AC57 to AC61: Update now needs runs.start or settings.manage, a branch sav
   assert.equal((await one(body.name)).git.branch ?? null, null);
   // Allowed: Lead, Member (runs.start), a role with only runs.start, a role with only settings.manage, admin.
   for (const account of ["lead.one", "member.one", "starter.one", "settings.one", "admin"]) {
-    fake().script("update", { lines: [resultLine("main", B2, false)] });
+    fake().script("update", { lines: [resultLine("main", full(B2), false)] });
     const reply = await press(account, id);
     assert.equal(reply.status, 202, account + ": " + reply.text);
     await idle(body.name);
   }
   for (const [account, branch] of [["lead.one", "b-lead"], ["settings.one", "b-settings"], ["admin", "b-admin"]] as const) {
-    fake().script("update", { lines: [resultLine(branch, C3, false)] });
+    fake().script("update", { lines: [resultLine(branch, full(C3), false)] });
     const reply = await hosted.call(as(account), "PUT", `/repositories/${id}/git`, { branch });
     assert.equal(reply.status, 200, account + ": " + reply.text);
     assert.equal((await idle(body.name)).git.branch, branch);
   }
   // An admin who is no member of the project.
   const project = (await hosted.call(as("admin"), "POST", "/projects", { name: "Admin-less update " + seq, lead: "lead.two" })).json.id as string;
-  fake().script("clone", { lines: [resultLine("main", A1)] });
+  fake().script("clone", { lines: [resultLine("main", full(A1))] });
   const created = await hosted.call(as("admin"), "POST", `/projects/${project}/repositories/connect`, spec());
   assert.equal(created.status, 201, created.text);
   const find = async () => ((await hosted.call(as("admin"), "GET", `/projects/${project}/repositories`)).json as any[])[0];
   await until("idle", async () => (await find()).git.dependencies === "installed");
-  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  fake().script("update", { lines: [resultLine("main", full(B2), false)] });
   assert.equal((await hosted.call(as("admin"), "POST", jobsOf(created.json.id), { kind: "update" })).status, 202);
   await until("idle", async () => (await find()).git.commit === B2 && !busy(await find()));
-  fake().script("update", { lines: [resultLine("other", C3, false)] });
+  fake().script("update", { lines: [resultLine("other", full(C3), false)] });
   assert.equal((await hosted.call(as("admin"), "PUT", `/repositories/${created.json.id}/git`, { branch: "other" })).status, 200);
   await until("idle", async () => (await find()).git.commit === C3 && !busy(await find()));
 });
@@ -2037,13 +2037,13 @@ test("AC62, AC54: each update leaves one audit entry with trigger, outcome and t
   await fresh();
   const { body, id } = await connected();
   const suite = await suiteOn(id);
-  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  fake().script("update", { lines: [resultLine("main", full(B2), false)] });
   assert.equal((await press("starter.one", id)).status, 202);
   await idle(body.name);
   fake().script("update", { exit: 10 });
   assert.equal((await press("lead.one", id)).status, 202);
   await idle(body.name);
-  fake().script("update", { lines: [resultLine("staging", C3, false)] });
+  fake().script("update", { lines: [resultLine("staging", full(C3), false)] });
   assert.equal((await hosted.call(as("lead.one"), "PUT", `/repositories/${id}/git`, { branch: "staging" })).status, 200);
   await idle(body.name);
   fake().script("update", { exit: 13 });
@@ -2072,7 +2072,7 @@ test("AC1, AC2, AC4, AC10, AC11: a run updates first and shows the commit it use
   await fresh();
   const { body, id } = await connected();
   const suite = await suiteOn(id);
-  fake().script("update", { lines: [resultLine("main", B2, false)] }, { lines: [resultLine("main", B2, false)] });
+  fake().script("update", { lines: [resultLine("main", full(B2), false)] }, { lines: [resultLine("main", full(B2), false)] });
   const first = await startRun(suite);
   assert.equal(first.status, 201, first.text);
   const one1 = await codeReady(first.json.id);
@@ -2084,7 +2084,7 @@ test("AC1, AC2, AC4, AC10, AC11: a run updates first and shows the commit it use
   await runEnds(second.json.id);
   const updates = updateJobs();
   assert.equal(updates.length, 2, "each run did its own update");
-  assert.deepEqual(updates.map((job) => job.body!.base), [A1, B2]);
+  assert.deepEqual(updates.map((job) => job.body!.base), [full(A1), full(B2)]);
   // The update came first: nothing else was sent before it.
   assert.equal(fake().jobs()[0]!.body!.op, "update");
   assert.equal(fake().jobs().filter((job) => job.body!.op !== "update").length, 0, "no install: the lockfile did not change");
@@ -2101,7 +2101,7 @@ test("AC1, AC2, AC4, AC10, AC11: a run updates first and shows the commit it use
   // A run of chosen cases is a run too: it updates first (AC1).
   const playwright = await hosted.call(as("lead.one"), "POST", `/projects/${P()}/suites`, { name: "pw-" + ++seq, kind: "playwright", repositoryId: id });
   assert.equal(playwright.status, 201, playwright.text);
-  fake().script("update", { lines: [resultLine("main", C3, false)] });
+  fake().script("update", { lines: [resultLine("main", full(C3), false)] });
   const chosen = await hosted.call(as("lead.one"), "POST", `/suites/${playwright.json.id}/runs`, { caseIds: ["TC1"] });
   assert.equal(chosen.status, 201, chosen.text);
   assert.equal((await codeReady(chosen.json.id)).code.commit, C3);
@@ -2113,7 +2113,7 @@ test("AC6, AC49, AC27: a run's turn goes waiting, updating, installing, ready; t
   const target = await connected();
   const suite = await suiteOn(target.id);
   const slot = fake().gate();
-  fake().script("clone", { hold: slot, lines: [resultLine("main", B2)] });
+  fake().script("clone", { hold: slot, lines: [resultLine("main", full(B2))] });
   assert.equal((await connect(spec())).status, 201);
   await slot.reached;
   const started = await startRun(suite);
@@ -2122,7 +2122,7 @@ test("AC6, AC49, AC27: a run's turn goes waiting, updating, installing, ready; t
   assert.deepEqual([queued.status, queued.code.phase, queued.code.updateReason, queued.code.commit ?? null], ["queued", "waiting", null, null]);
   const updating = fake().gate();
   const installing = fake().gate();
-  fake().script("update", { lines: [resultLine("main", C3, true)], hold: updating });
+  fake().script("update", { lines: [resultLine("main", full(C3), true)], hold: updating });
   // The first install is the other repository's (its lane job runs before the run); the second is the run's.
   fake().script("install", {}, { hold: installing });
   slot.open();
@@ -2167,7 +2167,7 @@ test("AC7 to AC12: a failed update does not stop the run: it uses the last good 
   const state = (await one(body.name)).git;
   assert.deepEqual([state.state, state.reason, state.commit, state.checkedOutBranch, state.ready], ["failed", "network-failed", A1, "main", true], "AC12");
   assert.ok(((await runList()).find((item) => item.id === first.json.id)).code.updateReason === "network-failed", "AC9: the list carries it");
-  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  fake().script("update", { lines: [resultLine("main", full(B2), false)] });
   const second = await startRun(suite);
   const good = await codeReady(second.json.id);
   assert.deepEqual(good.code, { phase: "ready", commit: B2, updateReason: null, dependenciesReason: null }, "AC10");
@@ -2209,7 +2209,7 @@ test("AC43, AC6: dependencies that fail to install after a run's update do not s
   await fresh();
   const { id } = await connected();
   const suite = await suiteOn(id);
-  fake().script("update", { lines: [resultLine("main", B2, true)] });
+  fake().script("update", { lines: [resultLine("main", full(B2), true)] });
   fake().script("install", { exit: 1, lines: [["stderr", "ERR_PNPM_FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE\n"]] });
   const run = await startRun(suite);
   const ready = await codeReady(run.json.id);
@@ -2217,7 +2217,7 @@ test("AC43, AC6: dependencies that fail to install after a run's update do not s
   await runEnds(run.json.id);
   assert.deepEqual(opsOf().map((op) => op.split(":")[0]), ["update", "install"], "no browsers step after a failed install");
   // A run that starts while dependencies stay failed (no lockfile change) warns too.
-  fake().script("update", { lines: [resultLine("main", C3, false)] });
+  fake().script("update", { lines: [resultLine("main", full(C3), false)] });
   const next = await startRun(suite);
   const again = await codeReady(next.json.id);
   assert.deepEqual([again.code.updateReason, again.code.dependenciesReason], [null, "install-failed"]);
@@ -2229,7 +2229,7 @@ test("AC50, AC51, AC20: cancelling a run while its update runs stops the update;
   const { body, id } = await connected();
   const suite = await suiteOn(id);
   const gate = fake().gate();
-  fake().script("update", { lines: [resultLine("main", B2, false)], hold: gate });
+  fake().script("update", { lines: [resultLine("main", full(B2), false)], hold: gate });
   const started = await startRun(suite);
   await gate.reached;
   const cancel = await hosted.call(as("lead.one"), "POST", `/runs/${started.json.id}/cancel`);
@@ -2244,11 +2244,11 @@ test("AC50, AC51, AC20: cancelling a run while its update runs stops the update;
   assert.deepEqual([git.reason, git.commit, git.checkedOutBranch, git.ready], ["interrupted", A1, "main", true]);
   assert.deepEqual(fake().runs(), [], "no run was sent to the launcher");
   await idle(body.name);
-  fake().script("update", { lines: [resultLine("main", C3, false)] });
+  fake().script("update", { lines: [resultLine("main", full(C3), false)] });
   assert.equal((await press("lead.one", id)).status, 202);
   const done = await idle(body.name);
   assert.deepEqual([done.git.state, done.git.commit], ["up-to-date", C3]);
-  assert.equal(updateJobs().at(-1)!.body!.base, A1, "the next update starts from the last good commit");
+  assert.equal(updateJobs().at(-1)!.body!.base, full(A1), "the next update starts from the last good commit");
 });
 
 test("AC46, AC47, AC4: a run queued while an update waits, or while an address change waits on a repository with code, is accepted (not repository-not-ready) and updates after the lane jobs", async () => {
@@ -2256,16 +2256,16 @@ test("AC46, AC47, AC4: a run queued while an update waits, or while an address c
   const target = await connected();
   const suite = await suiteOn(target.id);
   const slot = fake().gate();
-  fake().script("clone", { hold: slot, lines: [resultLine("main", B2)] });
+  fake().script("clone", { hold: slot, lines: [resultLine("main", full(B2))] });
   const holder = spec();
   assert.equal((await connect(holder)).status, 201);
   await slot.reached;
-  fake().script("update", { lines: [resultLine("main", C3, false)] });
+  fake().script("update", { lines: [resultLine("main", full(C3), false)] });
   const manual = await press("lead.one", target.id);
   assert.deepEqual([manual.status, manual.json.git.state, manual.json.git.ready], [202, "waiting", true]);
   const queued = await startRun(suite);
   assert.equal(queued.status, 201, "queued, not repository-not-ready: " + queued.text);
-  fake().script("update", { lines: [resultLine("main", D4, false)] });
+  fake().script("update", { lines: [resultLine("main", full(D4), false)] });
   slot.open();
   const ready = await codeReady(queued.json.id);
   assert.equal(ready.code.commit, D4);
@@ -2276,7 +2276,7 @@ test("AC46, AC47, AC4: a run queued while an update waits, or while an address c
   await idle(holder.name);
   // A pending address change on a repository that has code still counts as ready.
   const second = fake().gate();
-  fake().script("clone", { hold: second, lines: [resultLine("main", B2)] });
+  fake().script("clone", { hold: second, lines: [resultLine("main", full(B2))] });
   const other = spec();
   assert.equal((await connect(other)).status, 201);
   await second.reached;
@@ -2376,10 +2376,10 @@ test("AC54, AC53: after updates of every kind the data directory and the server 
   fake().script("update", { lines: [["stderr", `https://${USER}:${TOKEN}@gitlab.example.com/x\n`]], exit: 10 });
   assert.equal((await press("lead.one", id)).status, 202);
   await idle(body.name);
-  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  fake().script("update", { lines: [resultLine("main", full(B2), false)] });
   assert.equal((await press("lead.one", id)).status, 202);
   await idle(body.name);
-  fake().script("update", { lines: [resultLine("staging", C3, false)] });
+  fake().script("update", { lines: [resultLine("staging", full(C3), false)] });
   assert.equal((await hosted.call(as("lead.one"), "PUT", `/repositories/${id}/git`, { branch: "staging" })).status, 200);
   await idle(body.name);
   await runEnds((await startRun(suite)).json.id);
@@ -2403,6 +2403,124 @@ test("AC54, AC53: after updates of every kind the data directory and the server 
   const runRows = hosted.sqlite((db) => db.prepare("SELECT code FROM runs WHERE code IS NOT NULL").all() as Array<{ code: string }>);
   assert.ok(runRows.length > 0, "runs.code is written");
   for (const row of runRows) clean("runs.code", row.code);
+});
+
+// TB-017 (ADR 0009): the update base is the full commit id; screens keep 12 characters. Criterion numbers are TB-017's.
+const storedCommit = (id: string) => hosted.sqlite((db) => (db.prepare("SELECT commit_id AS sha FROM repository_git WHERE repository_id = ?").get(id) as { sha: string | null }).sha);
+const setStoredCommit = (id: string, commit: string) => hosted.sqlite((db) => db.prepare("UPDATE repository_git SET commit_id = ? WHERE repository_id = ?").run(commit, id), false);
+const SHA256 = (seed: string) => seed.repeat(64).slice(0, 64);
+
+test("AC1, AC2, AC5, AC10: a clone stores the full 40-hex id and the API shows its first 12; an update sends the full id as base and stores the new tip's", async () => {
+  await fresh();
+  const { body, id, row } = await connected("0123456789ab");
+  assert.equal(storedCommit(id), full("0123456789ab"), "AC1: the stored last good commit is the full id");
+  assert.match(storedCommit(id)!, /^[0-9a-f]{40}$/);
+  assert.equal(row.git.commit, "0123456789ab", "AC10: 12 characters in the API");
+  fake().script("update", { lines: [resultLine("main", full("fedcba987654"), false)] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const done = await idle(body.name);
+  assert.equal(updateJobs()[0]!.body!.base, full("0123456789ab"), "AC5: the launcher gets the full id");
+  assert.equal(storedCommit(id), full("fedcba987654"), "AC2: the new tip's full id is stored");
+  assert.equal(done.git.commit, "fedcba987654", "AC10");
+  for (const account of ["lead.one", "member.one", "admin"]) assert.equal((await one(body.name, account)).git.commit, "fedcba987654", account);
+});
+
+test("AC3: a 64-hex (SHA-256) result is stored whole by a clone and an update, sent as base, and shown as 12 characters", async () => {
+  await fresh();
+  const first = SHA256("1a2b3c4d");
+  fake().script("clone", { lines: [resultLine("main", first)] });
+  const body = spec({ tokenUsername: USER });
+  assert.equal((await connect(body)).status, 201);
+  const cloned = await idle(body.name);
+  assert.equal(storedCommit(cloned.id), first);
+  assert.equal(cloned.git.commit, first.slice(0, 12));
+  fake().requests.length = 0;
+  const second = SHA256("9e8d7c6b");
+  fake().script("update", { lines: [resultLine("main", second, false)] });
+  assert.equal((await press("lead.one", cloned.id)).status, 202);
+  const done = await idle(body.name);
+  assert.equal(updateJobs()[0]!.body!.base, first, "the 64-hex base reaches the launcher");
+  assert.equal(storedCommit(cloned.id), second);
+  assert.equal(done.git.commit, second.slice(0, 12));
+});
+
+test("AC1, AC4: a result whose commit is not 40 or 64 lowercase hex is refused: a clone ends clone-failed with no commit, an update ends update-failed and keeps the last good commit", async () => {
+  await fresh();
+  const bad = ["abcdef012345", "a".repeat(39), "a".repeat(41), "a".repeat(63), "a".repeat(65), "A".repeat(40), "g".repeat(40), ""];
+  for (const commit of bad) {
+    fake().script("clone", { lines: [resultLine("main", commit)] });
+    const body = spec({ tokenUsername: USER });
+    assert.equal((await connect(body)).status, 201);
+    const failed = await idle(body.name);
+    assert.deepEqual([failed.git.state, failed.git.reason, failed.git.commit ?? null, failed.git.ready], ["failed", "clone-failed", null, false], "clone: " + commit);
+    assert.equal(storedCommit(failed.id), null, "clone: nothing stored for " + commit);
+  }
+  const { body, id } = await connected("0123456789ab");
+  for (const commit of bad) {
+    fake().script("update", { lines: [resultLine("main", commit, false)] });
+    assert.equal((await press("lead.one", id)).status, 202);
+    const failed = await idle(body.name);
+    assert.deepEqual([failed.git.state, failed.git.reason, failed.git.commit, failed.git.ready], ["failed", "update-failed", "0123456789ab", true], "update: " + commit);
+    assert.equal(storedCommit(id), full("0123456789ab"), "update: the stored commit is unchanged after " + commit);
+  }
+});
+
+test("AC13, AC14: a row stored before TB-017 (12 characters) is shown as it is, sent as base as it is, and a successful update stores the full id", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  setStoredCommit(id, "a1b2c3d4e5f6");
+  for (const account of ["lead.one", "member.one", "admin"]) assert.equal((await one(body.name, account)).git.commit, "a1b2c3d4e5f6", account + ": shown as before");
+  assert.equal(storedCommit(id), "a1b2c3d4e5f6", "AC13: nothing rewritten");
+  fake().script("update", { lines: [resultLine("main", full("b2c3d4e5f6a1"), false)] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const done = await idle(body.name);
+  assert.equal(updateJobs()[0]!.body!.base, "a1b2c3d4e5f6", "the 12-character base is sent as it is");
+  assert.equal(storedCommit(id), full("b2c3d4e5f6a1"), "AC14: the full id replaces it");
+  assert.equal(done.git.commit, "b2c3d4e5f6a1");
+});
+
+test("AC15: a failed update of a 12-character row keeps it, and the next update sends it again", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  setStoredCommit(id, "a1b2c3d4e5f6");
+  fake().script("update", { exit: 13 });
+  fake().script("update", { exit: 13 });
+  for (let round = 0; round < 2; round++) {
+    assert.equal((await press("lead.one", id)).status, 202);
+    const failed = await idle(body.name);
+    assert.deepEqual([failed.git.state, failed.git.commit], ["failed", "a1b2c3d4e5f6"], "round " + round);
+    assert.equal(storedCommit(id), "a1b2c3d4e5f6");
+  }
+  assert.deepEqual(updateJobs().map((job) => job.body!.base), ["a1b2c3d4e5f6", "a1b2c3d4e5f6"]);
+});
+
+test("AC12: a Viewer and an external account read no commit of a repository that holds a full id, a 64-hex id or a legacy 12", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  for (const commit of [full("abcdef012345"), SHA256("cafe"), "abcdef012345"]) {
+    setStoredCommit(id, commit);
+    const viewer = (await one(body.name, "viewer.one")).git;
+    assert.ok(!("commit" in viewer), "Viewer, " + commit.length);
+    const external = ((await hosted.call(as("client.qa"), "GET", `/projects/${P()}/repository-states`)).json as any[]).at(-1);
+    assert.ok(!("commit" in external), "external, " + commit.length);
+    for (const text of [JSON.stringify(viewer), JSON.stringify(external)]) assert.ok(!text.includes(commit.slice(0, 12)), "no part of the id: " + commit.length);
+    assert.equal((await one(body.name, "lead.one")).git.commit, commit.slice(0, 12));
+  }
+});
+
+test("AC11: a run on a repository holding a full id records its first 12 characters, in the run and in the list", async () => {
+  await fresh();
+  const { id } = await connected("0123456789ab");
+  const suite = await suiteOn(id);
+  fake().script("update", { lines: [resultLine("main", full("beadfeed1234"), false)] });
+  const run = await startRun(suite);
+  assert.equal(run.status, 201, run.text);
+  const ready = await codeReady(run.json.id);
+  assert.equal(ready.code.commit, "beadfeed1234");
+  assert.equal(updateJobs()[0]!.body!.base, full("0123456789ab"));
+  assert.equal(storedCommit(id), full("beadfeed1234"));
+  assert.equal((await runList()).find((item) => item.id === run.json.id).code.commit, "beadfeed1234");
+  await runEnds(run.json.id);
 });
 
 test("every response of the whole file held no token, user name or encoded pair (AC28, AC29)", () => {

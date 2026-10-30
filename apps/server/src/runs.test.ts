@@ -30,7 +30,7 @@ import {
   updateRunStatus,
 } from "@test-bench/core";
 import { MemoryProvider, Vault } from "@test-bench/vault";
-import { type FakeLauncher, resultLine, startFakeLauncher } from "../../web/e2e/fake-launcher.ts";
+import { type FakeLauncher, full, resultLine, startFakeLauncher } from "../../web/e2e/fake-launcher.ts";
 import { abortedBeforeInstall, type Job } from "./repositories.ts";
 import { optionArgs, RunManager } from "./runs.ts";
 
@@ -418,8 +418,11 @@ after(async () => {
   if (fakeOpen) await fake.close();
 });
 
+/** The stored last good commit of most tests below: a full id (TB-017); runs record its first 12 characters. */
+const FULL_A = full("aaaaaaaaaaaa");
+
 /** A repository connected to GitLab at `commit`, its folder on the fake VM, and a suite on it. */
-function connectedRepository(state = "up-to-date", commit: string | null = "aaaaaaaaaaaa") {
+function connectedRepository(state = "up-to-date", commit: string | null = FULL_A) {
   const name = "update-" + ++folders;
   const repository = createRepository(db, projectId, { name, location: "/data/repos/" + name }, { hosted: true });
   recordFolderOwner(db, repository.location, projectId);
@@ -448,7 +451,7 @@ test("TB-004 AC1, AC10, AC62, AC52: a run updates before its suite from the last
     const { repository, suite } = connectedRepository();
     const hosted = hostedManager();
     const gate = fake.gate();
-    fake.script("update", { lines: [resultLine("main", "bbbbbbbbbbbb", false)], hold: gate });
+    fake.script("update", { lines: [resultLine("main", full("bbbbbbbbbbbb"), false)], hold: gate });
     const run = track(hosted.enqueue({ suiteId: suite.id }));
     assert.equal(runCode(db, run.id)?.phase === "waiting" || runCode(db, run.id)?.phase === "updating", true, "the code is recorded from the start");
     await gate.reached;
@@ -459,14 +462,51 @@ test("TB-004 AC1, AC10, AC62, AC52: a run updates before its suite from the last
     await hosted.whenIdle();
     assert.deepEqual(sent(), ["update", "run"], "the update first, then the suite");
     const [job] = fake.jobs("update");
-    assert.equal(job!.body!.base, "aaaaaaaaaaaa");
+    assert.equal(job!.body!.base, FULL_A, "AC5: the stored full id is the base");
     assert.ok(!job!.raw.includes(CANARY) && !job!.raw.includes(USER_CANARY), "no secret in the launcher body");
     assert.equal(job!.env?.TB_GIT_TOKEN, CANARY, "the token travels only in run.env");
-    assert.deepEqual(runCode(db, run.id), { phase: "ready", commit: "bbbbbbbbbbbb", updateReason: null, dependenciesReason: null });
+    assert.deepEqual(runCode(db, run.id), { phase: "ready", commit: "bbbbbbbbbbbb", updateReason: null, dependenciesReason: null }, "AC11: the run records the first 12 characters of the new full id");
+    assert.equal(getRepositoryGit(db, repository.id)!.commit, full("bbbbbbbbbbbb"), "AC2: the repository stores the full id");
     assert.equal(hosted.repositoryBusy(repository.id), false);
     const entry = listAudit(db, 100).find((item) => item.action === "repository.update" && item.detail.runId === run.id);
     assert.deepEqual(entry!.detail, { projectId, repository: repository.name, trigger: "run", runId: run.id, outcome: "up-to-date" });
     assert.ok(!JSON.stringify(listAudit(db, 500)).includes(CANARY) && !JSON.stringify(listAudit(db, 500)).includes(USER_CANARY));
+  }));
+
+test("AC13, AC14, AC11: a repository row stored before TB-017 (12 characters) is sent as it is; a successful update stores the full id and the run records 12", () =>
+  withFake(async () => {
+    const { repository, suite } = connectedRepository("up-to-date", "a1a1a1a1a1a1");
+    assert.equal(getRepositoryGit(db, repository.id)!.commit, "a1a1a1a1a1a1", "nothing rewritten");
+    const hosted = hostedManager();
+    fake.script("update", { lines: [resultLine("main", full("b2b2b2b2b2b2"), false)] });
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    assert.equal(fake.jobs("update")[0]!.body!.base, "a1a1a1a1a1a1", "AC13: the 12-character base reaches the launcher");
+    assert.equal(getRepositoryGit(db, repository.id)!.commit, full("b2b2b2b2b2b2"), "AC14: the full id replaces it");
+    assert.equal(runCode(db, run.id)!.commit, "b2b2b2b2b2b2");
+  }));
+
+test("AC15: a failed update of a 12-character row keeps its commit; the next run sends it again; the run records it as it is", () =>
+  withFake(async () => {
+    const { repository, suite } = connectedRepository("up-to-date", "a1a1a1a1a1a1");
+    const hosted = hostedManager();
+    for (let round = 0; round < 2; round++) {
+      fake.script("update", { exit: 12 });
+      const run = track(hosted.enqueue({ suiteId: suite.id }));
+      await hosted.whenIdle();
+      assert.equal(getRepositoryGit(db, repository.id)!.commit, "a1a1a1a1a1a1");
+      assert.equal(runCode(db, run.id)!.commit, "a1a1a1a1a1a1");
+    }
+    assert.deepEqual(fake.jobs("update").map((job) => job.body!.base), ["a1a1a1a1a1a1", "a1a1a1a1a1a1"]);
+  }));
+
+test("AC17: a run code written before TB-017 (12 characters) reads back unchanged", () =>
+  withFake(async () => {
+    const { suite } = connectedRepository();
+    const run = createRun(db, { projectId, suiteId: suite.id, label: "Before TB-017" });
+    const code = { phase: "ready", commit: "0123456789ab", updateReason: null, dependenciesReason: null };
+    db.prepare("UPDATE runs SET code = ? WHERE id = ?").run(JSON.stringify(code), run.id);
+    assert.deepEqual(runCode(db, run.id), code);
   }));
 
 test("TB-004 AC7, AC8, AC12: a failed update does not stop the run: the suite is sent on the last good commit with updateReason; the repository is failed but ready", () =>
@@ -479,7 +519,7 @@ test("TB-004 AC7, AC8, AC12: a failed update does not stop the run: the suite is
     assert.deepEqual(sent(), ["update", "run"]);
     assert.deepEqual(runCode(db, run.id), { phase: "ready", commit: "aaaaaaaaaaaa", updateReason: "branch-not-found", dependenciesReason: null });
     const git = getRepositoryGit(db, repository.id)!;
-    assert.deepEqual([git.state, git.reason, git.commit, gitReady(git)], ["failed", "branch-not-found", "aaaaaaaaaaaa", true]);
+    assert.deepEqual([git.state, git.reason, git.commit, gitReady(git)], ["failed", "branch-not-found", FULL_A, true]);
     assert.notEqual(getRun(db, run.id).errorCode, "runner-unavailable");
   }));
 
@@ -488,7 +528,7 @@ test("TB-004 AC6, AC41, AC49: a changed lockfile: install and browsers run after
     const { suite } = connectedRepository();
     const hosted = hostedManager();
     const gate = fake.gate();
-    fake.script("update", { lines: [resultLine("main", "cccccccccccc", true)] });
+    fake.script("update", { lines: [resultLine("main", full("cccccccccccc"), true)] });
     fake.script("install", { hold: gate });
     const run = track(hosted.enqueue({ suiteId: suite.id }));
     await gate.reached;
@@ -496,7 +536,7 @@ test("TB-004 AC6, AC41, AC49: a changed lockfile: install and browsers run after
     gate.open();
     await hosted.whenIdle();
     assert.deepEqual(sent(), ["update", "install", "browsers", "run"]);
-    assert.equal(runCode(db, run.id)!.commit, "cccccccccccc");
+    assert.equal(runCode(db, run.id)!.commit, "cccccccccccc", "AC11: 12 characters");
     for (const job of fake.jobs().slice(1)) assert.equal(job.env?.TB_GIT_TOKEN, undefined, job.body!.op + ": no token");
   }));
 
@@ -504,7 +544,7 @@ test("TB-004 AC43: dependencies that fail after the run's install: the run goes 
   withFake(async () => {
     const { suite } = connectedRepository();
     const hosted = hostedManager();
-    fake.script("update", { lines: [resultLine("main", "dddddddddddd", true)] });
+    fake.script("update", { lines: [resultLine("main", full("dddddddddddd"), true)] });
     fake.script("install", { exit: 1 });
     const run = track(hosted.enqueue({ suiteId: suite.id }));
     await hosted.whenIdle();
@@ -537,7 +577,7 @@ test("TB-004 AC50, AC51, AC20: cancel during the run's update: the run is cancel
     await hosted.whenIdle();
     assert.deepEqual([getRun(db, run.id).status, getRun(db, run.id).errorCode], ["cancelled", "cancelled"]);
     const git = getRepositoryGit(db, repository.id)!;
-    assert.deepEqual([git.state, git.reason, git.commit], ["failed", "interrupted", "aaaaaaaaaaaa"]);
+    assert.deepEqual([git.state, git.reason, git.commit], ["failed", "interrupted", FULL_A]);
     assert.deepEqual(sent(), ["update"]);
     assert.equal(hosted.repositoryBusy(repository.id), false);
   }));

@@ -166,7 +166,7 @@ test("fetch: the default branch resolved, oauth2 by default, result line, token 
   const result = out.join("").split("\n").find((line) => line.startsWith("stdout:" + job.RESULT));
   const parsed = JSON.parse(result!.slice(`stdout:${job.RESULT} `.length));
   assert.equal(parsed.branch, "develop");
-  assert.match(parsed.commit, /^[0-9a-f]{12}$/);
+  assert.match(parsed.commit, /^[0-9a-f]{40}$/, "AC1: the full id, not an abbreviation");
   assert.equal(parsed.lockfileChanged, true, "no base: the install runs");
   assert.equal(sh(gitDir, "--git-dir", gitDir, "symbolic-ref", "HEAD").toString().trim(), "refs/heads/develop");
   assert.equal(sh(gitDir, "--git-dir", gitDir, "config", "remote.origin.url").toString().trim(), `${origin}/app.git`);
@@ -241,6 +241,7 @@ test("fetch: exit 19 without a valid token or user name, before any git call", {
     [x, `${origin}/app.git`, "", "HEAD"],
     [x, `${origin}/app.git`, "", "0123456789AB"],
     [x, `${origin}/app.git`, "", "0123456789abc"],
+    ...["0123456789a", "0123456789abc", "0123456789abcdef0123456789abcdef0123456", "0123456789abcdef0123456789abcdef012345678", "0123456789abcdef".repeat(4) + "0", "0123456789abcdef0123456789abcdef0123456G", "0123456789ABCDEF0123456789ABCDEF01234567"].map((base) => [x, `${origin}/app.git`, "", base]),
     [x, `${origin}/app.git`, "", "--all"],
   ]) {
     await writeFile(gitLog, "");
@@ -289,7 +290,7 @@ test("checkout: files of HEAD, no .git written, untracked files removed, ignored
   await mkdir(fresh, { recursive: true });
   assert.equal(await job.checkoutCommand([gitDir, fresh, "1", ""], env({}), { write: () => {} }), 0);
   await assert.rejects(stat(join(fresh, ".git")));
-  for (const args of [[gitDir, fresh, "2", ""], [join(base, "git", "none"), fresh, "1", ""], [gitDir, fresh, "1"], [gitDir, fresh, "0", "HEAD"], [gitDir, fresh, "0", "0123456789AB"], [gitDir, fresh, "0", "", ""]])
+  for (const args of [[gitDir, fresh, "2", ""], [join(base, "git", "none"), fresh, "1", ""], [gitDir, fresh, "1"], [gitDir, fresh, "0", "HEAD"], [gitDir, fresh, "0", "0123456789AB"], [gitDir, fresh, "0", "", ""], ...["0123456789a", "0123456789abc", "0".repeat(41), "0".repeat(65), "A".repeat(40)].map((base) => [gitDir, fresh, "0", base])])
     assert.equal(await job.checkoutCommand(args, env({}), { write: () => {} }), 20, args.join(" "));
 });
 
@@ -330,7 +331,7 @@ async function push(branch: string, files: Record<string, string | null>) {
   }
   sh(work, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", branch);
   sh(work, "push", "-q", "--force", join(base, "remote", "app.git"), `HEAD:refs/heads/${branch}`);
-  return sh(work, "rev-parse", "--short=12", "HEAD").toString().trim();
+  return sh(work, "rev-parse", "HEAD").toString().trim();
 }
 
 /** A branch from develop with `files`, fetched without a base and checked out like a first clone. */
@@ -388,6 +389,33 @@ test("update: from the base, tracked files restored, removed files gone, untrack
   }
 });
 
+test("AC9, AC15: a full base and a 12-character base (a row stored before TB-017) both restore tracked files and remove files gone at the tip", { skip }, async () => {
+  for (const [name, abbreviate] of [["fullbase", false], ["legacybase", true]] as const) {
+    const { repo, commit: first } = await firstClone(name, { "gone/old.txt": "old\n", "pnpm-lock.yaml": "lock: 1\n" });
+    assert.equal(first.length, 40);
+    await writeFile(join(repo, "written-by-run.txt"), "result\n");
+    await push(name, { "gone/old.txt": null, "src.txt": "new\n" });
+    const fetched = await update(name, name, repo, abbreviate ? first.slice(0, 12) : first);
+    assert.equal(fetched.result!.lockfileChanged, false, name + ": the lockfile is compared with the base commit");
+    assert.ok(!(await exists(join(repo, "gone", "old.txt"))), name + ": a file removed at the tip is gone");
+    assert.ok(await exists(join(repo, "src.txt")));
+    assert.ok(await exists(join(repo, "written-by-run.txt")), "an untracked file stays");
+  }
+});
+
+test("AC16: a 40-character base that is not a commit (a blob id) or not in the git directory writes the tip and removes nothing", { skip }, async () => {
+  const { repo } = await firstClone("noncommit", { "gone/old.txt": "old\n" });
+  await push("noncommit", { "gone/old.txt": null });
+  const blob = sh(join(base, "work"), "rev-parse", "HEAD:README.md").toString().trim();
+  assert.match(blob, /^[0-9a-f]{40}$/);
+  await writeFile(join(repo, "gone", "kept-by-hand.txt"), "x\n");
+  for (const from of [blob, "f".repeat(40), "f".repeat(64), "f".repeat(12)]) {
+    const fetched = await update("noncommit", "noncommit", repo, from);
+    assert.equal(fetched.result!.lockfileChanged, true, "no usable base: the install runs (" + from + ")");
+    assert.ok(await exists(join(repo, "gone", "old.txt")), "nothing is removed without a usable base (" + from + ")");
+  }
+});
+
 test("update: lockfileChanged true for an added, changed or removed lockfile and without a usable base, false when unchanged", { skip }, async () => {
   let { commit } = await firstClone("locks", { "pnpm-lock.yaml": "lock: 1\n" });
   const next = async (files: Record<string, string | null>, changed: boolean, from = commit) => {
@@ -403,6 +431,8 @@ test("update: lockfileChanged true for an added, changed or removed lockfile and
   await next({ "package-lock.json": "{\"v\":2}\n" }, true);
   await next({ "src.txt": "2\n" }, false);
   await next({ "src.txt": "3\n" }, true, "0123456789ab");
+  await next({ "src.txt": "3b\n" }, true, "0123456789abcdef0123456789abcdef01234567");
+  await next({ "src.txt": "3c\n" }, true, "0123456789abcdef".repeat(4));
   await next({ "src.txt": "4\n" }, true, "");
 });
 
@@ -444,7 +474,7 @@ test("update: without a usable base the tip is written and nothing is removed; a
   await writeFile(join(repo, "stale.txt"), "from the hand clone\n");
   await writeFile(join(repo, "README.md"), "hand edit\n");
 
-  for (const from of ["", "0123456789ab"]) {
+  for (const from of ["", "0123456789ab", "0123456789abcdef0123456789abcdef01234567", "0123456789abcdef".repeat(4)]) {
     const fetched = await update("adopted", "", repo, from);
     assert.equal(fetched.result!.branch, "develop");
     assert.equal(await readFile(join(repo, "README.md"), "utf8"), "develop\n");

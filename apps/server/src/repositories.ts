@@ -206,7 +206,7 @@ function parseResult(result: string | null): { branch: string; commit: string; l
   try {
     const parsed = JSON.parse(result ?? "") as { branch?: unknown; commit?: unknown; lockfileChanged?: unknown };
     const branch = gitBranch(parsed.branch);
-    return branch && typeof parsed.commit === "string" && /^[0-9a-f]{12}$/.test(parsed.commit)
+    return branch && typeof parsed.commit === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(parsed.commit)
       ? { branch, commit: parsed.commit, lockfileChanged: parsed.lockfileChanged !== false }
       : null;
   } catch {

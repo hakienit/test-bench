@@ -8,10 +8,13 @@ import { join } from "node:path";
 // Like the real launcher (packages/runners/src/launcher.ts) it validates every POST /job body before it answers:
 // exact key set per operation, jobId shape, `url` equal to its own URL.href with the https rules, `branch` null or a
 // valid name, `repository` /data/repos/<name>, a clone's or update's scratch folder tmp/<jobId> present; an update's
-// `base` null or 12 hex digits and its folder present on the fake VM (TB-004, plan 2.5); it keeps one slot (a
+// `base` null or 12, 40 or 64 lowercase hex digits (TB-017) and its folder present on the fake VM (TB-004, plan 2.5); it keeps one slot (a
 // request while another is active answers 409 busy). Refusal codes: invalid, repository-not-allowed, no-lockfile,
 // tool-not-installed, busy, folder-in-use, runner-unavailable; `{"error":"confinement-failed"}` as a last line.
 // Used by apps/server/src/repositories.test.ts (own server process) and apps/web/e2e/repositories-hosted.spec.ts.
+
+/** A commit as the fetch step prints it: the short form padded with zeros to the 40 hex digits of a full id (TB-017). */
+export const full = (short: string) => short.padEnd(40, "0");
 
 /** A held answer: the fake waits for `open()` before it replies, and says when the request arrived. */
 export class Gate {
@@ -166,8 +169,8 @@ export class FakeLauncher {
   private next(operation: string, body: Record<string, unknown>): Reply {
     const queued = this.scripts.get(operation)?.shift();
     if (queued) return typeof queued === "function" ? queued(body) : queued;
-    if (operation === "update") return { lines: [resultLine(typeof body.branch === "string" ? body.branch : "main", "0123456789ab", false)] };
-    return operation === "clone" ? { lines: [resultLine("main", "0123456789ab")] } : {};
+    if (operation === "update") return { lines: [resultLine(typeof body.branch === "string" ? body.branch : "main", full("0123456789ab"), false)] };
+    return operation === "clone" ? { lines: [resultLine("main", full("0123456789ab"))] } : {};
   }
 
   /** The code the real launcher answers 400 with for a malformed body, else null. */
@@ -178,7 +181,7 @@ export class FakeLauncher {
     if (!JOB_ID.test(String(body.jobId))) return "invalid";
     if ("url" in body && !validUrl(body.url)) return "invalid";
     if (operation === "clone" && ((body.branch !== null && !validBranch(body.branch)) || typeof body.fresh !== "boolean")) return "invalid";
-    if (operation === "update" && ((body.branch !== null && !validBranch(body.branch)) || (body.base !== null && !(typeof body.base === "string" && /^[0-9a-f]{12}$/.test(body.base))))) return "invalid";
+    if (operation === "update" && ((body.branch !== null && !validBranch(body.branch)) || (body.base !== null && !(typeof body.base === "string" && /^(?:[0-9a-f]{12}|[0-9a-f]{40}|[0-9a-f]{64})$/.test(body.base))))) return "invalid";
     const repository = body.repository;
     const name = typeof repository === "string" && repository.startsWith("/data/repos/") ? repository.slice("/data/repos/".length) : "";
     if (!NAME.test(name)) return "repository-not-allowed";

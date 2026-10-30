@@ -301,6 +301,83 @@ describe("a failed update says what it was and where the code stands (AC12, AC30
   });
 });
 
+// TB-020 AC9, AC13: the reason `out-of-memory` reads the same approved text for a copy, an update and an install.
+const OUT_OF_MEMORY = "The job ran out of memory and was stopped. Ask whoever operates the VM to raise TB_JOB_MEMORY, or use a smaller repository or branch.";
+
+describe("out-of-memory (TB-020 AC9, AC13)", () => {
+  it("AC9: a copy killed for memory (no code yet) reads the approved text, not the generic copy failure, and offers Try again", async () => {
+    stubServer([repo({ git: git({ state: "failed", reason: "out-of-memory", ready: false, commit: null, checkedOutBranch: null, updatedAt: null, dependencies: "none" }) })]);
+    await renderTab();
+    const r = await row();
+    expect(r.getByText("Failed")).toBeTruthy();
+    expect(r.getByText(OUT_OF_MEMORY)).toBeTruthy();
+    expect(r.queryByText(/Copying from GitLab failed/)).toBeNull();
+    expect(r.queryByText(/Still on/)).toBeNull();
+    expect(r.getByRole("button", { name: "Try again web" })).toBeTruthy();
+  });
+
+  it("AC9: an update killed for memory (code on the VM) reads the approved text, then where the code stands, and offers Update now", async () => {
+    stubServer([repo({ git: failedUpdate("out-of-memory") })]);
+    await renderTab();
+    const r = await row();
+    expect(r.getByText(new RegExp(OUT_OF_MEMORY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " Still on main at " + COMMIT + ", updated 2 hours ago\\."))).toBeTruthy();
+    expect(r.queryByText(/Updating from GitLab failed/)).toBeNull();
+    expect(r.queryByText("out-of-memory")).toBeNull();
+    expect(r.getByRole("button", { name: "Update now web" })).toBeTruthy();
+  });
+
+  it("AC9: dependencies killed for memory read Failed with the approved text, not Install failed; the code stays Up to date", async () => {
+    stubServer([repo({ git: git({ dependencies: "failed", dependenciesReason: "out-of-memory", output: ["npm ERR! Killed"] }) })]);
+    await renderTab();
+    const r = await row();
+    expect(r.getByText("Up to date")).toBeTruthy();
+    expect(r.getByText(OUT_OF_MEMORY)).toBeTruthy();
+    expect(r.queryByText("Install failed.")).toBeNull();
+    expect(r.queryByText("out-of-memory")).toBeNull();
+  });
+
+  it("AC9: the text names TB_JOB_MEMORY and shows no raw reason code, for each of the three places at once", async () => {
+    stubServer([
+      repo({ id: "r1", name: "web", git: failedUpdate("out-of-memory") }),
+      repo({ id: "r2", name: "api", git: git({ state: "failed", reason: "out-of-memory", ready: false, commit: null, checkedOutBranch: null, updatedAt: null, dependencies: "none" }) }),
+      repo({ id: "r3", name: "docs", git: git({ dependencies: "failed", dependenciesReason: "out-of-memory" }) }),
+    ]);
+    await renderTab();
+    for (const name of ["web", "api", "docs"]) expect((await row(name)).getByText(new RegExp("TB_JOB_MEMORY")), name).toBeTruthy();
+    expect(document.body.textContent).not.toContain("out-of-memory");
+  });
+
+  it("AC13: a Viewer reads the same text for a killed update, with age only: no commit, branch, output or button", async () => {
+    stubServer([repo({ git: { ...VIEWER, reason: "out-of-memory" } })], []);
+    await renderTab();
+    const r = await row();
+    expect(r.getByText(new RegExp(OUT_OF_MEMORY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " Still on the code updated 2 hours ago\\."))).toBeTruthy();
+    expect(r.queryByText(/Output/)).toBeNull();
+    expect(r.queryByText(new RegExp(COMMIT))).toBeNull();
+    expect(r.queryAllByRole("button")).toHaveLength(0);
+    expect(document.body.textContent).not.toContain("gitlab.example.com");
+  });
+
+  it("AC13: an external account reads the same reason text it reads for any other failed job (here as for timeout), and nothing more: no Still on, no output, no commit, no button", async () => {
+    const states = (reason: string) => [{ presence: "on-vm", state: "failed", reason, dependencies: "installed", dependenciesReason: null }];
+    stubServer([], [], user({ kind: "external", expiresAt: "2099-01-01" }), states("timeout"));
+    await renderTab();
+    const other = (await row("Repository 1")).getByText("Failed").closest("tr")!.textContent!;
+    cleanup();
+    vi.unstubAllGlobals();
+    stubServer([], [], user({ kind: "external", expiresAt: "2099-01-01" }), states("out-of-memory"));
+    await renderTab();
+    const r = await row("Repository 1");
+    const text = r.getByText("Failed").closest("tr")!.textContent!;
+    expect(text).toContain(OUT_OF_MEMORY);
+    // Same shape as for another reason: only the reason text differs.
+    expect(text.replace(OUT_OF_MEMORY, "")).toBe(other.replace("Copying took longer than 10 minutes and was stopped.", ""));
+    expect(r.queryByText(/Still on|Output/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Commit|1a2b3c4d5e6f|gitlab\.example\.com/);
+    expect(screen.queryAllByRole("button", { name: /Update|Try again|Connect|Change/ })).toHaveLength(0);
+  });
+});
+
 describe("the branch field (AC35, AC68)", () => {
   const open = async (calls: string[]) => {
     await userEvent.click((await row()).getByRole("button", { name: "Change web" }));

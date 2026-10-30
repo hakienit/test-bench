@@ -20,7 +20,7 @@ import {
 
 /** A step's exit code; output went to this terminal. */
 function exitCode(result: StepResult): number {
-  if (result === "confinement-failed") throw new LauncherError(500, "confinement-failed");
+  if (result === "confinement-failed" || result === "out-of-memory") throw new LauncherError(500, result);
   return result === "aborted" ? 130 : result;
 }
 
@@ -50,6 +50,8 @@ export async function prepare(args: string[]): Promise<number> {
       return out.write(text) ? undefined : new Promise<void>((done) => out.once("drain", done));
     },
     signal: controller.signal,
+    // Capped like a repository job; override per command with `exec -e TB_JOB_MEMORY=4g runner ...`.
+    memory: options.jobMemory,
   };
   try {
     if (mode === "repo") {

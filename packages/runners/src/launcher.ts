@@ -3,6 +3,7 @@
 // own image from the fixed template below, streams the output back as NDJSON, and stops and removes the
 // container when the run ends or `app` hangs up. On the same one-container slot it runs the fixed steps of a hosted
 // repository job (POST /job, docs/adr/0007 and 0008) and reports which repository folders exist (GET /repositories).
+// Job containers get the memory limit TB_JOB_MEMORY (docs/adr/0011); a job killed for it ends "out-of-memory".
 // Usage: node launcher.ts <socketPath> [--data-dir <dir>] [--docker <socket>]
 import { chmodSync, existsSync, lstatSync, unlinkSync } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
@@ -25,6 +26,8 @@ export interface LauncherOptions {
   dataDir: string;
   /** This container's ID or name; Docker sets the hostname to the short ID. */
   self: string;
+  /** Memory and swap limit in bytes of every repository job container (TB_JOB_MEMORY); run containers have none. */
+  jobMemory: number;
 }
 
 /** What the launcher learns about its own container: every run container is built from it. */
@@ -104,6 +107,19 @@ export class LauncherError extends Error {
 }
 const unavailable = (code: string) => new LauncherError(503, code);
 
+export const DEFAULT_JOB_MEMORY = 2 * 1024 ** 3;
+export const MIN_JOB_MEMORY = 512 * 1024 ** 2;
+const UNITS: Record<string, number> = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 };
+
+/** TB_JOB_MEMORY in bytes: unset gives 2 GiB; otherwise a whole number with k, m or g (1024 based), at least 512 MiB. */
+export function parseJobMemory(value: string | undefined): number {
+  if (value === undefined) return DEFAULT_JOB_MEMORY;
+  const match = /^([0-9]+)([kmg])?$/i.exec(value.trim());
+  const bytes = match ? Number(match[1]) * (match[2] ? UNITS[match[2].toLowerCase()]! : 1) : NaN;
+  if (!Number.isSafeInteger(bytes) || bytes < MIN_JOB_MEMORY) throw new LauncherError(500, "invalid-job-memory");
+  return bytes;
+}
+
 /** One call to the Docker Engine API; the body is JSON or empty. */
 export function engine(docker: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
   return new Promise((resolve, reject) => {
@@ -163,8 +179,10 @@ export function volumeMount(host: Host, source: string, readOnly: boolean, targe
  * The only container configuration the launcher sends to Docker (C4): its own image, a constant
  * environment, a root stage that may only change routes and drop to uid 1000, a read-only root with
  * tmpfs for the writable places, and nothing of the host but the given subpaths of the data volume.
+ * `memory` (job steps only) sets the memory and swap limit; without it no limit is set, as for runs.
  */
-export function runTemplate(host: Host, input: { labels: Record<string, string>; mounts: Mount[]; cmd: string[]; env?: string[] }) {
+export function runTemplate(host: Host, input: { labels: Record<string, string>; mounts: Mount[]; cmd: string[]; env?: string[]; memory?: number }) {
+  if (input.memory !== undefined && (!Number.isSafeInteger(input.memory) || input.memory < MIN_JOB_MEMORY)) throw new Error("template-not-allowed");
   const config = {
     Image: host.image,
     Entrypoint: [RUN_ENTRY],
@@ -200,6 +218,8 @@ export function runTemplate(host: Host, input: { labels: Record<string, string>;
       // Chromium needs more than Docker's 64 MiB of /dev/shm.
       ShmSize: 512 * 1024 * 1024,
       PidsLimit: 4096,
+      // Swap equal to the limit: no swap on top, so a job over it fails instead of slowing the VM.
+      ...(input.memory === undefined ? {} : { Memory: input.memory, MemorySwap: input.memory }),
       LogConfig: { Type: "none", Config: {} },
       RestartPolicy: { Name: "no" },
       AutoRemove: false,
@@ -394,7 +414,7 @@ export async function runInContainer(
   }
 }
 
-export type StepResult = number | "confinement-failed" | "aborted";
+export type StepResult = number | "confinement-failed" | "aborted" | "out-of-memory";
 
 /** What every container of one request shares: labels, names, where output goes, and the request's abort. */
 export interface Steps {
@@ -405,12 +425,24 @@ export interface Steps {
   sink: Sink;
   signal: AbortSignal;
   started?: (id: string) => void;
+  /** The memory limit of each container (job steps and prepare.ts); unset for runs. */
+  memory?: number;
 }
 
-/** Runs one container of the template to its end and removes it, also after an abort or an error. */
+/** Whether the kernel killed the container for its memory limit; any failure to tell counts as no. */
+const oomKilled = (docker: string, id: string) =>
+  engine(docker, "GET", `${API}/containers/${id}/json`).then(
+    (inspected) => inspected.status === 200 && inspected.body?.State?.OOMKilled === true,
+    () => false,
+  );
+
+/**
+ * Runs one container of the template to its end and removes it, also after an abort or an error. A capped container
+ * that exits non-zero is inspected before its removal: killed for memory, the result is "out-of-memory".
+ */
 export async function step(steps: Steps, name: string, input: { mounts: Mount[]; cmd: string[]; env?: string[] }, signal = steps.signal): Promise<StepResult> {
   if (signal.aborted) return "aborted";
-  const config = runTemplate(steps.host, { ...input, labels: steps.labels });
+  const config = runTemplate(steps.host, { ...input, labels: steps.labels, memory: steps.memory });
   let id: string | null = null;
   try {
     const outcome = await runInContainer(steps.options, config, steps.name(name), steps.sink, signal, (started) => {
@@ -421,7 +453,9 @@ export async function step(steps: Steps, name: string, input: { mounts: Mount[];
       throw error;
     });
     id = outcome.id;
-    return outcome.result;
+    const { result } = outcome;
+    if (steps.memory !== undefined && typeof result === "number" && result !== 0 && id && (await oomKilled(steps.options.docker, id))) return "out-of-memory";
+    return result;
   } finally {
     if (id) await removeContainer(steps.options.docker, id);
   }
@@ -546,7 +580,7 @@ async function jobRequest(options: LauncherOptions, host: Host, body: unknown) {
   const url = input.url as string;
   const labels = { "test-bench.run-of": host.project, "test-bench.job-id": jobId };
   const name = (step: string) => `${host.project}-job-${jobId}-${step}`;
-  const job = (run: (steps: Steps) => Promise<StepResult>) => ({ labels, name, run });
+  const job = (run: (steps: Steps) => Promise<StepResult>) => ({ labels, name, run, memory: options.jobMemory });
   const other = (result: StepResult) => (result === "aborted" || result === "confinement-failed" ? result : 19);
   const notAllowed = () => new LauncherError(400, "repository-not-allowed");
   const branch = input.branch ?? null;
@@ -721,7 +755,10 @@ export function startLauncher(socketPath: string, options: LauncherOptions): { s
   let owner: AbortController | null = null;
   let cleanup: Promise<unknown> = Promise.resolve();
 
-  type Plan = (host: Host, body: unknown) => Promise<{ labels: Record<string, string>; name: (step: string) => string; run: (steps: Steps) => Promise<StepResult> }>;
+  type Plan = (
+    host: Host,
+    body: unknown,
+  ) => Promise<{ labels: Record<string, string>; name: (step: string) => string; run: (steps: Steps) => Promise<StepResult>; memory?: number }>;
   const occupy = async (request: IncomingMessage, response: ServerResponse, plan: Plan) => {
     if (owner) return reply(response, 409, "busy");
     const controller = new AbortController();
@@ -737,7 +774,7 @@ export function startLauncher(socketPath: string, options: LauncherOptions): { s
         const body = await readBody(request);
         await previous;
         const host = await ready();
-        const { labels, name, run } = await plan(host, body);
+        const { labels, name, run, memory } = await plan(host, body);
         // A destroyed response never drains: the sink must not wait on it.
         const sink: Sink = (stream, text) =>
           response.destroyed || response.write(JSON.stringify({ s: stream, d: text }) + "\n")
@@ -747,9 +784,9 @@ export function startLauncher(socketPath: string, options: LauncherOptions): { s
           if (!response.headersSent) response.writeHead(200, { "Content-Type": "application/x-ndjson" }).flushHeaders();
         };
         // Each container is removed before `app` hears the end, so no process of it outlives the request.
-        const result = await run({ options, host, labels, name, sink, signal: controller.signal, started });
+        const result = await run({ options, host, labels, name, sink, signal: controller.signal, started, memory });
         if (result === "aborted" || controller.signal.aborted) return;
-        response.end(JSON.stringify(result === "confinement-failed" ? { error: result } : { exit: result }) + "\n");
+        response.end(JSON.stringify(typeof result === "string" ? { error: result } : { exit: result }) + "\n");
       } catch (error) {
         if (!response.writableEnded && !controller.signal.aborted)
           reply(response, error instanceof LauncherError ? error.status : 503, error instanceof LauncherError ? error.message : "runner-unavailable");
@@ -811,17 +848,27 @@ export function startLauncher(socketPath: string, options: LauncherOptions): { s
   };
 }
 
-export function launcherOptions(args: string[]): { positionals: string[]; options: LauncherOptions } {
+/** Command line and environment of the launcher and prepare.ts; throws invalid-job-memory for a bad TB_JOB_MEMORY. */
+export function launcherOptions(args: string[], env: NodeJS.ProcessEnv = process.env): { positionals: string[]; options: LauncherOptions } {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
     options: { "data-dir": { type: "string", default: "/data/test-bench" }, docker: { type: "string", default: "/var/run/docker.sock" } },
   });
-  return { positionals, options: { docker: values.docker, dataDir: values["data-dir"], self: hostname() } };
+  return { positionals, options: { docker: values.docker, dataDir: values["data-dir"], self: hostname(), jobMemory: parseJobMemory(env.TB_JOB_MEMORY) } };
 }
 
 if (import.meta.main) {
-  const { positionals, options } = launcherOptions(process.argv.slice(2));
+  // A bad TB_JOB_MEMORY stops the runner before it listens: no silent fallback (docs/adr/0011).
+  const { positionals, options } = (() => {
+    try {
+      return launcherOptions(process.argv.slice(2));
+    } catch (error) {
+      if (!(error instanceof LauncherError)) throw error;
+      process.stderr.write(`launcher: ${error.message}\n`);
+      process.exit(1);
+    }
+  })();
   if (positionals.length !== 1) {
     process.stderr.write("Usage: node launcher.ts <socketPath> [--data-dir <dir>] [--docker <socket>]\n");
     process.exit(2);

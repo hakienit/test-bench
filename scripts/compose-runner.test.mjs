@@ -50,7 +50,9 @@ test("TB-008 C1: the runner service has no secrets and no hostname (the launcher
   assert.equal(keyOf(runner, "secrets"), undefined, "no secrets");
   assert.equal(keyOf(runner, "hostname"), undefined, "no hostname");
   assert.equal(keyOf(runner, "domainname"), undefined, "no domainname");
-  assert.equal(keyOf(runner, "environment"), undefined, "no environment: nothing for the launcher to leak or be steered by");
+  // TB-020 (ADR 0011): the one allowed variable is the job memory limit, a plain size and no secret.
+  const envKeys = (keyOf(runner, "environment") ?? "").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => l.split(":")[0]);
+  assert.deepEqual(envKeys, ["TB_JOB_MEMORY"], "environment holds only TB_JOB_MEMORY: nothing else for the launcher to leak or be steered by");
   assert.match(compose, /^secrets:\n(?:  .*\n)*?  vault_passphrase:/m, "control: the secrets exist in this file");
 });
 

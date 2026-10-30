@@ -21,6 +21,8 @@ function stubRun(id: string, status: string, extra: Record<string, unknown> = {}
   );
 }
 
+const OUT_OF_MEMORY = "The job ran out of memory and was stopped. Ask whoever operates the VM to raise TB_JOB_MEMORY, or use a smaller repository or branch.";
+
 const code = (extra: Record<string, unknown> = {}) => ({ phase: "ready", commit: "1a2b3c4d5e6f", updateReason: null, dependenciesReason: null, ...extra });
 
 afterEach(() => {
@@ -115,6 +117,39 @@ describe("a finished run", () => {
     render(<RunPage runId="RF5" />);
     expect(await screen.findByText(/Ran on older code because the update failed\./)).toBeTruthy();
     expect(screen.getByText(/Ran with dependencies that failed to install\./).textContent).toContain("Install took longer than 10 minutes and was stopped.");
+  });
+
+  it("TB-020 AC9, AC8: updateReason out-of-memory reads the warning with the approved text and the commit it used", async () => {
+    stubRun("RF8", "passed", { code: code({ updateReason: "out-of-memory" }) });
+    render(<RunPage runId="RF8" />);
+    const warning = await screen.findByText(/Ran on older code because the update failed\./);
+    expect(warning.textContent).toBe("Ran on older code because the update failed. " + OUT_OF_MEMORY);
+    expect(screen.getByText("Commit 1a2b3c4d5e6f")).toBeTruthy();
+    expect(screen.queryByText(/failed to install/i)).toBeNull();
+    expect(document.body.textContent).not.toContain("out-of-memory");
+  });
+
+  it("TB-020 AC9, AC8: dependenciesReason out-of-memory reads the second warning with the approved text, not Install failed", async () => {
+    stubRun("RF9", "passed", { code: code({ dependenciesReason: "out-of-memory" }) });
+    render(<RunPage runId="RF9" />);
+    const warning = await screen.findByText(/Ran with dependencies that failed to install\./);
+    expect(warning.textContent).toBe("Ran with dependencies that failed to install. " + OUT_OF_MEMORY);
+    expect(warning.textContent).not.toContain("Install failed.");
+    expect(screen.queryByText(/older code/i)).toBeNull();
+  });
+
+  it("TB-020 AC9, AC8: both warnings together carry the text twice", async () => {
+    stubRun("RF10", "passed", { code: code({ updateReason: "out-of-memory", dependenciesReason: "out-of-memory" }) });
+    render(<RunPage runId="RF10" />);
+    await screen.findByText(/Ran on older code because the update failed\./);
+    expect(screen.getAllByText(new RegExp("TB_JOB_MEMORY"))).toHaveLength(2);
+  });
+
+  it("TB-020 AC13: a Viewer's run (no commit key) reads the same warning text and no Commit line", async () => {
+    stubRun("RF11", "passed", { code: { phase: "ready", updateReason: "out-of-memory", dependenciesReason: null } });
+    render(<RunPage runId="RF11" />);
+    expect((await screen.findByText(/Ran on older code because the update failed\./)).textContent).toContain(OUT_OF_MEMORY);
+    expect(screen.queryByText(/^Commit /)).toBeNull();
   });
 
   it("AC13: a run that ended runner-unavailable with no update warning shows only its refusal text", async () => {

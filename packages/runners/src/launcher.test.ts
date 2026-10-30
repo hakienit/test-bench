@@ -1,12 +1,27 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm, symlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, request, type Server } from "node:http";
 import type { Duplex } from "node:stream";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { LauncherError, NEVER_SET, RUN_ENTRY, RUN_ENV, SENTINEL, startLauncher } from "./launcher.ts";
+import { fileURLToPath } from "node:url";
+import {
+  DEFAULT_JOB_MEMORY,
+  type Host,
+  LauncherError,
+  launcherOptions,
+  MIN_JOB_MEMORY,
+  NEVER_SET,
+  parseJobMemory,
+  RUN_ENTRY,
+  RUN_ENV,
+  runTemplate,
+  SENTINEL,
+  startLauncher,
+} from "./launcher.ts";
 import { prepare } from "./prepare.ts";
 
 // The hosted launcher (ADR 0005, C3/C4) against a stand-in Docker Engine on a socket.
@@ -47,6 +62,9 @@ const engine = {
   // Milliseconds the stand-in Engine waits before answering attach, start and stop.
   delay: { attach: 0, start: 0, stop: 0 },
   leftoverFilter: null as string | null,
+  // TB-020: what GET /containers/<id>/json answers for State.OOMKilled, and each inspect with whether the container was already removed.
+  oomKilled: false,
+  inspects: [] as Array<{ id: string; removedAlready: boolean }>,
 };
 
 const pipe = (name: string) => (process.platform === "win32" ? `\\\\.\\pipe\\tb-${name}-${randomUUID()}` : join(base, name + ".sock"));
@@ -64,7 +82,8 @@ function engineHandler(req: IncomingMessage, body: string): [number, unknown] {
   const path = url.pathname;
   const key = `${req.method} ${path}`;
   if (key === "GET /version") return [200, { ApiVersion: engine.version }];
-  if (key === "GET /v1.45/containers/self-id/json")
+  // `prepare` (an operator command) names its own container by hostname().
+  if (key === "GET /v1.45/containers/self-id/json" || key === `GET /v1.45/containers/${encodeURIComponent(hostname())}/json`)
     return [200, { Image: "sha256:launcher-image", Mounts: [{ Type: "volume", Name: "tbtest_data", Destination: volumeRoot }], Config: { Labels: { "com.docker.compose.project": PROJECT } } }];
   if (key === `GET /v1.45/networks/${PROJECT}-runs`) return engine.network ? [200, engine.network] : [404, { message: "not found" }];
   if (key === "POST /v1.45/networks/create") {
@@ -81,6 +100,11 @@ function engineHandler(req: IncomingMessage, body: string): [number, unknown] {
     const container = { id: "c" + engine.containers.length, name: url.searchParams.get("name")!, body: JSON.parse(body), stopped: false, removed: false };
     engine.containers.push(container);
     return [201, { Id: container.id }];
+  }
+  const inspected = /^\/v1\.45\/containers\/([^/]+)\/json$/.exec(path);
+  if (req.method === "GET" && inspected && byId(inspected[1]!)) {
+    engine.inspects.push({ id: inspected[1]!, removedAlready: byId(inspected[1]!)!.removed });
+    return [200, { State: { OOMKilled: engine.oomKilled } }];
   }
   let match = /^\/v1\.45\/containers\/([^/]+)\/(start|wait|stop)$/.exec(path);
   if (req.method === "POST" && match) {
@@ -164,7 +188,7 @@ before(async () => {
   });
   await new Promise<void>((done) => engineServer.listen(engineSocket, done));
   launcherSocket = pipe("launcher");
-  launcher = startLauncher(launcherSocket, { docker: engineSocket, dataDir, self: "self-id" });
+  launcher = startLauncher(launcherSocket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: DEFAULT_JOB_MEMORY });
   await new Promise<void>((done) => (launcher.server.listening ? done() : launcher.server.once("listening", done)));
 });
 after(async () => {
@@ -236,6 +260,8 @@ test("a run: fixed template, constant environment, output after the sentinel onl
   assert.deepEqual(host.SecurityOpt, ["no-new-privileges:true"]);
   assert.equal(host.ReadonlyRootfs, true);
   assert.ok(host.PidsLimit > 0);
+  // TB-020 AC4: a suite run has no memory limit, as before.
+  assert.ok(!("Memory" in host) && !("MemorySwap" in host), "a run container has no memory limit");
   assert.equal(host.NetworkMode, PROJECT + "-runs");
   assert.equal(host.LogConfig.Type, "none");
   assert.deepEqual(Object.keys(host.Tmpfs).sort(), ["/home/node", "/run", "/tmp"]);
@@ -283,7 +309,7 @@ test("hang-up stops and removes the container; busy while a run is connected; th
 
 test("SIGTERM (close) stops and removes the active run's container", async () => {
   const socket = pipe("launcher2");
-  const second = startLauncher(socket, { docker: engineSocket, dataDir, self: "self-id" });
+  const second = startLauncher(socket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: DEFAULT_JOB_MEMORY });
   await new Promise<void>((done) => (second.server.listening ? done() : second.server.once("listening", done)));
   engine.output = [[1, SENTINEL + "\n"]];
   engine.keepOpen = true;
@@ -380,3 +406,190 @@ for (const step of ["attach", "start"] as const)
     const next = await call("/run", runBody()).done;
     assert.deepEqual(next.lines.at(-1), { exit: 0 }, "the next run is accepted");
   });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// TB-020: hosted repository job containers have a memory limit (ADR 0011). Criterion numbers are the spec's.
+// ---------------------------------------------------------------------------------------------------------------------
+const GIB = 1024 ** 3;
+const MIB = 1024 ** 2;
+
+test("TB-020 AC1, AC2, AC3: parseJobMemory: unset is 2 GiB; whole numbers with k, m or g (1024 based, any case, spaces ignored); at least 512m", () => {
+  assert.equal(DEFAULT_JOB_MEMORY, 2 * GIB);
+  assert.equal(MIN_JOB_MEMORY, 512 * MIB);
+  assert.equal(parseJobMemory(undefined), 2 * GIB);
+  for (const [text, bytes] of [
+    ["3g", 3 * GIB],
+    ["3G", 3 * GIB],
+    [" 3g ", 3 * GIB],
+    ["\t3g\n", 3 * GIB],
+    ["512m", 512 * MIB],
+    ["512M", 512 * MIB],
+    ["513m", 513 * MIB],
+    ["1024m", GIB],
+    ["524288k", 512 * MIB],
+    ["524289K", 524289 * 1024],
+    ["536870912", 512 * MIB],
+    ["536870913", 536870913],
+    ["0003g", 3 * GIB],
+  ] as const)
+    assert.equal(parseJobMemory(text), bytes, JSON.stringify(text));
+});
+
+test("TB-020 AC3: parseJobMemory refuses anything else with invalid-job-memory: empty, not a size, zero, negative, fraction, a unit that does not exist, below 512m, not a safe integer", () => {
+  for (const text of [
+    "",
+    "   ",
+    "lots",
+    "g",
+    "0",
+    "0g",
+    "-1",
+    "-1g",
+    "+3g",
+    "1.5g",
+    "3 g",
+    "3gb",
+    "3t",
+    "3gi",
+    "0x10g",
+    "1e9",
+    "511m",
+    "524287k",
+    "536870911",
+    "1",
+    "99999999999999999999",
+    "9007199254740992",
+    "9007199254740991g",
+  ])
+    assert.throws(() => parseJobMemory(text), (error: unknown) => error instanceof LauncherError && error.message === "invalid-job-memory" && error.status === 500, JSON.stringify(text));
+});
+
+test("TB-020 AC1, AC2, AC3: launcherOptions reads TB_JOB_MEMORY from the environment it is given: default, a value, and a refusal", () => {
+  assert.equal(launcherOptions([], {}).options.jobMemory, 2 * GIB);
+  assert.equal(launcherOptions([], { TB_JOB_MEMORY: "3g" }).options.jobMemory, 3 * GIB);
+  assert.equal(launcherOptions(["x.sock", "--data-dir", "/d"], { TB_JOB_MEMORY: " 700M " }).options.jobMemory, 700 * MIB);
+  assert.deepEqual(launcherOptions(["x.sock"], {}).positionals, ["x.sock"]);
+  for (const value of ["lots", "", "0", "-1", "511m"])
+    assert.throws(() => launcherOptions([], { TB_JOB_MEMORY: value }), (error: unknown) => error instanceof LauncherError && error.message === "invalid-job-memory", JSON.stringify(value));
+});
+
+test("TB-020 AC3: launcher.ts with TB_JOB_MEMORY=lots, empty or 511m exits non-zero, prints `launcher: invalid-job-memory` and never listens; a valid value starts it", () => {
+  const entry = fileURLToPath(new URL("./launcher.ts", import.meta.url));
+  const socket = join(base, "never.sock");
+  for (const value of ["lots", "", "511m"]) {
+    const run = spawnSync(process.execPath, [entry, socket], { env: { PATH: process.env.PATH ?? "", TB_JOB_MEMORY: value }, encoding: "utf8", timeout: 20_000 });
+    assert.equal(run.signal, null, "it ended by itself: " + JSON.stringify(value));
+    assert.notEqual(run.status, 0, JSON.stringify(value) + " " + run.stderr);
+    assert.match(run.stderr, /launcher: invalid-job-memory/, JSON.stringify(value));
+  }
+  // No argument at all: usage, exit 2, which shows a valid value gets past the memory check.
+  const usage = spawnSync(process.execPath, [entry], { env: { PATH: process.env.PATH ?? "", TB_JOB_MEMORY: "3g" }, encoding: "utf8", timeout: 20_000 });
+  assert.equal(usage.status, 2, usage.stderr);
+  assert.ok(!usage.stderr.includes("invalid-job-memory"), usage.stderr);
+});
+
+test("TB-020 AC1, AC2, AC4: runTemplate sets Memory and MemorySwap to the same value only when it is given one; none for a run", () => {
+  const host: Host = { image: "sha256:x", volume: "tbtest_data", volumeRoot, project: PROJECT, network: PROJECT + "-runs" };
+  const input = { labels: {}, mounts: [], cmd: ["-", "/tmp", "true"] };
+  for (const memory of [MIN_JOB_MEMORY, 2 * GIB, 3 * GIB]) {
+    const config = runTemplate(host, { ...input, memory });
+    assert.equal(config.HostConfig.Memory, memory);
+    assert.equal(config.HostConfig.MemorySwap, memory, "no swap on top");
+    assert.ok(!("OomKillDisable" in config.HostConfig), "OomKillDisable is never set");
+  }
+  const none = runTemplate(host, input).HostConfig;
+  assert.ok(!("Memory" in none) && !("MemorySwap" in none), "no memory key at all");
+  assert.ok(!NEVER_SET.includes("Memory") && !NEVER_SET.includes("MemorySwap"));
+  assert.ok(NEVER_SET.includes("OomKillDisable"), "OomKillDisable stays forbidden");
+});
+
+test("TB-020 AC1, AC3: runTemplate fails closed on a memory that is below the floor, not an integer or not a number", () => {
+  const host: Host = { image: "sha256:x", volume: "tbtest_data", volumeRoot, project: PROJECT, network: PROJECT + "-runs" };
+  const input = { labels: {}, mounts: [], cmd: ["-", "/tmp", "true"] };
+  for (const memory of [1024, 0, -1, MIN_JOB_MEMORY - 1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "2147483648" as unknown as number])
+    assert.throws(() => runTemplate(host, { ...input, memory }), /template-not-allowed/, String(memory));
+  assert.equal(runTemplate(host, { ...input, memory: MIN_JOB_MEMORY }).HostConfig.Memory, MIN_JOB_MEMORY, "the floor itself is allowed");
+});
+
+test("TB-020 AC4: a run killed with exit 137 is never turned into out-of-memory and its container is never inspected", async () => {
+  engine.output = [[1, SENTINEL + "\n"]];
+  engine.exitCode = 137;
+  engine.oomKilled = true;
+  engine.inspects.length = 0;
+  try {
+    const reply = await call("/run", runBody()).done;
+    assert.deepEqual(reply.lines.at(-1), { exit: 137 }, reply.text);
+    assert.deepEqual(engine.inspects, [], "a run is not inspected");
+    assert.ok(!("Memory" in engine.containers.at(-1)!.body.HostConfig));
+  } finally {
+    engine.oomKilled = false;
+    engine.exitCode = 0;
+  }
+});
+
+test("TB-020 AC1, AC2: prepare caps its container with TB_JOB_MEMORY (default 2 GiB), like a job step", async () => {
+  engine.output = [[1, SENTINEL + "\n"]];
+  engine.exitCode = 0;
+  const saved = process.env.TB_JOB_MEMORY;
+  try {
+    for (const [value, bytes] of [[undefined, 2 * GIB], ["3g", 3 * GIB], ["512m", 512 * MIB]] as const) {
+      if (value === undefined) delete process.env.TB_JOB_MEMORY;
+      else process.env.TB_JOB_MEMORY = value;
+      const before = engine.containers.length;
+      assert.equal(await prepare(["--docker", engineSocket, "--data-dir", dataDir, "repo", "sample", "--", "true"]), 0);
+      const made = engine.containers.slice(before);
+      assert.ok(made.length >= 1);
+      for (const container of made) {
+        assert.equal(container.body.HostConfig.Memory, bytes, String(value));
+        assert.equal(container.body.HostConfig.MemorySwap, bytes, String(value));
+      }
+    }
+  } finally {
+    if (saved === undefined) delete process.env.TB_JOB_MEMORY;
+    else process.env.TB_JOB_MEMORY = saved;
+  }
+});
+
+test("TB-020 AC3: prepare with an invalid TB_JOB_MEMORY is refused before any container is created", async () => {
+  const saved = process.env.TB_JOB_MEMORY;
+  const before = engine.containers.length;
+  try {
+    for (const value of ["lots", "", "0", "511m"]) {
+      process.env.TB_JOB_MEMORY = value;
+      await assert.rejects(
+        prepare(["--docker", engineSocket, "--data-dir", dataDir, "repo", "sample", "--", "true"]),
+        (error: unknown) => error instanceof LauncherError && error.message === "invalid-job-memory",
+        JSON.stringify(value),
+      );
+    }
+  } finally {
+    if (saved === undefined) delete process.env.TB_JOB_MEMORY;
+    else process.env.TB_JOB_MEMORY = saved;
+  }
+  assert.equal(engine.containers.length, before, "no container created");
+});
+
+test("TB-020 AC5, AC7: prepare turns a memory kill into LauncherError out-of-memory (the command prints `prepare: out-of-memory`); a plain failure keeps its exit code", async () => {
+  const saved = process.env.TB_JOB_MEMORY;
+  process.env.TB_JOB_MEMORY = "512m";
+  engine.output = [[1, SENTINEL + "\n"]];
+  try {
+    engine.exitCode = 137;
+    engine.oomKilled = true;
+    engine.inspects.length = 0;
+    await assert.rejects(
+      prepare(["--docker", engineSocket, "--data-dir", dataDir, "repo", "sample", "--", "node", "-e", "x"]),
+      (error: unknown) => error instanceof LauncherError && error.message === "out-of-memory",
+    );
+    assert.ok(engine.inspects.length >= 1 && engine.inspects.every((item) => !item.removedAlready), "inspected before the container was removed");
+    engine.oomKilled = false;
+    assert.equal(await prepare(["--docker", engineSocket, "--data-dir", dataDir, "repo", "sample", "--", "node", "-e", "x"]), 137, "no OOMKilled: the exit code");
+    engine.exitCode = 1;
+    assert.equal(await prepare(["--docker", engineSocket, "--data-dir", dataDir, "repo", "sample", "--", "false"]), 1);
+  } finally {
+    engine.exitCode = 0;
+    engine.oomKilled = false;
+    if (saved === undefined) delete process.env.TB_JOB_MEMORY;
+    else process.env.TB_JOB_MEMORY = saved;
+  }
+});

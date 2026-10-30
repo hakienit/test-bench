@@ -273,6 +273,25 @@ test("state: ready rule, interrupted at start, field-by-field views and the five
   });
 });
 
+test("TB-017 AC10, AC12, AC13: gitView shows the first 12 characters of a stored 40-hex or 64-hex id to members, passes a legacy 12 through, and gives non-members no commit", async () => {
+  await withDb((db) => {
+    const project = createProject(db, { name: "P" });
+    const repository = connect(db, project.id, "web");
+    const sha1 = "0123456789abcdef0123456789abcdef01234567";
+    const sha256 = "fedcba9876543210".repeat(4);
+    for (const [stored, shown] of [[sha1, sha1.slice(0, 12)], [sha256, sha256.slice(0, 12)], ["0123456789ab", "0123456789ab"]] as const) {
+      updateRepositoryGit(db, repository.id, { state: "up-to-date", commit: stored });
+      const git = getRepositoryGit(db, repository.id)!;
+      assert.equal(git.commit, stored, "the stored value is read whole");
+      assert.equal(gitView(git, true).commit, shown, "members see 12 characters of " + stored.length);
+      const other = gitView(git, false);
+      assert.ok(!("commit" in other) && !JSON.stringify(other).includes(shown), "non-members see no part of " + stored.length);
+    }
+    updateRepositoryGit(db, repository.id, { commit: null });
+    assert.equal(gitView(getRepositoryGit(db, repository.id)!, true).commit, null);
+  });
+});
+
 test("TB-004 ready rule: an update waiting or running keeps the last good code runnable; a clone or no code never is", async () => {
   await withDb((db) => {
     const project = createProject(db, { name: "P" });

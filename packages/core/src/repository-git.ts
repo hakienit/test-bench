@@ -192,7 +192,8 @@ export function gitView(git: RepositoryGit, member: boolean): GitView {
     url: git.url,
     branch: git.branch,
     checkedOutBranch: git.checkedOutBranch,
-    commit: git.commit,
+    // The full id is stored, 12 characters are shown (docs/adr/0009).
+    commit: git.commit?.slice(0, 12) ?? null,
     adopted: git.adopted,
     output: git.output,
   };

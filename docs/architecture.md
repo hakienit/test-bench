@@ -253,7 +253,10 @@ Updates (TB-004, [ADR 0008](adr/0008-hosted-repository-update-syncs-from-the-las
 The code is ready when a clone finished or the folder was adopted and no clone runs now (`gitReady`: `(commit !==
 null || adopted) && state !== "cloning"`), so a repository stays runnable while its update is `waiting` or
 `updating`. The `update` job (`{ op, jobId, repository, url, branch, base }`) uses the clone's fetch and checkout
-containers; `base` is the last good commit in the database, or null. The fetch reports `lockfileChanged` (`git
+containers; `base` is the last good commit in the database, or null. The fetch reports the tip's full id (40 or 64
+hex), which the database stores; the launcher also accepts a 12-character base from rows stored before TB-017, and
+the API and run records show the first 12 characters
+([ADR 0009](adr/0009-hosted-update-base-is-the-full-commit-id.md)). The fetch reports `lockfileChanged` (`git
 diff-tree` of `pnpm-lock.yaml` and `package-lock.json` against the base; true without a known base). The checkout
 loads the base's tree into its private index, then `git read-tree --reset -u HEAD`: files tracked at the base and gone
 at the tip are removed, untracked files stay. An update never runs `git clean` and never removes or creates the

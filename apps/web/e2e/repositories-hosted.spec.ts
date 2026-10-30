@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Browser, type Page } from "@playwright/test";
-import { type FakeLauncher, resultLine, startFakeLauncher } from "./fake-launcher";
+import { type FakeLauncher, full, resultLine, startFakeLauncher } from "./fake-launcher";
 import { axe, caller, setProject } from "./helpers";
 
 // TB-003: connect GitLab, clone, install and the states, on a hosted server of its own with a fake `runner`
@@ -122,7 +122,7 @@ test("AC1, AC3, AC29, AC39, AC70: a Lead connects through the dialog; the row go
   await open(page);
   const web = next();
   const gate = fake.gate();
-  fake.script("clone", { lines: [resultLine("trunk", "a1b2c3d4e5f6")], hold: gate });
+  fake.script("clone", { lines: [resultLine("trunk", full("a1b2c3d4e5f6"))], hold: gate });
   const dialog = await connectThroughDialog(page, web);
   await expect(dialog).toBeHidden();
   await expect(row(page, web.name)).toContainText("Copying from GitLab");
@@ -131,6 +131,8 @@ test("AC1, AC3, AC29, AC39, AC70: a Lead connects through the dialog; the row go
   gate.open();
   await expect(row(page, web.name)).toContainText("Up to date", { timeout: 20_000 });
   await expect(row(page, web.name)).toContainText("trunk at a1b2c3d4e5f6, updated just now");
+  // AC10: the tab shows the first 12 characters of the stored full id, never more.
+  await expect(row(page, web.name)).not.toContainText(full("a1b2c3d4e5f6"));
   await expect(row(page, web.name)).toContainText("Installed", { timeout: 20_000 });
   // The job got the pair through its run.env; the page never sees either.
   const job = fake.jobs("clone").at(-1)!;
@@ -183,7 +185,7 @@ test("AC4, AC6, AC7, AC12, AC40, AC52, AC53: a refused token shows its text and 
   await viewer.context().close();
 
   // Try again starts a new clone, fresh because no code has ever arrived.
-  fake.script("clone", { lines: [resultLine("main", "0f0f0f0f0f0f")] });
+  fake.script("clone", { lines: [resultLine("main", full("0f0f0f0f0f0f"))] });
   await failed.getByRole("button", { name: "Try again" }).click();
   await expect(failed).toContainText("Up to date", { timeout: 20_000 });
   expect(fake.jobs("clone").map((job) => job.body!.fresh)).toEqual([true, true]);
@@ -197,7 +199,7 @@ test("AC51: while another job holds the one slot a clone reads Waiting for anoth
   const first = next();
   const second = next();
   const gate = fake.gate();
-  fake.script("clone", { lines: [resultLine("main", "111111111111")], hold: gate });
+  fake.script("clone", { lines: [resultLine("main", full("111111111111"))], hold: gate });
   await connectThroughDialog(page, first);
   await expect(row(page, first.name)).toContainText("Copying from GitLab");
   await connectThroughDialog(page, second);
@@ -235,7 +237,7 @@ test("AC73: the admin's checklist step 'Connect the repository' is To do before 
   await expect(step()).not.toContainText("Test Bench cannot check that the folder exists");
   const gate = fake.gate();
   const web = next();
-  fake.script("clone", { lines: [resultLine("main", "222222222222")], hold: gate });
+  fake.script("clone", { lines: [resultLine("main", full("222222222222"))], hold: gate });
   await call("POST", `/projects/${fresh}/repositories/connect`, { name: web.name, folder: web.folder, url: `${ADDRESS}${web.folder}.git`, token: TOKEN });
   await page.reload();
   await expect(step()).toContainText("To do");

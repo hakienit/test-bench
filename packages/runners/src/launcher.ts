@@ -16,7 +16,7 @@ import { parseArgs } from "node:util";
 import { readContained } from "./contained.ts";
 
 // The address and branch rules of the git script itself, so the launcher and the script never disagree.
-const repoJob: { validUrl(url: unknown): boolean; validBranch(branch: unknown): boolean } = await import(String(new URL("./repo-job.mjs", import.meta.url)));
+const repoJob: { validUrl(url: unknown): boolean; validBranch(branch: unknown): boolean; BASE: RegExp } = await import(String(new URL("./repo-job.mjs", import.meta.url)));
 
 export interface LauncherOptions {
   /** The Docker Engine socket. */
@@ -77,8 +77,6 @@ export const NEVER_SET = [
 ];
 const RUN_ID = /^RUN-[0-9TZ]+-[A-F0-9]{8}$/;
 const JOB_ID = /^JOB-[0-9TZ]+-[A-F0-9]{8}$/;
-/** The commit an update starts from: the 12-character id the app stored from the last good fetch. */
-const BASE = /^[0-9a-f]{12}$/;
 /** The git script of repository jobs, fixed in the image like run-exec.mjs. */
 export const REPO_JOB = fileURLToPath(new URL("./repo-job.mjs", import.meta.url));
 /** Exact key sets of a POST /job body, by operation. */
@@ -575,7 +573,7 @@ async function jobRequest(options: LauncherOptions, host: Host, body: unknown) {
   // An update (docs/adr/0008) never removes or cleans anything: no pre- or post-clean, no git clean, no rm.
   if (op === "update") {
     const base = input.base;
-    if (base !== null && (typeof base !== "string" || !BASE.test(base))) throw invalid();
+    if (base !== null && (typeof base !== "string" || !repoJob.BASE.test(base))) throw invalid();
     const repo = await checkRepository(host, input.repository);
     const gitDir = join(gitRoot, basename(repo));
     if (!(await isRealDir(scratch))) throw invalid();

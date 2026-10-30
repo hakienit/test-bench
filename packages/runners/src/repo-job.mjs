@@ -18,7 +18,8 @@ export const RESULT = "TEST_BENCH_RESULT";
 export const MAX_GIT_BYTES = 2 * 1024 ** 3;
 const USERNAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,254}$/;
 const MAX_CAPTURE = 64 * 1024;
-const BASE = /^[0-9a-f]{12}$/;
+// 12 characters is for rows stored before TB-017 (docs/adr/0009); the fetch step prints the full id.
+export const BASE = /^(?:[0-9a-f]{12}|[0-9a-f]{40}|[0-9a-f]{64})$/;
 const LOCKFILES = ["pnpm-lock.yaml", "package-lock.json"];
 /** Configuration every git call gets after its own (GIT_CONFIG_COUNT wins over files). */
 const SAFE_CONFIG = [
@@ -226,7 +227,7 @@ export async function fetchCommand(args, env = process.env, options = {}) {
   // Without a known base nothing says the lockfile stayed: the install runs.
   const from = await resolveBase(base, local, io);
   const lockfileChanged = !from || (await git(["diff-tree", "--quiet", from, commit, "--", ...LOCKFILES], local, io)).code !== 0;
-  write("stdout", `${RESULT} ${JSON.stringify({ branch: name, commit: commit.slice(0, 12), lockfileChanged })}\n`);
+  write("stdout", `${RESULT} ${JSON.stringify({ branch: name, commit, lockfileChanged })}\n`);
   return 0;
 }
 

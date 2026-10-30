@@ -113,7 +113,9 @@ async function until(check: () => boolean) {
 
 const URL_OK = "https://gitlab.example.com/group/app.git";
 const clone = (name: string, overrides: Record<string, unknown> = {}) => ({ op: "clone", jobId: JOB_ID, repository: join(repos, name), url: URL_OK, branch: null, fresh: false, ...overrides });
-const BASE = "0123456789ab";
+const BASE = "0123456789abcdef0123456789abcdef01234567";
+const BASE_12 = BASE.slice(0, 12);
+const BASE_64 = "0123456789abcdef".repeat(4);
 const update = (name: string, overrides: Record<string, unknown> = {}) => ({ op: "update", jobId: JOB_ID, repository: join(repos, name), url: URL_OK, branch: null, base: BASE, ...overrides });
 const mounts = (container: Container) => container.body.HostConfig.Mounts.map((mount: any) => `${mount.Target}:${mount.VolumeOptions.Subpath}:${mount.ReadOnly ? "ro" : "rw"}`);
 const exists = (path: string) => stat(path).then(() => true, () => false);
@@ -188,7 +190,7 @@ test("validation per operation: exact keys, job ID, repository shape, address, b
     [{ op: "install", jobId: JOB_ID, repository: join(repos, "plain"), argv: ["sh"] }, 400, "invalid"],
     [noBase, 400, "invalid"],
     [{ ...update("web"), fresh: false }, 400, "invalid"],
-    ...["", "0123456789AB", "0123456789a", "0123456789abc", "--all", "HEAD~1234567", 123456789012].map((base): [unknown, number, string] => [update("web", { base }), 400, "invalid"]),
+    ...["", "0123456789AB", "0123456789a", "0123456789abc", "--all", "HEAD~1234567", 123456789012, ...[11, 13, 39, 41, 63, 65, 100].map((length) => BASE_64.slice(0, length).padEnd(length, "0")), BASE.toUpperCase(), BASE_64.toUpperCase(), BASE.slice(0, 39) + "g", BASE.slice(0, 39) + "-", " " + BASE, BASE + "\n", ["0123456789ab"], { base: BASE }].map((base): [unknown, number, string] => [update("web", { base }), 400, "invalid"]),
     [update("web", { branch: "-upload-pack=x" }), 400, "invalid"],
     [update("web", { url: "https://oauth2:secret@gitlab.example.com/group/app.git" }), 400, "invalid"],
     [update("web", { jobId: "JOB-20261028T101500Z-FFFFFFFF" }), 400, "invalid"],
@@ -209,6 +211,22 @@ test("validation per operation: exact keys, job ID, repository shape, address, b
   }
   assert.equal(containers.length, before, "no container created");
   assert.ok(await exists(join(repos, "hand", ".git")), "a hand clone is never touched");
+});
+
+test("AC7, AC5: update accepts a null, 12, 40 or 64 lowercase hex base and passes it as the last argument of fetch and checkout", async () => {
+  behave = () => ({});
+  for (const base of [BASE_12, BASE, BASE_64]) {
+    const start = containers.length;
+    const reply = await call("/job", update("web", { base })).done;
+    assert.deepEqual(reply.lines.at(-1), { exit: 0 }, base + reply.text);
+    const steps = containers.slice(start);
+    assert.deepEqual(steps.map(stepOf), ["fetch", "checkout"]);
+    assert.equal(steps[0]!.body.Cmd.at(-1), base, "fetch");
+    assert.equal(steps[1]!.body.Cmd.at(-1), base, "checkout");
+  }
+  const start = containers.length;
+  assert.deepEqual((await call("/job", update("web", { base: null })).done).lines.at(-1), { exit: 0 });
+  assert.deepEqual(containers.slice(start).map((item) => item.body.Cmd.at(-1)), ["", ""]);
 });
 
 test("clone: fetch holds the git directory and run.env but no checkout; checkout holds the git directory read-only and no env file", async () => {

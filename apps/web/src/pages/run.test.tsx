@@ -7,6 +7,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// The server's body for GET /runs/:id/compare; `{}` would crash the Changes panel.
+const comparison = { previousRunId: null, newFailures: [], stillFailing: [], recovered: [], firstTimeFailures: [], groups: [] };
+
 describe("RunPage", () => {
   it("reads every event page, not only the first 200", async () => {
     const run = {
@@ -27,7 +30,8 @@ describe("RunPage", () => {
           const from = Number(query.get("since")) + 1;
           since.push(from - 1);
           body = Array.from({ length: Math.max(0, Math.min(200, 450 - from)) }, (_, index) => ({ seq: from + index, at: run.createdAt, code: "test-finished" }));
-        } else if (path.includes("/results")) body = { items: [], total: 0 };
+        } else if (path.endsWith("/compare")) body = comparison;
+        else if (path.includes("/results")) body = { items: [], total: 0 };
         return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
       }),
     );
@@ -46,7 +50,7 @@ function stubRun(id: string, errorCode: string | null, status = "failed", extra:
     "fetch",
     vi.fn(async (url: string) => {
       const path = new URL(url, "http://localhost").pathname;
-      const body = path.endsWith("/runs/" + id) ? run : path.endsWith("/events") || path.endsWith("/environments") ? [] : path.includes("/results") ? { items: [], total: 0 } : {};
+      const body = path.endsWith("/runs/" + id) ? run : path.endsWith("/events") || path.endsWith("/environments") ? [] : path.endsWith("/compare") ? comparison : path.includes("/results") ? { items: [], total: 0 } : {};
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     }),
   );

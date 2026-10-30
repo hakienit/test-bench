@@ -10,7 +10,7 @@ import { join } from "node:path";
 // valid name, `repository` /data/repos/<name>, a clone's or update's scratch folder tmp/<jobId> present; an update's
 // `base` null or 12, 40 or 64 lowercase hex digits (TB-017) and its folder present on the fake VM (TB-004, plan 2.5); it keeps one slot (a
 // request while another is active answers 409 busy). Refusal codes: invalid, repository-not-allowed, no-lockfile,
-// tool-not-installed, busy, folder-in-use, runner-unavailable; `{"error":"confinement-failed"}` as a last line.
+// tool-not-installed, busy, folder-in-use, runner-unavailable; `{"error":"confinement-failed"}` or `{"error":"out-of-memory"}` as a last line.
 // Used by apps/server/src/repositories.test.ts (own server process) and apps/web/e2e/repositories-hosted.spec.ts.
 
 /** A commit as the fetch step prints it: the short form padded with zeros to the 40 hex digits of a full id (TB-017). */
@@ -37,6 +37,8 @@ export interface Reply {
   refuse?: { status: number; error: string };
   /** The `{"error":"confinement-failed"}` last line instead of an exit line. */
   confinementFailed?: boolean;
+  /** The `{"error":"out-of-memory"}` last line instead of an exit line (TB-020): the job container hit its memory limit. */
+  outOfMemory?: boolean;
   /** Send the first lines, then wait for the gate before the rest. */
   hold?: Gate;
 }
@@ -268,6 +270,7 @@ export class FakeLauncher {
       // The slot is free once the last line is written, as in the real launcher, before the client can ask again.
       release();
       if (reply.confinementFailed) write({ error: "confinement-failed" });
+      else if (reply.outOfMemory) write({ error: "out-of-memory" });
       else {
         write({ exit: reply.exit ?? 0 });
         // A finished clone leaves a folder behind: the VM now has it, with Test Bench's own git directory.

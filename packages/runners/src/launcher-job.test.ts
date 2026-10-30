@@ -10,6 +10,9 @@ import { after, before, test } from "node:test";
 import { repositoryOrigin, repositoryPresence, runJob } from "./confined.ts";
 import { parseOrigin, REPO_JOB, RUN_ENTRY, RUN_ENV, SENTINEL, startLauncher } from "./launcher.ts";
 
+// A limit unlike the default (2 GiB), so a test shows that the value comes from the launcher's options.
+const JOB_MEMORY = 3 * 1024 ** 3;
+
 // Repository jobs of the hosted launcher (ADR 0007) against a stand-in Docker Engine that also carries out the
 // fixed mkdir and rm commands on the test's folders, so the launcher's own folder checks see their effect.
 const JOB_ID = "JOB-20261028T101500Z-0A1B2C3D";
@@ -34,7 +37,11 @@ interface Container {
 }
 const containers: Container[] = [];
 /** How a container behaves, by its step (the last part of its name); default: sentinel and exit 0. */
-let behave: (step: string) => { output?: Array<[1 | 2, string]>; exit?: number; keepOpen?: boolean } = () => ({});
+let behave: (step: string) => { output?: Array<[1 | 2, string]>; exit?: number; keepOpen?: boolean; oom?: boolean } = () => ({});
+/** TB-020: every GET /containers/<id>/json, with its step and whether the container was already removed. */
+const inspects: Array<{ id: string; step: string; removedAlready: boolean }> = [];
+/** What the inspect answers: a State.OOMKilled from `behave`, or this reply instead (an Engine that fails or says something else). */
+let inspectReply: ((container: Container, oom: boolean) => [number, unknown]) | null = null;
 const stepOf = (container: Container) => container.name.slice(`${PROJECT}-job-${JOB_ID}-`.length);
 
 const pipe = (name: string) => (process.platform === "win32" ? `\\\\.\\pipe\\tb-${name}-${randomUUID()}` : join(base, name + ".sock"));
@@ -59,6 +66,13 @@ function engineHandler(req: IncomingMessage, body: string): [number, unknown] {
     const container = { id: "j" + containers.length, name: url.searchParams.get("name")!, body: JSON.parse(body), removed: false };
     containers.push(container);
     return [201, { Id: container.id }];
+  }
+  const inspected = /^\/v1\.45\/containers\/([^/]+)\/json$/.exec(url.pathname);
+  const target = inspected && containers.find((item) => item.id === inspected[1]);
+  if (req.method === "GET" && target) {
+    inspects.push({ id: target.id, step: stepOf(target), removedAlready: target.removed });
+    const oom = behave(stepOf(target)).oom === true;
+    return inspectReply ? inspectReply(target, oom) : [200, { State: { OOMKilled: oom, ExitCode: behave(stepOf(target)).exit ?? 0 } }];
   }
   let match = /^\/v1\.45\/containers\/([^/]+)\/(start|wait|stop)$/.exec(url.pathname);
   const container = match && containers.find((item) => item.id === match![1]);
@@ -148,7 +162,7 @@ before(async () => {
   });
   await new Promise<void>((done) => engineServer.listen(engineSocket, done));
   launcherSocket = pipe("launcher");
-  launcher = startLauncher(launcherSocket, { docker: engineSocket, dataDir, self: "self-id" });
+  launcher = startLauncher(launcherSocket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: JOB_MEMORY });
   await new Promise<void>((done) => (launcher.server.listening ? done() : launcher.server.once("listening", done)));
 });
 after(async () => {
@@ -522,4 +536,198 @@ test("app side: runJob streams and reports refusals; presence and origin, null w
   assert.equal(await repositoryOrigin(launcherSocket, "../x"), null, "400 is no answer");
   assert.equal(await repositoryOrigin(pipe("nobody"), "web"), null);
   behave = () => ({});
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// TB-020 (ADR 0011): the job containers' memory limit and the `out-of-memory` last line. Criterion numbers are the spec's.
+// ---------------------------------------------------------------------------------------------------------------------
+const limited = (container: Container) => [container.body.HostConfig.Memory, container.body.HostConfig.MemorySwap];
+/** Runs one job and returns its NDJSON last line and the containers it created. */
+async function job(body: Record<string, unknown>) {
+  const start = containers.length;
+  const reply = await call("/job", body).done;
+  assert.equal(reply.status, 200, reply.text);
+  return { last: reply.lines.at(-1), lines: reply.lines, steps: containers.slice(start) };
+}
+const OOM = { error: "out-of-memory" };
+/** A checkout `capped` that holds the tools and lockfiles of every operation and a git directory, whichever test runs first. */
+async function cappedRepository() {
+  for (const dir of [join(repos, "capped", "node_modules", "@playwright", "test"), join(gitRoot, "capped")]) await mkdir(dir, { recursive: true });
+  await writeFile(join(repos, "capped", "node_modules", "@playwright", "test", "cli.js"), "");
+  await writeFile(join(repos, "capped", "pnpm-lock.yaml"), "");
+}
+
+test("TB-020 AC1, AC2: every container of every job operation (fetch, checkout, install, browsers, adopt and the folder helpers) has Memory and MemorySwap equal to jobMemory", async () => {
+  behave = () => ({});
+  await mkdir(join(repos, "capped", "node_modules", "@playwright", "test"), { recursive: true });
+  await writeFile(join(repos, "capped", "node_modules", "@playwright", "test", "cli.js"), "");
+  await writeFile(join(repos, "capped", "pnpm-lock.yaml"), "");
+  await mkdir(join(repos, "capped-adopted", ".git"), { recursive: true });
+  const operations: Array<[string, Record<string, unknown>, string[]]> = [
+    ["clone, git directory not there yet", clone("capped"), ["folders", "fetch", "checkout"]],
+    ["fresh clone", clone("capped-fresh", { fresh: true }), ["pre-clean", "folders", "fetch", "checkout"]],
+    ["update", update("capped"), ["fetch", "checkout"]],
+    ["update, first one of an adopted clone", update("capped-adopted", { base: null }), ["folders", "fetch", "checkout"]],
+    ["install", { op: "install", jobId: JOB_ID, repository: join(repos, "capped") }, ["install"]],
+    ["browsers", { op: "browsers", jobId: JOB_ID, repository: join(repos, "capped") }, ["browsers-folder", "browsers"]],
+    ["adopt", { op: "adopt", jobId: JOB_ID, repository: join(repos, "capped"), url: URL_OK }, ["adopt"]],
+  ];
+  for (const [label, body, names] of operations) {
+    const { last, steps } = await job(body);
+    assert.deepEqual(last, { exit: 0 }, label);
+    assert.deepEqual(steps.map(stepOf), names, label);
+    for (const container of steps) assert.deepEqual(limited(container), [JOB_MEMORY, JOB_MEMORY], `${label}: ${stepOf(container)}`);
+  }
+  // A failed fresh clone's post-clean step is capped too.
+  behave = (step) => (step === "fetch" ? { exit: 13 } : {});
+  const { steps } = await job(clone("capped-fresh", { fresh: true }));
+  assert.deepEqual(steps.map(stepOf), ["pre-clean", "folders", "fetch", "post-clean"]);
+  for (const container of steps) assert.deepEqual(limited(container), [JOB_MEMORY, JOB_MEMORY], stepOf(container));
+  behave = () => ({});
+});
+
+test("TB-020 AC5, AC6, AC7: a capped step that exits non-zero with State.OOMKilled true ends the job with the line {error:out-of-memory}, never an exit line; the container is inspected before its removal", async () => {
+  await cappedRepository();
+  const cases: Array<[string, Record<string, unknown>, string, number, string[]]> = [
+    ["clone, fetch killed (137)", clone("capped"), "fetch", 137, ["fetch"]],
+    ["clone, a child killed so the fetch exits 1", clone("capped"), "fetch", 1, ["fetch"]],
+    ["clone, checkout killed (not exit 20)", clone("capped"), "checkout", 137, ["fetch", "checkout"]],
+    ["clone, checkout exits 1", clone("capped"), "checkout", 1, ["fetch", "checkout"]],
+    ["update, fetch killed", update("capped"), "fetch", 137, ["fetch"]],
+    ["update, fetch exits 14", update("capped"), "fetch", 14, ["fetch"]],
+    ["update, checkout killed", update("capped"), "checkout", 137, ["fetch", "checkout"]],
+    ["install killed", { op: "install", jobId: JOB_ID, repository: join(repos, "capped") }, "install", 137, ["install"]],
+    ["install exits 1", { op: "install", jobId: JOB_ID, repository: join(repos, "capped") }, "install", 1, ["install"]],
+    ["browsers killed", { op: "browsers", jobId: JOB_ID, repository: join(repos, "capped") }, "browsers", 137, ["browsers-folder", "browsers"]],
+    ["adopt killed", { op: "adopt", jobId: JOB_ID, repository: join(repos, "capped"), url: URL_OK }, "adopt", 137, ["adopt"]],
+  ];
+  for (const [label, body, killed, exit, names] of cases) {
+    behave = (step) => (step === killed ? { exit, oom: true } : {});
+    inspects.length = 0;
+    const { last, lines, steps } = await job(body);
+    assert.deepEqual(last, OOM, label);
+    assert.ok(!lines.some((line) => "exit" in line), label + ": no exit line");
+    assert.deepEqual(steps.map(stepOf), names, label);
+    assert.ok(steps.every((container) => container.removed), label + ": every container removed");
+    assert.deepEqual(inspects.map((item) => item.step), [killed], label + ": one inspect, of the killed step only");
+    assert.equal(inspects[0]!.removedAlready, false, label + ": inspected before the removal");
+  }
+  behave = () => ({});
+});
+
+test("TB-020 AC5: a fresh clone killed for memory still cleans up its folders, and the last line is out-of-memory", async () => {
+  behave = (step) => (step === "fetch" ? { exit: 137, oom: true } : {});
+  await rm(join(repos, "oom-fresh"), { recursive: true, force: true });
+  const { last, steps } = await job(clone("oom-fresh", { fresh: true }));
+  assert.deepEqual(last, OOM);
+  assert.deepEqual(steps.map(stepOf), ["pre-clean", "folders", "fetch", "post-clean"]);
+  assert.ok(steps.every((container) => container.removed));
+  assert.ok(!(await exists(join(repos, "oom-fresh"))) && !(await exists(join(gitRoot, "oom-fresh"))), "nothing left that could count as on the VM");
+  behave = () => ({});
+});
+
+test("TB-020 AC5, AC6, AC7: no kill, no out-of-memory: exit 0 is a success even when a child was killed (no inspect at all); 137 or any other code without OOMKilled keeps its exit line", async () => {
+  await cappedRepository();
+  // A step that exits 0 although the kernel killed a child (the prune's repack): a success, and not even inspected.
+  behave = (step) => (step === "fetch" ? { exit: 0, oom: true } : {});
+  inspects.length = 0;
+  assert.deepEqual((await job(update("capped"))).last, { exit: 0 });
+  assert.deepEqual(inspects, [], "exit 0 is never inspected");
+  for (const exit of [137, 1, 12, 14, 255]) {
+    behave = (step) => (step === "fetch" ? { exit, oom: false } : {});
+    assert.deepEqual((await job(update("capped"))).last, { exit }, "update fetch " + exit);
+  }
+  behave = (step) => (step === "install" ? { exit: 137, oom: false } : {});
+  assert.deepEqual((await job({ op: "install", jobId: JOB_ID, repository: join(repos, "capped") })).last, { exit: 137 });
+  behave = (step) => (step === "checkout" ? { exit: 137, oom: false } : {});
+  assert.deepEqual((await job(update("capped"))).last, { exit: 20 }, "a checkout that fails without a kill is still 20");
+  behave = () => ({});
+});
+
+test("TB-020 AC5, AC7: an inspect that fails or answers anything else keeps the exit code: never a wrong out-of-memory", async () => {
+  await cappedRepository();
+  behave = (step) => (step === "install" ? { exit: 137, oom: true } : {});
+  const install = { op: "install", jobId: JOB_ID, repository: join(repos, "capped") };
+  const replies: Array<[string, (container: Container, oom: boolean) => [number, unknown]]> = [
+    ["500", () => [500, { message: "boom" }]],
+    ["404", () => [404, { message: "no such container" }]],
+    ["200 with no State", () => [200, {}]],
+    ["200 with a null body", () => [200, null]],
+    ["200 with a text", () => [200, "OOMKilled"]],
+    ["State without OOMKilled", () => [200, { State: { ExitCode: 137 } }]],
+    ["OOMKilled false", () => [200, { State: { OOMKilled: false } }]],
+    ["OOMKilled as a string", () => [200, { State: { OOMKilled: "true" } }]],
+    ["OOMKilled as a number", () => [200, { State: { OOMKilled: 1 } }]],
+    ["404 although OOMKilled is true in the body", () => [404, { State: { OOMKilled: true } }]],
+  ];
+  try {
+    for (const [label, reply] of replies) {
+      inspectReply = reply;
+      const { last, steps } = await job(install);
+      assert.deepEqual(last, { exit: 137 }, label);
+      assert.ok(steps.every((container) => container.removed), label + ": still removed");
+    }
+  } finally {
+    inspectReply = null;
+    behave = () => ({});
+  }
+});
+
+test("TB-020 AC10, AC11: a hang-up (timeout, cancel, restart) during a capped step ends it without an inspect and without an out-of-memory line; the container is removed", async () => {
+  await cappedRepository();
+  behave = (step) => (step === "fetch" ? { keepOpen: true, oom: true, exit: 137 } : {});
+  inspects.length = 0;
+  let opened!: () => void;
+  const started = new Promise<void>((done) => (opened = done));
+  const from = containers.length;
+  const running = call("/job", update("capped"), () => opened());
+  await started;
+  await until(() => containers.slice(from).some((item) => stepOf(item) === "fetch"));
+  running.abort();
+  const gone = await running.done.catch(() => null);
+  assert.ok(!gone || !gone.lines.some((line) => "error" in line || "exit" in line), "nothing like an end line");
+  assert.equal((await call("/idle").done).status, 200);
+  assert.deepEqual(containers.slice(from).map(stepOf), ["fetch"], "no checkout");
+  assert.ok(containers.slice(from).every((item) => item.removed));
+  assert.deepEqual(inspects, [], "an aborted step is never inspected, although the stand-in would say OOMKilled");
+  behave = () => ({});
+});
+
+test("TB-020 AC5: the line is the launcher's own: a job that prints {\"error\":\"out-of-memory\"} stays wrapped as output, and its exit 0 stays {exit:0}", async () => {
+  const forged = '{"error":"out-of-memory"}';
+  behave = (step) => (step === "install" ? { output: [[1, SENTINEL + "\n"], [1, forged + "\n"], [2, forged + "\n"]] } : {});
+  const { last, lines } = await job({ op: "install", jobId: JOB_ID, repository: join(repos, "capped") });
+  assert.deepEqual(last, { exit: 0 });
+  assert.deepEqual(lines.filter((line) => "error" in line), [], "no unwrapped error line");
+  assert.ok(lines.some((line) => line.s === "stdout" && String(line.d).includes(forged)), "the text only travels as output");
+  behave = () => ({});
+});
+
+test("TB-020 AC5, AC6, AC7, AC10: app side: runJob reports an out-of-memory last line as refused out-of-memory with the job started and the launcher idle; timeout and cancel stay timeout and cancel", async () => {
+  await cappedRepository();
+  behave = (step) => (step === "fetch" ? { exit: 137, oom: true } : {});
+  const options = { socket: launcherSocket, timeoutMs: 60_000, maxOutputBytes: 1024 * 1024, signal: new AbortController().signal, onLine: () => {} };
+  const done = await runJob({ ...options, body: update("capped") });
+  assert.deepEqual([done.refused, done.exitCode, done.started, done.idle, done.timedOut, done.cancelled], ["out-of-memory", null, true, true, false, false]);
+  const killedInstall = await runJob({ ...options, body: { op: "install", jobId: JOB_ID, repository: join(repos, "capped") } });
+  assert.equal(killedInstall.refused, null, "an install that is not killed: no refusal");
+  behave = (step) => (step === "install" ? { exit: 137, oom: true } : {});
+  assert.equal((await runJob({ ...options, body: { op: "install", jobId: JOB_ID, repository: join(repos, "capped") } })).refused, "out-of-memory");
+
+  // The same stand-in that would say OOMKilled: the app's own timeout and cancel win, as nothing is inspected.
+  behave = (step) => (step === "fetch" ? { keepOpen: true, exit: 137, oom: true } : {});
+  const slow = await runJob({ ...options, timeoutMs: 400, body: update("capped") });
+  assert.deepEqual([slow.timedOut, slow.refused, slow.cancelled], [true, null, false], "AC10");
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 300);
+  const cancelled = await runJob({ ...options, signal: controller.signal, body: update("capped") });
+  assert.deepEqual([cancelled.cancelled, cancelled.refused, cancelled.timedOut], [true, null, false], "AC11");
+  assert.equal((await call("/idle").done).status, 200);
+  behave = () => ({});
+});
+
+test("TB-020 AC1, AC2: no container this file made, whatever the step, lacks the limit", () => {
+  assert.ok(containers.length > 50, "enough containers to mean something: " + containers.length);
+  const unlimited = containers.filter((container) => JSON.stringify(limited(container)) !== JSON.stringify([JOB_MEMORY, JOB_MEMORY]));
+  assert.deepEqual(unlimited.map((container) => container.name), []);
 });

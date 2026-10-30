@@ -9,6 +9,10 @@
 //   --expect-exposed   the image is the one built before the fix: it must show the exposures of criteria 1, 2, 3, 4, 7
 //   --suites           also run the sample project's own Vitest and Playwright suites (needs the network for installs)
 //   --upgrade-from     first start the stack on that image and create a run, then switch to <image> like deploy.sh
+// TB-020 (ADR 0011), with a runner: MEM01 a job that eats memory under TB_JOB_MEMORY=512m ends `prepare: out-of-memory`,
+// MEM02 an invalid value ends `prepare: invalid-job-memory`, MEM03 the prepare container carries Memory and MemorySwap
+// (the default 2 GiB, then an override), MEM04 compose passes the default to `runner`; PRB30 also checks that a suite run
+// container has no memory limit; with --suites the peak memory (cgroup memory.peak) of the npm and chromium installs is logged.
 // Touches only containers, networks and volumes named or labelled with its random project, and one temp folder.
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
@@ -446,6 +450,8 @@ function main(options) {
         if (h.Binds?.length) problems.push("Binds " + h.Binds);
         if (h.LogConfig?.Type !== "none") problems.push("LogConfig " + h.LogConfig?.Type);
         if (!(h.PidsLimit > 0)) problems.push("no PidsLimit");
+        // TB-020 AC4: suite runs have no memory limit (Docker stores 0 for none).
+        if (h.Memory || h.MemorySwap) problems.push(`Memory ${h.Memory} MemorySwap ${h.MemorySwap}: a run container has no limit`);
         const wantMounts = [`/data/repos/${A.repo}`, `/data/test-bench/artifacts/${a.run.id}`, `/data/test-bench/tmp/${a.run.id}`].sort();
         const gotMounts = c.Mounts.map((m) => m.Destination).filter((d) => d !== "/data/ms-playwright").sort();
         if (JSON.stringify(gotMounts) !== JSON.stringify(wantMounts)) problems.push("Mounts " + gotMounts.join(","));
@@ -527,6 +533,39 @@ function main(options) {
       note("PRB18b", ["passed", "failed"].includes(back.status), `after the runner is started again the run ends ${back.status}`);
     } else log("  skip  PRB18: this image has no runner");
 
+    // ---- TB-020 (ADR 0011): the memory limit of repository job containers, through the operator's prepare.ts ----
+    if (state.hasRunner) {
+      const runnerId = () => must(compose(["ps", "-q", "runner"]), "runner");
+      const execArgs = (env, repo, command) => [
+        "exec", "-i", ...Object.entries(env).flatMap(([name, value]) => ["-e", `${name}=${value}`]), runnerId(),
+        "node", "/app/packages/runners/src/prepare.ts", "repo", repo, "--", ...command,
+      ];
+      const prepareIn = (env, repo, command, timeout = 300_000) => docker(execArgs(env, repo, command), { timeout });
+      const GIB = 1024 ** 3;
+      // 64 MiB steps, each touched, until the kernel kills it: 512m is far below what it wants.
+      const HOG = "const a=[];for(;;)a.push(Buffer.alloc(64<<20,1))";
+      const hog = prepareIn({ TB_JOB_MEMORY: "512m" }, A.repo, ["node", "-e", HOG]);
+      note("MEM01", hog.status === 1 && /prepare: out-of-memory/.test(hog.stderr ?? ""), `TB_JOB_MEMORY=512m, a job that eats memory: exit ${hog.status}, stderr ${JSON.stringify((hog.stderr ?? "").trim().slice(-120))} (want exit 1 and "prepare: out-of-memory")`);
+      const bad = prepareIn({ TB_JOB_MEMORY: "lots" }, A.repo, ["true"]);
+      note("MEM02", bad.status === 1 && /prepare: invalid-job-memory/.test(bad.stderr ?? ""), `TB_JOB_MEMORY=lots: exit ${bad.status}, stderr ${JSON.stringify((bad.stderr ?? "").trim().slice(-120))} (want exit 1 and "prepare: invalid-job-memory")`);
+      // The configuration Docker stores for a prepare container while it holds: Memory and MemorySwap equal, default then override.
+      const limits = [];
+      for (const [env, want] of [[{}, 2 * GIB], [{ TB_JOB_MEMORY: "3g" }, 3 * GIB]]) {
+        const holding = spawn("docker", execArgs(env, A.repo, ["node", "-e", "setTimeout(()=>{},12000)"]), { stdio: "ignore" });
+        const ended = new Promise((done) => holding.once("exit", done));
+        let config = null;
+        for (const end = Date.now() + 60_000; !config && Date.now() < end; await sleep(250)) {
+          const id = docker(["ps", "-q", "--filter", "label=test-bench.prepare=1", "--filter", `label=test-bench.run-of=${project}`]).stdout.split("\n").filter(Boolean)[0];
+          if (id) config = JSON.parse(docker(["inspect", id]).stdout || "[]")[0] ?? null;
+        }
+        await ended;
+        limits.push(config && config.HostConfig.Memory === want && config.HostConfig.MemorySwap === want ? `${want / GIB} GiB ok` : `want ${want / GIB} GiB, got Memory ${config?.HostConfig.Memory} MemorySwap ${config?.HostConfig.MemorySwap}`);
+      }
+      note("MEM03", limits.every((text) => text.endsWith("ok")), "prepare container, default then TB_JOB_MEMORY=3g: " + limits.join("; "));
+      const passed = docker(["exec", runnerId(), "printenv", "TB_JOB_MEMORY"]);
+      note("MEM04", passed.stdout.trim() === "2g", `compose passes TB_JOB_MEMORY to runner: '${passed.stdout.trim()}' (want 2g, the default)`);
+    } else log("  skip  MEM01 to MEM04: this image has no runner");
+
     // ---- PRB15: the sample project's own suites ----
     if (sample) await runSample(sample);
 
@@ -544,8 +583,20 @@ function main(options) {
       const tracked = ["package.json", "playwright.config.mjs", "vitest.config.mjs", "tests/math.test.mjs", "e2e/page.spec.mjs"];
       inRepo(S.repo, ["node", "-e", WRITER(gzipSync(JSON.stringify(Object.fromEntries(tracked.map((name) => [name, readFileSync(join(dir, name), "utf8")])))).toString("base64"))], "write sample project");
       log("installing the sample project's dependencies (npm) ...");
-      inRepo(S.repo, ["npm", "install", "--no-audit", "--no-fund", "--no-progress"], "npm install");
+      // TB-020: with a runner the install runs under the default cap; its cgroup's memory.peak is read at the end of the same command.
+      const PEAK = 'echo "MEMORY_PEAK=$(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo n/a)"';
+      const peak = (text) => /MEMORY_PEAK=(\S+)/.exec(text)?.[1] ?? "n/a";
+      const mib = (bytes) => (/^\d+$/.test(bytes) ? Math.round(Number(bytes) / 1024 ** 2) + " MiB" : bytes);
+      if (state.hasRunner) {
+        const out = inRepo(S.repo, ["sh", "-c", `npm install --no-audit --no-fund --no-progress; code=$?; ${PEAK}; exit $code`], "npm install");
+        log(`MEMORY npm install of the sample project under the default cap: peak ${mib(peak(out))}`);
+      } else inRepo(S.repo, ["npm", "install", "--no-audit", "--no-fund", "--no-progress"], "npm install");
       log("installing Playwright's chromium ...");
+      if (state.hasRunner) {
+        // The same download into the job container's tmpfs, only to read its peak; the real install follows below.
+        const probe = docker(["exec", "-i", must(compose(["ps", "-q", "runner"]), "runner"), "node", "/app/packages/runners/src/prepare.ts", "repo", S.repo, "--", "sh", "-c", `PLAYWRIGHT_BROWSERS_PATH=/tmp/pw node node_modules/@playwright/test/cli.js install chromium >/dev/null 2>&1; code=$?; ${PEAK}; echo "EXIT=$code"`], { timeout: 900_000 });
+        log(`MEMORY chromium install under the default cap: peak ${mib(peak(probe.stdout ?? ""))}, ${/EXIT=(\d+)/.exec(probe.stdout ?? "")?.[0] ?? "no exit line: " + why(probe)}`);
+      }
       if (state.hasRunner) must(docker(["exec", "-i", must(compose(["ps", "-q", "runner"]), "runner"), "node", "/app/packages/runners/src/prepare.ts", "browsers", S.repo], { timeout: 900_000 }), "prepare browsers");
       else must(docker(["exec", "-e", "PLAYWRIGHT_BROWSERS_PATH=" + S.browsers, "-w", "/data/repos/" + S.repo, state.app, "node", "node_modules/@playwright/test/cli.js", "install", "chromium"], { timeout: 900_000 }), "playwright install");
       return S;

@@ -71,6 +71,8 @@ export const REASONS: Record<string, string> = {
   "folder-in-use": "The folder already holds another checkout. Choose another folder.",
   "clone-failed": "Copying from GitLab failed.",
   "adopt-failed": "The existing folder could not be adopted.",
+  "out-of-memory":
+    "The job ran out of memory and was stopped. Ask whoever operates the VM to raise TB_JOB_MEMORY, or use a smaller repository or branch.",
 };
 
 /** Wording of a failed update, used when the code is on the VM; the other reasons keep `REASONS`. */

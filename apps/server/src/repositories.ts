@@ -61,8 +61,8 @@ const CLONE_EXITS: Record<number, string> = {
   13: "network-failed",
   14: "too-large",
 };
-const CLONE_REASONS = new Set(["timeout", "interrupted", "runner-unavailable", "confinement-failed", "folder-in-use"]);
-const STEP_REASONS = new Set(["timeout", "interrupted", "runner-unavailable", "confinement-failed"]);
+const CLONE_REASONS = new Set(["timeout", "interrupted", "runner-unavailable", "confinement-failed", "out-of-memory", "folder-in-use"]);
+const STEP_REASONS = new Set(["timeout", "interrupted", "runner-unavailable", "confinement-failed", "out-of-memory"]);
 
 /** Connections exist only on a hosted instance; a local one answers these routes as unknown. */
 const hosted =

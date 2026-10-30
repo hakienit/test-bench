@@ -258,6 +258,8 @@ in `app`):
    tab says to install by hand (Yarn and other managers: the `prepare.ts` commands below).
 3. Installs the browsers for Playwright suites: chromium only (other browsers: `p browsers`, below).
 
+**Memory.** Each job container may use `TB_JOB_MEMORY` (default `2g`, at least `512m`; set it in `.env`, then run `deploy.sh` again). Size it so `TB_JOB_MEMORY` plus `pdf`'s 2 GB plus `app` fit in the VM. A job above it fails with reason `out-of-memory`; suite runs have no such limit.
+
 **Updates from GitLab.** A connected checkout is updated before each run starts, and by "Update now" on the
 Repositories tab (needs the right to start runs or manage settings). Saving another branch in the Change dialog
 updates the checkout to it. The checkout takes the branch tip: GitLab wins on tracked files, so a local edit to
@@ -278,6 +280,7 @@ read.
 **`prepare.ts` (Yarn, other browsers, hand clones).** It runs each step in a run container (the same
 confinement as a suite run, working directory `/data/repos/<name>`, created when missing), so no project code,
 install script or download ever runs in `app`. Never prepare through `exec app`.
+Each step is limited to `TB_JOB_MEMORY` (section 4); `prepare: out-of-memory` on stderr means it went over. Raise it for one command: `c exec -e TB_JOB_MEMORY=4g runner node /app/packages/runners/src/prepare.ts repo <name> -- <command>` (a value below `512m` is refused with `invalid-job-memory`).
 
 ```sh
 cd /opt/test-bench
@@ -354,6 +357,8 @@ missing folder. A failed update keeps the last good commit: runs start on it and
 | Reason `network-failed` | The VM cannot reach the GitLab host (DNS, firewall, TLS certificate). Test from the VM with `curl -I https://<host>` |
 | Reason `timeout` | A copy or an update took over 10 minutes and was stopped. A copy removes its partial files; an update keeps the last good commit. Retry with the button in the intro; if it repeats, use a smaller repository or branch. There is no setting to raise the limit |
 | Reason `too-large` | The git data in `/data/git/<folder>` is above 2 GB. Updates clean it up by themselves once it passes 1 GB, so press "Update now": it cleans up, then updates (the repository's "Output" shows `Cleaned up git data: <before> to <after>`). If it fails again with "even after cleaning up", the branch tip and the last good commit together are over 2 GB: use a smaller repository or branch; there is no setting to raise the limit. Only as a last resort, when the Output shows `Cleanup failed: <reason>` on every try: while no run or job is active on that repository, remove `/data/repos/<folder>` and `/data/git/<folder>` on the VM, then "Try again" (a fresh copy; dependencies install again) |
+| Reason `out-of-memory` | The job used more than `TB_JOB_MEMORY`. Raise it in `.env` and run `deploy.sh` again, only for a repository known to be large (a project's own install script can use up any limit), or use a smaller repository or branch; an update keeps the last good commit. `prepare: out-of-memory` on stderr is the same limit for a `prepare.ts` step: see section 4. If an update was stopped, the checkout can hold files of two commits; the next update sets it to the branch tip (row `interrupted` below) |
+| Runner log `launcher: invalid-job-memory`, `runner` restarts, `DEPLOY FAILED: runner is ...` | `TB_JOB_MEMORY` is not a size of at least `512m` (a whole number with optional `k`, `m` or `g`). An empty `TB_JOB_MEMORY=` line counts as invalid: remove it or set a size |
 | Reasons `interrupted`, `runner-unavailable`, `confinement-failed` | `app` or `runner` restarted during the job, a run was cancelled during its update, or the launcher refused or could not isolate it. A copy: retry with the button in the intro. An update: the checkout can hold files of two commits; the next update (Update now, or the next run) sets it to the branch tip. If it repeats, see the `runner-unavailable` and `confinement-failed` rows above |
 | Reason `folder-in-use` | The folder under `/data/repos` already holds a checkout with another `origin` (or another project uses it). Pick another folder; on the VM, move the old one aside only if you know it is unused |
 | Reason `folder-missing` | "The folder is missing on the VM. Use Try again to copy it again." The folder `/data/repos/<folder>` was removed by hand or the data disk changed. An update copies nothing; "Try again" makes a fresh copy, then dependencies install again |

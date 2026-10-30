@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { runConfined, runnerReady, unlockTree, writeRunEnv } from "./confined.ts";
+import { runConfined, runJob, runnerReady, unlockTree, writeRunEnv } from "./confined.ts";
 import { executeRun, type ProgressEvent, type RunSpec } from "./index.ts";
 
 // The app side of a hosted run (ADR 0005, C2): executeRun hands the run to a stand-in launcher on a socket.
@@ -214,4 +214,63 @@ test("unlockTree lets a scratch folder with a mode-000 directory be removed", { 
   await unlockTree(dir);
   await rm(dir, { recursive: true });
   await assert.rejects(stat(dir));
+});
+
+// TB-020 (ADR 0011): the launcher's last line {"error":"out-of-memory"} of a repository job, as the app side reads it.
+const JOB = { op: "install", jobId: "JOB-20261030T101500Z-0A1B2C3D", repository: "/data/repos/web" };
+const jobOptions = (overrides: Partial<Parameters<typeof runJob>[0]> = {}) => ({
+  socket,
+  body: JOB,
+  timeoutMs: 60_000,
+  maxOutputBytes: 1024 * 1024,
+  signal: new AbortController().signal,
+  onLine: () => {},
+  ...overrides,
+});
+
+test("TB-020 AC5, AC6, AC7: a job whose last line is out-of-memory: refused out-of-memory, no exit code, started, and idle without a /idle call (the container is already removed)", async () => {
+  handle = (_request, response) => {
+    ndjson(response, { s: "stderr", d: "npm ERR! Killed\n" }, { error: "out-of-memory" });
+    response.end();
+  };
+  const idleBefore = idleCalls;
+  const lines: string[] = [];
+  const result = await runJob(jobOptions({ onLine: (line) => lines.push(line) }));
+  assert.deepEqual([result.refused, result.exitCode, result.started, result.idle], ["out-of-memory", null, true, true]);
+  assert.deepEqual([result.timedOut, result.cancelled, result.outputLimited], [false, false, false]);
+  assert.equal(idleCalls, idleBefore, "the launcher's last line already means the container is removed");
+  assert.deepEqual(lines, ["npm ERR! Killed"], "the output before the line is kept, the line itself is not output");
+});
+
+test("TB-020 AC5: out-of-memory counts only as the launcher's own last line: as a non-200 answer or as wrapped output it is not trusted", async () => {
+  // A 4xx or 5xx body with the code is not one of the job refusals: the app treats it as an unreachable launcher.
+  handle = (_request, response) => response.writeHead(500).end('{"error":"out-of-memory"}');
+  const refused = await runJob(jobOptions());
+  assert.equal(refused.refused, "runner-unavailable");
+  assert.equal(refused.started, false);
+  // Output that merely says it (wrapped as stdout) never counts.
+  handle = (_request, response) => {
+    ndjson(response, { s: "stdout", d: '{"error":"out-of-memory"}\n' }, { exit: 0 });
+    response.end();
+  };
+  const printed = await runJob(jobOptions());
+  assert.deepEqual([printed.refused, printed.exitCode], [null, 0]);
+});
+
+test("TB-020 AC10, AC11: a job that stays silent past the timeout ends timedOut with no refusal; one that is cancelled ends cancelled with no refusal; the app then waits for /idle", async () => {
+  handle = (_request, response) => ndjson(response, { s: "stdout", d: "working\n" });
+  const idleBefore = idleCalls;
+  const slow = await runJob(jobOptions({ timeoutMs: 300 }));
+  assert.deepEqual([slow.timedOut, slow.refused, slow.cancelled, slow.idle], [true, null, false, true], "timeout");
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 300);
+  const cancelled = await runJob(jobOptions({ signal: controller.signal }));
+  assert.deepEqual([cancelled.cancelled, cancelled.refused, cancelled.timedOut, cancelled.idle], [true, null, false, true], "cancel");
+  assert.equal(idleCalls, idleBefore + 2, "each hang-up waited for the launcher to remove the container");
+});
+
+test("TB-020 AC10: the only race: out-of-memory arrives and the timer fires before the stream ends: the result keeps out-of-memory (the kill came first)", async () => {
+  handle = (_request, response) => ndjson(response, { error: "out-of-memory" });
+  const result = await runJob(jobOptions({ timeoutMs: 300 }));
+  assert.deepEqual([result.refused, result.timedOut], ["out-of-memory", true]);
 });

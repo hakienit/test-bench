@@ -600,6 +600,50 @@ test("TB-004 AC43: dependencies that fail after the run's install: the run goes 
     assert.deepEqual([code.updateReason, code.dependenciesReason], [null, "install-failed"]);
   }));
 
+test("TB-020 AC8, AC6: a run whose update is killed for memory goes on: the suite is sent on the last good commit with updateReason out-of-memory; the repository is failed but ready; the run is not failed for it", () =>
+  withFake(async () => {
+    const { repository, suite } = connectedRepository();
+    const hosted = hostedManager();
+    fake.script("update", { outOfMemory: true });
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    assert.deepEqual(sent(), ["update", "run"], "the suite still starts");
+    assert.deepEqual(runCode(db, run.id), { phase: "ready", commit: "aaaaaaaaaaaa", updateReason: "out-of-memory", dependenciesReason: null });
+    const git = getRepositoryGit(db, repository.id)!;
+    assert.deepEqual([git.state, git.reason, git.commit, gitReady(git)], ["failed", "out-of-memory", FULL_A, true]);
+    assert.ok(!["out-of-memory", "runner-unavailable", "update-failed", "repository-not-ready"].includes(getRun(db, run.id).errorCode ?? ""), "the run does not end in error because of the update: " + getRun(db, run.id).errorCode);
+    const entry = listAudit(db, 100).find((item) => item.action === "repository.update" && item.detail.runId === run.id);
+    assert.equal(entry!.detail.outcome, "out-of-memory");
+    assert.ok(!JSON.stringify(entry).includes(CANARY) && !JSON.stringify(entry).includes(USER_CANARY));
+    // The next run, with room, shows no warning; the earlier run keeps its own.
+    fake.script("update", { lines: [resultLine("main", full("bbbbbbbbbbbb"), false)] });
+    const next = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    assert.deepEqual(runCode(db, next.id), { phase: "ready", commit: "bbbbbbbbbbbb", updateReason: null, dependenciesReason: null });
+    assert.equal(runCode(db, run.id)!.updateReason, "out-of-memory");
+  }));
+
+test("TB-020 AC8, AC7: a run whose install (after a changed lockfile) or browsers step is killed for memory goes on with dependenciesReason out-of-memory and no update warning; no browsers step after a killed install", () =>
+  withFake(async () => {
+    const { suite } = connectedRepository();
+    const hosted = hostedManager();
+    fake.script("update", { lines: [resultLine("main", full("dddddddddddd"), true)] });
+    fake.script("install", { outOfMemory: true });
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    assert.deepEqual(sent(), ["update", "install", "run"], "no browsers step after a killed install");
+    let code = runCode(db, run.id)!;
+    assert.deepEqual([code.updateReason, code.dependenciesReason], [null, "out-of-memory"]);
+    // The browsers step killed.
+    fake.script("update", { lines: [resultLine("main", full("eeeeeeeeeeee"), true)] });
+    fake.script("browsers", { outOfMemory: true });
+    const second = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    code = runCode(db, second.id)!;
+    assert.deepEqual([code.updateReason, code.dependenciesReason], [null, "out-of-memory"]);
+    assert.notEqual(getRun(db, second.id).errorCode, "out-of-memory");
+  }));
+
 test("TB-004 AC13: the runner cannot be reached at the run's update: error runner-unavailable, no suite sent, no update warning", () =>
   withFake(async () => {
     const { suite } = connectedRepository();

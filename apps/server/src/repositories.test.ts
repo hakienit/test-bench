@@ -2686,6 +2686,147 @@ test("TB-018 AC18, AC20: a token in a cleanup line or a marker is redacted in th
   clean("audit", JSON.stringify(await audit()));
 });
 
+// ---------------------------------------------------------------------------------------------------------------------
+// TB-020 (ADR 0011): a job container killed for memory ends `out-of-memory`; the fake's `outOfMemory` is the launcher's
+// last line {"error":"out-of-memory"}. Criterion numbers are the spec's. 10 and 11 (timeout, cancel) are in
+// launcher-job.test.ts and confined.test.ts (the 10-minute timeout cannot be waited for here) and, for a cancel during
+// an update, in "TB-004 AC50, AC51, AC20" of this file.
+// ---------------------------------------------------------------------------------------------------------------------
+const KILLED: Array<["stderr", string]> = [["stderr", "npm ERR! Killed MEMCANARY-out-of-memory-line\n"]];
+const OOM_LINE = "MEMCANARY-out-of-memory-line";
+
+test("TB-020 AC5, AC13: a clone killed for memory ends failed with reason out-of-memory, not clone-failed; not ready, no install; a Viewer and an external account read the same keys as for any failed clone; Try again works", async () => {
+  await fresh();
+  fake().script("clone", { lines: KILLED, outOfMemory: true }, { exit: 19, lines: KILLED });
+  const killed = spec({ tokenUsername: USER });
+  assert.equal((await connect(killed)).status, 201);
+  const done = await idle(killed.name);
+  assert.deepEqual([done.git.state, done.git.reason, done.git.ready, done.git.dependencies], ["failed", "out-of-memory", false, "none"]);
+  assert.equal(done.git.commit ?? null, null);
+  assert.deepEqual(fake().jobs("install"), [], "no install after a killed clone");
+  assert.ok(done.git.output.some((line: string) => line.includes(OOM_LINE)), "members read the output before the kill");
+  // The same answer shapes as another failed clone (exit 19).
+  const plain = spec({ tokenUsername: USER });
+  assert.equal((await connect(plain)).status, 201);
+  const other = await idle(plain.name);
+  assert.equal(other.git.reason, "clone-failed");
+  for (const account of roles) assert.deepEqual(Object.keys((await one(killed.name, account)).git).sort(), Object.keys((await one(plain.name, account)).git).sort(), account);
+  const viewer = (await one(killed.name, "viewer.one")).git;
+  assert.deepEqual([viewer.state, viewer.reason], ["failed", "out-of-memory"]);
+  assert.deepEqual(Object.keys(viewer).sort(), Object.keys((await one(plain.name, "viewer.one")).git).sort());
+  for (const key of ["output", "url", "branch", "checkedOutBranch", "commit"]) assert.ok(!(key in viewer), "a Viewer's git has no " + key);
+  assert.ok(!JSON.stringify(viewer).includes(OOM_LINE));
+  const states = (await hosted.call(as("client.qa"), "GET", `/projects/${P()}/repository-states`)).json as any[];
+  const killedRow = states.find((item) => item.reason === "out-of-memory");
+  const plainRow = states.find((item) => item.reason === "clone-failed");
+  assert.deepEqual(Object.keys(killedRow).sort(), ["dependencies", "dependenciesReason", "presence", "reason", "state"]);
+  assert.deepEqual(Object.keys(killedRow).sort(), Object.keys(plainRow).sort(), "an external account reads no more than for any failed job");
+  assert.ok(!JSON.stringify(states).includes(OOM_LINE));
+  assert.equal((await hosted.call(as("client.qa"), "GET", `/projects/${P()}/repositories`)).status, 403);
+  // Try again, now with room: a fresh clone and an install.
+  const again = await hosted.call(as("lead.one"), "POST", `/repositories/${done.id}/git/jobs`, { kind: "clone" });
+  assert.equal(again.status, 202, again.text);
+  const ok = await idle(killed.name);
+  assert.deepEqual([ok.git.state, ok.git.reason, ok.git.dependencies], ["up-to-date", null, "installed"]);
+  const entry = (await audit()).find((item) => item.action === "repository.clone" && item.detail.repository === killed.name && item.detail.outcome === "out-of-memory");
+  assert.ok(entry, "the clone's audit entry holds the outcome");
+  assert.ok(!JSON.stringify(entry).includes(OOM_LINE), "and no output line");
+  clean("audit", JSON.stringify(await audit()));
+});
+
+test("TB-020 AC6, AC12: an update killed for memory ends failed out-of-memory, keeps the last good commit and the code ready, installs nothing; the audit holds the outcome and no output or secret; Update now works again", async () => {
+  await fresh();
+  const { body, id, row } = await connected();
+  fake().script("update", { lines: KILLED, outOfMemory: true });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const failed = await idle(body.name);
+  assert.deepEqual([failed.git.state, failed.git.reason], ["failed", "out-of-memory"]);
+  assert.deepEqual([failed.git.commit, failed.git.checkedOutBranch, failed.git.updatedAt, failed.git.ready, failed.git.dependencies], [A1, "main", row.git.updatedAt, true, "installed"], "the last good code stays and is runnable");
+  assert.deepEqual(opsOf(), ["update:" + body.folder], "no install and no browsers after a killed update");
+  assert.ok(failed.git.output.some((line: string) => line.includes(OOM_LINE)));
+  const [entry] = await updateEntries(body.name);
+  assert.equal(entry!.detail.outcome, "out-of-memory");
+  assert.deepEqual(Object.keys(entry!.detail).sort(), ["outcome", "projectId", "pruned", "repository", "trigger", "user"], "no output key, no token key");
+  assert.equal(entry!.detail.trigger, "manual");
+  const text = JSON.stringify(await audit());
+  assert.ok(!text.includes(OOM_LINE), "no output line in the audit");
+  clean("audit", text);
+  // A Viewer reads the reason, no output.
+  const viewer = (await one(body.name, "viewer.one")).git;
+  assert.deepEqual([viewer.state, viewer.reason], ["failed", "out-of-memory"]);
+  assert.ok(!("output" in viewer) && !("commit" in viewer));
+  fake().requests.length = 0;
+  fake().script("update", { lines: [resultLine("main", full(B2), false)] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const ok = await idle(body.name);
+  assert.deepEqual([ok.git.state, ok.git.reason, ok.git.commit], ["up-to-date", null, B2]);
+  assert.equal(updateJobs()[0]!.body!.base, full(A1), "the base is still the last good commit");
+});
+
+test("TB-020 AC7, AC12: an install or browsers step killed for memory ends the dependencies failed out-of-memory, not install-failed; the code stays up-to-date and ready; no browsers step after a killed install; the audit holds the outcome", async () => {
+  await fresh();
+  // After a clone: the install is killed.
+  fake().script("install", { lines: KILLED, outOfMemory: true });
+  const cloned = spec({ tokenUsername: USER });
+  assert.equal((await connect(cloned)).status, 201);
+  let row = await idle(cloned.name);
+  assert.deepEqual([row.git.state, row.git.reason, row.git.dependencies, row.git.dependenciesReason, row.git.ready], ["up-to-date", null, "failed", "out-of-memory", true]);
+  assert.deepEqual(fake().jobs().map((job) => job.body!.op), ["clone", "install"], "no browsers step after a killed install");
+  assert.ok(row.git.output.some((line: string) => line.includes(OOM_LINE)));
+  // Install again, the browsers step is killed.
+  fake().requests.length = 0;
+  fake().script("browsers", { outOfMemory: true });
+  assert.equal((await press("starter.one", row.id, "install")).status, 202);
+  row = await idle(cloned.name);
+  assert.deepEqual([row.git.dependencies, row.git.dependenciesReason, row.git.state], ["failed", "out-of-memory", "up-to-date"]);
+  assert.deepEqual(fake().jobs().map((job) => job.body!.op), ["install", "browsers"]);
+  // An update that changes the lockfile, then a killed install.
+  const { body, id } = await connected();
+  fake().script("update", { lines: [resultLine("main", full(B2), true)] });
+  fake().script("install", { outOfMemory: true });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const updated = await idle(body.name);
+  assert.deepEqual([updated.git.state, updated.git.commit, updated.git.dependencies, updated.git.dependenciesReason, updated.git.ready], ["up-to-date", B2, "failed", "out-of-memory", true]);
+  const viewer = (await one(body.name, "viewer.one")).git;
+  assert.equal(viewer.dependenciesReason ?? "out-of-memory", "out-of-memory", "a Viewer reads at most the same reason");
+  const installs = (await audit()).filter((item) => item.action === "repository.install" && item.detail.outcome === "out-of-memory");
+  assert.ok(installs.length >= 3, "each killed install sequence has its audit entry: " + installs.length);
+  assert.ok(!JSON.stringify(installs).includes(OOM_LINE), "no output line in the audit");
+  // Then it recovers.
+  fake().requests.length = 0;
+  assert.equal((await press("lead.one", id, "install")).status, 202);
+  assert.equal((await idle(body.name)).git.dependencies, "installed");
+});
+
+test("TB-020 AC5: an adopt step killed for memory ends the repository failed with reason out-of-memory", async () => {
+  await fresh();
+  fake().script("adopt", { outOfMemory: true });
+  const body = spec({ tokenUsername: USER });
+  fake().repositories.set(body.folder, { origin: body.url, managed: false });
+  assert.equal((await connect(body)).status, 201);
+  const done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.reason], ["failed", "out-of-memory"]);
+});
+
+test("TB-020 AC14: a local instance ignores TB_JOB_MEMORY (even an invalid one): it starts and the repository routes still answer 404", async () => {
+  const saved = process.env.TB_JOB_MEMORY;
+  process.env.TB_JOB_MEMORY = "lots";
+  const local = await new Instance({ local: true }).open();
+  try {
+    const cookie = await local.login("local");
+    const project = (await local.call(cookie, "POST", "/projects", { name: "Local memory" })).json.id as string;
+    assert.equal((await local.call(cookie, "POST", `/projects/${project}/repositories`, { name: "sample", location: "/srv/anywhere/sample" })).status, 201);
+    const reply = await local.call(cookie, "POST", `/projects/${project}/repositories/connect`, spec());
+    assert.deepEqual([reply.status, reply.json?.error], [404, "not-found"]);
+    assert.deepEqual(local.fake.requests, []);
+    assert.ok(!local.output.includes("invalid-job-memory"), local.output);
+  } finally {
+    if (saved === undefined) delete process.env.TB_JOB_MEMORY;
+    else process.env.TB_JOB_MEMORY = saved;
+    await local.close();
+  }
+});
+
 test("every response of the whole file held no token, user name or encoded pair (AC28, AC29)", () => {
   assert.ok(hosted.seen.length > 100, "responses were collected: " + hosted.seen.length);
   for (const [index, text] of hosted.seen.entries()) {

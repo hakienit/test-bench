@@ -82,8 +82,8 @@ export interface JobResult extends Omit<ConfinedResult, "refused"> {
 
 /**
  * Sends one repository job (POST /job, ADR 0007) and streams its output back like runConfined. `refused` is a
- * launcher refusal code (JOB_REFUSALS), "runner-unavailable" or "confinement-failed"; `exitCode` is the job's
- * exit line (for a clone: the fetch's code, or 20 when the checkout failed).
+ * launcher refusal code (JOB_REFUSALS), "runner-unavailable", "confinement-failed" or "out-of-memory" (ADR 0011);
+ * `exitCode` is the job's exit line (for a clone: the fetch's code, or 20 when the checkout failed).
  */
 export function runJob(options: {
   socket: string;
@@ -171,14 +171,14 @@ async function post(
           }
           if ((item.s === "stdout" || item.s === "stderr") && typeof item.d === "string") output.push(item.s, item.d);
           else if (typeof item.exit === "number") state.exitCode = item.exit;
-          else if (item.error === "confinement-failed") state.refused = "confinement-failed";
+          else if (item.error === "confinement-failed" || item.error === "out-of-memory") state.refused = item.error;
           else return finish("runner-unavailable");
         }
       });
       response.on("end", () => {
         output.end("stdout");
         output.end("stderr");
-        finish(null, state.exitCode !== null || state.refused === "confinement-failed");
+        finish(null, state.exitCode !== null || state.refused !== null);
       });
       response.on("error", () => finish("runner-unavailable"));
     });

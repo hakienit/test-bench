@@ -2827,6 +2827,299 @@ test("TB-020 AC14: a local instance ignores TB_JOB_MEMORY (even an invalid one):
   }
 });
 
+// TB-021: one owner per hosted folder, also for a plain repository added with "Already on the VM". Criterion numbers (AC) are
+// those of the spec. AC12 is the existing TB-008 test in runs.test.ts ("a confined run of a repository another project also
+// points at is refused"), a path this ticket does not touch. AC16 (the form text) is in apps/web/src/pages.
+const plain = (body: Record<string, unknown>, account = "lead.one", project = P()) => hosted.call(as(account), "POST", `/projects/${project}/repositories`, body);
+const newFolder = () => "tb21-" + ++seq;
+/** A plain add body with its own name; `folder` is the folder name under /data/repos. */
+const hand = (folder: string) => ({ name: "hand-" + ++seq, location: "/data/repos/" + folder });
+const ownerOf = (folder: string) => (hosted.sqlite((db) => db.prepare("SELECT project_id FROM repository_folders WHERE location = ?").get("/data/repos/" + folder)) as { project_id: string } | undefined)?.project_id ?? null;
+const rowsAt = async (folder: string, project = P()) => (await list("admin", project)).filter((item) => item.location === "/data/repos/" + folder);
+const refused = (reply: Reply, status: number, error: string, label: string) => assert.deepEqual([reply.status, reply.json?.error], [status, error], label + ": " + reply.text);
+/** A adds a plain row at a new folder and deletes it again: A still owns the folder. */
+async function releasedByA() {
+  const folder = newFolder();
+  const added = await plain(hand(folder));
+  assert.equal(added.status, 201, added.text);
+  assert.equal((await hosted.call(as("lead.one"), "DELETE", `/repositories/${added.json.id}`)).status, 204);
+  assert.equal(ownerOf(folder), world.ids.A, "A keeps the folder after the delete");
+  return folder;
+}
+
+test("TB-021 AC1: another project's plain add at a folder a plain or a connected row of A uses answers 409 folder-in-use and stores nothing", async () => {
+  await fresh();
+  const folder = newFolder();
+  assert.equal((await plain(hand(folder))).status, 201);
+  refused(await plain(hand(folder), "lead.two", world.ids.B), 409, "folder-in-use", "plain row of A");
+  assert.deepEqual(await rowsAt(folder, world.ids.B), [], "nothing stored for B");
+  const body = spec();
+  assert.equal((await connect(body)).status, 201);
+  await idle(body.name);
+  refused(await plain(hand(body.folder), "lead.two", world.ids.B), 409, "folder-in-use", "connected row of A");
+  assert.deepEqual(await rowsAt(body.folder, world.ids.B), [], "nothing stored for B");
+  assert.equal(ownerOf(body.folder), world.ids.A);
+});
+
+test("TB-021 AC2, AC9: a folder A owns after deleting its row, still on the VM, is refused to B's plain add with 409 folder-in-use", async () => {
+  await fresh();
+  const folder = await releasedByA();
+  fake().repositories.set(folder, { origin: null, managed: false });
+  refused(await plain(hand(folder), "lead.two", world.ids.B), 409, "folder-in-use", "folder on the VM");
+  assert.deepEqual(await rowsAt(folder, world.ids.B), []);
+  assert.equal(ownerOf(folder), world.ids.A);
+});
+
+test("TB-021 AC3: a folder A owns, gone from the VM, goes to B's plain add (201, B owns it); after that A's add is refused", async () => {
+  await fresh();
+  const folder = await releasedByA();
+  fake().repositories.delete(folder);
+  const added = await plain(hand(folder), "lead.two", world.ids.B);
+  assert.equal(added.status, 201, added.text);
+  assert.equal(ownerOf(folder), world.ids.B, "the owner moved to B");
+  // The folder is back on the VM, B deletes: B keeps the folder, A is the other project now.
+  assert.equal((await hosted.call(as("lead.two"), "DELETE", `/repositories/${added.json.id}`)).status, 204);
+  fake().repositories.set(folder, { origin: null, managed: false });
+  refused(await plain(hand(folder)), 409, "folder-in-use", "A after the takeover");
+  assert.deepEqual(await rowsAt(folder), []);
+});
+
+test("TB-021 AC4: with the runner unable to answer, B's add at A's folder answers 503 runner-unavailable and stores nothing; free folders and the owner's own folder still work", async () => {
+  await fresh();
+  const folder = await releasedByA();
+  fake().presenceDown = true;
+  try {
+    refused(await plain(hand(folder), "lead.two", world.ids.B), 503, "runner-unavailable", "another project's folder");
+    assert.deepEqual(await rowsAt(folder, world.ids.B), []);
+    assert.equal(ownerOf(folder), world.ids.A, "the owner is unchanged");
+    const free = newFolder();
+    const added = await plain(hand(free), "lead.two", world.ids.B);
+    assert.equal(added.status, 201, "a free folder never asks the runner: " + added.text);
+    assert.equal(ownerOf(free), world.ids.B);
+    const own = await plain(hand(folder));
+    assert.equal(own.status, 201, "the owner re-adds its folder without the runner: " + own.text);
+  } finally {
+    fake().presenceDown = false;
+  }
+});
+
+test("TB-021 AC5: a second plain add at a folder a plain or a connected row of the same project uses answers 409 folder-in-use; one row stays", async () => {
+  await fresh();
+  const folder = newFolder();
+  assert.equal((await plain(hand(folder))).status, 201);
+  refused(await plain(hand(folder)), 409, "folder-in-use", "plain twin");
+  assert.equal((await rowsAt(folder)).length, 1);
+  const body = spec();
+  assert.equal((await connect(body)).status, 201);
+  await idle(body.name);
+  refused(await plain(hand(body.folder)), 409, "folder-in-use", "twin of a connected row");
+  assert.equal((await rowsAt(body.folder)).length, 1);
+});
+
+test("TB-021 AC6: A re-adds its own deleted folder (201), also with the folder still on the VM", async () => {
+  await fresh();
+  const folder = await releasedByA();
+  fake().repositories.set(folder, { origin: null, managed: false });
+  const again = await plain(hand(folder));
+  assert.equal(again.status, 201, again.text);
+  assert.equal(ownerOf(folder), world.ids.A);
+});
+
+test("TB-021 AC7: a free folder is owned by the project that adds it (201); another project's add is then refused", async () => {
+  await fresh();
+  const folder = newFolder();
+  assert.equal(ownerOf(folder), null);
+  const added = await plain(hand(folder));
+  assert.equal(added.status, 201, added.text);
+  assert.equal(ownerOf(folder), world.ids.A);
+  refused(await plain(hand(folder), "lead.two", world.ids.B), 409, "folder-in-use", "B");
+  assert.equal(ownerOf(folder), world.ids.A);
+});
+
+test("TB-021 AC8: a disconnected row stays, its folder stays used and owned, and another project's plain add is still refused", async () => {
+  await fresh();
+  const body = spec();
+  assert.equal((await connect(body)).status, 201);
+  const row = await idle(body.name);
+  assert.equal((await hosted.call(as("lead.one"), "DELETE", `/repositories/${row.id}/git`)).status, 204);
+  assert.equal((await one(body.name)).git, null, "the row stays, not connected");
+  assert.equal(ownerOf(body.folder), world.ids.A);
+  refused(await plain(hand(body.folder), "lead.two", world.ids.B), 409, "folder-in-use", "B after the disconnect");
+  refused(await plain(hand(body.folder)), 409, "folder-in-use", "A's own twin after the disconnect");
+  assert.equal((await rowsAt(body.folder)).length, 1);
+  assert.equal(ownerOf(body.folder), world.ids.A);
+});
+
+test("TB-021 AC10: two plain adds for one folder at the same moment: exactly one 201 and one 409 folder-in-use, one row", async () => {
+  await fresh();
+  // A free folder: two names in A, then one add from each project.
+  for (const second of [["lead.one", P()], ["lead.two", world.ids.B]] as const) {
+    const folder = newFolder();
+    const replies = await Promise.all([plain(hand(folder)), plain(hand(folder), second[0], second[1])]);
+    assert.deepEqual(replies.map((reply) => reply.status).sort(), [201, 409], second[0] + ": " + replies.map((reply) => reply.text).join(" "));
+    assert.equal(replies.find((reply) => reply.status === 409)!.json.error, "folder-in-use");
+    assert.equal((await rowsAt(folder)).length + (await rowsAt(folder, world.ids.B)).length, 1, "one row in all");
+  }
+  // A folder A owns and that is gone from the VM: both adds wait for the runner, one takes the folder over.
+  const folder = await releasedByA();
+  fake().repositories.delete(folder);
+  const replies = await Promise.all([plain(hand(folder), "lead.two", world.ids.B), plain(hand(folder), "lead.two", world.ids.B)]);
+  assert.deepEqual(replies.map((reply) => reply.status).sort(), [201, 409], replies.map((reply) => reply.text).join(" "));
+  assert.equal(replies.find((reply) => reply.status === 409)!.json.error, "folder-in-use");
+  assert.equal((await rowsAt(folder, world.ids.B)).length, 1);
+  assert.equal(ownerOf(folder), world.ids.B);
+});
+
+test("TB-021 AC11, AC13: rows that already share a folder survive a restart untouched, delete works and connect answers 409 folder-in-use", async () => {
+  const h = await new Instance().open();
+  try {
+    const w = await populate(h);
+    const lead = (account: string) => w.who[account]!;
+    const folder = "/data/repos/legacy-pair";
+    const first = await h.call(lead("lead.one"), "POST", `/projects/${w.ids.A}/repositories`, { name: "first", location: folder });
+    assert.equal(first.status, 201, first.text);
+    // Rows an earlier version could create: another project, and a second name in the same project, at the same folder.
+    const idB = crypto.randomUUID();
+    h.sqlite((db) => {
+      const insert = db.prepare("INSERT INTO repositories (id, project_id, name, location, default_branch, protected_branches, created_at) VALUES (?, ?, ?, ?, 'main', '[]', ?)");
+      insert.run(idB, w.ids.B, "twin-b", folder, new Date().toISOString());
+      insert.run(crypto.randomUUID(), w.ids.A, "twin-a", folder, new Date().toISOString());
+    }, false);
+    const snapshot = () =>
+      h.sqlite((db) => ({
+        repositories: db.prepare("SELECT * FROM repositories ORDER BY id").all(),
+        folders: db.prepare("SELECT * FROM repository_folders ORDER BY location").all(),
+        git: db.prepare("SELECT * FROM repository_git ORDER BY repository_id").all(),
+      }));
+    const names = async (project: string) => ((await h.call(w.who.admin!, "GET", `/projects/${project}/repositories`)).json as any[]).map((item) => item.name).sort();
+    const before = JSON.parse(JSON.stringify(snapshot()));
+    assert.equal(before.repositories.length, 3);
+    await h.kill();
+    await h.start();
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot())), before, "no row, owner or state changed by the start");
+    assert.deepEqual(await names(w.ids.A), ["first", "twin-a"]);
+    assert.deepEqual(await names(w.ids.B), ["twin-b"]);
+    // Connect on a row of a pair: refused as today. Delete of one row of a pair: 204 as today.
+    const put = await h.call(lead("lead.one"), "PUT", `/repositories/${first.json.id}/git`, { url: `${ADDRESS}legacy.git`, token: TOKEN });
+    assert.deepEqual([put.status, put.json?.error], [409, "folder-in-use"], put.text);
+    assert.equal((await h.call(lead("lead.two"), "DELETE", `/repositories/${idB}`)).status, 204);
+    assert.deepEqual(await names(w.ids.B), []);
+    assert.deepEqual(await names(w.ids.A), ["first", "twin-a"], "the other rows stay");
+  } finally {
+    await h.close();
+  }
+});
+
+test("TB-021 AC14: a location outside /data/repos/<name> answers 400 invalid-location, also at a used folder, never 409", async () => {
+  await fresh();
+  const folder = newFolder();
+  assert.equal((await plain(hand(folder))).status, 201);
+  for (const location of ["/srv/web", "/data/repos/a/b", `/data/repos/${folder}/`, `/data/repos/${folder}/../${folder}`, "https://example.com/x.git"]) {
+    refused(await plain({ name: "bad-" + ++seq, location }, "lead.two", world.ids.B), 400, "invalid-location", location);
+    refused(await plain({ name: "bad-" + ++seq, location }), 400, "invalid-location", location + " in A");
+  }
+});
+
+test("TB-021 AC15: Viewer, Member, a role without settings.manage and an external account answer 403 forbidden; a non-member 404; an admin and settings.manage may add", async () => {
+  await fresh();
+  const used = newFolder();
+  assert.equal((await plain(hand(used))).status, 201);
+  for (const account of ["viewer.one", "member.one", "cases.one", "starter.one", "client.qa"]) {
+    const reply = await plain(hand(newFolder()), account);
+    refused(reply, 403, "forbidden", account);
+    refused(await plain(hand(used), account), 403, "forbidden", account + " at a used folder");
+  }
+  refused(await plain(hand(newFolder()), "outsider"), 404, "not-found", "outsider");
+  // An admin who is no member of B: the refusal and the success of the rules above apply.
+  refused(await plain(hand(used), "admin", world.ids.B), 409, "folder-in-use", "admin at A's folder");
+  const free = newFolder();
+  assert.equal((await plain(hand(free), "admin", world.ids.B)).status, 201);
+  assert.equal(ownerOf(free), world.ids.B);
+  const settings = newFolder();
+  assert.equal((await plain(hand(settings), "settings.one")).status, 201, "a role with settings.manage");
+  refused(await plain(hand(settings), "settings.one"), 409, "folder-in-use", "the same role at a used folder");
+});
+
+test("TB-021 AC17: a local instance takes two repositories at one location, in one project and in two, and stores no folder owner", async () => {
+  const local = await new Instance({ local: true }).open();
+  try {
+    const cookie = await local.login("local");
+    const projects = [] as string[];
+    for (const name of ["Local one", "Local two"]) projects.push((await local.call(cookie, "POST", "/projects", { name })).json.id as string);
+    const location = "/srv/anywhere/shared";
+    let count = 0;
+    for (const project of [projects[0]!, projects[0]!, projects[1]!, projects[1]!]) {
+      const reply = await local.call(cookie, "POST", `/projects/${project}/repositories`, { name: "twin-" + ++count, location });
+      assert.equal(reply.status, 201, reply.text);
+    }
+    assert.equal(local.sqlite((db) => (db.prepare("SELECT count(*) AS n FROM repository_folders").get() as { n: number }).n), 0);
+    assert.deepEqual(local.fake.requests, []);
+  } finally {
+    await local.close();
+  }
+});
+
+/** An owner row spelled as migration 9 could leave it, with no canonical row and no repository: A owns the folder. */
+const aliasOwnedByA = (alias: (folder: string) => string) => {
+  const folder = newFolder();
+  hosted.sqlite((db) => db.prepare("INSERT INTO repository_folders (location, project_id) VALUES (?, ?)").run(alias(folder), world.ids.A), false);
+  return folder;
+};
+const ownerRowsOf = (folder: string) => hosted.sqlite((db) => db.prepare("SELECT location, project_id FROM repository_folders WHERE location LIKE ?").all("/data/repos/%" + folder + "%").map((row) => ({ ...row })));
+const ALIASES: Array<[string, (folder: string) => string]> = [
+  ["trailing slash", (folder) => `/data/repos/${folder}/`],
+  ["double slash", (folder) => `/data/repos//${folder}`],
+  ["dot dot", (folder) => `/data/repos/x/../${folder}`],
+];
+
+test("TB-021 alias owner rows: a plain add by B at a folder A owns under another spelling answers 409 when it is on the VM, 503 with the runner down, and takes it over when it is gone", async () => {
+  await fresh();
+  for (const [label, alias] of ALIASES) {
+    const folder = aliasOwnedByA(alias);
+    fake().repositories.set(folder, { origin: null, managed: false });
+    refused(await plain(hand(folder), "lead.two", world.ids.B), 409, "folder-in-use", label + ": on the VM");
+    fake().presenceDown = true;
+    try {
+      refused(await plain(hand(folder), "lead.two", world.ids.B), 503, "runner-unavailable", label + ": runner down");
+    } finally {
+      fake().presenceDown = false;
+    }
+    assert.deepEqual(await rowsAt(folder, world.ids.B), [], label + ": nothing stored");
+    assert.deepEqual(ownerRowsOf(folder), [{ location: alias(folder), project_id: world.ids.A }], label + ": owner rows unchanged");
+    fake().repositories.delete(folder);
+    const added = await plain(hand(folder), "lead.two", world.ids.B);
+    assert.equal(added.status, 201, label + ": gone from the VM: " + added.text);
+    assert.deepEqual(ownerRowsOf(folder), [{ location: "/data/repos/" + folder, project_id: world.ids.B }], label + ": only the canonical row, owned by B");
+  }
+});
+
+test("TB-021 alias owner rows: A adding at its own aliased folder answers 201 without the runner and ends with one canonical row", async () => {
+  await fresh();
+  const folder = aliasOwnedByA(ALIASES[0]![1]);
+  fake().presenceDown = true;
+  try {
+    const added = await plain(hand(folder));
+    assert.equal(added.status, 201, added.text);
+  } finally {
+    fake().presenceDown = false;
+  }
+  assert.deepEqual(ownerRowsOf(folder), [{ location: "/data/repos/" + folder, project_id: world.ids.A }]);
+});
+
+test("TB-021 alias owner rows: a connect by B of a folder A owns under another spelling, present on the VM, answers 409 folder-in-use and sends nothing", async () => {
+  await fresh();
+  for (const [label, alias] of ALIASES) {
+    const folder = aliasOwnedByA(alias);
+    const body = spec({ folder });
+    fake().repositories.set(folder, { origin: body.url, managed: true });
+    fake().requests.length = 0;
+    refused(await connect(body, "lead.two", world.ids.B), 409, "folder-in-use", label);
+    assert.deepEqual(fake().requests.filter((request) => request.method === "POST"), [], label + ": nothing sent to the launcher");
+    assert.deepEqual(await rowsAt(folder, world.ids.B), [], label + ": nothing stored");
+    assert.deepEqual(ownerRowsOf(folder), [{ location: alias(folder), project_id: world.ids.A }], label + ": owner rows unchanged");
+  }
+});
+
 test("every response of the whole file held no token, user name or encoded pair (AC28, AC29)", () => {
   assert.ok(hosted.seen.length > 100, "responses were collected: " + hosted.seen.length);
   for (const [index, text] of hosted.seen.entries()) {

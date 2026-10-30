@@ -447,3 +447,46 @@ test("gitHostList: lower case, :443 dropped as URL.host drops it, other ports ke
   for (const value of ["https://gitlab.example.com", "gitlab.example.com/x", "user@gitlab.example.com", "-gitlab.example.com", "gitlab.example.com:"])
     assert.equal(gitHostList(value), null, value);
 });
+
+// TB-021: migration 9 copied locations as written, so a folder owner row may be spelled `/data/repos/web/` or `/data/repos/x/../web`.
+const seedOwner = (db: Db, location: string, projectId: string) => db.prepare("INSERT INTO repository_folders (location, project_id) VALUES (?, ?)").run(location, projectId);
+const ownerRows = (db: Db) => db.prepare("SELECT location, project_id FROM repository_folders ORDER BY location").all().map((row) => ({ ...row }));
+
+test("TB-021 folderOwner: alias spellings of a folder find its owner; where spellings disagree, a project other than the caller wins", async () => {
+  await withDb((db) => {
+    const a = createProject(db, { name: "A" });
+    const b = createProject(db, { name: "B" });
+    for (const alias of ["/data/repos/web/", "/data/repos//web", "/data/repos/x/../web"]) {
+      db.exec("DELETE FROM repository_folders");
+      seedOwner(db, alias, a.id);
+      assert.equal(folderOwner(db, "/data/repos/web", b.id), a.id, alias + " as B");
+      assert.equal(folderOwner(db, "/data/repos/web", a.id), a.id, alias + " as A");
+      assert.equal(folderOwner(db, "/data/repos/web"), a.id, alias + " without a caller");
+      assert.equal(folderOwner(db, "/data/repos/api", b.id), null, "another folder has no owner");
+    }
+    db.exec("DELETE FROM repository_folders");
+    seedOwner(db, "/data/repos/web/", a.id);
+    seedOwner(db, "/data/repos/web", b.id);
+    assert.equal(folderOwner(db, "/data/repos/web", b.id), a.id, "rows web/=A and web=B, as B");
+    assert.equal(folderOwner(db, "/data/repos/web", a.id), b.id, "rows web/=A and web=B, as A");
+  });
+});
+
+test("TB-021 recordFolderOwner: the canonical row replaces alias rows of another owner; other folders stay", async () => {
+  await withDb((db) => {
+    const a = createProject(db, { name: "A" });
+    const b = createProject(db, { name: "B" });
+    seedOwner(db, "/data/repos/web/", a.id);
+    seedOwner(db, "/data/repos/x/../web", a.id);
+    seedOwner(db, "/data/repos/api", a.id);
+    recordFolderOwner(db, "/data/repos/web", b.id);
+    assert.deepEqual(ownerRows(db), [
+      { location: "/data/repos/api", project_id: a.id },
+      { location: "/data/repos/web", project_id: b.id },
+    ]);
+    assert.equal(folderOwner(db, "/data/repos/web", a.id), b.id);
+    recordFolderOwner(db, "/data/repos/web", b.id);
+    assert.equal(ownerRows(db).length, 2, "recording the owner again changes nothing");
+  });
+});
+

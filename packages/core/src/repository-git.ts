@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { audit } from "./audit.ts";
 import type { Db } from "./db.ts";
+import { transaction } from "./db.ts";
 import { getRepository, VM_REPOSITORY } from "./projects.ts";
 
 // Hosted repositories connected to GitLab (TB-003, ADR 0007). The sealed credential (token and user name) is read
@@ -139,17 +140,32 @@ export function folderInUse(db: Db, location: string, exceptId?: string): boolea
   return rows.some((row) => row.id !== exceptId && resolve(row.location) === resolve(location));
 }
 
-/** The project that last created or connected a hosted folder, also after that repository was deleted; null if none. */
-export function folderOwner(db: Db, location: string): string | null {
-  return (db.prepare("SELECT project_id FROM repository_folders WHERE location = ?").get(location) as { project_id: string } | undefined)?.project_id ?? null;
+/** Rows that resolve to `location`: those copied by migration 9 may spell it `/data/repos/web/` or `/data/repos/x/../web`. */
+function folderRows(db: Db, location: string) {
+  const rows = db.prepare("SELECT location, project_id FROM repository_folders").all() as Array<{ location: string; project_id: string }>;
+  return rows.filter((row) => resolve(row.location) === resolve(location));
+}
+
+/**
+ * The project that last created or connected a hosted folder, also after that repository was deleted; null if none.
+ * Fails closed when spellings disagree: a project other than `projectId` wins, so the caller never sees the folder as its own.
+ */
+export function folderOwner(db: Db, location: string, projectId?: string): string | null {
+  const owners = folderRows(db, location).map((row) => row.project_id);
+  return owners.find((owner) => owner !== projectId) ?? owners[0] ?? null;
 }
 
 /** A connect takes the folder over: from now on only this project may adopt or reuse what it leaves. */
 export function recordFolderOwner(db: Db, location: string, projectId: string) {
-  db.prepare("INSERT INTO repository_folders (location, project_id) VALUES (?, ?) ON CONFLICT (location) DO UPDATE SET project_id = excluded.project_id").run(
-    location,
-    projectId,
-  );
+  transaction(db, () => {
+    // Other spellings of the folder go, or their old owner would still win in folderOwner.
+    for (const row of folderRows(db, location))
+      if (row.location !== location) db.prepare("DELETE FROM repository_folders WHERE location = ?").run(row.location);
+    db.prepare("INSERT INTO repository_folders (location, project_id) VALUES (?, ?) ON CONFLICT (location) DO UPDATE SET project_id = excluded.project_id").run(
+      location,
+      projectId,
+    );
+  });
 }
 
 /** `--git-hosts`: lower-case host names, each with an optional port; `:443` is dropped as `URL.host` drops it. Null when invalid. */

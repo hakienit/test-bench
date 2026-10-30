@@ -16,7 +16,6 @@ import {
   runCodes,
   updateSuite,
   createProject,
-  createRepository,
   type Db,
   deleteEnvironment,
   deleteProject,
@@ -44,6 +43,7 @@ import { dashboardRoutes } from "./routes-dashboard.ts";
 import { reportRoutes } from "./routes-reports.ts";
 import { managementRoutes } from "./routes-management.ts";
 import {
+  addRepository,
   connectRepository,
   disconnectRepository,
   isMember,
@@ -223,12 +223,7 @@ export const routes: Route[] = [
   ],
   ["DELETE", new RegExp(`^/api/v1/environments/${ID}$`), (c, [id]) => deleteEnvironment(c.db, id!), 204],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/repositories$`), listProjectRepositories],
-  [
-    "POST",
-    new RegExp(`^/api/v1/projects/${ID}/repositories$`),
-    async (c, [id], r) => createRepository(c.db, id!, await readJson(r), { hosted: Boolean(c.user) }),
-    201,
-  ],
+  ["POST", new RegExp(`^/api/v1/projects/${ID}/repositories$`), addRepository, 201],
   [
     "DELETE",
     new RegExp(`^/api/v1/repositories/${ID}$`),

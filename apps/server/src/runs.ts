@@ -71,17 +71,22 @@ function repositoryReady(db: Db, repositoryId: string | null): boolean {
  * One run at a time, the rest wait in order. The queue lives in the database: a restart marks
  * running runs `server-restarted` and drops queued ones.
  *
- * Hosted repository jobs (TB-003) share the one launcher slot in their own lane, served before runs: they are
- * short and bounded (one per repository), and runs queued behind a clone then run on the new code.
+ * Hosted repository jobs (TB-003) share the one launcher slot in their own lane, at most one per repository. Lane
+ * jobs and runs take turns (TB-019): after a run, the oldest lane job; after a lane job, the oldest run whose
+ * repository has no lane job waiting, otherwise the oldest lane job. Either kind goes at once when the other does
+ * not wait. A run never goes before its own repository's waiting job, so runs queued behind a clone still run on
+ * the new code. The turn memory lives in memory only: a restart starts it fresh, with both queues empty.
  */
 export class RunManager {
   private readonly db: Db;
   private readonly vault: Vault;
   private readonly dataDir: string;
   private active: Active | null = null;
-  private queue: string[] = [];
+  /** `repositoryId`: the suite's repository at enqueue. */
+  private queue: Array<{ runId: string; repositoryId: string | null }> = [];
   private idle: Promise<void> = Promise.resolve();
   private jobs: RepositoryJob[] = [];
+  private lastTurn: "job" | "run" | null = null;
   private activeJob: { repositoryId: string; controller: AbortController } | null = null;
   /** The repository whose code the active run is updating or installing (TB-004): busy like a lane job. */
   private updating: string | null = null;
@@ -109,7 +114,7 @@ export class RunManager {
   }
 
   queued(): string[] {
-    return [...this.queue];
+    return this.queue.map((entry) => entry.runId);
   }
 
   /** Resolves when no run or repository job is active and both queues are empty (tests and shutdown). */
@@ -171,7 +176,7 @@ export class RunManager {
         setRunCode(this.db, created.id, { phase: "waiting", commit: null, updateReason: null, dependenciesReason: null });
       return created;
     });
-    this.queue.push(run.id);
+    this.queue.push({ runId: run.id, repositoryId: suite.repositoryId });
     this.pump();
     return run;
   }
@@ -220,7 +225,7 @@ export class RunManager {
 
   /** Drops both queues and cancels the active run or job; resolves once its process tree has ended. */
   stop(): Promise<void> {
-    for (const id of this.queue) updateRunStatus(this.db, id, "cancelled", "server-stopped");
+    for (const { runId } of this.queue) updateRunStatus(this.db, runId, "cancelled", "server-stopped");
     this.queue = [];
     for (const job of this.jobs) job.dropped();
     this.jobs = [];
@@ -232,7 +237,7 @@ export class RunManager {
   cancel(runId: string) {
     const run = getRun(this.db, runId);
     if (run.status === "queued") {
-      this.queue = this.queue.filter((id) => id !== runId);
+      this.queue = this.queue.filter((entry) => entry.runId !== runId);
       updateRunStatus(this.db, runId, "cancelled", "cancelled");
     } else if (this.active?.runId === runId) this.active.controller.abort();
     else throw new InputError("run", "not-active");
@@ -240,8 +245,12 @@ export class RunManager {
 
   private pump() {
     if (this.active || this.activeJob) return;
-    const job = this.jobs.shift();
-    if (job) {
+    // A run never goes before a waiting job of its own repository: it runs on the code that job brings.
+    // ponytail: the repository is the one recorded at enqueue; a suite moved while queued, a plain row sharing the folder, or repeated Update now on the same repository can let a run go early or wait longer; read the suite's repository at pick time if that matters.
+    const next = this.queue.findIndex((entry) => !this.jobs.some((job) => job.repositoryId === entry.repositoryId));
+    if (this.jobs.length && (this.lastTurn !== "job" || next < 0)) {
+      const job = this.jobs.shift()!;
+      this.lastTurn = "job";
       const controller = new AbortController();
       this.activeJob = { repositoryId: job.repositoryId, controller };
       // The job records its own failures; a throw here must not stall the slot.
@@ -251,8 +260,9 @@ export class RunManager {
       });
       return;
     }
-    if (!this.queue.length) return;
-    const runId = this.queue.shift()!;
+    if (next < 0) return;
+    const { runId } = this.queue.splice(next, 1)[0]!;
+    this.lastTurn = "run";
     const controller = new AbortController();
     this.active = { runId, controller, progress: { completed: 0, total: null, currentCaseId: null, passed: 0, failed: 0, flaky: 0 } };
     this.idle = this.execute(runId, controller).finally(() => {

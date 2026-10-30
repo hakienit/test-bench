@@ -240,7 +240,11 @@ with the same origin, a clone into it; a hand clone with the same origin is adop
 token-free); any other origin, or a folder on the VM that another project owns, answers `409 folder-in-use`.
 
 Jobs (`POST /job`: `clone`, `update`, `adopt`, `install`, `browsers`) share the one launcher slot with runs, in their own
-lane served first, at most one per repository (`409 repository-busy`), 10 minutes per step. A clone is a
+lane, at most one per repository (`409 repository-busy`), 10 minutes per step. Lane jobs and runs take turns (TB-019):
+after a run, the oldest waiting lane job; after a lane job, the oldest waiting run whose repository has no lane job
+waiting; when no run may go, the oldest waiting lane job; when only one kind waits, it goes at once. A run never goes
+before a waiting lane job of its own repository, so it runs on the code that job brings. The turn memory is kept in
+memory only; a restart starts it fresh (both queues are emptied then). A clone is a
 *fetch* container (git directory `/data/git/<folder>` and the job's scratch folder, token, no checkout) then a
 *checkout* container (git directory read-only, checkout read-write, no token); on success the same slot
 installs dependencies (`pnpm` or `npm` lockfile, else `manual / no-lockfile`) and the repository's Playwright
@@ -283,7 +287,7 @@ the git config holds no key outside a fixed list. Members see `Cleaned up git da
   `ready` with no commit and no reasons. Cancel stops the update or install at once and ends the run `cancelled`. While
   a run updates or installs, the repository is busy (`409 repository-busy`).
 - **Update now.** `POST repositories/:id/git/jobs` with `kind: "update"` (`runs.start` or `settings.manage`): `400
-  host-not-allowed`, `409 repository-busy`, `409 repository-not-ready` without code; else a lane job.
+  host-not-allowed`, `409 repository-busy`, `409 repository-not-ready` without code; else a lane job (turns as above).
 - **Branch change.** `PUT repositories/:id/git` with only a new `branch` needs no token. It answers `400
   host-not-allowed` and `409 repository-busy` like a job, then an update follows when the code is ready, else a
   clone.

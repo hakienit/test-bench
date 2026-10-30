@@ -133,7 +133,12 @@ try {
 
 const here = dirname(fileURLToPath(import.meta.url));
 // A hosted instance never runs project code in its own container: without the launcher, runs end runner-unavailable.
-const runs = new RunManager(db, vault, dataDir, { socket: values["run-socket"], required: publicOrigin !== undefined });
+const runs = new RunManager(db, vault, dataDir, {
+  socket: values["run-socket"],
+  required: publicOrigin !== undefined,
+  // Connections exist only on hosted instances.
+  gitHosts: publicOrigin ? gitHosts : [],
+});
 const agent = new AgentManager(db, vault, runs, dataDir);
 if (values["insecure-agent-scripts"]) {
   const dir = resolve(values["insecure-agent-scripts"]);

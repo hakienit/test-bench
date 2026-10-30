@@ -353,3 +353,56 @@ describe("polling", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add repository" }));
   });
 });
+
+describe("update (TB-004)", () => {
+  it("Update now posts the update job; hidden for Viewers, missing folders and while a job runs", async () => {
+    const calls = stubServer({ repositories: [repo(), repo({ id: "r2", name: "api", presence: "missing" }), repo({ id: "r3", name: "app", git: git({ state: "updating" }) })] });
+    await renderTab();
+    await userEvent.click((await row("web")).getByRole("button", { name: "Update now web" }));
+    expect(calls).toContain("POST /repositories/r1/git/jobs " + JSON.stringify({ kind: "update" }));
+    expect((await row("api")).queryByRole("button", { name: "Update now api" })).toBeNull();
+    const app = await row("app");
+    expect(app.getByText("Updating from GitLab")).toBeTruthy();
+    expect(app.getByRole("button", { name: "Update now app" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("a failed update keeps Update now, uses update wording and says where the code stands", async () => {
+    stubServer({ repositories: [repo({ git: git({ state: "failed", reason: "timeout" }) })] });
+    await renderTab();
+    const r = await row();
+    expect(r.getByText(/The update took longer than 10 minutes and was stopped\. Still on main at 1a2b3c4d5e6f, updated 2 hours ago\./)).toBeTruthy();
+    expect(r.getByRole("button", { name: "Update now web" })).toBeTruthy();
+    expect(r.queryByRole("button", { name: "Try again web" })).toBeNull();
+  });
+
+  it("a missing folder offers Try again, not Update now", async () => {
+    stubServer({ repositories: [repo({ git: git({ state: "failed", reason: "folder-missing" }) , presence: "missing" })] });
+    await renderTab();
+    const r = await row();
+    expect(r.getByText(/The folder is missing on the VM/)).toBeTruthy();
+    expect(r.getByRole("button", { name: "Try again web" })).toBeTruthy();
+    expect(r.queryByRole("button", { name: "Update now web" })).toBeNull();
+  });
+
+  it("a Viewer sees no Update now and no commit", async () => {
+    stubServer({ repositories: [repo({ git: { state: "failed", reason: "timeout", ready: true, updatedAt: new Date(Date.now() - 3_600_000).toISOString(), dependencies: "installed", dependenciesReason: null } })] }, { user: user(), permissions: [] });
+    await renderTab();
+    const r = await row();
+    expect(r.getByText(/Still on the code updated 1 hour ago\./)).toBeTruthy();
+    expect(r.queryByRole("button", { name: /Update now/ })).toBeNull();
+  });
+
+  it("a branch alone is saved on its own, an empty one too", async () => {
+    const calls = stubServer({ repositories: [repo({ git: git({ branch: "dev" }) })] });
+    await renderTab();
+    await userEvent.click((await row()).getByRole("button", { name: "Change web" }));
+    const dialog = await screen.findByRole("dialog", { name: "Change GitLab connection of web" });
+    expect(dialog.textContent).not.toContain("Changes only together");
+    const field = within(dialog).getByLabelText("Branch");
+    await userEvent.clear(field);
+    await userEvent.type(field, "staging");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(lastBody(calls, "PUT /repositories/r1/git")).toEqual({ branch: "staging" });
+  });
+});

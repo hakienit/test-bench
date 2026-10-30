@@ -251,17 +251,26 @@ in `app`):
 1. Copies the repository into `/data/repos/<folder>` (shallow, no tags, no submodules, no git LFS files:
    pointer files stay as they are; at most 10 minutes and 2 GB). The git data lives apart, in
    `/data/git/<folder>`, which no run, install or browser container can write: never delete or edit either
-   folder by hand (use "Try again" in the app, or disconnect and connect again). Disconnecting forgets the
-   token but leaves both folders on the disk.
+   folder by hand (use "Update now" or "Try again" in the app, or disconnect and connect again; section 6 has
+   the one exception, the 2 GB limit). Disconnecting forgets the token but leaves both folders on the disk.
 2. Installs dependencies in a container without the token: `pnpm install --frozen-lockfile` when the
    repository has a `pnpm-lock.yaml`, else `npm ci` with a `package-lock.json`; with neither, the Repositories
    tab says to install by hand (Yarn and other managers: the `prepare.ts` commands below).
 3. Installs the browsers for Playwright suites: chromium only (other browsers: `p browsers`, below).
 
+**Updates from GitLab.** A connected checkout is updated before each run starts, and by "Update now" on the
+Repositories tab (needs the right to start runs or manage settings). Saving another branch in the Change dialog
+updates the checkout to it. The checkout takes the branch tip: GitLab wins on tracked files, so a local edit to
+one is overwritten; untracked files stay (`node_modules`, files a run wrote). Never edit `/data/repos/<folder>`
+by hand. If an update fails, the run still starts, on the last good commit, and its run page and run list say
+"Ran on older code because the update failed" (section 6). A hand clone not connected in the app and a
+disconnected repository are never updated.
+
 A folder you cloned by hand earlier is **adopted** when you connect it with the same https address as its
 `origin`: nothing is copied again, and the token is removed from its `.git/config` (`origin` keeps the plain
-address). Its code stays as it is until you update it by hand (below) or clone again. A folder with another
-`origin`, or one that is not a git checkout, is refused (`folder-in-use`).
+address). After adoption it is updated like any connected checkout (see Updates above), so its tracked files
+take the branch tip. A folder with another `origin`, or one that is not a git checkout, is refused
+(`folder-in-use`).
 
 Do not put a token in a clone URL any more: git keeps it in `.git/config`, which that project's runs can
 read.
@@ -275,7 +284,7 @@ cd /opt/test-bench
 c() { docker compose --project-directory . --env-file .env --env-file release/image.env -f release/compose.yaml "$@"; }
 p() { c exec runner node /app/packages/runners/src/prepare.ts "$@"; }
 p repo <name> -- <install command>                        # for a manager Connect GitLab does not install for, such as Yarn
-p repo <name> -- git pull                                  # update a checkout (a hand clone, or an adopted one)
+p repo <name> -- git pull                                  # update a hand clone not connected in the app (connected checkouts update themselves)
 # Playwright suites: this repository's browsers on the data disk (/data/ms-playwright/<name>), so they survive a redeploy
 p browsers <name>                                          # chromium; or name the browsers: p browsers <name> chromium firefox
 ```
@@ -317,6 +326,9 @@ ports. A hosted run never runs in `app`: when `runner` is down, it ends `runner-
 
 ## 6. Troubleshooting
 
+Retry buttons: "Update now" for a checkout that has a commit; "Try again" for a first copy with no commit or a
+missing folder. A failed update keeps the last good commit: runs start on it and show a warning.
+
 | Symptom | Cause and fix |
 | ------- | ------------- |
 | `deploy.sh` ends with `DEPLOY FAILED` | It waits up to 200 s each for `app`, then `runner`, to be healthy. `DEPLOY FAILED: runner is <status>`: read the runner log lines it printed and the `runner-unavailable` row below (usually `TB_DOCKER_GID` or Docker Engine below 26); the app is already up but hosted runs fail until `runner` is healthy. Otherwise read the app log lines it printed. `Cannot read the vault passphrase file`: owner or mode of `secrets/vault_passphrase`. `Data directory ...`: `/srv/test-bench/data` must be owned by uid 1000 with mode 700. `This hosted instance has no accounts yet`: `TB_ADMIN_USERNAME` or `secrets/admin_password` is missing. `The first admin's password is not valid (too-short)`: use 12+ characters. `DEPLOY FAILED: invalid image reference` (exit 2, nothing pulled): the argument is not `<host>/test-bench:<tag>` or `<host>/test-bench@sha256:<64 hex>` |
@@ -335,15 +347,19 @@ ports. A hosted run never runs in `app`: when `runner` is down, it ends `runner-
 | A suite run ends `error` with `runner-unavailable` | `app` could not hand the run to the `runner` service; nothing ran and no secret was decrypted. Status prefix of section 2 with `ps runner` (must be `healthy`) and `logs --tail 50 runner`: `launcher: engine-unreachable` is a wrong `TB_DOCKER_GID` or a missing `/var/run/docker.sock`; `engine-too-old` is Docker Engine below 26 (upgrade, then refresh `pdf-seccomp.json`); `launcher-not-in-compose` is `runner` started outside this compose file or without the `data` volume; `network-mismatch` is a Docker network `test-bench-runs` with other settings than the launcher's (remove it with `docker network rm test-bench-runs` while no run is active; `runner` creates it again). `restart runner` if it is stopped. Never point the repository elsewhere or run the suite in `app` instead |
 | A suite run ends `error` with `repository-not-allowed` | The project's repository path is not a real folder directly under `/data/repos` (a subfolder such as `/data/repos/a/b`, a link, or another place), or another project's repository points at the same folder. Prepare it as `/data/repos/<name>` (section 4) and change the path in the project |
 | `app` logs `runner: scratch-kept <runId>` | The launcher did not confirm within 30 s that the run's container was removed, so the run's scratch folder (with its secret files) was kept on disk rather than removed while still mounted. Check that no container of that run is left (`docker ps -a --filter label=test-bench.run-id=<runId>`; remove it with `docker rm -f` if so), then delete `/srv/test-bench/data/test-bench/tmp/<runId>` on the host |
-| Connect answers `host-not-allowed` ("This instance may not send a token to that host") | The address's host is not in `TB_GIT_HOSTS` (empty means every connect is refused). Add the host (and `:port` when it is not 443) to `/opt/test-bench/.env`, then recreate `app` (compose prefix of section 2 with `up -d app`); no secret changes |
-| Repository state `failed`, reason `authentication-failed` | GitLab refused the token: wrong, expired or revoked, no `read_repository` scope, or a deploy token sent with the wrong user name. The user name is not shown anywhere, so enter the token again together with its user name (deploy token: the name GitLab showed with it; access token: leave it empty). Then "Try again" |
-| Reason `repository-not-found` | The address is wrong, or the token has no access to that project (GitLab answers 404 for both). Check the address and the token's project, then "Try again" |
-| Reason `branch-not-found` | The branch does not exist in that repository. Connect again with another branch, or empty for the default branch |
+| Connect, a branch save or "Update now" answers `host-not-allowed` ("This instance may not send a token to that host"); a repository shows reason `host-not-allowed` | The address's host is not in `TB_GIT_HOSTS` (empty means every connect is refused). An update sends nothing to that host: the run starts on the last good code with the warning. Add the host (and `:port` when it is not 443) to `/opt/test-bench/.env`, then recreate `app` (compose prefix of section 2 with `up -d app`), then "Update now"; no secret changes |
+| Repository state `failed`, reason `authentication-failed` | GitLab refused the token: wrong, expired or revoked, no `read_repository` scope, or a deploy token sent with the wrong user name. The user name is not shown anywhere, so enter the token again together with its user name (deploy token: the name GitLab showed with it; access token: leave it empty). Then the retry button (intro above) |
+| Reason `repository-not-found` | The address is wrong, or the token has no access to that project (GitLab answers 404 for both). Check the address and the token's project, then the retry button (intro above) |
+| Reason `branch-not-found` | The branch does not exist in that repository. Save a branch that exists in the Change dialog (the update starts at once), or leave it empty for the default branch |
 | Reason `network-failed` | The VM cannot reach the GitLab host (DNS, firewall, TLS certificate). Test from the VM with `curl -I https://<host>` |
-| Reasons `timeout` and `too-large` | The copy took over 10 minutes or the git data passed 2 GB; the partial files were removed. Use a smaller repository or branch; there is no setting to raise the limits |
-| Reasons `interrupted`, `runner-unavailable`, `confinement-failed` | `app` or `runner` restarted during the job, or the launcher refused or could not isolate it. "Try again"; if it repeats, see the `runner-unavailable` and `confinement-failed` rows above |
+| Reason `timeout` | A copy or an update took over 10 minutes and was stopped. A copy removes its partial files; an update keeps the last good commit. Retry with the button in the intro; if it repeats, use a smaller repository or branch. There is no setting to raise the limit |
+| Reason `too-large` | The git data in `/data/git/<folder>` passed 2 GB. The limit counts the whole git directory, which grows with each update, and Test Bench does not prune it yet. Recovery: while no run or job is active on that repository, on the VM remove `/data/repos/<folder>` and `/data/git/<folder>`, then "Try again" in the app (a fresh copy; dependencies install again). If it reaches the limit again soon, use a smaller repository or branch |
+| Reasons `interrupted`, `runner-unavailable`, `confinement-failed` | `app` or `runner` restarted during the job, a run was cancelled during its update, or the launcher refused or could not isolate it. A copy: retry with the button in the intro. An update: the checkout can hold files of two commits; the next update (Update now, or the next run) sets it to the branch tip. If it repeats, see the `runner-unavailable` and `confinement-failed` rows above |
 | Reason `folder-in-use` | The folder under `/data/repos` already holds a checkout with another `origin` (or another project uses it). Pick another folder; on the VM, move the old one aside only if you know it is unused |
+| Reason `folder-missing` | "The folder is missing on the VM. Use Try again to copy it again." The folder `/data/repos/<folder>` was removed by hand or the data disk changed. An update copies nothing; "Try again" makes a fresh copy, then dependencies install again |
 | Reasons `clone-failed` and `adopt-failed` | `clone-failed`: anything else, including the checkout step; the failed step's last lines are in the repository's "Output". `adopt-failed`: the folder's `.git/config` could not be rewritten; look at `logs --tail 50 runner`, or clone it again |
+| Reason `update-failed` | "Updating from GitLab failed." An update failed for another reason, the checkout step included. The repository's "Output" holds the last lines of git's output. The commit stays the last good one; after a failed checkout the files can mix two commits until the next update sets them right. Fix the cause, then "Update now" |
+| A run shows "Ran on older code because the update failed" | The update before that run failed; the warning gives its reason, and the rows above say what to do. The run used the last good commit, not the branch tip. Fix the cause, press "Update now", then start a new run. Old runs keep their warning |
 | Dependencies `failed` (`install-failed`, `timeout`) or `manual` (`no-lockfile`) | The install step failed or took over 10 minutes (read its output on the Repositories tab; "Install again" after fixing), or the repository has neither `pnpm-lock.yaml` nor `package-lock.json`: install by hand with `p repo <name> -- ...` (section 4) |
 | `app` logs `runner: scratch-kept JOB-...` | Like `scratch-kept <runId>` above, for a repository job: the job's scratch folder `/srv/test-bench/data/test-bench/tmp/JOB-...` was kept because the container may still be running. Check for a leftover container (`docker ps -a --filter label=test-bench.job-id=JOB-...`; `docker rm -f` it), then delete the folder. It can hold the job's token file for a moment: if `run.env` is still in it, treat the token as exposed and revoke it in GitLab |
 | A Playwright suite fails with `Executable doesn't exist at /data/ms-playwright/...` | That repository has no browsers of its own, or not for its Playwright version: `p browsers <name>` (section 4). Browsers installed for one repository are never seen by another, and the shared folder from before ADR 0005 (browser folders directly in `/srv/test-bench/data/ms-playwright`, such as `chromium-<n>`) is no longer used: delete those folders on the VM once, keeping the per-repository `<name>` folders |

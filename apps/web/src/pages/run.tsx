@@ -30,7 +30,7 @@ import { ExportDialog } from "../export-dialog";
 import { shortcutsOn } from "../shell/shortcuts";
 import { useResource } from "../hooks";
 import { href, navigate } from "../router";
-import { ago, duration, runTag, usePolling } from "../run-ui";
+import { ago, CodeWarnings, duration, runTag, usePolling } from "../run-ui";
 
 const PAGE = 50;
 type Filter = "all" | "failed" | "flaky" | "passed" | "skipped" | "queued";
@@ -180,10 +180,18 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
       {data.status === "queued" && (
         <Panel>
           <EmptyState>
-            Waiting in the queue{data.queuePosition !== undefined && data.queuePosition >= 0 ? `: ${data.queuePosition} run${data.queuePosition === 1 ? "" : "s"} ahead` : ""}.
+            {data.code
+              ? `Waiting for another job${data.queuePosition ? `: ${data.queuePosition} run${data.queuePosition === 1 ? "" : "s"} ahead` : ""}. Test Bench updates the code from GitLab before the run starts.`
+              : `Waiting in the queue${data.queuePosition !== undefined && data.queuePosition >= 0 ? `: ${data.queuePosition} run${data.queuePosition === 1 ? "" : "s"} ahead` : ""}.`}
           </EmptyState>
         </Panel>
       )}
+      {data.status === "running" && (data.code?.phase === "updating" || data.code?.phase === "installing") && (
+        <Panel>
+          <EmptyState>{data.code.phase === "updating" ? "Updating code from GitLab." : "Installing dependencies after the update."}</EmptyState>
+        </Panel>
+      )}
+      <CodeWarnings code={data.code} />
       {!live && data.errorCode && data.errorCode !== "suite-failed" && (
         <div role="alert" className="rounded-xl border border-warning bg-warning-subtle px-4 py-2.5 text-xs text-warning-fg">
           {RUN_ERRORS[data.errorCode] ?? data.errorCode}
@@ -280,7 +288,9 @@ function Header({
           <PageTitle>
             {run.label} · {runTag(run.id)}
           </PageTitle>
-          {run.status === "running" ? (
+          {run.status === "running" && (run.code?.phase === "updating" || run.code?.phase === "installing") ? (
+            <Badge tone="info">{run.code.phase === "updating" ? "◉ Updating code" : "◉ Installing dependencies"}</Badge>
+          ) : run.status === "running" ? (
             <Badge tone="info">◉ Running {total ? `${completed}/${total}` : ""}</Badge>
           ) : run.status === "queued" ? (
             <Badge>Queued</Badge>
@@ -309,6 +319,7 @@ function Header({
               .filter(Boolean)
               .join(" · ")}
           </span>
+          {run.code?.commit && <span className="font-mono text-xs text-fg-muted">Commit {run.code.commit}</span>}
         </div>
         {run.status === "running" && (
           <>

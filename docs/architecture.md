@@ -140,14 +140,14 @@ directories of repositories connected to GitLab, ADR 0007; never edited by hand)
 
 ### Schema
 
-The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 9 steps). Each step runs
+The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 10 steps). Each step runs
 under `BEGIN IMMEDIATE` and is skipped if another process already applied it. `projects`, `users` and
 `roles` carry a `workspace_id` (default `local`); every other table hangs off a project, so a later
 multi-workspace mode can partition data from there.
 
 | Area | Tables |
 | ---- | ------ |
-| Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection and clone state, v9), `repository_folders` (owner of each hosted folder, v9) |
+| Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine` |
 | Test management | `cases`, `case_versions`, `requirements`, `case_requirements`, `plans`, `cycles`, `cycle_items`, `defects` |
 | AI | `agent_jobs`, `agent_events` |
@@ -158,6 +158,12 @@ Migration 9 also creates `repository_folders` (`location`, `project_id`): the pr
 each hosted folder under `/data/repos`. It has no foreign key, so the owner survives the deletion of its repository
 or project. The migration backfills it from existing `/data/repos` rows, the first creator owning each folder.
 A connect of a folder present on the VM whose owner is another project answers `409 folder-in-use`.
+
+Migration 10 adds the nullable column `runs.code` (JSON `{phase, commit, updateReason, dependenciesReason}`): the
+code a hosted run on a GitLab-connected repository used (section 5, ADR 0008). It is null for local runs, for runs on
+other repositories and for every run before the migration; no row is rewritten. The API adds it to such runs as
+`code`, without `commit` for those who do not see the repository's commit, read for a whole page in one query
+(`runCodes`); reports and exports leave it out.
 
 Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
 latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run
@@ -233,7 +239,7 @@ what the folder holds (`GET /repositories/<name>`): absent means a clone (fresh 
 with the same origin, a clone into it; a hand clone with the same origin is adopted (its `origin` rewritten
 token-free); any other origin, or a folder on the VM that another project owns, answers `409 folder-in-use`.
 
-Jobs (`POST /job`: `clone`, `adopt`, `install`, `browsers`) share the one launcher slot with runs, in their own
+Jobs (`POST /job`: `clone`, `update`, `adopt`, `install`, `browsers`) share the one launcher slot with runs, in their own
 lane served first, at most one per repository (`409 repository-busy`), 10 minutes per step. A clone is a
 *fetch* container (git directory `/data/git/<folder>` and the job's scratch folder, token, no checkout) then a
 *checkout* container (git directory read-only, checkout read-write, no token); on success the same slot
@@ -242,6 +248,35 @@ chromium. Failures keep the last good commit and store a reason code with the la
 A clone is fresh only when the launcher finds `/data/repos/<folder>` absent at job time (never when it does not answer): it cleans both folders before the fetch and after a failure. Any other clone, an address
 change included, reuses them; a present hand clone that was never adopted is never checked out over and ends `failed` with `folder-in-use`. After a clone of a connection without a branch, the checked-out branch becomes the repository's default branch and joins its protected branches. A suite on a connected repository starts only when its code is ready (`409
 repository-not-ready`, also re-checked at the run's turn). Restart marks waiting and running jobs `interrupted`.
+
+Updates (TB-004, [ADR 0008](adr/0008-hosted-repository-update-syncs-from-the-last-good-commit-inside-the-run-turn.md)).
+The code is ready when a clone finished or the folder was adopted and no clone runs now (`gitReady`: `(commit !==
+null || adopted) && state !== "cloning"`), so a repository stays runnable while its update is `waiting` or
+`updating`. The `update` job (`{ op, jobId, repository, url, branch, base }`) uses the clone's fetch and checkout
+containers; `base` is the last good commit in the database, or null. The fetch reports `lockfileChanged` (`git
+diff-tree` of `pnpm-lock.yaml` and `package-lock.json` against the base; true without a known base). The checkout
+loads the base's tree into its private index, then `git read-tree --reset -u HEAD`: files tracked at the base and gone
+at the tip are removed, untracked files stay. An update never runs `git clean` and never removes or creates the
+checkout; it may create a missing git directory (an adopted folder's first update). The server checks the host,
+the folder (`folder-missing`, `folder-in-use`) and the launcher (`runner-unavailable`) before it decrypts the token;
+clone and update share one code path (`fetchJob`). The install sequence follows only when a lockfile changed. A
+failed update keeps the last good commit; the next update starts from it again.
+
+- **Before every run.** A hosted run on a connected repository gets `code.phase = waiting` when queued. At its turn,
+  before anything reads the checkout, the run updates (`updating`), installs when a lockfile changed
+  (`installing`), then starts the suite (`ready`, with the commit used, a failed update's `updateReason` and a failed
+  install's `dependenciesReason`); nothing else takes the slot in between. The update and install have their own
+  10-minute limits; the suite's timeout starts with the suite. A failed update lets the run go on with the last good
+  code and the warning, except `runner-unavailable`: the run ends `error / runner-unavailable` and its phase is
+  `ready` with no commit and no reasons. Cancel stops the update or install at once and ends the run `cancelled`. While
+  a run updates or installs, the repository is busy (`409 repository-busy`).
+- **Update now.** `POST repositories/:id/git/jobs` with `kind: "update"` (`runs.start` or `settings.manage`): `400
+  host-not-allowed`, `409 repository-busy`, `409 repository-not-ready` without code; else a lane job.
+- **Branch change.** `PUT repositories/:id/git` with only a new `branch` needs no token. It answers `400
+  host-not-allowed` and `409 repository-busy` like a job, then an update follows when the code is ready, else a
+  clone.
+- **Audit.** `repository.update` with `trigger` (`manual`, `run`, `branch-change`) and the outcome; a run's update and
+  install name the `runId` instead of an account. `repository.branch-change` records the save itself.
 
 ### CI ingest
 
@@ -332,13 +367,13 @@ once for the instance by admins and used in every project.
 | ---------- | ------ |
 | `cases.write` | Create, edit, delete and import cases and requirements |
 | `manual.execute` | Plans and cycles: create, record results, close, delete |
-| `runs.start` | Start, cancel and rerun suite runs; retry a hosted repository's clone or install |
+| `runs.start` | Start, cancel and rerun suite runs; retry a hosted repository's clone or install, update it now |
 | `defects.write` | Link and open defects |
 | `quarantine.manage` | Quarantine cases (affects the release gate) |
 | `suites.manage` | Add, change and delete suites (their commands run with project secrets) |
 | `ai.use` | AI jobs: start, review, accept or reject proposals |
 | `ai.deliver` | Verify, commit, push and open merge requests for AI code jobs |
-| `settings.manage` | Project details, environments, repositories and remotes (hosted: connect, change and disconnect GitLab, retry clone or install), tracker, project export |
+| `settings.manage` | Project details, environments, repositories and remotes (hosted: connect, change and disconnect GitLab, retry clone or install, update now), tracker, project export |
 | `secrets.manage` | List secret names, set and delete secrets |
 | `integrations.manage` | CI upload tokens |
 | `members.manage` | Add, change and remove project members |
@@ -622,7 +657,7 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | CI ingest of JUnit or CTRF | Yes | Needs the instance reachable from CI runners |
 | Run history, comparison, flaky cases, quarantine, release gate | Yes | |
 | Reports in every format | Yes | PDF through the bundled Chromium |
-| Running suites on the server | Yes, once `TB_GIT_HOSTS` is set | "Connect GitLab" on the Repositories tab clones the repository into `/data/repos/<folder>` with a read-only token, installs its dependencies (pnpm or npm lockfile) and its Playwright chromium, and shows its state (section 5). Other cases (Yarn, other browsers, no GitLab) stay operator setup: clone directly under `/data/repos` (a real folder, not a link), dependencies and browsers (`/data/ms-playwright/<name>`) through `runner`'s prepare command (`deploy/README.md` section 4), never inside `app`, then "Already on the VM" in the UI; connecting such a folder with the same address adopts it. Each run executes in its own container (ADR 0005, section 7): it sees only that repository, its own run folders and that repository's browsers, and reaches the network the VM reaches except the metadata endpoint, Azure's host endpoint and the server's own ports. Any other folder (`/data/repos/a/b`, a link) or a folder another project already uses ends the run `repository-not-allowed` |
+| Running suites on the server | Yes, once `TB_GIT_HOSTS` is set | "Connect GitLab" on the Repositories tab clones the repository into `/data/repos/<folder>` with a read-only token, installs its dependencies (pnpm or npm lockfile) and its Playwright chromium, updates it before every run and on "Update now", and shows its state (section 5). Other cases (Yarn, other browsers, no GitLab) stay operator setup: clone directly under `/data/repos` (a real folder, not a link), dependencies and browsers (`/data/ms-playwright/<name>`) through `runner`'s prepare command (`deploy/README.md` section 4), never inside `app`, then "Already on the VM" in the UI; connecting such a folder with the same address adopts it. Each run executes in its own container (ADR 0005, section 7): it sees only that repository, its own run folders and that repository's browsers, and reaches the network the VM reaches except the metadata endpoint, Azure's host endpoint and the server's own ports. Any other folder (`/data/repos/a/b`, a link) or a folder another project already uses ends the run `repository-not-allowed` |
 | AI text and code jobs | Off | Turn AI off with the workspace switch on the Workbench page after the first start. The image has no agent CLI; agents need credentials and an isolation provider in the container |
 | MCP server | Local only | stdio, for agents on a developer machine |
 
@@ -647,7 +682,8 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | No multi-factor authentication or company-wide brute-force limit (lockout is per account) | MFA for admins first; rate limits per source address in front of sign-in |
 | One process, SQLite, no horizontal scaling | PostgreSQL store behind the same `core` functions; job queue outside the process; then Container Apps or Kubernetes |
 | Vault master key from a passphrase file | Azure Key Vault key (wrap and unwrap the data key with a managed identity) |
-| Connected repositories are cloned once; they are not updated before runs | Update before every run and "Update now" (TB-004) |
+| A connected repository's git directory grows with each update and is never pruned; at 2 GB updates fail `too-large` (an operator removes `/data/repos/<folder>` and `/data/git/<folder>`, then "Try again") | A prune step in the update (ADR 0008) |
+| Untracked files a run writes survive updates and can steer the next install or suite of the same project | A clean step for non-ignored files if this matters |
 | Connected checkouts have no `.git`, so a suite that calls `git` fails there; no company TLS root for GitLab; install and browsers only for pnpm or npm lockfiles and chromium | Read-only mount of `/data/git/<folder>` into runs; a CA setting; other package managers and browsers stay with `prepare.ts` |
 | AI jobs off on hosted instances | Container isolation provider (decision Q11) and per-workspace agent credentials |
 | No retention for artifacts and run events | Retention settings per project |

@@ -3,7 +3,7 @@ import { dashboardApi, errorMessage, runsApi, type Run } from "../api";
 import { useResource } from "../hooks";
 import { useProject } from "../project-context";
 import { href } from "../router";
-import { ago, duration, runTag, StatusBadge, usePolling } from "../run-ui";
+import { ago, CodeNotes, duration, runTag, StatusBadge, usePolling } from "../run-ui";
 
 const RECENT = 25;
 
@@ -77,6 +77,7 @@ export function RunsPage() {
                     <td className="border-b border-border px-2.5 py-2 font-semibold">{run.label}</td>
                     <td className="border-b border-border px-2.5 py-2">
                       <StatusBadge status={run.status} />
+                      <CodeNotes code={run.code} />
                     </td>
                     <td className="border-b border-border px-2.5 py-2 tabular-nums">
                       {run.total ? (

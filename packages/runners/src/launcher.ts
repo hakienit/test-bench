@@ -2,7 +2,7 @@
 // group. `app` posts one run at a time on a Unix socket; the launcher starts it in a fresh container of its
 // own image from the fixed template below, streams the output back as NDJSON, and stops and removes the
 // container when the run ends or `app` hangs up. On the same one-container slot it runs the fixed steps of a hosted
-// repository job (POST /job, docs/adr/0007) and reports which repository folders exist (GET /repositories).
+// repository job (POST /job, docs/adr/0007 and 0008) and reports which repository folders exist (GET /repositories).
 // Usage: node launcher.ts <socketPath> [--data-dir <dir>] [--docker <socket>]
 import { chmodSync, existsSync, lstatSync, unlinkSync } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
@@ -77,11 +77,14 @@ export const NEVER_SET = [
 ];
 const RUN_ID = /^RUN-[0-9TZ]+-[A-F0-9]{8}$/;
 const JOB_ID = /^JOB-[0-9TZ]+-[A-F0-9]{8}$/;
+/** The commit an update starts from: the 12-character id the app stored from the last good fetch. */
+const BASE = /^[0-9a-f]{12}$/;
 /** The git script of repository jobs, fixed in the image like run-exec.mjs. */
 export const REPO_JOB = fileURLToPath(new URL("./repo-job.mjs", import.meta.url));
 /** Exact key sets of a POST /job body, by operation. */
 const JOB_KEYS: Record<string, string> = {
   clone: "branch,fresh,jobId,op,repository,url",
+  update: "base,branch,jobId,op,repository,url",
   adopt: "jobId,op,repository,url",
   install: "jobId,op,repository",
   browsers: "jobId,op,repository",
@@ -110,6 +113,7 @@ export function engine(docker: string, method: string, path: string, body?: unkn
     const call = request(
       {
         socketPath: docker,
+        agent: false, // no pooled socket: a Docker daemon restart must not fail the next call with ECONNRESET
         method,
         path,
         timeout: 60_000,
@@ -545,22 +549,59 @@ async function jobRequest(options: LauncherOptions, host: Host, body: unknown) {
   const labels = { "test-bench.run-of": host.project, "test-bench.job-id": jobId };
   const name = (step: string) => `${host.project}-job-${jobId}-${step}`;
   const job = (run: (steps: Steps) => Promise<StepResult>) => ({ labels, name, run });
+  const other = (result: StepResult) => (result === "aborted" || result === "confinement-failed" ? result : 19);
+  const notAllowed = () => new LauncherError(400, "repository-not-allowed");
+  const branch = input.branch ?? null;
+  if ("branch" in input && branch !== null && !repoJob.validBranch(branch)) throw invalid();
+  const gitRoot = join(host.volumeRoot, "git");
+  const scratch = join(options.dataDir, "tmp", jobId);
+  /**
+   * The token's container holds the git directory and the scratch folder with run.env, never a checkout; the checkout's
+   * holds no token and the git directory read-only. The fetch's code when it fails, 20 when the checkout fails.
+   */
+  const sync = async (steps: Steps, repo: string, gitDir: string, clean: boolean, base: string | null): Promise<StepResult> => {
+    const fetched = await step(steps, "fetch", {
+      mounts: [volumeMount(host, gitDir, false), volumeMount(host, scratch, false)],
+      cmd: [join(scratch, "run.env"), "/tmp", process.execPath, REPO_JOB, "fetch", gitDir, url, (branch as string | null) ?? "", base ?? ""],
+    });
+    if (fetched !== 0) return fetched;
+    const checkedOut = await step(steps, "checkout", {
+      mounts: [volumeMount(host, gitDir, true), volumeMount(host, repo, false)],
+      cmd: ["-", "/tmp", process.execPath, REPO_JOB, "checkout", gitDir, repo, clean ? "1" : "0", base ?? ""],
+    });
+    return checkedOut === 0 ? 0 : typeof checkedOut === "number" ? 20 : checkedOut;
+  };
+
+  // An update (docs/adr/0008) never removes or cleans anything: no pre- or post-clean, no git clean, no rm.
+  if (op === "update") {
+    const base = input.base;
+    if (base !== null && (typeof base !== "string" || !BASE.test(base))) throw invalid();
+    const repo = await checkRepository(host, input.repository);
+    const gitDir = join(gitRoot, basename(repo));
+    if (!(await isRealDir(scratch))) throw invalid();
+    // Absent (an adopted hand clone's first update) is created; a link or a file is refused.
+    if ((await lstat(gitDir).catch(() => null)) && !(await isRealDir(gitDir))) throw notAllowed();
+    return job(async (steps) => {
+      if (!(await isRealDir(gitDir))) {
+        const made = await ensureFolder(steps, "folders", gitDir);
+        if (made !== 0) return other(made);
+        if (!(await isRealDir(gitDir))) return 19;
+      }
+      return sync(steps, repo, gitDir, false, base);
+    });
+  }
 
   if (op === "clone") {
-    const { branch, fresh } = input;
-    if ((branch !== null && !repoJob.validBranch(branch)) || typeof fresh !== "boolean") throw invalid();
+    const { fresh } = input;
+    if (typeof fresh !== "boolean") throw invalid();
     const repo = repositoryPath(host, input.repository);
     const repos = join(host.volumeRoot, "repos");
-    const gitRoot = join(host.volumeRoot, "git");
     const gitDir = join(gitRoot, basename(repo));
-    const scratch = join(options.dataDir, "tmp", jobId);
     if (!(await isRealDir(scratch))) throw invalid();
-    for (const path of [repo, gitDir])
-      if ((await lstat(path).catch(() => null)) && !(await isRealDir(path))) throw new LauncherError(400, "repository-not-allowed");
+    for (const path of [repo, gitDir]) if ((await lstat(path).catch(() => null)) && !(await isRealDir(path))) throw notAllowed();
     // A fresh clone removes the folder first: never one that holds a hand clone.
     if (fresh && (await lstat(join(repo, ".git")).catch(() => null))) throw new LauncherError(409, "folder-in-use");
     return job(async (steps) => {
-      const other = (result: StepResult) => (result === "aborted" || result === "confinement-failed" ? result : 19);
       const remove = (name: string, signal?: AbortSignal) =>
         step(steps, name, { mounts: [volumeMount(host, repos, false), volumeMount(host, gitRoot, false)], cmd: ["-", repos, "/usr/bin/rm", "-rf", "--", repo, gitDir] }, signal);
       let result: StepResult = 19;
@@ -578,18 +619,7 @@ async function jobRequest(options: LauncherOptions, host: Host, body: unknown) {
           if (made !== 0) return (result = other(made));
           if (!(await isRealDir(repo)) || !(await isRealDir(gitDir))) return (result = 19);
         }
-        // The token's container: the git directory and the scratch folder with run.env, never a checkout.
-        const fetched = await step(steps, "fetch", {
-          mounts: [volumeMount(host, gitDir, false), volumeMount(host, scratch, false)],
-          cmd: [join(scratch, "run.env"), "/tmp", process.execPath, REPO_JOB, "fetch", gitDir, url, (branch as string | null) ?? ""],
-        });
-        if (fetched !== 0) return (result = fetched);
-        // No token: the git directory read-only, the checkout read-write.
-        const checkedOut = await step(steps, "checkout", {
-          mounts: [volumeMount(host, gitDir, true), volumeMount(host, repo, false)],
-          cmd: ["-", "/tmp", process.execPath, REPO_JOB, "checkout", gitDir, repo, "1"],
-        });
-        return (result = checkedOut === 0 ? 0 : typeof checkedOut === "number" ? 20 : checkedOut);
+        return (result = await sync(steps, repo, gitDir, true, null));
       } finally {
         // A failed first clone leaves nothing that could count as on the VM, also after a hang-up (own signal).
         if (fresh && result !== 0) await remove("post-clean", new AbortController().signal).catch(() => {});

@@ -9,6 +9,8 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type FakeLauncher, resultLine, startFakeLauncher } from "../../web/e2e/fake-launcher.ts";
 
+// TB-004 adds update tests at the end of this file (Update now, a run's own update, branch change); the TB-003 test
+// of `branch-change-not-supported` is gone because the ticket lifts that rule.
 // TB-003: connect, clone and install on a hosted instance, through the real server process (main.ts) and a fake
 // `runner` service on a Unix socket (apps/web/e2e/fake-launcher.ts). Criterion numbers are those of the spec.
 // The token and its user name are canaries: they must reach only the clone job's run.env, sealed in the vault.
@@ -64,7 +66,8 @@ class Instance {
   child: ChildProcess | null = null;
   output = "";
   readonly seen: string[] = [];
-  private readonly options: { local?: boolean; gitHosts?: string | null };
+  /** `gitHosts` may change before a restart (`start()`), to shrink --git-hosts. */
+  readonly options: { local?: boolean; gitHosts?: string | null };
   private cookies = new Map<string, string>();
 
   constructor(options: { local?: boolean; gitHosts?: string | null } = {}) {
@@ -235,7 +238,7 @@ function spec(extra: Record<string, unknown> = {}) {
 
 const list = async (account = "admin", project = P()): Promise<any[]> => (await hosted.call(as(account), "GET", `/projects/${project}/repositories`)).json;
 const one = async (name: string, account = "admin"): Promise<any> => (await list(account)).find((item) => item.name === name);
-const busy = (item: any) => ["waiting", "cloning"].includes(item.git?.state) || ["waiting", "installing"].includes(item.git?.dependencies);
+const busy = (item: any) => ["waiting", "cloning", "updating"].includes(item.git?.state) || ["waiting", "installing"].includes(item.git?.dependencies);
 // Idle on two reads in a row: the install sequence follows a clone in the same slot.
 const idle = async (name: string, account = "admin") =>
   until(name + " to be idle", async () => {
@@ -824,15 +827,6 @@ test("AC43, AC44: a new address with a new token and no user name clones as oaut
   assert.deepEqual([refused.status, refused.json.error], [400, "host-not-allowed"]);
 });
 
-test("AC44: a branch change alone answers 400 branch-change-not-supported", async () => {
-  await fresh();
-  const body = spec({ branch: "main" });
-  assert.equal((await connect(body)).status, 201);
-  const done = await idle(body.name);
-  const reply = await hosted.call(as("lead.one"), "PUT", `/repositories/${done.id}/git`, { branch: "develop" });
-  assert.deepEqual([reply.status, reply.json.error, reply.json.field], [400, "branch-change-not-supported", "branch"]);
-});
-
 test("AC46, AC47, AC48, AC49: no lockfile gives manual, no Playwright still installed, a failing install gives install-failed; Install again works from failed and manual", async () => {
   await fresh();
   // No lockfile.
@@ -873,7 +867,7 @@ test("AC46, AC47, AC48, AC49: no lockfile gives manual, no Playwright still inst
   const empty = await idle(none.name);
   const refused = await hosted.call(as("lead.one"), "POST", `/repositories/${empty.id}/git/jobs`, { kind: "install" });
   assert.deepEqual([refused.status, refused.json.error], [409, "repository-not-ready"]);
-  assert.equal((await hosted.call(as("lead.one"), "POST", `/repositories/${empty.id}/git/jobs`, { kind: "update" })).json.error, "invalid");
+  assert.equal((await hosted.call(as("lead.one"), "POST", `/repositories/${empty.id}/git/jobs`, { kind: "bogus" })).json.error, "invalid");
 });
 
 test("AC50: while a clone or install runs, another job, a change, a disconnect and a delete answer 409 repository-busy", async () => {
@@ -1493,6 +1487,922 @@ test("TB-003 fix 8: a clone job finds a hand clone in the folder after a failed 
   assert.deepEqual([done.git.state, done.git.reason], ["failed", "folder-in-use"]);
   assert.equal(cloneJobs().length, 1, "no new clone job was sent");
   assert.deepEqual(fake().repositories.get(body.folder), { origin: body.url, managed: false }, "the hand clone is untouched");
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// TB-004 (ADR 0008): update GitLab code before each run, "Update now" and branch change. Criterion numbers are the
+// ticket's. Runs reach the fake runner only up to their update and install: the test host has no /data/repos, so
+// the suite step ends `tool-not-installed` after the run's code phase is `ready`; that is how "the suite started" is read.
+// Not covered here (needs a real checkout or a 10-minute wait): 15-20 and 56 (git side, in repo-job.test.ts and
+// launcher-job.test.ts), 29 timeout (a 10-minute wait), 48 (the suite step itself), 52 and 53 (other containers' process
+// lists and the checkout's folders, manual trial).
+// ---------------------------------------------------------------------------------------------------------------------
+
+const A1 = "a1a1a1a1a1a1";
+const B2 = "b2b2b2b2b2b2";
+const C3 = "c3c3c3c3c3c3";
+const D4 = "d4d4d4d4d4d4";
+const jobsOf = (id: string) => `/repositories/${id}/git/jobs`;
+const press = (account: string, id: string, kind = "update") => hosted.call(as(account), "POST", jobsOf(id), { kind });
+const updateJobs = () => fake().jobs("update");
+const opsOf = () => fake().jobs().map((job) => `${job.body!.op}:${String(job.body!.repository).split("/").pop()}`);
+
+/** A connected repository whose clone and install ended at `commit`; the fake's record is emptied afterwards. */
+async function connected(commit = A1, extra: Record<string, unknown> = {}) {
+  fake().script("clone", { lines: [resultLine("main", commit)] });
+  const body = spec({ tokenUsername: USER, ...extra });
+  assert.equal((await connect(body)).status, 201);
+  const row = await idle(body.name);
+  assert.equal(row.git.commit, commit);
+  assert.equal(row.git.dependencies, "installed");
+  fake().requests.length = 0;
+  return { body, row, id: row.id as string };
+}
+
+const suiteOn = async (repositoryId: string, account = "lead.one") => {
+  const made = await hosted.call(as(account), "POST", `/projects/${P()}/suites`, { name: "suite-" + ++seq, kind: "vitest", repositoryId });
+  assert.equal(made.status, 201, made.text);
+  return made.json.id as string;
+};
+const startRun = (suiteId: string, account = "lead.one") => hosted.call(as(account), "POST", `/suites/${suiteId}/runs`, {});
+const runOf = async (id: string, account = "admin"): Promise<any> => (await hosted.call(as(account), "GET", `/runs/${id}`)).json;
+const runList = async (account = "admin"): Promise<any[]> => {
+  const json = (await hosted.call(as(account), "GET", `/runs?projectId=${P()}&limit=200`)).json;
+  return Array.isArray(json) ? json : json.items;
+};
+/** The run's code phase, read until it is `ready` (the suite step was reached) or the run has ended. */
+const codeReady = (id: string) =>
+  until("run " + id + " to reach its suite step or end", async () => {
+    const run = await runOf(id);
+    return (run?.code?.phase === "ready" || ["error", "failed", "passed", "cancelled"].includes(run?.status)) && run;
+  });
+const audit = async () => ((await hosted.call(as("admin"), "GET", "/audit?limit=500")).json as Array<{ action: string; detail: Record<string, any> }>);
+
+test("AC23, AC42, AC52: Update now by a Lead: 202 updating, then up-to-date with the new commit and updatedAt; the body holds base, never a secret; dependencies stay and no install runs", async () => {
+  await fresh();
+  const { body, id, row } = await connected();
+  const gate = fake().gate();
+  fake().script("update", { lines: [resultLine("main", B2, false)], hold: gate });
+  const reply = await press("lead.one", id);
+  assert.equal(reply.status, 202, reply.text);
+  assert.equal(reply.json.git.state, "updating");
+  assert.equal(reply.json.git.reason, null);
+  assert.equal(reply.json.git.ready, true, "AC47: ready during an update");
+  clean("update answer", reply.text);
+  await gate.reached;
+  const during = await one(body.name);
+  assert.deepEqual([during.git.state, during.git.commit, during.git.ready], ["updating", A1, true], "the previous commit stays shown while it updates");
+  const processes = execFileSync("ps", ["-axww", "-o", "command"], { encoding: "utf8" });
+  for (const needle of [TOKEN, USER, b64(`${USER}:${TOKEN}`)]) assert.ok(!processes.includes(needle), "process list holds " + needle.slice(0, 12));
+  gate.open();
+  const done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.reason, done.git.commit, done.git.checkedOutBranch, done.git.dependencies], ["up-to-date", null, B2, "main", "installed"]);
+  assert.ok(Date.parse(done.git.updatedAt) > Date.parse(row.git.updatedAt), "updatedAt moved: " + row.git.updatedAt + " then " + done.git.updatedAt);
+  assert.equal(done.git.ready, true);
+  const [job] = updateJobs();
+  assert.deepEqual(Object.keys(job!.body!).sort(), ["base", "branch", "jobId", "op", "repository", "url"]);
+  assert.equal(job!.body!.base, A1, "the last good commit is the base");
+  assert.equal(job!.body!.branch, null);
+  assert.equal(job!.body!.url, body.url);
+  assert.equal(job!.body!.repository, "/data/repos/" + body.folder);
+  assert.equal(job!.env?.TB_GIT_TOKEN, TOKEN);
+  assert.equal(job!.env?.TB_GIT_USERNAME, USER);
+  clean("update request", job!.raw);
+  assert.deepEqual(opsOf(), ["update:" + body.folder], "AC42: nothing else ran");
+});
+
+test("AC24: an adopted repository ends up-to-date with branch and commit after Update now; the update has no base", async () => {
+  await fresh();
+  const body = spec({ tokenUsername: USER });
+  fake().repositories.set(body.folder, { origin: body.url, managed: false });
+  const created = await connect(body);
+  assert.equal(created.json.git.state, "adopted");
+  const adopted = await idle(body.name);
+  assert.equal(adopted.git.commit ?? null, null);
+  fake().requests.length = 0;
+  fake().script("update", { lines: [resultLine("trunk", B2, false)] });
+  const reply = await press("member.one", adopted.id);
+  assert.equal(reply.status, 202, reply.text);
+  const done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.checkedOutBranch, done.git.commit, done.git.ready], ["up-to-date", "trunk", B2, true]);
+  assert.equal(updateJobs()[0]!.body!.base, null, "no last good commit: no base");
+  assert.deepEqual(fake().jobs("clone"), [], "an update never clones");
+});
+
+test("AC25, AC12, AC29 to AC33: every outcome of an update keeps the commit, branch and updatedAt and ready; Update now works again from failed", async () => {
+  await fresh();
+  const { body, id, row } = await connected();
+  const cases: Array<[import("../../web/e2e/fake-launcher.ts").Reply, string]> = [
+    [{ exit: 10 }, "authentication-failed"],
+    [{ exit: 11 }, "repository-not-found"],
+    [{ exit: 12 }, "branch-not-found"],
+    [{ exit: 13 }, "network-failed"],
+    [{ exit: 14 }, "too-large"],
+    [{ exit: 20 }, "update-failed"],
+    [{ exit: 19 }, "update-failed"],
+    [{ exit: 0 }, "update-failed"],
+    [{ confinementFailed: true }, "confinement-failed"],
+    [{ refuse: { status: 503, error: "runner-unavailable" } }, "runner-unavailable"],
+    [{ refuse: { status: 409, error: "folder-in-use" } }, "folder-in-use"],
+  ];
+  for (const [reply, reason] of cases) {
+    fake().requests.length = 0;
+    fake().script("update", reply);
+    assert.equal((await press("lead.one", id)).status, 202, reason);
+    const failed = await idle(body.name);
+    assert.deepEqual([failed.git.state, failed.git.reason], ["failed", reason]);
+    assert.deepEqual([failed.git.commit, failed.git.checkedOutBranch, failed.git.updatedAt, failed.git.ready], [A1, "main", row.git.updatedAt, true], reason + ": the last good code stays shown");
+    assert.equal(failed.git.dependencies, "installed", reason + ": no install after a failed update");
+    assert.deepEqual(opsOf(), ["update:" + body.folder], reason);
+  }
+  // From failed, with a commit, Update now updates (AC25).
+  fake().requests.length = 0;
+  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.reason, done.git.commit], ["up-to-date", null, B2]);
+  assert.equal(updateJobs()[0]!.body!.base, A1, "the base is still the last good commit after failures");
+});
+
+test("AC64, AC55: a failed update keeps the last 50 redacted output lines for members; a Viewer and an external account read state and reason only", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  const lines: Array<["stderr", string]> = [];
+  for (let n = 1; n <= 70; n++) lines.push(["stderr", `progress ${n}\n`]);
+  lines.push(["stderr", `leak token ${TOKEN}\n`], ["stderr", `leak pair ${USER}:${TOKEN}\n`]);
+  lines.push(["stderr", `leak basic ${b64(USER + ":" + TOKEN)} urlenc ${encodeURIComponent(USER + ":" + TOKEN)} ${encodeURIComponent(TOKEN)}\n`]);
+  lines.push(["stderr", `fatal: unable to access 'https://${USER}:${TOKEN}@gitlab.example.com/group/x.git/'\n`]);
+  lines.push(["stderr", "fatal: Authentication failed for 'https://gitlab.example.com/group/x.git/'\n"]);
+  fake().script("update", { lines, exit: 10 });
+  assert.equal((await press("lead.one", id)).status, 202);
+  await idle(body.name);
+  for (const account of ["lead.one", "member.one", "starter.one", "settings.one", "cases.one", "admin"]) {
+    const git = (await one(body.name, account)).git;
+    assert.equal(git.reason, "authentication-failed", account);
+    assert.equal(git.output.length, 50, account);
+    assert.equal(git.output.at(-1), "fatal: Authentication failed for 'https://gitlab.example.com/group/x.git/'");
+    const text = git.output.join("\n");
+    for (const needle of ENCODED) assert.ok(!text.includes(needle), account + " output holds " + needle.slice(0, 12));
+    assert.ok(text.includes("[secret]"));
+    assert.ok(text.includes("fatal: unable to access"), "the rest of the line stays");
+  }
+  const viewer = (await one(body.name, "viewer.one")).git;
+  assert.deepEqual([viewer.state, viewer.reason], ["failed", "authentication-failed"]);
+  for (const key of ["output", "url", "branch", "checkedOutBranch", "commit"]) assert.ok(!(key in viewer), "a Viewer's git has no " + key);
+  assert.equal(typeof viewer.updatedAt, "string", "a Viewer reads the age");
+  const states = (await hosted.call(as("client.qa"), "GET", `/projects/${P()}/repository-states`)).json as any[];
+  const external = states.at(-1);
+  assert.deepEqual(Object.keys(external).sort(), ["dependencies", "dependenciesReason", "presence", "reason", "state"]);
+  assert.equal(external.reason, "authentication-failed");
+  assert.equal(states.every((item) => !("ready" in item) && !("commit" in item)), true);
+});
+
+test("AC26: Update now on a repository with no finished first clone answers 409 repository-not-ready and sends nothing", async () => {
+  await fresh();
+  fake().script("clone", { exit: 13 });
+  const body = spec();
+  assert.equal((await connect(body)).status, 201);
+  const failed = await idle(body.name);
+  assert.deepEqual([failed.git.state, failed.git.ready, failed.git.commit ?? null], ["failed", false, null]);
+  fake().requests.length = 0;
+  for (const account of ["lead.one", "member.one", "admin"]) {
+    const reply = await press(account, failed.id);
+    assert.deepEqual([reply.status, reply.json.error], [409, "repository-not-ready"], account);
+  }
+  assert.deepEqual(fake().jobs(), []);
+  assert.equal((await one(body.name)).git.reason, "network-failed", "the state is unchanged");
+  assert.equal((await press("lead.one", failed.id, "bogus")).json.error, "invalid", "an unknown kind is still refused");
+});
+
+test("AC27, AC40: while a clone, install or update of the repository runs or waits, Update now, a branch save and the other writes answer 409 repository-busy; two simultaneous requests: one 202", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  // Two at once on an idle repository.
+  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  const both = await Promise.all([press("lead.one", id), press("member.one", id)]);
+  assert.deepEqual(both.map((reply) => reply.status).sort(), [202, 409]);
+  assert.equal(both.find((reply) => reply.status === 409)!.json.error, "repository-busy");
+  await idle(body.name);
+  assert.equal(updateJobs().length, 1, "exactly one update was accepted");
+  // While an update runs.
+  const gate = fake().gate();
+  fake().script("update", { lines: [resultLine("main", C3, false)], hold: gate });
+  assert.equal((await press("lead.one", id)).status, 202);
+  await gate.reached;
+  const lead = as("lead.one");
+  for (const [method, path, payload] of [
+    ["POST", jobsOf(id), { kind: "update" }],
+    ["POST", jobsOf(id), { kind: "install" }],
+    ["POST", jobsOf(id), { kind: "clone" }],
+    ["PUT", `/repositories/${id}/git`, { branch: "other" }],
+    ["PUT", `/repositories/${id}/git`, { token: NEW_TOKEN }],
+    ["DELETE", `/repositories/${id}/git`, undefined],
+  ] as const) {
+    const reply = await hosted.call(lead, method, path, payload);
+    assert.deepEqual([reply.status, reply.json?.error], [409, "repository-busy"], method + " " + path + " " + JSON.stringify(payload));
+  }
+  assert.equal((await one(body.name)).git.branch ?? null, null, "AC40: the branch is unchanged");
+  gate.open();
+  await idle(body.name);
+  // While the install after a changed lockfile runs, and while a clone runs.
+  const install = fake().gate();
+  fake().script("update", { lines: [resultLine("main", D4, true)] });
+  fake().script("install", { hold: install });
+  assert.equal((await press("lead.one", id)).status, 202);
+  await install.reached;
+  assert.equal((await press("lead.one", id)).json.error, "repository-busy");
+  assert.equal((await hosted.call(lead, "PUT", `/repositories/${id}/git`, { branch: "other" })).json.error, "repository-busy");
+  install.open();
+  await idle(body.name);
+  const clone = fake().gate();
+  fake().script("clone", { hold: clone, lines: [resultLine("main", A1)] });
+  assert.equal((await press("lead.one", id, "clone")).status, 202);
+  await clone.reached;
+  assert.equal((await press("lead.one", id)).json.error, "repository-busy");
+  assert.equal((await one(body.name)).git.ready, false, "AC47: during a clone ready stays false");
+  clone.open();
+  await idle(body.name);
+});
+
+test("AC28, AC51: the server stops while an update is waiting or running: after the restart the state is failed, reason interrupted, the previous commit stays; the next update starts from it", async () => {
+  const h = await new Instance().open();
+  try {
+    const w = await populate(h);
+    const lead = w.who["lead.one"]!;
+    const rows = async () => (await h.call(w.who.admin!, "GET", `/projects/${w.ids.A}/repositories`)).json as any[];
+    const make = async (commit: string) => {
+      h.fake.script("clone", { lines: [resultLine("main", commit)] });
+      const body = spec();
+      assert.equal((await h.call(lead, "POST", `/projects/${w.ids.A}/repositories/connect`, body)).status, 201);
+      await until(body.name + " to be installed", async () => (await rows()).find((row) => row.name === body.name)?.git.dependencies === "installed");
+      return (await rows()).find((row) => row.name === body.name)!;
+    };
+    const running = await make(A1);
+    const waiting = await make(B2);
+    h.fake.requests.length = 0;
+    const gate = h.fake.gate();
+    h.fake.script("update", { lines: [resultLine("main", C3, false)], hold: gate });
+    assert.equal((await h.call(lead, "POST", jobsOf(running.id), { kind: "update" })).status, 202);
+    await gate.reached;
+    const queued = await h.call(lead, "POST", jobsOf(waiting.id), { kind: "update" });
+    assert.equal(queued.status, 202);
+    assert.equal(queued.json.git.state, "waiting");
+    await h.kill();
+    await h.start();
+    const after = await rows();
+    for (const [name, commit] of [[running.name, A1], [waiting.name, B2]] as const) {
+      const git = after.find((row) => row.name === name).git;
+      assert.deepEqual([git.state, git.reason, git.commit, git.ready], ["failed", "interrupted", commit, true], name);
+    }
+    // The next update starts from the last good commit, not from anything the stop left.
+    h.fake.reset();
+    h.fake.repositories.set(running.location.split("/").pop(), { origin: running.git.url, managed: true });
+    h.fake.script("update", { lines: [resultLine("main", D4, false)] });
+    assert.equal((await h.call(lead, "POST", jobsOf(running.id), { kind: "update" })).status, 202);
+    await until("the update to end", async () => (await rows()).find((row) => row.id === running.id)?.git.state === "up-to-date");
+    assert.equal(h.fake.jobs("update")[0]!.body!.base, A1);
+    assert.equal((await rows()).find((row) => row.id === running.id).git.commit, D4);
+  } finally {
+    await h.close();
+  }
+});
+
+test("AC33: the runner is down: Update now ends failed, reason runner-unavailable, the commit stays", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  fake().down = true;
+  try {
+    const reply = await press("lead.one", id);
+    assert.equal(reply.status, 202, reply.text);
+    await until("the update to fail", async () => {
+      const git = (await hosted.call(as("admin"), "GET", `/projects/${P()}/repositories`)).json.find((item: any) => item.name === body.name)?.git;
+      return git?.state === "failed" && git;
+    });
+  } finally {
+    fake().down = false;
+  }
+  const done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.reason, done.git.commit, done.git.ready], ["failed", "runner-unavailable", A1, true]);
+});
+
+test("AC21, AC22: a missing folder fails folder-missing and Try again clones fresh; another origin or another project's folder fails folder-in-use; no job is sent and nothing changes", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  // Missing.
+  fake().repositories.delete(body.folder);
+  assert.equal((await press("lead.one", id)).status, 202);
+  let failed = await idle(body.name);
+  assert.deepEqual([failed.git.state, failed.git.reason, failed.git.commit, failed.git.ready, failed.presence], ["failed", "folder-missing", A1, true, "missing"]);
+  assert.deepEqual(fake().jobs(), [], "no update, no clone");
+  fake().script("clone", { lines: [resultLine("main", B2)] });
+  assert.equal((await press("lead.one", id, "clone")).status, 202, "Try again is offered and works");
+  failed = await idle(body.name);
+  assert.deepEqual([failed.git.state, failed.git.commit], ["up-to-date", B2]);
+  assert.equal(fake().jobs("clone")[0]!.body!.fresh, true, "a fresh clone into the absent folder");
+  // Another origin in a folder Test Bench does not manage.
+  fake().requests.length = 0;
+  const other = { origin: "https://gitlab.example.com/group/other.git", managed: false };
+  fake().repositories.set(body.folder, other);
+  assert.equal((await press("lead.one", id)).status, 202);
+  failed = await idle(body.name);
+  assert.deepEqual([failed.git.state, failed.git.reason, failed.git.commit], ["failed", "folder-in-use", B2]);
+  assert.deepEqual(fake().jobs(), []);
+  assert.deepEqual(fake().repositories.get(body.folder), other, "the folder is untouched");
+  // A managed folder that another project owns.
+  fake().repositories.set(body.folder, { origin: body.url, managed: true });
+  hosted.sqlite((db) => db.prepare("UPDATE repository_folders SET project_id = ? WHERE location = ?").run(world.ids.B, "/data/repos/" + body.folder), false);
+  try {
+    assert.equal((await press("lead.one", id)).status, 202);
+    failed = await idle(body.name);
+    assert.deepEqual([failed.git.state, failed.git.reason], ["failed", "folder-in-use"]);
+    assert.deepEqual(fake().jobs(), []);
+  } finally {
+    hosted.sqlite((db) => db.prepare("UPDATE repository_folders SET project_id = ? WHERE location = ?").run(P(), "/data/repos/" + body.folder), false);
+  }
+});
+
+test("AC14, AC34, AC39: a host that left --git-hosts: Update now and a branch save answer 400 host-not-allowed and change nothing; a run's update sends nothing, fails host-not-allowed and the run goes on with the warning", async () => {
+  const h = await new Instance({ gitHosts: "gitlab.example.com" }).open();
+  try {
+    const w = await populate(h);
+    const lead = w.who["lead.one"]!;
+    const rows = async () => (await h.call(w.who.admin!, "GET", `/projects/${w.ids.A}/repositories`)).json as any[];
+    h.fake.script("clone", { lines: [resultLine("main", A1)] });
+    const body = spec();
+    assert.equal((await h.call(lead, "POST", `/projects/${w.ids.A}/repositories/connect`, body)).status, 201);
+    const row = await until("the install", async () => (await rows()).find((item) => item.git?.dependencies === "installed"));
+    const suite = (await h.call(lead, "POST", `/projects/${w.ids.A}/suites`, { name: "host-suite", kind: "vitest", repositoryId: row.id })).json.id;
+    await h.kill();
+    h.options.gitHosts = "other.example.org";
+    await h.start();
+    h.fake.requests.length = 0;
+    const refused = await h.call(lead, "POST", jobsOf(row.id), { kind: "update" });
+    assert.deepEqual([refused.status, refused.json.error], [400, "host-not-allowed"]);
+    const branch = await h.call(lead, "PUT", `/repositories/${row.id}/git`, { branch: "staging" });
+    assert.deepEqual([branch.status, branch.json.error], [400, "host-not-allowed"]);
+    const same = (await rows()).find((item) => item.id === row.id).git;
+    assert.deepEqual([same.state, same.commit, same.branch ?? null], ["up-to-date", A1, null], "the state and the branch are unchanged");
+    assert.deepEqual(h.fake.jobs(), []);
+    // A run: its update never reaches the launcher; the run goes on with the warning.
+    const started = await h.call(lead, "POST", `/suites/${suite}/runs`, {});
+    assert.equal(started.status, 201, started.text);
+    const ended = await until("the run to reach its suite step", async () => {
+      const run = (await h.call(w.who.admin!, "GET", `/runs/${started.json.id}`)).json;
+      return (run.code?.phase === "ready" || ["error", "failed", "passed", "cancelled"].includes(run.status)) && run;
+    });
+    assert.deepEqual([ended.code.phase, ended.code.updateReason, ended.code.commit], ["ready", "host-not-allowed", A1]);
+    assert.notEqual(ended.errorCode, "runner-unavailable");
+    assert.deepEqual(h.fake.jobs("update"), [], "nothing was sent");
+    const git = (await rows()).find((item) => item.id === row.id).git;
+    assert.deepEqual([git.state, git.reason, git.commit, git.ready], ["failed", "host-not-allowed", A1, true]);
+    const entries = ((await h.call(w.who.admin!, "GET", "/audit?limit=500")).json as Array<{ action: string; detail: Record<string, any> }>).filter((entry) => entry.action === "repository.update");
+    assert.deepEqual(entries.map((entry) => [entry.detail.trigger, entry.detail.outcome]), [["run", "host-not-allowed"]]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("AC41, AC42: an update that changes a lockfile (or says nothing about it) is followed by install and browsers without the token; an unchanged lockfile runs no install; a failed install keeps the code ready", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  const gate = fake().gate();
+  const cases: Array<[ReturnType<typeof resultLine>, boolean]> = [
+    [resultLine("main", B2, true), true],
+    [resultLine("main", C3, false), false],
+    [resultLine("main", D4), true],
+  ];
+  for (const [line, installs] of cases) {
+    fake().requests.length = 0;
+    fake().script("update", { lines: [line] });
+    assert.equal((await press("lead.one", id)).status, 202);
+    const done = await idle(body.name);
+    assert.deepEqual([done.git.state, done.git.dependencies, done.git.dependenciesReason], ["up-to-date", "installed", null]);
+    assert.deepEqual(opsOf(), installs ? ["update", "install", "browsers"].map((op) => op + ":" + body.folder) : ["update:" + body.folder], line[1]);
+    for (const job of fake().jobs().slice(1)) {
+      assert.equal(job.env?.TB_GIT_TOKEN, undefined, job.body!.op + ": no token");
+      assert.equal(job.env?.TB_GIT_USERNAME, undefined);
+      assert.deepEqual(Object.keys(job.body!).sort(), ["jobId", "op", "repository"]);
+    }
+  }
+  // Dependencies read installing while the install holds the slot; the code is ready all the time.
+  fake().requests.length = 0;
+  fake().script("update", { lines: [resultLine("main", A1, true)] });
+  fake().script("install", { hold: gate });
+  assert.equal((await press("lead.one", id)).status, 202);
+  await gate.reached;
+  const during = await one(body.name);
+  assert.deepEqual([during.git.state, during.git.dependencies, during.git.ready], ["up-to-date", "installing", true]);
+  gate.open();
+  await idle(body.name);
+  // A failing install after an update.
+  fake().script("update", { lines: [resultLine("main", B2, true)] });
+  fake().script("install", { exit: 1, lines: [["stderr", "ERR_PNPM_FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE\n"]] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const failed = await idle(body.name);
+  assert.deepEqual([failed.git.state, failed.git.dependencies, failed.git.dependenciesReason, failed.git.ready], ["up-to-date", "failed", "install-failed", true]);
+});
+
+test("AC44, AC45, AC27: another job holds the one slot: Update now answers waiting, a second request is busy, and the update starts when the slot is free", async () => {
+  await fresh();
+  const target = await connected();
+  const gate = fake().gate();
+  fake().script("clone", { hold: gate, lines: [resultLine("main", B2)] });
+  const first = spec();
+  assert.equal((await connect(first)).json.git.state, "cloning");
+  await gate.reached;
+  fake().script("update", { lines: [resultLine("main", C3, false)] });
+  const reply = await press("lead.one", target.id);
+  assert.equal(reply.status, 202, reply.text);
+  assert.deepEqual([reply.json.git.state, reply.json.git.ready], ["waiting", true], "waiting, and still ready (AC46, AC47)");
+  assert.equal((await press("member.one", target.id)).json.error, "repository-busy");
+  assert.deepEqual(updateJobs(), [], "nothing is sent while the other job holds the slot");
+  gate.open();
+  await idle(first.name);
+  const done = await idle(target.body.name);
+  assert.deepEqual([done.git.state, done.git.commit], ["up-to-date", C3]);
+  assert.deepEqual(opsOf(), [`clone:${first.folder}`, `install:${first.folder}`, `browsers:${first.folder}`, `update:${target.body.folder}`]);
+});
+
+test("AC35 to AC38: a branch saved alone updates the code to it; empty follows GitLab's default branch; a missing branch is kept and fails branch-not-found; an invalid one answers 400; the same branch does nothing", async () => {
+  await fresh();
+  const { body, id } = await connected(A1, { branch: "main" });
+  const put = (payload: Record<string, unknown>, account = "lead.one") => hosted.call(as(account), "PUT", `/repositories/${id}/git`, payload);
+  // AC35.
+  fake().script("update", { lines: [resultLine("staging", B2, false)] });
+  const reply = await put({ branch: "staging" });
+  assert.equal(reply.status, 200, reply.text);
+  assert.ok(["waiting", "updating"].includes(reply.json.git.state), reply.json.git.state);
+  clean("branch change answer", reply.text);
+  let done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.branch, done.git.checkedOutBranch, done.git.commit], ["up-to-date", "staging", "staging", B2]);
+  let job = updateJobs()[0]!;
+  assert.deepEqual([job.body!.branch, job.body!.base, job.body!.op], ["staging", A1, "update"]);
+  assert.equal(job.env?.TB_GIT_TOKEN, TOKEN, "the stored token is used");
+  // AC36: an empty branch follows the default branch and shows its real name.
+  fake().script("update", { lines: [resultLine("trunk", C3, false)] });
+  assert.equal((await put({ branch: "" })).status, 200);
+  done = await idle(body.name);
+  assert.equal(updateJobs()[1]!.body!.branch, null);
+  assert.deepEqual([done.git.branch ?? null, done.git.checkedOutBranch, done.git.commit], [null, "trunk", C3]);
+  assert.equal(done.defaultBranch, "trunk", "the repository's default branch follows, as a clone does");
+  // AC37: a branch that does not exist is kept; the update fails; the page keeps the previous branch and commit.
+  fake().script("update", { exit: 12 });
+  assert.equal((await put({ branch: "nope" })).status, 200);
+  done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.reason, done.git.branch, done.git.checkedOutBranch, done.git.commit, done.git.ready], ["failed", "branch-not-found", "nope", "trunk", C3, true]);
+  // The same branch again: nothing happens.
+  const before = fake().jobs().length;
+  assert.equal((await put({ branch: "nope" })).status, 200);
+  assert.equal(fake().jobs().length, before);
+  assert.equal((await one(body.name)).git.state, "failed");
+  // AC38: invalid names.
+  for (const branch of ["-x", "a b", "a..b", "x".repeat(256), 5]) {
+    const refused = await put({ branch });
+    assert.deepEqual([refused.status, refused.json.error, refused.json.field], [400, "invalid-branch", "branch"], JSON.stringify(branch).slice(0, 20));
+  }
+  assert.equal((await one(body.name)).git.branch, "nope", "nothing changed");
+  assert.equal(fake().jobs().length, before);
+  // A new token in the same body is stored first: the update uses it.
+  fake().script("update", { lines: [resultLine("staging", D4, false)] });
+  const both = await put({ branch: "staging", token: NEW_TOKEN, tokenUsername: NEW_USER });
+  assert.equal(both.status, 200, both.text);
+  clean("branch and token answer", both.text);
+  await idle(body.name);
+  job = updateJobs().at(-1)!;
+  assert.deepEqual([job.env?.TB_GIT_TOKEN, job.env?.TB_GIT_USERNAME], [NEW_TOKEN, NEW_USER]);
+  clean("update request", job.raw);
+});
+
+test("AC35: a branch saved on a repository without code starts a clone (Try again's path), not an update", async () => {
+  await fresh();
+  fake().script("clone", { exit: 13 });
+  const body = spec();
+  assert.equal((await connect(body)).status, 201);
+  const failed = await idle(body.name);
+  fake().script("clone", { lines: [resultLine("dev", B2)] });
+  assert.equal((await hosted.call(as("lead.one"), "PUT", `/repositories/${failed.id}/git`, { branch: "dev" })).status, 200);
+  const done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.checkedOutBranch, done.git.commit], ["up-to-date", "dev", B2]);
+  assert.equal(fake().jobs("clone").at(-1)!.body!.branch, "dev");
+  assert.deepEqual(updateJobs(), []);
+});
+
+test("AC57 to AC61: Update now needs runs.start or settings.manage, a branch save needs settings.manage; a non-member gets 404, an external account 403, an admin who is no member may do both", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  fake().requests.length = 0;
+  for (const account of ["viewer.one", "cases.one", "client.qa"]) {
+    const reply = await press(account, id);
+    assert.deepEqual([reply.status, reply.json?.error], [403, "forbidden"], account);
+  }
+  for (const account of ["viewer.one", "cases.one", "client.qa", "member.one", "starter.one"]) {
+    const reply = await hosted.call(as(account), "PUT", `/repositories/${id}/git`, { branch: "staging" });
+    assert.deepEqual([reply.status, reply.json?.error], [403, "forbidden"], account + " saves a branch");
+  }
+  for (const account of ["outsider", "lead.two"]) {
+    assert.equal((await press(account, id)).status, 404, account);
+    assert.equal((await hosted.call(as(account), "PUT", `/repositories/${id}/git`, { branch: "staging" })).status, 404, account + " saves a branch");
+  }
+  assert.deepEqual(fake().jobs(), [], "refused calls start nothing");
+  assert.equal((await one(body.name)).git.branch ?? null, null);
+  // Allowed: Lead, Member (runs.start), a role with only runs.start, a role with only settings.manage, admin.
+  for (const account of ["lead.one", "member.one", "starter.one", "settings.one", "admin"]) {
+    fake().script("update", { lines: [resultLine("main", B2, false)] });
+    const reply = await press(account, id);
+    assert.equal(reply.status, 202, account + ": " + reply.text);
+    await idle(body.name);
+  }
+  for (const [account, branch] of [["lead.one", "b-lead"], ["settings.one", "b-settings"], ["admin", "b-admin"]] as const) {
+    fake().script("update", { lines: [resultLine(branch, C3, false)] });
+    const reply = await hosted.call(as(account), "PUT", `/repositories/${id}/git`, { branch });
+    assert.equal(reply.status, 200, account + ": " + reply.text);
+    assert.equal((await idle(body.name)).git.branch, branch);
+  }
+  // An admin who is no member of the project.
+  const project = (await hosted.call(as("admin"), "POST", "/projects", { name: "Admin-less update " + seq, lead: "lead.two" })).json.id as string;
+  fake().script("clone", { lines: [resultLine("main", A1)] });
+  const created = await hosted.call(as("admin"), "POST", `/projects/${project}/repositories/connect`, spec());
+  assert.equal(created.status, 201, created.text);
+  const find = async () => ((await hosted.call(as("admin"), "GET", `/projects/${project}/repositories`)).json as any[])[0];
+  await until("idle", async () => (await find()).git.dependencies === "installed");
+  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  assert.equal((await hosted.call(as("admin"), "POST", jobsOf(created.json.id), { kind: "update" })).status, 202);
+  await until("idle", async () => (await find()).git.commit === B2 && !busy(await find()));
+  fake().script("update", { lines: [resultLine("other", C3, false)] });
+  assert.equal((await hosted.call(as("admin"), "PUT", `/repositories/${created.json.id}/git`, { branch: "other" })).status, 200);
+  await until("idle", async () => (await find()).git.commit === C3 && !busy(await find()));
+});
+
+test("AC62, AC54: each update leaves one audit entry with trigger, outcome and the user or the run; no secret in it", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  const suite = await suiteOn(id);
+  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  assert.equal((await press("starter.one", id)).status, 202);
+  await idle(body.name);
+  fake().script("update", { exit: 10 });
+  assert.equal((await press("lead.one", id)).status, 202);
+  await idle(body.name);
+  fake().script("update", { lines: [resultLine("staging", C3, false)] });
+  assert.equal((await hosted.call(as("lead.one"), "PUT", `/repositories/${id}/git`, { branch: "staging" })).status, 200);
+  await idle(body.name);
+  fake().script("update", { exit: 13 });
+  const run = await startRun(suite);
+  assert.equal(run.status, 201, run.text);
+  await codeReady(run.json.id);
+  await runEnds(run.json.id);
+  const text = (await hosted.call(as("admin"), "GET", "/audit?limit=500")).text;
+  clean("audit", text);
+  // /audit lists the newest first: oldest first here.
+  const mine = (JSON.parse(text) as Array<{ action: string; detail: Record<string, any> }>).filter((entry) => entry.detail.repository === body.name).reverse();
+  const updates = mine.filter((entry) => entry.action === "repository.update");
+  assert.deepEqual(
+    updates.map((entry) => [entry.detail.trigger, entry.detail.outcome]),
+    [["manual", "up-to-date"], ["manual", "authentication-failed"], ["branch-change", "up-to-date"], ["run", "network-failed"]],
+  );
+  for (const entry of updates) assert.equal(entry.detail.projectId, P());
+  assert.deepEqual(updates.map((entry) => entry.detail.user ?? null), ["starter.one", "lead.one", "lead.one", null], "the acting account; none for a run's own update");
+  assert.equal(updates[3]!.detail.runId, run.json.id);
+  assert.ok(updates.slice(0, 3).every((entry) => entry.detail.runId === undefined || entry.detail.runId === null));
+  assert.equal(mine.filter((entry) => entry.action === "repository.branch-change").length, 1);
+  assert.equal(mine.find((entry) => entry.action === "repository.branch-change")!.detail.user, "lead.one");
+});
+
+test("AC1, AC2, AC4, AC10, AC11: a run updates first and shows the commit it used; a second run does its own update; an unchanged commit shows no warning", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  const suite = await suiteOn(id);
+  fake().script("update", { lines: [resultLine("main", B2, false)] }, { lines: [resultLine("main", B2, false)] });
+  const first = await startRun(suite);
+  assert.equal(first.status, 201, first.text);
+  const one1 = await codeReady(first.json.id);
+  assert.deepEqual(one1.code, { phase: "ready", commit: B2, updateReason: null, dependenciesReason: null });
+  await runEnds(first.json.id);
+  const second = await startRun(suite);
+  const two = await codeReady(second.json.id);
+  assert.deepEqual(two.code, { phase: "ready", commit: B2, updateReason: null, dependenciesReason: null });
+  await runEnds(second.json.id);
+  const updates = updateJobs();
+  assert.equal(updates.length, 2, "each run did its own update");
+  assert.deepEqual(updates.map((job) => job.body!.base), [A1, B2]);
+  // The update came first: nothing else was sent before it.
+  assert.equal(fake().jobs()[0]!.body!.op, "update");
+  assert.equal(fake().jobs().filter((job) => job.body!.op !== "update").length, 0, "no install: the lockfile did not change");
+  for (const job of updates) {
+    assert.equal(job.env?.TB_GIT_TOKEN, TOKEN);
+    clean("run's update request", job.raw);
+  }
+  const git = (await one(body.name)).git;
+  assert.deepEqual([git.state, git.commit], ["up-to-date", B2]);
+  // The list carries the same.
+  const listed = (await runList()).filter((item) => [first.json.id, second.json.id].includes(item.id));
+  assert.equal(listed.length, 2);
+  for (const item of listed) assert.deepEqual(item.code, { phase: "ready", commit: B2, updateReason: null, dependenciesReason: null });
+  // A run of chosen cases is a run too: it updates first (AC1).
+  const playwright = await hosted.call(as("lead.one"), "POST", `/projects/${P()}/suites`, { name: "pw-" + ++seq, kind: "playwright", repositoryId: id });
+  assert.equal(playwright.status, 201, playwright.text);
+  fake().script("update", { lines: [resultLine("main", C3, false)] });
+  const chosen = await hosted.call(as("lead.one"), "POST", `/suites/${playwright.json.id}/runs`, { caseIds: ["TC1"] });
+  assert.equal(chosen.status, 201, chosen.text);
+  assert.equal((await codeReady(chosen.json.id)).code.commit, C3);
+  await runEnds(chosen.json.id);
+});
+
+test("AC6, AC49, AC27: a run's turn goes waiting, updating, installing, ready; the repository is busy through the update and install; the suite starts only after the install", async () => {
+  await fresh();
+  const target = await connected();
+  const suite = await suiteOn(target.id);
+  const slot = fake().gate();
+  fake().script("clone", { hold: slot, lines: [resultLine("main", B2)] });
+  assert.equal((await connect(spec())).status, 201);
+  await slot.reached;
+  const started = await startRun(suite);
+  assert.equal(started.status, 201, started.text);
+  const queued = await runOf(started.json.id);
+  assert.deepEqual([queued.status, queued.code.phase, queued.code.updateReason, queued.code.commit ?? null], ["queued", "waiting", null, null]);
+  const updating = fake().gate();
+  const installing = fake().gate();
+  fake().script("update", { lines: [resultLine("main", C3, true)], hold: updating });
+  // The first install is the other repository's (its lane job runs before the run); the second is the run's.
+  fake().script("install", {}, { hold: installing });
+  slot.open();
+  await updating.reached;
+  let run = await until("phase updating", async () => {
+    const read = await runOf(started.json.id);
+    return read.status === "running" && read.code.phase === "updating" && read;
+  });
+  assert.equal(run.code.commit ?? null, null);
+  for (const kind of ["update", "install", "clone"]) assert.equal((await press("lead.one", target.id, kind)).json.error, "repository-busy", kind + " during the run's update");
+  assert.equal((await hosted.call(as("lead.one"), "PUT", `/repositories/${target.id}/git`, { branch: "x" })).json.error, "repository-busy");
+  updating.open();
+  await installing.reached;
+  run = await until("phase installing", async () => {
+    const read = await runOf(started.json.id);
+    return read.code.phase === "installing" && read;
+  });
+  assert.equal(run.status, "running");
+  assert.equal((await press("lead.one", target.id, "install")).json.error, "repository-busy", "busy through the install");
+  assert.deepEqual(opsOf().filter((op) => op.endsWith(":" + target.body.folder) && op.startsWith("browsers")), [], "the browsers step and the suite wait for the install");
+  installing.open();
+  run = await codeReady(started.json.id);
+  assert.deepEqual(run.code, { phase: "ready", commit: C3, updateReason: null, dependenciesReason: null });
+  await runEnds(started.json.id);
+  assert.deepEqual(opsOf().filter((op) => op.endsWith(":" + target.body.folder)), ["update", "install", "browsers"].map((op) => op + ":" + target.body.folder));
+  await idle(target.body.name);
+  assert.equal((await press("lead.one", target.id)).status, 202, "busy no more once the run's turn is over");
+  await idle(target.body.name);
+});
+
+test("AC7 to AC12: a failed update does not stop the run: it uses the last good commit, carries the reason, a later success shows no warning and leaves the earlier run's warning", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  const suite = await suiteOn(id);
+  fake().script("update", { exit: 13 });
+  const first = await startRun(suite);
+  assert.equal(first.status, 201, first.text);
+  const failedRun = await codeReady(first.json.id);
+  assert.deepEqual(failedRun.code, { phase: "ready", commit: A1, updateReason: "network-failed", dependenciesReason: null });
+  const ended = await runEnds(first.json.id);
+  assert.ok(!["runner-unavailable", "repository-not-ready", "update-failed", "network-failed"].includes(ended.errorCode), "the run does not end in error because of the update: " + ended.errorCode);
+  const state = (await one(body.name)).git;
+  assert.deepEqual([state.state, state.reason, state.commit, state.checkedOutBranch, state.ready], ["failed", "network-failed", A1, "main", true], "AC12");
+  assert.ok(((await runList()).find((item) => item.id === first.json.id)).code.updateReason === "network-failed", "AC9: the list carries it");
+  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  const second = await startRun(suite);
+  const good = await codeReady(second.json.id);
+  assert.deepEqual(good.code, { phase: "ready", commit: B2, updateReason: null, dependenciesReason: null }, "AC10");
+  await runEnds(second.json.id);
+  assert.equal((await runOf(first.json.id)).code.updateReason, "network-failed", "AC11: the earlier run keeps its warning");
+  const list = await runList();
+  assert.equal(list.find((item) => item.id === first.json.id).code.updateReason, "network-failed");
+  assert.equal(list.find((item) => item.id === second.json.id).code.updateReason, null);
+  // Every failure reason except runner-unavailable behaves the same.
+  for (const [reply, reason] of [[{ exit: 10 }, "authentication-failed"], [{ exit: 12 }, "branch-not-found"], [{ exit: 20 }, "update-failed"], [{ exit: 14 }, "too-large"]] as const) {
+    fake().script("update", reply);
+    const run = await startRun(suite);
+    assert.equal((await codeReady(run.json.id)).code.updateReason, reason);
+    await runEnds(run.json.id);
+  }
+});
+
+test("AC13: the launcher refuses or is down at the run's update: the run ends error runner-unavailable with no update warning", async () => {
+  await fresh();
+  const { id } = await connected();
+  const suite = await suiteOn(id);
+  fake().script("update", { refuse: { status: 503, error: "runner-unavailable" } });
+  const refused = await startRun(suite);
+  const first = await runEnds(refused.json.id);
+  assert.deepEqual([first.status, first.errorCode], ["error", "runner-unavailable"]);
+  assert.equal(first.code?.updateReason ?? null, null);
+  fake().down = true;
+  try {
+    const down = await startRun(suite);
+    const second = await runEnds(down.json.id);
+    assert.deepEqual([second.status, second.errorCode], ["error", "runner-unavailable"]);
+    assert.equal(second.code?.updateReason ?? null, null);
+  } finally {
+    fake().down = false;
+  }
+});
+
+test("AC43, AC6: dependencies that fail to install after a run's update do not stop the run: dependenciesReason is set and the update is not blamed", async () => {
+  await fresh();
+  const { id } = await connected();
+  const suite = await suiteOn(id);
+  fake().script("update", { lines: [resultLine("main", B2, true)] });
+  fake().script("install", { exit: 1, lines: [["stderr", "ERR_PNPM_FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE\n"]] });
+  const run = await startRun(suite);
+  const ready = await codeReady(run.json.id);
+  assert.deepEqual(ready.code, { phase: "ready", commit: B2, updateReason: null, dependenciesReason: "install-failed" });
+  await runEnds(run.json.id);
+  assert.deepEqual(opsOf().map((op) => op.split(":")[0]), ["update", "install"], "no browsers step after a failed install");
+  // A run that starts while dependencies stay failed (no lockfile change) warns too.
+  fake().script("update", { lines: [resultLine("main", C3, false)] });
+  const next = await startRun(suite);
+  const again = await codeReady(next.json.id);
+  assert.deepEqual([again.code.updateReason, again.code.dependenciesReason], [null, "install-failed"]);
+  await runEnds(next.json.id);
+});
+
+test("AC50, AC51, AC20: cancelling a run while its update runs stops the update; the run ends cancelled, the repository failed interrupted on its previous commit, no suite starts; the next update works", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  const suite = await suiteOn(id);
+  const gate = fake().gate();
+  fake().script("update", { lines: [resultLine("main", B2, false)], hold: gate });
+  const started = await startRun(suite);
+  await gate.reached;
+  const cancel = await hosted.call(as("lead.one"), "POST", `/runs/${started.json.id}/cancel`);
+  assert.equal(cancel.status, 204, cancel.text);
+  const ended = await runEnds(started.json.id);
+  assert.deepEqual([ended.status, ended.errorCode], ["cancelled", "cancelled"]);
+  assert.notEqual(ended.code?.phase, "ready", "the suite never started");
+  const git = await until("the update to be marked interrupted", async () => {
+    const current = (await one(body.name)).git;
+    return current.state === "failed" && current;
+  });
+  assert.deepEqual([git.reason, git.commit, git.checkedOutBranch, git.ready], ["interrupted", A1, "main", true]);
+  assert.deepEqual(fake().runs(), [], "no run was sent to the launcher");
+  await idle(body.name);
+  fake().script("update", { lines: [resultLine("main", C3, false)] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.commit], ["up-to-date", C3]);
+  assert.equal(updateJobs().at(-1)!.body!.base, A1, "the next update starts from the last good commit");
+});
+
+test("AC46, AC47, AC4: a run queued while an update waits, or while an address change waits on a repository with code, is accepted (not repository-not-ready) and updates after the lane jobs", async () => {
+  await fresh();
+  const target = await connected();
+  const suite = await suiteOn(target.id);
+  const slot = fake().gate();
+  fake().script("clone", { hold: slot, lines: [resultLine("main", B2)] });
+  const holder = spec();
+  assert.equal((await connect(holder)).status, 201);
+  await slot.reached;
+  fake().script("update", { lines: [resultLine("main", C3, false)] });
+  const manual = await press("lead.one", target.id);
+  assert.deepEqual([manual.status, manual.json.git.state, manual.json.git.ready], [202, "waiting", true]);
+  const queued = await startRun(suite);
+  assert.equal(queued.status, 201, "queued, not repository-not-ready: " + queued.text);
+  fake().script("update", { lines: [resultLine("main", D4, false)] });
+  slot.open();
+  const ready = await codeReady(queued.json.id);
+  assert.equal(ready.code.commit, D4);
+  await runEnds(queued.json.id);
+  const targetOps = opsOf().filter((op) => op.endsWith(":" + target.body.folder));
+  assert.deepEqual(targetOps, ["update:" + target.body.folder, "update:" + target.body.folder], "the update in the lane, then the run's own");
+  assert.equal(opsOf().findIndex((op) => op === "clone:" + holder.folder) < opsOf().findIndex((op) => op === "update:" + target.body.folder), true);
+  await idle(holder.name);
+  // A pending address change on a repository that has code still counts as ready.
+  const second = fake().gate();
+  fake().script("clone", { hold: second, lines: [resultLine("main", B2)] });
+  const other = spec();
+  assert.equal((await connect(other)).status, 201);
+  await second.reached;
+  const moved = await hosted.call(as("lead.one"), "PUT", `/repositories/${target.id}/git`, { url: `${ADDRESS}moved-update-${seq}.git`, token: NEW_TOKEN });
+  assert.equal(moved.status, 200, moved.text);
+  assert.deepEqual([moved.json.git.state, moved.json.git.ready], ["waiting", true]);
+  second.open();
+  await idle(other.name);
+  await idle(target.body.name);
+});
+
+test("AC3, AC5, AC70: no update and no code key for a hand clone, a disconnected repository or a repository whose first clone failed", async () => {
+  await fresh();
+  // Hand clone.
+  const hand = "hand-update-" + ++seq;
+  const created = await hosted.call(as("lead.one"), "POST", `/projects/${P()}/repositories`, { name: hand, location: "/data/repos/" + hand });
+  fake().repositories.set(hand, { origin: null, managed: false });
+  const handRun = await startRun(await suiteOn(created.json.id));
+  assert.equal(handRun.status, 201, handRun.text);
+  const ended = await runEnds(handRun.json.id);
+  assert.ok(!("code" in ended), "the run page holds no update commit id or warning");
+  assert.ok(!("code" in (await runList()).find((item) => item.id === handRun.json.id)));
+  // Disconnected.
+  const { id, body } = await connected();
+  const suite = await suiteOn(id);
+  assert.equal((await hosted.call(as("lead.one"), "DELETE", `/repositories/${id}/git`)).status, 204);
+  const gone = await startRun(suite);
+  assert.equal(gone.status, 201, gone.text);
+  assert.ok(!("code" in (await runEnds(gone.json.id))));
+  // A first clone that failed: refused at start, and nothing is updated.
+  fake().script("clone", { exit: 13 });
+  const bad = spec();
+  assert.equal((await connect(bad)).status, 201);
+  const failed = await idle(bad.name);
+  const refused = await startRun(await suiteOn(failed.id));
+  assert.deepEqual([refused.status, refused.json.error], [409, "repository-not-ready"]);
+  assert.deepEqual(updateJobs(), []);
+  assert.deepEqual(fake().jobs().filter((job) => String(job.body!.repository).endsWith(body.folder)), []);
+});
+
+test("AC8, AC9: a Viewer reads a run's update warning but not its commit; a member reads both; an external account never reads the commit", async () => {
+  await fresh();
+  const { id } = await connected();
+  const suite = await suiteOn(id);
+  fake().script("update", { exit: 11 });
+  const run = await startRun(suite);
+  await codeReady(run.json.id);
+  await runEnds(run.json.id);
+  for (const account of ["lead.one", "member.one", "admin"]) {
+    const read = await runOf(run.json.id, account);
+    assert.deepEqual(read.code, { phase: "ready", commit: A1, updateReason: "repository-not-found", dependenciesReason: null }, account);
+    assert.equal((await runList(account)).find((item) => item.id === run.json.id).code.commit, A1, account + " list");
+  }
+  const viewer = await runOf(run.json.id, "viewer.one");
+  assert.deepEqual(viewer.code, { phase: "ready", updateReason: "repository-not-found", dependenciesReason: null }, "no commit key");
+  assert.ok(!("commit" in (await runList("viewer.one")).find((item) => item.id === run.json.id).code));
+  const external = await hosted.call(as("client.qa"), "GET", `/runs/${run.json.id}`);
+  assert.ok([200, 403, 404].includes(external.status), String(external.status));
+  assert.ok(!external.text.includes(A1), "an external account never reads the commit");
+  assert.ok(!(await hosted.call(as("viewer.one"), "GET", `/runs/${run.json.id}`)).text.includes(A1));
+});
+
+test("AC71: local mode: the jobs route answers 404 for update, and runs carry no code key", async () => {
+  const local = await new Instance({ local: true }).open();
+  try {
+    const cookie = await local.login("local");
+    const project = (await local.call(cookie, "POST", "/projects", { name: "Local update" })).json.id as string;
+    const repository = (await local.call(cookie, "POST", `/projects/${project}/repositories`, { name: "sample", location: "/srv/anywhere/sample" })).json;
+    for (const kind of ["update", "clone", "install"]) {
+      const reply = await local.call(cookie, "POST", `/repositories/${repository.id}/git/jobs`, { kind });
+      assert.deepEqual([reply.status, reply.json?.error], [404, "not-found"], kind);
+    }
+    const put = await local.call(cookie, "PUT", `/repositories/${repository.id}/git`, { branch: "dev" });
+    assert.equal(put.status, 404);
+    const suite = await local.call(cookie, "POST", `/projects/${project}/suites`, { name: "local suite", kind: "vitest", repositoryId: repository.id });
+    assert.equal(suite.status, 201, suite.text);
+    const run = await local.call(cookie, "POST", `/suites/${suite.json.id}/runs`, {});
+    assert.equal(run.status, 201, run.text);
+    assert.ok(!("code" in run.json));
+    const ended = await until("the local run to end", async () => {
+      const read = (await local.call(cookie, "GET", `/runs/${run.json.id}`)).json;
+      return ["error", "failed", "passed", "cancelled"].includes(read.status) && read;
+    });
+    assert.ok(!("code" in ended));
+    const listed = (await local.call(cookie, "GET", `/runs?projectId=${project}`)).json;
+    for (const item of Array.isArray(listed) ? listed : listed.items) assert.ok(!("code" in item));
+    assert.deepEqual(local.fake.requests, [], "no update, no job, nothing for the launcher");
+  } finally {
+    await local.close();
+  }
+});
+
+test("AC54, AC53: after updates of every kind the data directory and the server output hold neither the token nor the user name", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  const suite = await suiteOn(id);
+  fake().script("update", { lines: [["stderr", `https://${USER}:${TOKEN}@gitlab.example.com/x\n`]], exit: 10 });
+  assert.equal((await press("lead.one", id)).status, 202);
+  await idle(body.name);
+  fake().script("update", { lines: [resultLine("main", B2, false)] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  await idle(body.name);
+  fake().script("update", { lines: [resultLine("staging", C3, false)] });
+  assert.equal((await hosted.call(as("lead.one"), "PUT", `/repositories/${id}/git`, { branch: "staging" })).status, 200);
+  await idle(body.name);
+  await runEnds((await startRun(suite)).json.id);
+  const files: string[] = [];
+  const walk = async (dir: string) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) await walk(join(dir, entry.name));
+      else files.push(join(dir, entry.name));
+    }
+  };
+  await walk(hosted.dataDir);
+  for (const file of files) {
+    const bytes = await readFile(file);
+    for (const needle of ENCODED) assert.ok(!bytes.includes(Buffer.from(needle)), file + " holds " + needle.slice(0, 12));
+  }
+  for (const job of fake().jobs("update")) {
+    assert.deepEqual(await readdir(join(hosted.dataDir, "tmp")).then((names) => names.filter((name) => name === job.body!.jobId), () => []), [], "the update's scratch folder is removed");
+    clean("update request", job.raw);
+  }
+  for (const needle of ENCODED) assert.ok(!hosted.output.includes(needle), "server output holds " + needle.slice(0, 12));
+  const runRows = hosted.sqlite((db) => db.prepare("SELECT code FROM runs WHERE code IS NOT NULL").all() as Array<{ code: string }>);
+  assert.ok(runRows.length > 0, "runs.code is written");
+  for (const row of runRows) clean("runs.code", row.code);
 });
 
 test("every response of the whole file held no token, user name or encoded pair (AC28, AC29)", () => {

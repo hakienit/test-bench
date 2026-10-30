@@ -13,16 +13,25 @@ import {
   createRepository,
   createRun,
   createSuite,
+  deleteRepositoryGit,
+  getRepositoryGit,
   getRun,
+  gitReady,
+  insertRepositoryGit,
   type Db,
   listAudit,
   listEvents,
   listResults,
   openDb,
   prepareDataDir,
+  recordFolderOwner,
+  runCode,
+  updateRepositoryGit,
   updateRunStatus,
 } from "@test-bench/core";
 import { MemoryProvider, Vault } from "@test-bench/vault";
+import { type FakeLauncher, resultLine, startFakeLauncher } from "../../web/e2e/fake-launcher.ts";
+import { abortedBeforeInstall, type Job } from "./repositories.ts";
 import { optionArgs, RunManager } from "./runs.ts";
 
 const SAMPLE = resolve(dirname(fileURLToPath(import.meta.url)), "../../../examples/sample-project");
@@ -382,3 +391,248 @@ test("TB-003 AC58: a connected repository whose code is not on the VM refuses a 
   await runs.whenIdle();
   assert.notEqual(getRun(db, run.id).errorCode, "repository-not-ready");
 });
+
+// TB-004 (ADR 0008): a hosted run on a GitLab-connected repository updates its code in its turn. The runner is the
+// fake launcher; a run that reaches its suite step ends `tool-not-installed` on this host (no /data/repos), so a run
+// counts as "went ahead" when it ended that way after its `run.start` audit entry. Criterion numbers are the ticket's.
+const GITLAB = "https://gitlab.example.com/g/web.git";
+const CANARY = "glpat-canary-runs-update-0001";
+const USER_CANARY = "gitlab+deploy-token-canary-runs-17";
+let fake!: FakeLauncher;
+let fakeOpen = false;
+let folders = 0;
+let started: string[] = [];
+
+// One fake launcher for all of these tests (a second one on the same socket path meets a stale keep-alive connection).
+async function withFake<T>(work: () => Promise<T>): Promise<T> {
+  if (!fakeOpen) {
+    fake = await startFakeLauncher(pipe("update"), join(base, "data"));
+    fakeOpen = true;
+  }
+  fake.reset();
+  started = [];
+  return work();
+}
+
+after(async () => {
+  if (fakeOpen) await fake.close();
+});
+
+/** A repository connected to GitLab at `commit`, its folder on the fake VM, and a suite on it. */
+function connectedRepository(state = "up-to-date", commit: string | null = "aaaaaaaaaaaa") {
+  const name = "update-" + ++folders;
+  const repository = createRepository(db, projectId, { name, location: "/data/repos/" + name }, { hosted: true });
+  recordFolderOwner(db, repository.location, projectId);
+  insertRepositoryGit(db, repository.id, {
+    url: GITLAB, branch: null, tokenVersion: 1, adopted: false, state: state as "up-to-date",
+    tokenSealed: vault.sealRepositoryToken(repository.id, 1, { token: CANARY, username: USER_CANARY }),
+  });
+  updateRepositoryGit(db, repository.id, { commit, checkedOutBranch: commit ? "main" : null, updatedAt: "2026-10-01T00:00:00.000Z", dependencies: "installed" });
+  fake.repositories.set(name, { origin: GITLAB, managed: true });
+  const suite = createSuite(db, projectId, { name: "Suite " + name, kind: "vitest", repositoryId: repository.id });
+  return { repository, suite };
+}
+
+const hostedManager = (gitHosts: string[] = ["gitlab.example.com"]) => new RunManager(db, vault, join(base, "data"), { socket: fake.socket, required: true, gitHosts });
+const track = (run: { id: string }) => (started.push(run.id), run);
+/** What reached the runner, in order; "run" for a suite step reached (see above). */
+const sent = () => [
+  ...fake.requests.filter((request) => request.method === "POST").map((request) => (request.path === "/run" ? "run" : String(request.body!.op))),
+  ...started
+    .filter((id) => getRun(db, id).errorCode === "tool-not-installed" && listAudit(db, 500).some((entry) => entry.action === "run.start" && entry.target === id))
+    .map(() => "run"),
+];
+
+test("TB-004 AC1, AC10, AC62, AC52: a run updates before its suite from the last good commit: phase updating, repository busy, then code ready with the new commit, no warning; audit by run id", () =>
+  withFake(async () => {
+    const { repository, suite } = connectedRepository();
+    const hosted = hostedManager();
+    const gate = fake.gate();
+    fake.script("update", { lines: [resultLine("main", "bbbbbbbbbbbb", false)], hold: gate });
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    assert.equal(runCode(db, run.id)?.phase === "waiting" || runCode(db, run.id)?.phase === "updating", true, "the code is recorded from the start");
+    await gate.reached;
+    assert.equal(runCode(db, run.id)!.phase, "updating");
+    assert.equal(hosted.repositoryBusy(repository.id), true, "no other writer touches the checkout during the run's update");
+    assert.equal(getRepositoryGit(db, repository.id)!.state, "updating");
+    gate.open();
+    await hosted.whenIdle();
+    assert.deepEqual(sent(), ["update", "run"], "the update first, then the suite");
+    const [job] = fake.jobs("update");
+    assert.equal(job!.body!.base, "aaaaaaaaaaaa");
+    assert.ok(!job!.raw.includes(CANARY) && !job!.raw.includes(USER_CANARY), "no secret in the launcher body");
+    assert.equal(job!.env?.TB_GIT_TOKEN, CANARY, "the token travels only in run.env");
+    assert.deepEqual(runCode(db, run.id), { phase: "ready", commit: "bbbbbbbbbbbb", updateReason: null, dependenciesReason: null });
+    assert.equal(hosted.repositoryBusy(repository.id), false);
+    const entry = listAudit(db, 100).find((item) => item.action === "repository.update" && item.detail.runId === run.id);
+    assert.deepEqual(entry!.detail, { projectId, repository: repository.name, trigger: "run", runId: run.id, outcome: "up-to-date" });
+    assert.ok(!JSON.stringify(listAudit(db, 500)).includes(CANARY) && !JSON.stringify(listAudit(db, 500)).includes(USER_CANARY));
+  }));
+
+test("TB-004 AC7, AC8, AC12: a failed update does not stop the run: the suite is sent on the last good commit with updateReason; the repository is failed but ready", () =>
+  withFake(async () => {
+    const { repository, suite } = connectedRepository();
+    const hosted = hostedManager();
+    fake.script("update", { exit: 12 });
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    assert.deepEqual(sent(), ["update", "run"]);
+    assert.deepEqual(runCode(db, run.id), { phase: "ready", commit: "aaaaaaaaaaaa", updateReason: "branch-not-found", dependenciesReason: null });
+    const git = getRepositoryGit(db, repository.id)!;
+    assert.deepEqual([git.state, git.reason, git.commit, gitReady(git)], ["failed", "branch-not-found", "aaaaaaaaaaaa", true]);
+    assert.notEqual(getRun(db, run.id).errorCode, "runner-unavailable");
+  }));
+
+test("TB-004 AC6, AC41, AC49: a changed lockfile: install and browsers run after the update and before the suite; phase installing is visible", () =>
+  withFake(async () => {
+    const { suite } = connectedRepository();
+    const hosted = hostedManager();
+    const gate = fake.gate();
+    fake.script("update", { lines: [resultLine("main", "cccccccccccc", true)] });
+    fake.script("install", { hold: gate });
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    await gate.reached;
+    assert.equal(runCode(db, run.id)!.phase, "installing");
+    gate.open();
+    await hosted.whenIdle();
+    assert.deepEqual(sent(), ["update", "install", "browsers", "run"]);
+    assert.equal(runCode(db, run.id)!.commit, "cccccccccccc");
+    for (const job of fake.jobs().slice(1)) assert.equal(job.env?.TB_GIT_TOKEN, undefined, job.body!.op + ": no token");
+  }));
+
+test("TB-004 AC43: dependencies that fail after the run's install: the run goes on with dependenciesReason and no update warning", () =>
+  withFake(async () => {
+    const { suite } = connectedRepository();
+    const hosted = hostedManager();
+    fake.script("update", { lines: [resultLine("main", "dddddddddddd", true)] });
+    fake.script("install", { exit: 1 });
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    assert.deepEqual(sent(), ["update", "install", "run"], "no browsers step after a failed install");
+    const code = runCode(db, run.id)!;
+    assert.deepEqual([code.updateReason, code.dependenciesReason], [null, "install-failed"]);
+  }));
+
+test("TB-004 AC13: the runner cannot be reached at the run's update: error runner-unavailable, no suite sent, no update warning", () =>
+  withFake(async () => {
+    const { suite } = connectedRepository();
+    const hosted = hostedManager();
+    fake.presenceDown = true;
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    assert.deepEqual([getRun(db, run.id).status, getRun(db, run.id).errorCode], ["error", "runner-unavailable"]);
+    assert.deepEqual(sent(), []);
+    assert.equal(runCode(db, run.id)?.updateReason ?? null, null);
+  }));
+
+test("TB-004 AC50, AC51, AC20: cancel during the run's update: the run is cancelled, the repository failed interrupted on its previous commit, no suite sent", () =>
+  withFake(async () => {
+    const { repository, suite } = connectedRepository();
+    const hosted = hostedManager();
+    const gate = fake.gate();
+    fake.script("update", { hold: gate });
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    await gate.reached;
+    hosted.cancel(run.id);
+    await hosted.whenIdle();
+    assert.deepEqual([getRun(db, run.id).status, getRun(db, run.id).errorCode], ["cancelled", "cancelled"]);
+    const git = getRepositoryGit(db, repository.id)!;
+    assert.deepEqual([git.state, git.reason, git.commit], ["failed", "interrupted", "aaaaaaaaaaaa"]);
+    assert.deepEqual(sent(), ["update"]);
+    assert.equal(hosted.repositoryBusy(repository.id), false);
+  }));
+
+test("TB-004 AC14: a host that left --git-hosts: nothing is sent, the run goes on with updateReason host-not-allowed", () =>
+  withFake(async () => {
+    const { repository, suite } = connectedRepository();
+    const hosted = hostedManager([]);
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    assert.deepEqual(sent(), ["run"], "no update job, the suite still ran");
+    assert.equal(runCode(db, run.id)!.updateReason, "host-not-allowed");
+    assert.equal(getRepositoryGit(db, repository.id)!.reason, "host-not-allowed");
+  }));
+
+test("TB-004 AC21, AC22: a folder that is missing, or holds another origin: no update job is sent, the run goes on with folder-missing or folder-in-use", () =>
+  withFake(async () => {
+    const missing = connectedRepository();
+    fake.repositories.delete(missing.repository.name);
+    const hosted = hostedManager();
+    const first = track(hosted.enqueue({ suiteId: missing.suite.id }));
+    await hosted.whenIdle();
+    assert.equal(fake.jobs("update").length, 0);
+    assert.equal(runCode(db, first.id)!.updateReason, "folder-missing");
+    const other = connectedRepository();
+    fake.repositories.set(other.repository.name, { origin: "https://gitlab.example.com/other.git", managed: false });
+    const second = track(hosted.enqueue({ suiteId: other.suite.id }));
+    await hosted.whenIdle();
+    assert.equal(fake.jobs("update").length, 0);
+    assert.equal(runCode(db, second.id)!.updateReason, "folder-in-use");
+  }));
+
+test("TB-004 AC4, AC46: a repository whose state is waiting but has a commit accepts a run at enqueue; two queued runs each do their own update", () =>
+  withFake(async () => {
+    const hosted = hostedManager();
+    const { repository, suite } = connectedRepository("waiting");
+    const first = track(hosted.enqueue({ suiteId: suite.id }));
+    const second = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    assert.deepEqual(sent(), ["update", "update", "run", "run"], "each run did its own update and ran");
+    assert.equal(runCode(db, first.id)!.phase, "ready");
+    assert.equal(runCode(db, second.id)!.phase, "ready");
+    assert.equal(getRepositoryGit(db, repository.id)!.state, "up-to-date");
+  }));
+
+test("TB-004 AC3, AC5, AC70: no first clone: 409 repository-not-ready and no update; disconnected after enqueue: no code, no update; a local manager records no code", () =>
+  withFake(async () => {
+    const hosted = hostedManager();
+    const none = connectedRepository("failed", null);
+    assert.throws(() => hosted.enqueue({ suiteId: none.suite.id }), (error: unknown) => error instanceof Error && error.message === "repository-not-ready");
+    assert.equal(fake.jobs("update").length, 0);
+    // A run queued behind another, then disconnected before its turn.
+    const { repository, suite } = connectedRepository();
+    const blocker = connectedRepository();
+    const gate = fake.gate();
+    fake.script("update", { hold: gate });
+    track(hosted.enqueue({ suiteId: blocker.suite.id }));
+    await gate.reached;
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    assert.equal(runCode(db, run.id)!.phase, "waiting");
+    deleteRepositoryGit(db, repository.id);
+    gate.open();
+    await hosted.whenIdle();
+    assert.equal(runCode(db, run.id), null, "no connection: no code");
+    assert.equal(fake.jobs("update").filter((job) => String(job.body!.repository).endsWith(repository.name)).length, 0, "no update for it");
+    // Local manager (no launcher): no code.
+    const local = new RunManager(db, vault, join(base, "data"), {});
+    const other = connectedRepository();
+    const localRun = local.enqueue({ suiteId: other.suite.id });
+    assert.equal(runCode(db, localRun.id), null);
+    await local.whenIdle();
+  }));
+
+test("TB-004 AC41, AC27: a job aborted after a fetch that changed the lockfile ends dependencies failed/interrupted (Install again stays possible); otherwise nothing changes", () =>
+  withFake(async () => {
+    const { repository } = connectedRepository();
+    const job = (signal: AbortSignal) => ({ db, vault, dataDir: join(base, "data"), socket: fake.socket, timeoutMs: 1000, user: "lee", repositoryId: repository.id, signal, gitHosts: [] }) as Job;
+    const deps = () => {
+      const git = getRepositoryGit(db, repository.id)!;
+      return [git.dependencies, git.dependenciesReason ?? null];
+    };
+    // The fetch left the install pending: dependencies "waiting".
+    const pending = () => updateRepositoryGit(db, repository.id, { dependencies: "waiting", dependenciesReason: null });
+    const aborted = new AbortController();
+    aborted.abort();
+    pending();
+    assert.equal(abortedBeforeInstall(job(aborted.signal), { lockfileChanged: true }), true);
+    assert.deepEqual(deps(), ["failed", "interrupted"], "not stuck waiting: the buttons are enabled again");
+    // No lockfile change (or no result): no install was pending; dependencies stay as they were.
+    updateRepositoryGit(db, repository.id, { dependencies: "installed", dependenciesReason: null });
+    assert.equal(abortedBeforeInstall(job(aborted.signal), { lockfileChanged: false }), true);
+    assert.equal(abortedBeforeInstall(job(aborted.signal), null), true);
+    assert.deepEqual(deps(), ["installed", null]);
+    // Not aborted: the install goes on, nothing is touched.
+    pending();
+    assert.equal(abortedBeforeInstall(job(new AbortController().signal), { lockfileChanged: true }), false);
+    assert.deepEqual(deps(), ["waiting", null]);
+  }));

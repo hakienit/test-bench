@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "n
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 
 // repo-job.mjs (ADR 0007) against a local smart-HTTP git server over HTTPS: git-http-backend behind a Node server
@@ -130,13 +130,15 @@ after(async () => {
 const env = (credential: Record<string, string> = { TB_GIT_TOKEN: TOKEN }) =>
   ({ PATH: `${bin}:${process.env.PATH}`, HOME: base, TMPDIR: tmpdir(), GIT_TRACE: "1", ...credential }) as Record<string, string | undefined>;
 
-async function fetchInto(name: string, url: string, branch: string, credential?: Record<string, string>, options: Options = {}) {
+async function fetchInto(name: string, url: string, branch: string, credential?: Record<string, string>, options: Options = {}, from = "") {
   const gitDir = join(base, "git", name);
   await mkdir(gitDir, { recursive: true });
   const out: string[] = [];
   const write: Write = (stream, text) => void out.push(stream + ":" + text);
-  const code = await job.fetchCommand([gitDir, url, branch], env(credential), { write, testEnv: { GIT_SSL_CAINFO: cert }, ...options });
-  return { code, gitDir, out: out.join("") };
+  const code = await job.fetchCommand([gitDir, url, branch, from], env(credential), { write, testEnv: { GIT_SSL_CAINFO: cert }, ...options });
+  const line = out.join("").split("\n").find((item) => item.startsWith("stdout:" + job.RESULT));
+  const result: { branch: string; commit: string; lockfileChanged: boolean } | null = line ? JSON.parse(line.slice(`stdout:${job.RESULT} `.length)) : null;
+  return { code, gitDir, out: out.join(""), result };
 }
 
 async function filesUnder(root: string): Promise<string> {
@@ -157,7 +159,7 @@ test("fetch: the default branch resolved, oauth2 by default, result line, token 
   const gitDir = join(base, "git", "default");
   await mkdir(gitDir, { recursive: true });
   const out: string[] = [];
-  const code = await job.fetchCommand([gitDir, `${origin}/app.git`, ""], variables, { write: (s, t) => void out.push(s + ":" + t), testEnv: { GIT_SSL_CAINFO: cert } });
+  const code = await job.fetchCommand([gitDir, `${origin}/app.git`, "", ""], variables, { write: (s, t) => void out.push(s + ":" + t), testEnv: { GIT_SSL_CAINFO: cert } });
   assert.equal(code, 0, out.join(""));
   assert.equal(variables.TB_GIT_TOKEN, undefined, "token removed from the environment");
   assert.equal(variables.TB_GIT_USERNAME, undefined, "user name removed from the environment");
@@ -165,6 +167,7 @@ test("fetch: the default branch resolved, oauth2 by default, result line, token 
   const parsed = JSON.parse(result!.slice(`stdout:${job.RESULT} `.length));
   assert.equal(parsed.branch, "develop");
   assert.match(parsed.commit, /^[0-9a-f]{12}$/);
+  assert.equal(parsed.lockfileChanged, true, "no base: the install runs");
   assert.equal(sh(gitDir, "--git-dir", gitDir, "symbolic-ref", "HEAD").toString().trim(), "refs/heads/develop");
   assert.equal(sh(gitDir, "--git-dir", gitDir, "config", "remote.origin.url").toString().trim(), `${origin}/app.git`);
   assert.ok(received.includes(basic("oauth2", TOKEN)));
@@ -223,13 +226,27 @@ test("fetch: exit 19 without a valid token or user name, before any git call", {
   for (const credential of credentials) {
     await writeFile(gitLog, "");
     const variables = env(credential);
-    assert.equal(await job.fetchCommand([join(base, "git", "x"), `${origin}/app.git`, ""], variables, { write: () => {} }), 19, JSON.stringify(credential));
+    assert.equal(await job.fetchCommand([join(base, "git", "x"), `${origin}/app.git`, "", ""], variables, { write: () => {} }), 19, JSON.stringify(credential));
     assert.equal(variables.TB_GIT_TOKEN, undefined);
     assert.equal(await readFile(gitLog, "utf8"), "", "no git call");
   }
   const ok = { TB_GIT_TOKEN: TOKEN, TB_GIT_USERNAME: "oauth2" };
-  for (const args of [["relative", `${origin}/app.git`, ""], [join(base, "git", "x"), "http://h/x", ""], [join(base, "git", "x"), `${origin}/app.git`, "-x"], [join(base, "git", "x"), `${origin}/app.git`]])
+  const x = join(base, "git", "x");
+  for (const args of [
+    ["relative", `${origin}/app.git`, "", ""],
+    [x, "http://h/x", "", ""],
+    [x, `${origin}/app.git`, "-x", ""],
+    [x, `${origin}/app.git`, ""],
+    [x, `${origin}/app.git`, "", "", ""],
+    [x, `${origin}/app.git`, "", "HEAD"],
+    [x, `${origin}/app.git`, "", "0123456789AB"],
+    [x, `${origin}/app.git`, "", "0123456789abc"],
+    [x, `${origin}/app.git`, "", "--all"],
+  ]) {
+    await writeFile(gitLog, "");
     assert.equal(await job.fetchCommand(args, env(ok), { write: () => {} }), 19, args.join(" "));
+    assert.equal(await readFile(gitLog, "utf8"), "", "no git call: " + args.join(" "));
+  }
 });
 
 test("fetch: a git directory above the size limit stops the fetch with 14", { skip }, async () => {
@@ -258,7 +275,7 @@ test("checkout: files of HEAD, no .git written, untracked files removed, ignored
   await writeFile(join(gitDir, "config"), (await readFile(join(gitDir, "config"), "utf8")) + `[core]\n\tfsmonitor = ${script}\n`);
   const before = await filesUnder(gitDir);
 
-  assert.equal(await job.checkoutCommand([gitDir, repo, "1"], env({}), { write: () => {} }), 0);
+  assert.equal(await job.checkoutCommand([gitDir, repo, "1", ""], env({}), { write: () => {} }), 0);
   assert.equal(await readFile(join(repo, "README.md"), "utf8"), "develop\n");
   assert.equal(await readFile(join(repo, "feature.txt"), "utf8"), "feature\n");
   await assert.rejects(stat(join(repo, "left-by-run.txt")), "untracked file removed");
@@ -270,10 +287,10 @@ test("checkout: files of HEAD, no .git written, untracked files removed, ignored
   // Fresh checkout folder: no .git appears in it.
   const fresh = join(base, "repos", "fresh");
   await mkdir(fresh, { recursive: true });
-  assert.equal(await job.checkoutCommand([gitDir, fresh, "1"], env({}), { write: () => {} }), 0);
+  assert.equal(await job.checkoutCommand([gitDir, fresh, "1", ""], env({}), { write: () => {} }), 0);
   await assert.rejects(stat(join(fresh, ".git")));
-  assert.equal(await job.checkoutCommand([gitDir, fresh, "2"], env({}), { write: () => {} }), 20);
-  assert.equal(await job.checkoutCommand([join(base, "git", "none"), fresh, "1"], env({}), { write: () => {} }), 20);
+  for (const args of [[gitDir, fresh, "2", ""], [join(base, "git", "none"), fresh, "1", ""], [gitDir, fresh, "1"], [gitDir, fresh, "0", "HEAD"], [gitDir, fresh, "0", "0123456789AB"], [gitDir, fresh, "0", "", ""]])
+    assert.equal(await job.checkoutCommand(args, env({}), { write: () => {} }), 20, args.join(" "));
 });
 
 test("adopt: rewrites only remote.origin.url; planted hooks and fsmonitor never run; links refused", { skip }, async () => {
@@ -293,6 +310,151 @@ test("adopt: rewrites only remote.origin.url; planted hooks and fsmonitor never 
   await assert.rejects(stat(marker), "nothing of the config ran");
   assert.equal(await job.adoptCommand([repo, "https://u:p@gitlab.example.com/x"], env({}), { write: () => {} }), 19);
   assert.equal(await job.adoptCommand([join(base, "repos", "none"), "https://gitlab.example.com/x"], env({}), { write: () => {} }), 19);
+});
+
+// Updates (ADR 0008): each test commits on its own branch of the work tree and force-pushes it to the remote.
+const OK = { TB_GIT_TOKEN: TOKEN, TB_GIT_USERNAME: "oauth2" };
+const exists = (path: string) => stat(path).then(() => true, () => false);
+const checkout = (gitDir: string, repo: string, clean: "0" | "1", from: string) => job.checkoutCommand([gitDir, repo, clean, from], env({}), { write: () => {} });
+
+/** Commits `files` (null removes one) on the work tree's current branch, force-pushes it as `branch`; the 12-character id. */
+async function push(branch: string, files: Record<string, string | null>) {
+  const work = join(base, "work");
+  for (const [path, content] of Object.entries(files)) {
+    if (content === null) sh(work, "rm", "-q", "--", path);
+    else {
+      await mkdir(dirname(join(work, path)), { recursive: true });
+      await writeFile(join(work, path), content);
+      sh(work, "add", "--", path);
+    }
+  }
+  sh(work, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", branch);
+  sh(work, "push", "-q", "--force", join(base, "remote", "app.git"), `HEAD:refs/heads/${branch}`);
+  return sh(work, "rev-parse", "--short=12", "HEAD").toString().trim();
+}
+
+/** A branch from develop with `files`, fetched without a base and checked out like a first clone. */
+async function firstClone(branch: string, files: Record<string, string | null>) {
+  expected = basic("oauth2", TOKEN);
+  sh(join(base, "work"), "checkout", "-q", "-B", branch, "develop");
+  const commit = await push(branch, files);
+  const fetched = await fetchInto(branch, `${origin}/app.git`, branch, OK);
+  assert.deepEqual([fetched.code, fetched.result], [0, { branch, commit, lockfileChanged: true }], fetched.out);
+  const repo = join(base, "repos", branch);
+  await mkdir(repo, { recursive: true });
+  assert.equal(await checkout(fetched.gitDir, repo, "1", ""), 0);
+  return { repo, gitDir: fetched.gitDir, commit };
+}
+
+/** fetch from `from`, then checkout from `from` without clean, as the launcher's update does. */
+async function update(name: string, branch: string, repo: string, from: string) {
+  const fetched = await fetchInto(name, `${origin}/app.git`, branch, OK, {}, from);
+  assert.equal(fetched.code, 0, fetched.out);
+  assert.equal(await checkout(fetched.gitDir, repo, "0", from), 0);
+  return fetched;
+}
+
+test("update: from the base, tracked files restored, removed files gone, untracked files kept, a newly tracked path overwritten", { skip }, async () => {
+  const { repo, gitDir, commit: first } = await firstClone("upd", { "keep.txt": "keep\n", "edit.txt": "v1\n", "gone/old.txt": "old\n" });
+  // What runs leave in a checkout.
+  await writeFile(join(repo, "edit.txt"), "changed by a run\n");
+  await writeFile(join(repo, "written-by-run.txt"), "result\n");
+  await mkdir(join(repo, "node_modules"), { recursive: true });
+  await writeFile(join(repo, "node_modules", "kept.js"), "");
+  await writeFile(join(repo, "new.txt"), "local\n");
+  const second = await push("upd", { "edit.txt": "v2\n", "gone/old.txt": null, "new.txt": "gitlab\n" });
+
+  await writeFile(gitLog, "");
+  const fetched = await update("upd", "upd", repo, first);
+  assert.deepEqual(fetched.result, { branch: "upd", commit: second, lockfileChanged: false });
+  assert.equal(await readFile(join(repo, "edit.txt"), "utf8"), "v2\n", "GitLab wins on a tracked file");
+  assert.equal(await readFile(join(repo, "keep.txt"), "utf8"), "keep\n");
+  assert.equal(await readFile(join(repo, "new.txt"), "utf8"), "gitlab\n", "an untracked file at a newly tracked path holds GitLab's content");
+  assert.ok(!(await exists(join(repo, "gone", "old.txt"))), "a file removed at the tip is gone");
+  assert.equal(await readFile(join(repo, "written-by-run.txt"), "utf8"), "result\n", "an untracked file stays");
+  assert.ok(await exists(join(repo, "node_modules", "kept.js")), "an ignored file stays");
+  assert.ok(!(await exists(join(repo, ".git"))), "no .git written into the checkout");
+
+  // The token stays out of the git directory and of every argument; only the two host calls carry the header.
+  const stored = await filesUnder(gitDir);
+  for (const needle of [TOKEN, Buffer.from(`oauth2:${TOKEN}`).toString("base64"), Buffer.from(TOKEN).toString("base64")]) assert.ok(!stored.includes(needle));
+  assert.equal(sh(gitDir, "--git-dir", gitDir, "config", "remote.origin.url").toString().trim(), `${origin}/app.git`);
+  const calls = (await readFile(gitLog, "utf8")).trim().split("\n");
+  assert.ok(calls.some((call) => call.includes("diff-tree")) && calls.some((call) => /\|read-tree [0-9a-f]{40}$/.test(call)), calls.join("\n"));
+  for (const call of calls) {
+    const [header, args] = call.split("|");
+    assert.ok(!args!.includes(TOKEN) && !args!.includes("oauth2"), args);
+    assert.equal(header, /^(ls-remote|fetch) /.test(args!) ? "yes" : "no", args);
+  }
+});
+
+test("update: lockfileChanged true for an added, changed or removed lockfile and without a usable base, false when unchanged", { skip }, async () => {
+  let { commit } = await firstClone("locks", { "pnpm-lock.yaml": "lock: 1\n" });
+  const next = async (files: Record<string, string | null>, changed: boolean, from = commit) => {
+    const tip = await push("locks", files);
+    const fetched = await fetchInto("locks", `${origin}/app.git`, "locks", OK, {}, from);
+    assert.deepEqual([fetched.code, fetched.result], [0, { branch: "locks", commit: tip, lockfileChanged: changed }], JSON.stringify(files) + fetched.out);
+    commit = tip;
+  };
+  await next({ "src.txt": "1\n", "sub/pnpm-lock.yaml": "nested\n" }, false);
+  await next({ "pnpm-lock.yaml": "lock: 2\n" }, true);
+  await next({ "package-lock.json": "{}\n" }, true);
+  await next({ "pnpm-lock.yaml": null }, true);
+  await next({ "package-lock.json": "{\"v\":2}\n" }, true);
+  await next({ "src.txt": "2\n" }, false);
+  await next({ "src.txt": "3\n" }, true, "0123456789ab");
+  await next({ "src.txt": "4\n" }, true, "");
+});
+
+test("update: a force-pushed history ends at the new tip; a branch switch removes the old branch's files", { skip }, async () => {
+  const { repo, commit: a } = await firstClone("forced", { "a.txt": "a\n" });
+  const b = await push("forced", { "b.txt": "b\n" });
+  await update("forced", "forced", repo, a);
+  assert.ok(await exists(join(repo, "b.txt")));
+  await writeFile(join(repo, "run.log"), "");
+  sh(join(base, "work"), "reset", "-q", "--hard", a);
+  const c = await push("forced", { "a.txt": "rewritten\n", "c.txt": "c\n" });
+  assert.equal((await update("forced", "forced", repo, b)).result!.commit, c);
+  assert.equal(await readFile(join(repo, "a.txt"), "utf8"), "rewritten\n");
+  assert.ok((await exists(join(repo, "c.txt"))) && !(await exists(join(repo, "b.txt"))), "the checkout equals the rewritten tip");
+
+  const switched = await update("forced", "feature/x", repo, c);
+  assert.equal(switched.result!.branch, "feature/x");
+  assert.equal(await readFile(join(repo, "feature.txt"), "utf8"), "feature\n");
+  assert.equal(await readFile(join(repo, "README.md"), "utf8"), "develop\n");
+  assert.ok(!(await exists(join(repo, "a.txt"))) && !(await exists(join(repo, "c.txt"))), "files only the old branch tracked are gone");
+  assert.ok(await exists(join(repo, "run.log")), "untracked file kept");
+});
+
+test("update: without a usable base the tip is written and nothing is removed; a planted .git never runs", { skip }, async () => {
+  expected = basic("oauth2", TOKEN);
+  // An adopted hand clone: its own .git with every kind of planted command, and a file the tip does not track.
+  const repo = join(base, "repos", "adopted");
+  const marker = join(base, "update-marker");
+  const script = join(base, "planted-update.sh");
+  await writeFile(script, `#!/bin/sh\ntouch '${marker}'\n`);
+  await chmod(script, 0o755);
+  await mkdir(join(repo, ".git", "hooks"), { recursive: true });
+  for (const hook of ["post-checkout", "post-merge", "reference-transaction"]) {
+    await writeFile(join(repo, ".git", "hooks", hook), `#!/bin/sh\ntouch '${marker}'\n`);
+    await chmod(join(repo, ".git", "hooks", hook), 0o755);
+  }
+  const planted = `[core]\n\tfsmonitor = ${script}\n\tsshCommand = ${script}\n\thooksPath = .git/hooks\n[credential]\n\thelper = !${script}\n[url "https://evil.invalid/"]\n\tinsteadOf = ${origin}/\n[remote "origin"]\n\turl = ${origin}/app.git\n`;
+  await writeFile(join(repo, ".git", "config"), planted);
+  await writeFile(join(repo, "stale.txt"), "from the hand clone\n");
+  await writeFile(join(repo, "README.md"), "hand edit\n");
+
+  for (const from of ["", "0123456789ab"]) {
+    const fetched = await update("adopted", "", repo, from);
+    assert.equal(fetched.result!.branch, "develop");
+    assert.equal(await readFile(join(repo, "README.md"), "utf8"), "develop\n");
+    assert.ok(await exists(join(repo, "stale.txt")), "nothing removed without a base: " + from);
+  }
+  // A wrong token: git would ask a credential helper now, if it read any.
+  const denied = await fetchInto("adopted", `${origin}/app.git`, "", { TB_GIT_TOKEN: "wrong-token", TB_GIT_USERNAME: "oauth2" }, {}, "");
+  assert.equal(denied.code, 10, denied.out);
+  await assert.rejects(stat(marker), "no hook, fsmonitor, sshCommand or credential helper ran");
+  assert.equal(await readFile(join(repo, ".git", "config"), "utf8"), planted, "the planted .git is never read or written");
 });
 
 test("pure parts: address and branch rules, error mapping, ls-remote parsing, git environment", () => {

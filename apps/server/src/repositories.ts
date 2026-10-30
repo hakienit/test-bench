@@ -43,10 +43,11 @@ import type { ApiContext, Handler } from "./api.ts";
 import { HttpError, readJson } from "./http.ts";
 
 // Hosted repositories connected to GitLab (TB-003, ADR 0007): connect, change, disconnect, jobs and state. The
-// credential (token and user name) is decrypted only by the clone job, written to its 0600 run.env and to nothing else.
+// credential (token and user name) is decrypted only by the clone and update jobs, written to their 0600 run.env and
+// to nothing else. Updates (TB-004, ADR 0008) run as lane jobs ("Update now", branch change) or in a run's turn.
 
 const PRESENCE_TIMEOUT_MS = 3000;
-const JOB_TIMEOUT_MS = 10 * 60_000;
+export const JOB_TIMEOUT_MS = 10 * 60_000;
 const MAX_JOB_OUTPUT_BYTES = 4 * 1024 * 1024;
 const OUTPUT_LINES = 50;
 const RESULT = "TEST_BENCH_RESULT ";
@@ -70,7 +71,7 @@ const hosted =
   };
 
 /** Admins and internal members whose role is not Viewer see the address, branch, commit and output. */
-function isMember(c: ApiContext, projectId: string): boolean {
+export function isMember(c: ApiContext, projectId: string): boolean {
   if (!c.user || c.user.admin) return true;
   const role = memberRole(c.db, projectId, c.user.id);
   return c.user.kind === "internal" && role !== null && role !== VIEWER;
@@ -141,7 +142,7 @@ function storeConnection(c: ApiContext, repository: Repository, url: string, bra
 
 // Jobs
 
-interface Job {
+export interface Job {
   db: Db;
   vault: Vault;
   dataDir: string;
@@ -150,6 +151,11 @@ interface Job {
   user: string;
   repositoryId: string;
   signal: AbortSignal;
+  /** `--git-hosts`: an update sends the token only to these (the list may have shrunk since the connect). */
+  gitHosts: readonly string[];
+  /** Updates only: what asked for it, and the run whose turn it belongs to (audited instead of `user`). */
+  trigger?: "manual" | "run" | "branch-change";
+  runId?: string;
 }
 
 const newJobId = () => "JOB-" + new Date().toISOString().replace(/[-:]|\.\d{3}/g, "") + "-" + randomBytes(4).toString("hex").toUpperCase();
@@ -195,32 +201,48 @@ function storedOutput(job: Job, lines: string[]): string[] {
   return lines.map((line) => redact(line).slice(0, 500));
 }
 
-function parseResult(result: string | null): { branch: string; commit: string } | null {
+/** The fetch's result line; an absent `lockfileChanged` counts as changed, so an install is never skipped by mistake. */
+function parseResult(result: string | null): { branch: string; commit: string; lockfileChanged: boolean } | null {
   try {
-    const parsed = JSON.parse(result ?? "") as { branch?: unknown; commit?: unknown };
+    const parsed = JSON.parse(result ?? "") as { branch?: unknown; commit?: unknown; lockfileChanged?: unknown };
     const branch = gitBranch(parsed.branch);
-    return branch && typeof parsed.commit === "string" && /^[0-9a-f]{12}$/.test(parsed.commit) ? { branch, commit: parsed.commit } : null;
+    return branch && typeof parsed.commit === "string" && /^[0-9a-f]{12}$/.test(parsed.commit)
+      ? { branch, commit: parsed.commit, lockfileChanged: parsed.lockfileChanged !== false }
+      : null;
   } catch {
     return null;
   }
 }
 
-async function cloneJob(job: Job) {
-  updateRepositoryGit(job.db, job.repositoryId, { state: "cloning", reason: null });
+/**
+ * A clone (TB-003) or an update (TB-004, ADR 0008): the token-sending fetch, then the checkout. A failure never clears
+ * the last good commit. Returns the outcome (`lockfileChanged` true only on success), or null when the connection is gone.
+ */
+async function fetchJob(job: Job, op: "clone" | "update"): Promise<{ reason: string | null; lockfileChanged: boolean } | null> {
+  updateRepositoryGit(job.db, job.repositoryId, { state: op === "clone" ? "cloning" : "updating", reason: null });
   let scratch: string | null = null;
   let keepScratch = false;
-  let reason: string | null = "clone-failed";
+  let reason: string | null = op + "-failed";
+  let lockfileChanged = false;
   try {
     const git = getRepositoryGit(job.db, job.repositoryId);
-    if (!git) return;
+    if (!git) return null;
     const repository = getRepository(job.db, job.repositoryId);
-    // Fresh (the launcher removes the folder first) only when the launcher says now that there is no folder: a checkout
-    // left by an earlier connection is never removed. No answer is never fresh.
+    // An update checks the host before anything is decrypted: the deployment's list may have shrunk since the connect.
+    if (op === "update" && !gitHostAllowed(git.url, job.gitHosts)) throw new Error((reason = "host-not-allowed"));
     const folder = VM_REPOSITORY.exec(repository.location)?.[1];
     const found = folder && job.socket ? await repositoryOrigin(job.socket, folder, PRESENCE_TIMEOUT_MS) : null;
-    const fresh = found?.present === false;
+    if (op === "update") {
+      // An update never creates or cleans a folder: a vanished one is for "Try again" (a fresh clone).
+      if (!found) throw new Error((reason = "runner-unavailable"));
+      if (!found.present) throw new Error((reason = "folder-missing"));
+      // Another project's folder, or a hand clone that is not this adopted address, is never written.
+      const owner = folderOwner(job.db, repository.location);
+      if ((owner !== null && owner !== repository.projectId) || (!found.managed && !(git.adopted && sameGitAddress(found.origin, git.url))))
+        throw new Error((reason = "folder-in-use"));
+    }
     // A hand clone that was not adopted is never checked out over (the catch below marks the row failed).
-    if (found?.present && !found.managed && !git.adopted) throw new Error((reason = "folder-in-use"));
+    else if (found?.present && !found.managed && !git.adopted) throw new Error((reason = "folder-in-use"));
     const jobId = newJobId();
     scratch = join(job.dataDir, "tmp", jobId);
     await mkdir(scratch, { recursive: true, mode: 0o700 });
@@ -230,15 +252,19 @@ async function cloneJob(job: Job) {
     const redact = redactor([credential.token, credential.username + ":" + credential.token]);
     await writeRunEnv(join(scratch, "run.env"), { TB_GIT_TOKEN: credential.token, TB_GIT_USERNAME: credential.username });
     credential = null;
-    const ran = await step(job, { op: "clone", jobId, repository: repository.location, url: git.url, branch: git.branch, fresh }, redact);
+    const target = { jobId, repository: repository.location, url: git.url, branch: git.branch };
+    // Clone: fresh (the launcher removes the folder first) only when the launcher says now that there is no folder, so a
+    // checkout left by an earlier connection is never removed. Update: from the last good commit the database holds.
+    const ran = await step(job, op === "clone" ? { op, ...target, fresh: found?.present === false } : { op, ...target, base: git.commit }, redact);
     if (!ran.idle) {
       // The container may still run with this folder mounted: leave it for an operator rather than follow its links.
       keepScratch = true;
       process.stderr.write(`runner: scratch-kept ${jobId}\n`);
     }
     const result = ran.reason === null && ran.exitCode === 0 ? parseResult(ran.result) : null;
-    reason = result ? null : ran.reason !== null ? (CLONE_REASONS.has(ran.reason) ? ran.reason : "clone-failed") : (CLONE_EXITS[ran.exitCode!] ?? "clone-failed");
-    // A failure never clears the last good commit.
+    reason = result ? null : ran.reason !== null ? (CLONE_REASONS.has(ran.reason) ? ran.reason : op + "-failed") : (CLONE_EXITS[ran.exitCode!] ?? op + "-failed");
+    // A clone always installs; an update only when a lockfile changed.
+    lockfileChanged = op === "clone" || result?.lockfileChanged === true;
     if (result)
       updateRepositoryGit(job.db, job.repositoryId, {
         state: "up-to-date",
@@ -248,8 +274,7 @@ async function cloneJob(job: Job) {
         updatedAt: new Date().toISOString(),
         output: [],
         // The install follows in the same slot: the row shows it as waiting from now, never idle in between.
-        dependencies: "waiting",
-        dependenciesReason: null,
+        ...(lockfileChanged ? { dependencies: "waiting" as const, dependenciesReason: null } : {}),
       });
     else updateRepositoryGit(job.db, job.repositoryId, { state: "failed", reason, output: storedOutput(job, ran.lines) });
     // Connected without a branch: GitLab's default branch becomes the repository's (agent jobs start from it).
@@ -260,12 +285,36 @@ async function cloneJob(job: Job) {
   } finally {
     if (scratch && !keepScratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
-  auditGit(job.db, "clone", job.repositoryId, job.user, reason ?? "up-to-date");
-  if (!reason && !job.signal.aborted) await installJob(job);
+  auditGit(job.db, op, job.repositoryId, job.user, reason ?? "up-to-date", op === "update" ? { trigger: job.trigger, runId: job.runId } : {});
+  return { reason, lockfileChanged: !reason && lockfileChanged };
 }
 
+/**
+ * True when the job was aborted after its fetch. The fetch left dependencies "waiting" for an install that will
+ * not run, so they end `failed: interrupted` (Install again stays possible) instead of waiting for ever.
+ */
+export function abortedBeforeInstall(job: Job, done: { lockfileChanged: boolean } | null) {
+  if (!job.signal.aborted) return false;
+  if (done?.lockfileChanged) updateRepositoryGit(job.db, job.repositoryId, { dependencies: "failed", dependenciesReason: "interrupted" });
+  return true;
+}
+
+async function cloneJob(job: Job) {
+  const done = await fetchJob(job, "clone");
+  if (done?.lockfileChanged && !abortedBeforeInstall(job, done)) await installJob(job);
+}
+
+/** "Update now" and a branch change, in the repository lane; the install follows in the same slot when a lockfile changed. */
+async function laneUpdateJob(job: Job) {
+  const done = await updateJob(job);
+  if (done?.lockfileChanged && !abortedBeforeInstall(job, done)) await installJob(job);
+}
+
+/** An update alone: a run's turn (apps/server/src/runs.ts) shows the install as its own phase. */
+export const updateJob = (job: Job) => fetchJob(job, "update");
+
 /** Dependencies, then the repository's own Playwright browsers; one audit entry for the sequence. */
-async function installJob(job: Job) {
+export async function installJob(job: Job) {
   updateRepositoryGit(job.db, job.repositoryId, { dependencies: "installing", dependenciesReason: null });
   let reason: string | null = "install-failed";
   let output: string[] = [];
@@ -276,7 +325,7 @@ async function installJob(job: Job) {
     output = install.lines;
     if (reason === "no-lockfile") {
       updateRepositoryGit(job.db, job.repositoryId, { dependencies: "manual", dependenciesReason: "no-lockfile", output: [] });
-      auditGit(job.db, "install", job.repositoryId, job.user, "manual");
+      auditGit(job.db, "install", job.repositoryId, job.user, "manual", { runId: job.runId });
       return;
     }
     if (!reason) {
@@ -293,7 +342,7 @@ async function installJob(job: Job) {
   } catch {
     updateRepositoryGit(job.db, job.repositoryId, { dependencies: "failed", dependenciesReason: reason ?? "install-failed" });
   }
-  auditGit(job.db, "install", job.repositoryId, job.user, reason ?? "installed");
+  auditGit(job.db, "install", job.repositoryId, job.user, reason ?? "installed", { runId: job.runId });
 }
 
 /** Rewrites a hand clone's origin to the token-free address; the state stays `adopted`. */
@@ -313,7 +362,7 @@ async function adoptJob(job: Job) {
 }
 
 /** Queues a job in the launcher's repository lane; a job dropped at shutdown ends `interrupted`. */
-function startJob(c: ApiContext, repositoryId: string, kind: "clone" | "adopt" | "install") {
+function startJob(c: ApiContext, repositoryId: string, kind: "clone" | "adopt" | "install" | "update", trigger?: Job["trigger"]) {
   const db = c.db;
   const runs = c.runs;
   const make = (signal: AbortSignal): Job => ({
@@ -325,6 +374,8 @@ function startJob(c: ApiContext, repositoryId: string, kind: "clone" | "adopt" |
     user: c.user!.username,
     repositoryId,
     signal,
+    gitHosts: c.gitHosts ?? [],
+    trigger,
   });
   if (kind === "install")
     return runs.enqueueRepositoryJob(repositoryId, (signal) => installJob(make(signal)), () =>
@@ -332,7 +383,7 @@ function startJob(c: ApiContext, repositoryId: string, kind: "clone" | "adopt" |
     );
   runs.enqueueRepositoryJob(
     repositoryId,
-    (signal) => (kind === "adopt" ? adoptJob(make(signal)) : cloneJob(make(signal))),
+    (signal) => (kind === "adopt" ? adoptJob(make(signal)) : kind === "update" ? laneUpdateJob(make(signal)) : cloneJob(make(signal))),
     () => updateRepositoryGit(db, repositoryId, { state: "failed", reason: "interrupted" }),
   );
 }
@@ -403,19 +454,23 @@ export const setRepositoryGit: Handler = hosted(async (c, [id], request) => {
   const moved = url !== git.url;
   // The old credential is never sent to a new address.
   if (moved && !credential) throw new InputError("token", "token-required");
-  if (!moved && branch !== git.branch) throw new InputError("branch", "branch-change-not-supported");
+  // A branch alone (TB-004): the code follows it, by an update when there is code, else by a clone ("Try again").
+  const branchChanged = !moved && branch !== git.branch;
   // Whatever will be fetched next goes to an allowed host only.
-  if ((moved || credential) && !gitHostAllowed(url, c.gitHosts ?? [])) throw new InputError("url", "host-not-allowed");
+  if ((moved || credential || branchChanged) && !gitHostAllowed(url, c.gitHosts ?? [])) throw new InputError("url", "host-not-allowed");
   if (c.runs.repositoryBusy(repository.id)) throw new HttpError(409, "repository-busy");
+  const follow = branchChanged && gitReady(git) ? "update" : "clone";
   transaction(c.db, () => {
     if (credential) {
       const version = git.tokenVersion + 1;
       updateRepositoryGit(c.db, repository.id, { tokenVersion: version, tokenSealed: c.vault.sealRepositoryToken(repository.id, version, credential) });
     }
-    if (moved) updateRepositoryGit(c.db, repository.id, { url, branch, state: "waiting", reason: null });
+    if (moved || branchChanged) updateRepositoryGit(c.db, repository.id, { url, branch, state: "waiting", reason: null });
     if (moved || credential) auditGit(c.db, moved ? "address-change" : "token-change", repository.id, c.user!.username, "ok");
+    if (branchChanged) auditGit(c.db, "branch-change", repository.id, c.user!.username, "ok");
   });
   if (moved) startJob(c, repository.id, "clone");
+  if (branchChanged) startJob(c, repository.id, follow, "branch-change");
   return one(c, repository);
 });
 
@@ -430,19 +485,22 @@ export const disconnectRepository: Handler = hosted((c, [id]) => {
   });
 });
 
-/** POST repositories/:id/git/jobs: "Try again" (clone) or "Install again" (install). */
+/** POST repositories/:id/git/jobs: "Try again" (clone), "Install again" (install) or "Update now" (update). */
 export const repositoryJob: Handler = hosted(async (c, [id], request) => {
   const input = await readJson(request);
-  if (input.kind !== "clone" && input.kind !== "install") throw new InputError("kind", "invalid");
+  if (input.kind !== "clone" && input.kind !== "install" && input.kind !== "update") throw new InputError("kind", "invalid");
   const repository = getRepository(c.db, id!);
   const git = getRepositoryGit(c.db, id!);
   if (!git) throw new HttpError(404, "not-found");
-  if (input.kind === "clone" && !gitHostAllowed(git.url, c.gitHosts ?? [])) throw new InputError("url", "host-not-allowed");
+  if (input.kind !== "install" && !gitHostAllowed(git.url, c.gitHosts ?? [])) throw new InputError("url", "host-not-allowed");
   if (c.runs.repositoryBusy(repository.id)) throw new HttpError(409, "repository-busy");
+  if (input.kind !== "clone" && !gitReady(git)) throw new HttpError(409, "repository-not-ready");
   if (input.kind === "install") {
-    if (!gitReady(git)) throw new HttpError(409, "repository-not-ready");
     updateRepositoryGit(c.db, repository.id, { dependencies: "waiting", dependenciesReason: null });
     startJob(c, repository.id, "install");
+  } else if (input.kind === "update") {
+    updateRepositoryGit(c.db, repository.id, { state: "waiting", reason: null });
+    startJob(c, repository.id, "update", "manual");
   } else {
     updateRepositoryGit(c.db, repository.id, { state: "waiting", reason: null });
     startJob(c, repository.id, "clone");

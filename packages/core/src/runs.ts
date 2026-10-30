@@ -65,6 +65,33 @@ export interface Result {
   message: string | null;
 }
 
+/**
+ * The code a hosted run on a GitLab-connected repository used (TB-004, ADR 0008). `phase` follows the run's turn;
+ * `updateReason` is a failed update's reason (the run used the last good commit), `dependenciesReason` is set when
+ * dependencies were `failed` as the suite started. Kept beside `Run`, so reports and exports stay as they are.
+ */
+export interface RunCode {
+  phase: "waiting" | "updating" | "installing" | "ready";
+  commit: string | null;
+  updateReason: string | null;
+  dependenciesReason: string | null;
+}
+
+export function setRunCode(db: Db, id: string, code: RunCode | null) {
+  db.prepare("UPDATE runs SET code = ? WHERE id = ?").run(code ? JSON.stringify(code) : null, id);
+}
+
+/** The code of each run that has one, in one query. */
+export function runCodes(db: Db, ids: string[]): Map<string, RunCode> {
+  if (!ids.length) return new Map();
+  const rows = db
+    .prepare(`SELECT id, code FROM runs WHERE code IS NOT NULL AND id IN (${ids.map(() => "?").join(", ")})`)
+    .all(...ids) as Array<{ id: string; code: string }>;
+  return new Map(rows.map((row) => [row.id, JSON.parse(row.code) as RunCode]));
+}
+
+export const runCode = (db: Db, id: string): RunCode | null => runCodes(db, [id]).get(id) ?? null;
+
 export const MAX_RUN_EVENTS = 1000;
 
 type Row = Record<string, string | number | null>;

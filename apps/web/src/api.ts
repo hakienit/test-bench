@@ -29,7 +29,7 @@ export interface Repository {
 
 /** Hosted: whether the folder is a real directory on the VM, as the runner service sees it. */
 export type Presence = "on-vm" | "missing" | "unknown" | "not-runnable";
-export type GitState = "waiting" | "cloning" | "up-to-date" | "adopted" | "failed";
+export type GitState = "waiting" | "cloning" | "updating" | "up-to-date" | "adopted" | "failed";
 export type Dependencies = "none" | "waiting" | "installing" | "installed" | "failed" | "manual";
 
 /** GitLab connection of a hosted repository. The server never sends the token or the token user name. */
@@ -131,7 +131,7 @@ export const api = {
   connectRepository: (projectId: string, input: Input) => request<Repository>("POST", `/projects/${projectId}/repositories/connect`, input),
   setRepositoryGit: (id: string, input: Input) => request<Repository>("PUT", `/repositories/${id}/git`, input),
   disconnectRepository: (id: string) => request<void>("DELETE", `/repositories/${id}/git`),
-  repositoryJob: (id: string, kind: "clone" | "install") => request<Repository>("POST", `/repositories/${id}/git/jobs`, { kind }),
+  repositoryJob: (id: string, kind: "clone" | "install" | "update") => request<Repository>("POST", `/repositories/${id}/git/jobs`, { kind }),
   repositoryStates: (projectId: string) => request<RepositoryState[]>("GET", `/projects/${projectId}/repository-states`),
   secrets: (id: string) => request<SecretInfo[]>("GET", `/projects/${id}/secrets`),
   setSecret: (id: string, input: Input) => request<SecretInfo>("PUT", `/projects/${id}/secrets`, input),
@@ -172,7 +172,6 @@ export const MESSAGES: Record<string, string> = {
   "invalid-token-username": "Enter the user name GitLab showed with the deploy token, like gitlab+deploy-token-12, or leave it empty for an access token.",
   "folder-in-use": "This folder is used by another repository or holds other code. Choose another folder.",
   "token-required": "A new address or token user name needs a new token.",
-  "branch-change-not-supported": "The branch changes only together with a new address.",
   "repository-busy": "A job for this repository is already running or waiting.",
   "repository-not-ready": "The repository's code is not on the VM yet. Check its state on the project's Repositories tab.",
   "runner-unavailable": "The runner service is not available. Ask an admin to check it.",
@@ -204,6 +203,17 @@ export interface Suite {
   timeoutMinutes: number;
 }
 
+/** Hosted runs on a connected repository only (TB-004); every other run has no `code`. */
+export interface RunCode {
+  phase: "waiting" | "updating" | "installing" | "ready";
+  /** Members only: the 12-character commit the suite ran on. */
+  commit?: string | null;
+  /** The failed update's reason code: the run used older code. */
+  updateReason: string | null;
+  /** Dependencies were `failed` when the suite started. */
+  dependenciesReason: string | null;
+}
+
 export interface Run {
   id: string;
   projectId: string;
@@ -228,6 +238,7 @@ export interface Run {
   options?: { workers?: number; retries?: number };
   progress?: { completed: number; total: number | null; currentCaseId: string | null; passed: number; failed: number; flaky: number } | null;
   queuePosition?: number;
+  code?: RunCode;
 }
 
 export interface Result {

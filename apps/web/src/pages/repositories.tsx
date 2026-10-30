@@ -4,33 +4,12 @@ import { Badge, type BadgeTone, Button, Cell, Column, ErrorBlock, Row, Segmented
 import { ApiError, api, errorMessage, type Dependencies, type Git, type GitState, type Presence, type Repository, type RepositoryState } from "../api";
 import { ConfirmDialog, FormDialog, list, LoadState } from "../components";
 import { useResource } from "../hooks";
+import { dependencyReasonText, DEPENDENCY_REASONS, REASONS, UPDATE_REASONS, updateReasonText } from "../run-ui";
 
 // Hosted instances only: GitLab connection, state and install of a project's repositories (TB-003).
 // project.tsx keeps the local Repositories tab and dialog as they were and renders these when hosted.
 
 const POLL_MS = 5000;
-
-const REASONS: Record<string, string> = {
-  "authentication-failed":
-    "GitLab refused the token user name and token: the token may be wrong, expired or revoked, or lack the read_repository scope; a deploy token needs the user name GitLab showed with it.",
-  "repository-not-found": "GitLab found no repository at this address that the token can see. Check the address, and that the token has access to the project.",
-  "branch-not-found": "The branch does not exist in GitLab.",
-  "network-failed": "GitLab could not be reached from this instance.",
-  timeout: "Copying took longer than 10 minutes and was stopped.",
-  "too-large": "The repository is larger than 2 GB and was not copied.",
-  interrupted: "Test Bench or its runner restarted during the job. Try again.",
-  "runner-unavailable": "The runner service is not available. Ask an admin to check it.",
-  "confinement-failed": "The job could not be isolated, so it did not start. Ask an admin to check the runner service.",
-  "folder-in-use": "The folder already holds another checkout. Choose another folder.",
-  "clone-failed": "Copying from GitLab failed.",
-  "adopt-failed": "The existing folder could not be adopted.",
-};
-
-const DEPENDENCY_REASONS: Record<string, string> = {
-  "install-failed": "Install failed.",
-  timeout: "Install took longer than 10 minutes and was stopped.",
-  "no-lockfile": 'No pnpm-lock.yaml or package-lock.json: install it on the VM (deploy/README.md, "Running suites on a hosted instance").',
-};
 
 interface Status {
   tone: BadgeTone;
@@ -50,13 +29,15 @@ interface CodeInput {
   presence: Presence;
   state: GitState | null;
   reason: string | null;
+  /** The code is on the VM (not sent to external accounts): failures read as update failures. */
+  ready?: boolean;
   /** Members only: "main at 1a2b3c4d5e6f". */
   where?: string | null;
   /** Viewers and members; never for external accounts. */
   updatedAt?: string | null;
 }
 
-function codeStatus({ presence, state, reason, where, updatedAt }: CodeInput): Status {
+function codeStatus({ presence, state, reason, ready, where, updatedAt }: CodeInput): Status {
   if (!state) {
     if (presence === "on-vm") return { tone: "neutral", label: "On the VM, not connected to GitLab" };
     if (presence === "missing") return { tone: "danger", label: "Missing on the VM: connect it" };
@@ -70,12 +51,20 @@ function codeStatus({ presence, state, reason, where, updatedAt }: CodeInput): S
         return { tone: "neutral", label: "Waiting for another job" };
       case "cloning":
         return { tone: "info", label: "Copying from GitLab" };
+      case "updating":
+        return { tone: "info", label: "Updating from GitLab" };
       case "up-to-date":
         return { tone: "success", label: "Up to date", detail: [where, updatedAt && `updated ${age(updatedAt)}`].filter(Boolean).join(", ") };
       case "adopted":
         return { tone: "warning", label: "Existing folder adopted; its code may be older than GitLab" };
-      default:
-        return { tone: "danger", label: "Failed", detail: (reason && REASONS[reason]) || REASONS["clone-failed"] };
+      default: {
+        const text =
+          reason === "folder-missing" || reason === "host-not-allowed" ? UPDATE_REASONS[reason]! : ready ? updateReasonText(reason) : (reason && REASONS[reason]) || REASONS["clone-failed"]!;
+        // The last good code keeps running: say where it stands (members: branch and commit; Viewers: age only).
+        const when = updatedAt ? `updated ${age(updatedAt)}` : "";
+        const still = ready ? ` Still on ${where ? [where, when].filter(Boolean).join(", ") : ["the code", when].filter(Boolean).join(" ")}.` : "";
+        return { tone: "danger", label: "Failed", detail: text + still };
+      }
     }
   })();
   return note ? { ...base, detail: ((base.detail ?? "") + note).trim() } : base;
@@ -90,7 +79,7 @@ function dependencyStatus(dependencies: Dependencies | null, reason: string | nu
     case "installed":
       return { tone: "success", label: "Installed" };
     case "failed":
-      return { tone: "danger", label: "Failed", detail: (reason && (DEPENDENCY_REASONS[reason] ?? REASONS[reason])) || DEPENDENCY_REASONS["install-failed"] };
+      return { tone: "danger", label: "Failed", detail: dependencyReasonText(reason) };
     case "manual":
       return { tone: "warning", label: "Install by hand", detail: DEPENDENCY_REASONS["no-lockfile"] };
     default:
@@ -99,7 +88,7 @@ function dependencyStatus(dependencies: Dependencies | null, reason: string | nu
 }
 
 const isBusy = (git: Git | null | undefined) =>
-  Boolean(git && (git.state === "waiting" || git.state === "cloning" || git.dependencies === "waiting" || git.dependencies === "installing"));
+  Boolean(git && (git.state === "waiting" || git.state === "cloning" || git.state === "updating" || git.dependencies === "waiting" || git.dependencies === "installing"));
 
 /** Reloads every few seconds while `active`; rows keep their keys, so focus stays where it is. */
 function usePolling(active: boolean, reload: () => void) {
@@ -227,7 +216,7 @@ export function HostedRepositories({
               const presence = repo.presence ?? "unknown";
               const busy = isBusy(git);
               const where = git?.checkedOutBranch && git.commit ? `${git.checkedOutBranch} at ${git.commit}` : null;
-              const code = codeStatus({ presence, state: git?.state ?? null, reason: git?.reason ?? null, where, updatedAt: git?.updatedAt });
+              const code = codeStatus({ presence, state: git?.state ?? null, reason: git?.reason ?? null, ready: git?.ready, where, updatedAt: git?.updatedAt });
               const deps = dependencyStatus(git?.dependencies ?? null, git?.dependenciesReason ?? null);
               const mayInstall = canRun && git?.ready && (git.dependencies === "failed" || git.dependencies === "manual" || git.dependencies === "none");
               return (
@@ -260,7 +249,12 @@ export function HostedRepositories({
                           </Button>
                         </>
                       )}
-                      {canRun && git?.state === "failed" && !git.ready && (
+                      {canRun && git?.ready && presence !== "missing" && (
+                        <Button variant="secondary" size="sm" aria-label={"Update now " + repo.name} isDisabled={busy} onPress={() => act(() => api.repositoryJob(repo.id, "update"))}>
+                          Update now
+                        </Button>
+                      )}
+                      {canRun && git?.state === "failed" && (!git.ready || presence === "missing") && (
                         <Button variant="secondary" size="sm" aria-label={"Try again " + repo.name} isDisabled={busy} onPress={() => act(() => api.repositoryJob(repo.id, "clone"))}>
                           Try again
                         </Button>
@@ -319,7 +313,7 @@ export function HostedRepositories({
 /** External accounts: state codes only, no name, address, folder or branch. */
 export function ExternalRepositories({ projectId }: { projectId: string }) {
   const states: Resource<RepositoryState[]> = useResource(() => api.repositoryStates(projectId), "repository-states:" + projectId);
-  usePolling(Boolean(states.data?.some((item) => item.state === "waiting" || item.state === "cloning" || item.dependencies === "waiting" || item.dependencies === "installing")), states.reload);
+  usePolling(Boolean(states.data?.some((item) => item.state === "waiting" || item.state === "cloning" || item.state === "updating" || item.dependencies === "waiting" || item.dependencies === "installing")), states.reload);
   return (
     <Loaded resource={states} emptyText="No repositories.">
       <Table aria-label="Repositories">
@@ -447,10 +441,10 @@ function GitDialog({ repository, onClose, onSaved }: { repository: Repository; o
         const branch = values.branch?.trim() ?? "";
         const addressChanged = !change || url !== git?.url;
         const body: Record<string, unknown> = {
-          // A change sends only what differs: a branch alone is refused until TB-004.
+          // A change sends only what differs; a branch alone is saved and the code follows it.
           ...(addressChanged && { url }),
           ...(token && { token, ...(username && { tokenUsername: username }) }),
-          ...((addressChanged || branch !== (git?.branch ?? "")) && branch && { branch }),
+          ...((addressChanged ? branch : change && branch !== (git?.branch ?? "")) && { branch }),
         };
         try {
           await api.setRepositoryGit(repository.id, body);
@@ -480,7 +474,9 @@ function GitDialog({ repository, onClose, onSaved }: { repository: Repository; o
             label="Branch"
             placeholder="GitLab default branch"
             defaultValue={git?.branch ?? ""}
-            description={change ? "Changes only together with a new address." : "Leave empty to use the repository's default branch."}
+            description={
+              change ? "Leave empty to use the repository's default branch. Saving another branch updates the code to it." : "Leave empty to use the repository's default branch."
+            }
             isInvalid={!!errors.branch}
             errorMessage={errors.branch}
           />

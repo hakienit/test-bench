@@ -31,9 +31,12 @@ export async function writeRunEnv(file: string, env: Record<string, string>): Pr
   await writeFile(file, entries.map(([key, value]) => `${key}=${value}\0`).join(""), { mode: 0o600, flag: "wx" });
 }
 
+// Every call below passes `agent: false`: one fresh connection per request. The shared agent keeps idle sockets, and
+// after the runner service restarts on the same socket path the next call would reuse a dead one and fail with
+// ECONNRESET, which the server reports as a spurious `runner-unavailable`.
 function get(socket: string, path: string, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const call = request({ socketPath: socket, path, timeout: timeoutMs }, (response) => {
+    const call = request({ socketPath: socket, path, timeout: timeoutMs, agent: false }, (response) => {
       response.resume();
       resolve(response.statusCode === 200);
     });
@@ -105,6 +108,7 @@ async function post(
     const body = JSON.stringify(payload);
     const call = request({
       socketPath: options.socket,
+      agent: false,
       method: "POST",
       path,
       headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
@@ -185,7 +189,7 @@ async function post(
 
 function getJson(socket: string, path: string, timeoutMs: number): Promise<unknown> {
   return new Promise((resolve) => {
-    const call = request({ socketPath: socket, path, timeout: timeoutMs }, (response) => {
+    const call = request({ socketPath: socket, path, timeout: timeoutMs, agent: false }, (response) => {
       const chunks: Buffer[] = [];
       let size = 0;
       response.on("data", (chunk: Buffer) => {

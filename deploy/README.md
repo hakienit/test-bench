@@ -252,7 +252,7 @@ in `app`):
    pointer files stay as they are; at most 10 minutes and 2 GB). The git data lives apart, in
    `/data/git/<folder>`, which no run, install or browser container can write: never delete or edit either
    folder by hand (use "Update now" or "Try again" in the app, or disconnect and connect again; section 6 has
-   the one exception, the 2 GB limit). Disconnecting forgets the token but leaves both folders on the disk.
+   a last-resort exception for the 2 GB limit). Disconnecting forgets the token but leaves both folders on the disk.
 2. Installs dependencies in a container without the token: `pnpm install --frozen-lockfile` when the
    repository has a `pnpm-lock.yaml`, else `npm ci` with a `package-lock.json`; with neither, the Repositories
    tab says to install by hand (Yarn and other managers: the `prepare.ts` commands below).
@@ -261,7 +261,7 @@ in `app`):
 **Updates from GitLab.** A connected checkout is updated before each run starts, and by "Update now" on the
 Repositories tab (needs the right to start runs or manage settings). Saving another branch in the Change dialog
 updates the checkout to it. The checkout takes the branch tip: GitLab wins on tracked files, so a local edit to
-one is overwritten; untracked files stay (`node_modules`, files a run wrote). Never edit `/data/repos/<folder>`
+one is overwritten; untracked files stay (`node_modules`, files a run wrote). Every update first removes leftover temporary packs and lock files. When its git data passes 1 GB, it also cleans up: refs of earlier branches are deleted, and only the current branch tip, the new tip and the last good commit are kept (up to 5 minutes; the repository's Output then shows `Cleaned up git data: <before> to <after>`). Never edit `/data/repos/<folder>`
 by hand. If an update fails, the run still starts, on the last good commit, and its run page and run list say
 "Ran on older code because the update failed" (section 6). A hand clone not connected in the app and a
 disconnected repository are never updated.
@@ -353,7 +353,7 @@ missing folder. A failed update keeps the last good commit: runs start on it and
 | Reason `branch-not-found` | The branch does not exist in that repository. Save a branch that exists in the Change dialog (the update starts at once), or leave it empty for the default branch |
 | Reason `network-failed` | The VM cannot reach the GitLab host (DNS, firewall, TLS certificate). Test from the VM with `curl -I https://<host>` |
 | Reason `timeout` | A copy or an update took over 10 minutes and was stopped. A copy removes its partial files; an update keeps the last good commit. Retry with the button in the intro; if it repeats, use a smaller repository or branch. There is no setting to raise the limit |
-| Reason `too-large` | The git data in `/data/git/<folder>` passed 2 GB. The limit counts the whole git directory, which grows with each update, and Test Bench does not prune it yet. Recovery: while no run or job is active on that repository, on the VM remove `/data/repos/<folder>` and `/data/git/<folder>`, then "Try again" in the app (a fresh copy; dependencies install again). If it reaches the limit again soon, use a smaller repository or branch |
+| Reason `too-large` | The git data in `/data/git/<folder>` is above 2 GB. Updates clean it up by themselves once it passes 1 GB, so press "Update now": it cleans up, then updates (the repository's "Output" shows `Cleaned up git data: <before> to <after>`). If it fails again with "even after cleaning up", the branch tip and the last good commit together are over 2 GB: use a smaller repository or branch; there is no setting to raise the limit. Only as a last resort, when the Output shows `Cleanup failed: <reason>` on every try: while no run or job is active on that repository, remove `/data/repos/<folder>` and `/data/git/<folder>` on the VM, then "Try again" (a fresh copy; dependencies install again) |
 | Reasons `interrupted`, `runner-unavailable`, `confinement-failed` | `app` or `runner` restarted during the job, a run was cancelled during its update, or the launcher refused or could not isolate it. A copy: retry with the button in the intro. An update: the checkout can hold files of two commits; the next update (Update now, or the next run) sets it to the branch tip. If it repeats, see the `runner-unavailable` and `confinement-failed` rows above |
 | Reason `folder-in-use` | The folder under `/data/repos` already holds a checkout with another `origin` (or another project uses it). Pick another folder; on the VM, move the old one aside only if you know it is unused |
 | Reason `folder-missing` | "The folder is missing on the VM. Use Try again to copy it again." The folder `/data/repos/<folder>` was removed by hand or the data disk changed. An update copies nothing; "Try again" makes a fresh copy, then dependencies install again |

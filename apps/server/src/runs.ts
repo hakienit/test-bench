@@ -394,7 +394,7 @@ export class RunManager {
       }
       if (updated.lockfileChanged) {
         code("installing");
-        await installJob(job);
+        await installJob(job, updated.notes);
         if (signal.aborted) return null;
       }
       const git = getRepositoryGit(this.db, repositoryId);

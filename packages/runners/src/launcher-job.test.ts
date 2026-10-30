@@ -329,6 +329,33 @@ test("update: the fetch's code (no checkout), 20, confinement-failed and a hang-
   assert.ok((await exists(join(repo, "written-by-run.txt"))) && (await exists(join(gitRoot, "web"))), "checkout and git directory kept");
 });
 
+test("TB-018 AC17: an update whose fetch prunes starts the same two containers; only the fetch holds the git directory read-write, no container shares it with a checkout; cleanup lines and exit 14 pass through", async () => {
+  const gitDir = join(gitRoot, "web");
+  const cleanup = "Cleaned up git data: 1.4 GB to 610 MB";
+  const marker = 'TEST_BENCH_PRUNE {"before":1503238554,"after":639631360}';
+  const output: Array<[1 | 2, string]> = [[1, SENTINEL + "\n"], [1, cleanup + "\n"], [1, marker + "\n"]];
+  for (const [how, last, names] of [
+    [(step: string) => (step === "fetch" ? { output } : {}), { exit: 0 }, ["fetch", "checkout"]],
+    [(step: string) => (step === "fetch" ? { output, exit: 14 } : {}), { exit: 14 }, ["fetch"]],
+  ] as const) {
+    behave = how;
+    const start = containers.length;
+    const reply = await call("/job", update("web")).done;
+    assert.deepEqual(reply.lines.at(-1), last, reply.text);
+    const steps = containers.slice(start);
+    assert.deepEqual(steps.map(stepOf), names, "no new step name or container");
+    const sent = reply.lines.filter((line) => "s" in line).map((line) => String(line.d));
+    assert.ok(sent.some((text) => text.includes(cleanup)) && sent.some((text) => text.includes(marker)), "the fetch's stdout reaches the app: " + reply.text);
+    const readWrite = steps.filter((step) => mounts(step).some((mount: string) => mount.startsWith(`${gitDir}:`) && mount.endsWith(":rw")));
+    assert.deepEqual(readWrite.map(stepOf), ["fetch"], "only the fetch writes the git directory");
+    for (const step of steps) assert.ok(!mounts(step).some((mount: string) => mount.startsWith(`${join(repos, "web")}:`)) || stepOf(step) === "checkout", stepOf(step) + " holds the checkout");
+    const [fetch] = steps as [Container];
+    assert.deepEqual(mounts(fetch), [`${gitDir}:git/web:rw`, `${scratch}:test-bench/tmp/${JOB_ID}:rw`], "the fetch container keeps its two mounts");
+    assert.ok(steps.every((step) => step.removed));
+  }
+  behave = () => ({});
+});
+
 test("clone: the fetch's code when it fails (no checkout), 20 when the checkout fails, confinement-failed as its own line", async () => {
   behave = (step) => (step === "fetch" ? { exit: 10 } : {});
   let start = containers.length;

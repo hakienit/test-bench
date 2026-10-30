@@ -79,7 +79,7 @@ export const UPDATE_REASONS: Record<string, string> = {
   "folder-missing": "The folder is missing on the VM. Use Try again to copy it again.",
   "host-not-allowed": "This instance may no longer send a token to this host. Ask whoever operates the VM to add it to TB_GIT_HOSTS.",
   timeout: "The update took longer than 10 minutes and was stopped.",
-  "too-large": "The repository's git data is larger than 2 GB, so the update was stopped.",
+  "too-large": "The repository's git data is larger than 2 GB even after cleaning up, so the update was stopped. Use a smaller repository or branch.",
   interrupted: "The update was stopped before it finished: Test Bench or its runner restarted, or its run was cancelled.",
 };
 

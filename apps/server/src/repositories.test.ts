@@ -2523,6 +2523,169 @@ test("AC11: a run on a repository holding a full id records its first 12 charact
   await runEnds(run.json.id);
 });
 
+// TB-018 (ADR 0010): the fetch's cleanup lines and size marker. Criterion numbers are TB-018's.
+const CLEANED = "Cleaned up git data: 1.4 GB to 610 MB";
+const PRUNE_MARKER = "TEST_BENCH_PRUNE " + JSON.stringify({ before: 1_503_238_554, after: 639_631_360 });
+const cleanup: Array<["stdout", string]> = [["stdout", CLEANED + "\n"], ["stdout", PRUNE_MARKER + "\n"]];
+/** The repository.update entries of one repository, newest first. */
+const updateEntries = async (name: string) => (await audit()).filter((entry) => entry.action === "repository.update" && entry.detail.repository === name);
+const roles = ["lead.one", "member.one", "starter.one", "settings.one", "cases.one", "admin"];
+
+test("TB-018 AC8, AC9, AC10, AC20: a prune keeps the state updating then up-to-date with no reason; members read the cleanup line as output, a Viewer and an external account read no output or size; the audit holds the sizes", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  const gate = fake().gate();
+  fake().script("update", { lines: [...cleanup, resultLine("main", full(B2), false)], hold: gate });
+  assert.equal((await press("lead.one", id)).status, 202);
+  await gate.reached;
+  const during = (await one(body.name)).git;
+  assert.deepEqual([during.state, during.reason, during.ready], ["updating", null, true], "no new state while it prunes");
+  gate.open();
+  const done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.reason, done.git.commit], ["up-to-date", null, B2]);
+  for (const account of roles) assert.deepEqual((await one(body.name, account)).git.output, [CLEANED], account + ": the line, not the marker");
+  const viewer = (await one(body.name, "viewer.one")).git;
+  assert.ok(!("output" in viewer), "a Viewer's git has no output");
+  const states = (await hosted.call(as("client.qa"), "GET", `/projects/${P()}/repository-states`)).text;
+  for (const text of [JSON.stringify(viewer), states]) assert.ok(!/Cleaned up|610|1\.4 GB|TEST_BENCH_PRUNE|1503238554|639631360/.test(text), "no size for a Viewer or an external account");
+  const [entry] = await updateEntries(body.name);
+  assert.deepEqual([entry!.detail.pruned, entry!.detail.sizeBefore, entry!.detail.sizeAfter, entry!.detail.outcome], [true, 1_503_238_554, 639_631_360, "up-to-date"]);
+
+  // A later update without a prune clears the line and audits pruned false, with no sizes.
+  fake().script("update", { lines: [resultLine("main", full(C3), false)] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  assert.deepEqual((await idle(body.name)).git.output, []);
+  const [next] = await updateEntries(body.name);
+  assert.equal(next!.detail.pruned, false);
+  assert.ok(!("sizeBefore" in next!.detail) && !("sizeAfter" in next!.detail));
+});
+
+test("TB-018 AC10, AC8: a prune with a changed lockfile still ends up-to-date and keeps the line through the install: success, no lockfile, and a failing install (the line first)", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  fake().script("update", { lines: [...cleanup, resultLine("main", full(B2), true)] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  let done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.dependencies, done.git.output], ["up-to-date", "installed", [CLEANED]]);
+  assert.deepEqual(opsOf(), ["update", "install", "browsers"].map((op) => op + ":" + body.folder));
+
+  fake().script("update", { lines: [...cleanup, resultLine("main", full(C3), true)] });
+  fake().script("install", { refuse: { status: 400, error: "no-lockfile" } });
+  assert.equal((await press("lead.one", id)).status, 202);
+  done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.dependencies, done.git.dependenciesReason, done.git.output], ["up-to-date", "manual", "no-lockfile", [CLEANED]]);
+
+  fake().script("update", { lines: [...cleanup, resultLine("main", full(D4), true)] });
+  fake().script("install", { exit: 1, lines: [["stderr", "ERR_PNPM_FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE\n"]] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.dependencies, done.git.dependenciesReason], ["up-to-date", "failed", "install-failed"]);
+  assert.deepEqual(done.git.output, [CLEANED, "ERR_PNPM_FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE"], "the cleanup line, then the install's lines");
+});
+
+test("TB-018 AC12, AC20: an update still too large after its cleanup (exit 14) fails too-large, keeps commit and code ready; the output holds the cleanup line and never the marker; the audit has the sizes", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  fake().script("update", { lines: cleanup, exit: 14 });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const failed = await idle(body.name);
+  assert.deepEqual([failed.git.state, failed.git.reason, failed.git.commit, failed.git.ready, failed.git.dependencies], ["failed", "too-large", A1, true, "installed"]);
+  assert.ok(failed.git.output.includes(CLEANED), JSON.stringify(failed.git.output));
+  assert.ok(!failed.git.output.some((line: string) => line.includes("TEST_BENCH_PRUNE")), "the marker is not stored output");
+  const viewer = (await one(body.name, "viewer.one")).git;
+  assert.deepEqual([viewer.state, viewer.reason], ["failed", "too-large"]);
+  assert.ok(!("output" in viewer));
+  const [entry] = await updateEntries(body.name);
+  assert.deepEqual([entry!.detail.outcome, entry!.detail.pruned, entry!.detail.sizeBefore, entry!.detail.sizeAfter], ["too-large", true, 1_503_238_554, 639_631_360]);
+  // Update now works again from there.
+  fake().script("update", { lines: [resultLine("main", full(B2), false)] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const ok = await idle(body.name);
+  assert.deepEqual([ok.git.state, ok.git.reason, ok.git.commit], ["up-to-date", null, B2]);
+});
+
+test("TB-018 AC14: a failed cleanup does not fail the update: the Cleanup failed line is kept as output, state up-to-date, reason null, pruned false", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  fake().script("update", { lines: [["stdout", "Cleanup failed: took too long\n"], resultLine("main", full(B2), false)] });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.reason, done.git.commit, done.git.output], ["up-to-date", null, B2, ["Cleanup failed: took too long"]]);
+  const [entry] = await updateEntries(body.name);
+  assert.equal(entry!.detail.pruned, false, "no marker, no prune");
+  assert.ok(!("sizeBefore" in entry!.detail));
+  assert.ok(!("output" in (await one(body.name, "viewer.one")).git));
+});
+
+test("TB-018 AC10, AC20: only stdout counts: a marker or cleanup line on stderr is ignored, and a marker that is not two non-negative safe integers never makes pruned true or reaches the output", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  const bad = ['{"before":-1,"after":5}', '{"before":1.5,"after":2}', '{"before":"1","after":2}', '{"before":9007199254740993,"after":1}', '{"before":1}', "[1,2]", "not json", ""];
+  const lines: Array<["stdout" | "stderr", string]> = [
+    ["stderr", PRUNE_MARKER + "\n"],
+    ["stderr", "Cleaned up git data: forged\n"],
+    ["stderr", "Cleanup failed: forged\n"],
+    ...bad.map((text): ["stdout", string] => ["stdout", `TEST_BENCH_PRUNE ${text}\n`]),
+    resultLine("main", full(B2), false),
+  ];
+  fake().script("update", { lines });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const done = await idle(body.name);
+  assert.deepEqual([done.git.state, done.git.reason, done.git.output], ["up-to-date", null, []]);
+  const [entry] = await updateEntries(body.name);
+  assert.equal(entry!.detail.pruned, false);
+  assert.ok(!("sizeBefore" in entry!.detail) && !("sizeAfter" in entry!.detail));
+});
+
+test("TB-018 AC20: a refusal by the launcher and a runner that is down audit pruned false, no sizes; a clone audits pruned too", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  fake().script("update", { refuse: { status: 409, error: "folder-in-use" } });
+  assert.equal((await press("lead.one", id)).status, 202);
+  await idle(body.name);
+  fake().down = true;
+  try {
+    assert.equal((await press("lead.one", id)).status, 202);
+    await until("the update to fail", async () => ((await one(body.name)).git.reason === "runner-unavailable") && true);
+  } finally {
+    fake().down = false;
+  }
+  await idle(body.name);
+  const entries = await updateEntries(body.name);
+  assert.deepEqual(entries.slice(0, 2).map((entry) => [entry.detail.outcome, entry.detail.pruned, "sizeBefore" in entry.detail]), [["runner-unavailable", false, false], ["folder-in-use", false, false]]);
+
+  // The clone's own entry carries the same fields.
+  fake().script("clone", { lines: [...cleanup, resultLine("main", full(B2))] });
+  const second = spec({ tokenUsername: USER });
+  assert.equal((await connect(second)).status, 201);
+  const cloned = await idle(second.name);
+  assert.deepEqual(cloned.git.output, [CLEANED]);
+  const entry = (await audit()).find((item) => item.action === "repository.clone" && item.detail.repository === second.name)!;
+  assert.deepEqual([entry.detail.pruned, entry.detail.sizeBefore, entry.detail.sizeAfter], [true, 1_503_238_554, 639_631_360]);
+});
+
+test("TB-018 AC18, AC20: a token in a cleanup line or a marker is redacted in the output and never reaches the audit entry or any response", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  fake().script("update", {
+    lines: [
+      ["stdout", `Cleanup failed: ${TOKEN} and ${USER}:${TOKEN} and ${b64(`${USER}:${TOKEN}`)}\n`],
+      ["stdout", `TEST_BENCH_PRUNE ${JSON.stringify({ before: 10, after: 5, token: TOKEN, user: USER })}\n`],
+      resultLine("main", full(B2), false),
+    ],
+  });
+  assert.equal((await press("lead.one", id)).status, 202);
+  const done = await idle(body.name);
+  assert.equal(done.git.output.length, 1);
+  assert.match(done.git.output[0], /^Cleanup failed: /);
+  assert.ok(done.git.output[0].includes("[secret]"), done.git.output[0]);
+  for (const needle of ENCODED) assert.ok(!done.git.output.join("\n").includes(needle), "output holds " + needle.slice(0, 12));
+  const [entry] = await updateEntries(body.name);
+  assert.deepEqual([entry!.detail.pruned, entry!.detail.sizeBefore, entry!.detail.sizeAfter], [true, 10, 5]);
+  assert.deepEqual(Object.keys(entry!.detail).sort(), ["outcome", "projectId", "pruned", "repository", "sizeAfter", "sizeBefore", "trigger", "user"]);
+  clean("audit", JSON.stringify(await audit()));
+});
+
 test("every response of the whole file held no token, user name or encoded pair (AC28, AC29)", () => {
   assert.ok(hosted.seen.length > 100, "responses were collected: " + hosted.seen.length);
   for (const [index, text] of hosted.seen.entries()) {

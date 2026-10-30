@@ -51,6 +51,8 @@ export const JOB_TIMEOUT_MS = 10 * 60_000;
 const MAX_JOB_OUTPUT_BYTES = 4 * 1024 * 1024;
 const OUTPUT_LINES = 50;
 const RESULT = "TEST_BENCH_RESULT ";
+const PRUNED = "TEST_BENCH_PRUNE ";
+const CLEANUP = /^(Cleaned up git data|Cleanup failed): /;
 
 const CLONE_EXITS: Record<number, string> = {
   10: "authentication-failed",
@@ -160,11 +162,17 @@ export interface Job {
 
 const newJobId = () => "JOB-" + new Date().toISOString().replace(/[-:]|\.\d{3}/g, "") + "-" + randomBytes(4).toString("hex").toUpperCase();
 
-/** One launcher step. Lines are redacted for the credential before they are kept (the last 50). */
+/**
+ * One launcher step. Lines are redacted for the credential before they are kept (the last 50). From stdout only (git's
+ * stderr cannot spoof them) the fetch's cleanup lines are also kept as `notes`, and its size marker is read as `prune`
+ * (kept out of the lines; ignored unless two non-negative integers).
+ */
 async function step(job: Job, body: Record<string, unknown>, redact: (text: string) => string = (text) => text) {
   const lines: string[] = [];
+  const notes: string[] = [];
   let result: string | null = null;
-  if (!job.socket) return { reason: "runner-unavailable", exitCode: null, lines, result, idle: true };
+  let prune = null as { before: number; after: number } | null; // set in the callback below
+  if (!job.socket) return { reason: "runner-unavailable", exitCode: null, lines, notes, prune, result, idle: true };
   const outcome = await runJob({
     socket: job.socket,
     body,
@@ -173,8 +181,17 @@ async function step(job: Job, body: Record<string, unknown>, redact: (text: stri
     signal: job.signal,
     onLine: (line, stream) => {
       if (stream === "stdout" && line.startsWith(RESULT)) result = line.slice(RESULT.length);
+      if (stream === "stdout" && line.startsWith(PRUNED)) {
+        try {
+          const { before, after } = JSON.parse(line.slice(PRUNED.length)) as { before?: unknown; after?: unknown };
+          if (!prune && Number.isSafeInteger(before) && Number.isSafeInteger(after) && (before as number) >= 0 && (after as number) >= 0)
+            prune = { before: before as number, after: after as number };
+        } catch {}
+        return;
+      }
       // Cut long, never short: secrets are redacted again before the lines are stored.
       lines.push(redact(line).slice(0, 8192));
+      if (stream === "stdout" && CLEANUP.test(line) && notes.length < OUTPUT_LINES) notes.push(lines.at(-1)!.slice(0, 500));
       if (lines.length > OUTPUT_LINES) lines.shift();
     },
   });
@@ -186,7 +203,7 @@ async function step(job: Job, body: Record<string, unknown>, redact: (text: stri
         ? "runner-unavailable"
         : (outcome.refused ??
           (outcome.timedOut ? "timeout" : outcome.cancelled ? "interrupted" : outcome.outputLimited || outcome.exitCode === null ? "failed" : null));
-  return { reason, exitCode: outcome.exitCode, lines, result, idle: outcome.idle };
+  return { reason, exitCode: outcome.exitCode, lines, notes, prune, result, idle: outcome.idle };
 }
 
 /** Failed output for the members: the project's secrets redacted too, each line cut to 500 characters. */
@@ -217,13 +234,16 @@ function parseResult(result: string | null): { branch: string; commit: string; l
 /**
  * A clone (TB-003) or an update (TB-004, ADR 0008): the token-sending fetch, then the checkout. A failure never clears
  * the last good commit. Returns the outcome (`lockfileChanged` true only on success), or null when the connection is gone.
+ * `notes` are the fetch's cleanup lines (TB-018), only on success: the install keeps them in front of its own output.
  */
-async function fetchJob(job: Job, op: "clone" | "update"): Promise<{ reason: string | null; lockfileChanged: boolean } | null> {
+async function fetchJob(job: Job, op: "clone" | "update"): Promise<{ reason: string | null; lockfileChanged: boolean; notes: string[] } | null> {
   updateRepositoryGit(job.db, job.repositoryId, { state: op === "clone" ? "cloning" : "updating", reason: null });
   let scratch: string | null = null;
   let keepScratch = false;
   let reason: string | null = op + "-failed";
   let lockfileChanged = false;
+  let notes: string[] = [];
+  let prune: { before: number; after: number } | null = null;
   try {
     const git = getRepositoryGit(job.db, job.repositoryId);
     if (!git) return null;
@@ -261,22 +281,24 @@ async function fetchJob(job: Job, op: "clone" | "update"): Promise<{ reason: str
       keepScratch = true;
       process.stderr.write(`runner: scratch-kept ${jobId}\n`);
     }
+    prune = ran.prune;
     const result = ran.reason === null && ran.exitCode === 0 ? parseResult(ran.result) : null;
     reason = result ? null : ran.reason !== null ? (CLONE_REASONS.has(ran.reason) ? ran.reason : op + "-failed") : (CLONE_EXITS[ran.exitCode!] ?? op + "-failed");
     // A clone always installs; an update only when a lockfile changed.
     lockfileChanged = op === "clone" || result?.lockfileChanged === true;
-    if (result)
+    if (result) {
+      notes = ran.notes;
       updateRepositoryGit(job.db, job.repositoryId, {
         state: "up-to-date",
         reason: null,
         checkedOutBranch: result.branch,
         commit: result.commit,
         updatedAt: new Date().toISOString(),
-        output: [],
+        output: notes,
         // The install follows in the same slot: the row shows it as waiting from now, never idle in between.
         ...(lockfileChanged ? { dependencies: "waiting" as const, dependenciesReason: null } : {}),
       });
-    else updateRepositoryGit(job.db, job.repositoryId, { state: "failed", reason, output: storedOutput(job, ran.lines) });
+    } else updateRepositoryGit(job.db, job.repositoryId, { state: "failed", reason, output: storedOutput(job, ran.lines) });
     // Connected without a branch: GitLab's default branch becomes the repository's (agent jobs start from it).
     const checkedOut = result && git.branch === null ? repositoryBranch(result.branch) : null;
     if (checkedOut && checkedOut !== repository.defaultBranch) setDefaultBranch(job.db, job.repositoryId, checkedOut);
@@ -285,8 +307,9 @@ async function fetchJob(job: Job, op: "clone" | "update"): Promise<{ reason: str
   } finally {
     if (scratch && !keepScratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
-  auditGit(job.db, op, job.repositoryId, job.user, reason ?? "up-to-date", op === "update" ? { trigger: job.trigger, runId: job.runId } : {});
-  return { reason, lockfileChanged: !reason && lockfileChanged };
+  const pruned = prune ? { pruned: true, sizeBefore: prune.before, sizeAfter: prune.after } : { pruned: false };
+  auditGit(job.db, op, job.repositoryId, job.user, reason ?? "up-to-date", { ...(op === "update" ? { trigger: job.trigger, runId: job.runId } : {}), ...pruned });
+  return { reason, lockfileChanged: !reason && lockfileChanged, notes: reason ? [] : notes };
 }
 
 /**
@@ -301,20 +324,23 @@ export function abortedBeforeInstall(job: Job, done: { lockfileChanged: boolean 
 
 async function cloneJob(job: Job) {
   const done = await fetchJob(job, "clone");
-  if (done?.lockfileChanged && !abortedBeforeInstall(job, done)) await installJob(job);
+  if (done?.lockfileChanged && !abortedBeforeInstall(job, done)) await installJob(job, done.notes);
 }
 
 /** "Update now" and a branch change, in the repository lane; the install follows in the same slot when a lockfile changed. */
 async function laneUpdateJob(job: Job) {
   const done = await updateJob(job);
-  if (done?.lockfileChanged && !abortedBeforeInstall(job, done)) await installJob(job);
+  if (done?.lockfileChanged && !abortedBeforeInstall(job, done)) await installJob(job, done.notes);
 }
 
 /** An update alone: a run's turn (apps/server/src/runs.ts) shows the install as its own phase. */
 export const updateJob = (job: Job) => fetchJob(job, "update");
 
-/** Dependencies, then the repository's own Playwright browsers; one audit entry for the sequence. */
-export async function installJob(job: Job) {
+/**
+ * Dependencies, then the repository's own Playwright browsers; one audit entry for the sequence. `notes` are the
+ * update's cleanup lines: kept as the output on success, in front of the install's lines on failure.
+ */
+export async function installJob(job: Job, notes: string[] = []) {
   updateRepositoryGit(job.db, job.repositoryId, { dependencies: "installing", dependenciesReason: null });
   let reason: string | null = "install-failed";
   let output: string[] = [];
@@ -324,7 +350,7 @@ export async function installJob(job: Job) {
     reason = install.reason ?? (install.exitCode === 0 ? null : "install-failed");
     output = install.lines;
     if (reason === "no-lockfile") {
-      updateRepositoryGit(job.db, job.repositoryId, { dependencies: "manual", dependenciesReason: "no-lockfile", output: [] });
+      updateRepositoryGit(job.db, job.repositoryId, { dependencies: "manual", dependenciesReason: "no-lockfile", output: notes });
       auditGit(job.db, "install", job.repositoryId, job.user, "manual", { runId: job.runId });
       return;
     }
@@ -337,7 +363,7 @@ export async function installJob(job: Job) {
     updateRepositoryGit(
       job.db,
       job.repositoryId,
-      reason ? { dependencies: "failed", dependenciesReason: reason, output: storedOutput(job, output) } : { dependencies: "installed", dependenciesReason: null, output: [] },
+      reason ? { dependencies: "failed", dependenciesReason: reason, output: storedOutput(job, [...notes, ...output]).slice(-OUTPUT_LINES) } : { dependencies: "installed", dependenciesReason: null, output: notes },
     );
   } catch {
     updateRepositoryGit(job.db, job.repositoryId, { dependencies: "failed", dependenciesReason: reason ?? "install-failed" });

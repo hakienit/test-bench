@@ -469,7 +469,7 @@ test("TB-004 AC1, AC10, AC62, AC52: a run updates before its suite from the last
     assert.equal(getRepositoryGit(db, repository.id)!.commit, full("bbbbbbbbbbbb"), "AC2: the repository stores the full id");
     assert.equal(hosted.repositoryBusy(repository.id), false);
     const entry = listAudit(db, 100).find((item) => item.action === "repository.update" && item.detail.runId === run.id);
-    assert.deepEqual(entry!.detail, { projectId, repository: repository.name, trigger: "run", runId: run.id, outcome: "up-to-date" });
+    assert.deepEqual(entry!.detail, { projectId, repository: repository.name, trigger: "run", runId: run.id, pruned: false, outcome: "up-to-date" }, "TB-018 AC20: pruned is always there");
     assert.ok(!JSON.stringify(listAudit(db, 500)).includes(CANARY) && !JSON.stringify(listAudit(db, 500)).includes(USER_CANARY));
   }));
 
@@ -538,6 +538,53 @@ test("TB-004 AC6, AC41, AC49: a changed lockfile: install and browsers run after
     assert.deepEqual(sent(), ["update", "install", "browsers", "run"]);
     assert.equal(runCode(db, run.id)!.commit, "cccccccccccc", "AC11: 12 characters");
     for (const job of fake.jobs().slice(1)) assert.equal(job.env?.TB_GIT_TOKEN, undefined, job.body!.op + ": no token");
+  }));
+
+const CLEANED = "Cleaned up git data: 1.4 GB to 610 MB";
+const PRUNE_MARKER = "TEST_BENCH_PRUNE " + JSON.stringify({ before: 1_503_238_554, after: 639_631_360 });
+const cleanup: Array<["stdout", string]> = [["stdout", CLEANED + "\n"], ["stdout", PRUNE_MARKER + "\n"]];
+
+test("TB-018 AC11, AC10, AC8, AC20: a run whose update prunes shows updating until the update ends, then the suite; no warning; the cleanup line stays as the repository's output, also through the install", () =>
+  withFake(async () => {
+    const { repository, suite } = connectedRepository();
+    const hosted = hostedManager();
+    const gate = fake.gate();
+    fake.script("update", { lines: [...cleanup, resultLine("main", full("bbbbbbbbbbbb"), false)], hold: gate });
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    await gate.reached;
+    assert.equal(runCode(db, run.id)!.phase, "updating", "updating code while the prune runs");
+    assert.equal(getRepositoryGit(db, repository.id)!.state, "updating");
+    assert.ok(!sent().includes("run"), "no suite before the update ends");
+    gate.open();
+    await hosted.whenIdle();
+    assert.deepEqual(sent(), ["update", "run"]);
+    assert.deepEqual(runCode(db, run.id), { phase: "ready", commit: "bbbbbbbbbbbb", updateReason: null, dependenciesReason: null }, "no warning");
+    const git = getRepositoryGit(db, repository.id)!;
+    assert.deepEqual([git.state, git.reason, git.output], ["up-to-date", null, [CLEANED]]);
+    const entry = listAudit(db, 100).find((item) => item.action === "repository.update" && item.detail.runId === run.id);
+    assert.deepEqual(entry!.detail, { projectId, repository: repository.name, trigger: "run", runId: run.id, pruned: true, sizeBefore: 1_503_238_554, sizeAfter: 639_631_360, outcome: "up-to-date" });
+
+    // A changed lockfile: the install's success keeps the line (it used to clear the output).
+    fake.script("update", { lines: [...cleanup, resultLine("main", full("cccccccccccc"), true)] });
+    const second = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    assert.equal(runCode(db, second.id)!.updateReason, null);
+    assert.deepEqual(getRepositoryGit(db, repository.id)!.output, [CLEANED], "kept through a successful install");
+    assert.equal(getRepositoryGit(db, repository.id)!.dependencies, "installed");
+  }));
+
+test("TB-018 AC13, AC12: a run whose update prunes and is still too large (exit 14) goes on the last good commit with the too-large warning; the cleanup line stays, the marker does not", () =>
+  withFake(async () => {
+    const { repository, suite } = connectedRepository();
+    const hosted = hostedManager();
+    fake.script("update", { lines: cleanup, exit: 14 });
+    const run = track(hosted.enqueue({ suiteId: suite.id }));
+    await hosted.whenIdle();
+    assert.deepEqual(sent(), ["update", "run"]);
+    assert.deepEqual(runCode(db, run.id), { phase: "ready", commit: "aaaaaaaaaaaa", updateReason: "too-large", dependenciesReason: null });
+    const git = getRepositoryGit(db, repository.id)!;
+    assert.deepEqual([git.state, git.reason, git.commit, gitReady(git)], ["failed", "too-large", FULL_A, true]);
+    assert.ok(git.output.includes(CLEANED) && !git.output.some((line) => line.includes("TEST_BENCH_PRUNE")), JSON.stringify(git.output));
   }));
 
 test("TB-004 AC43: dependencies that fail after the run's install: the run goes on with dependenciesReason and no update warning", () =>

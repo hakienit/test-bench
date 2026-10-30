@@ -5,17 +5,24 @@
 //   adopt <repo> <url>                              a hand clone's .git/config gets the token-free address as origin
 // `base` is the commit the checkout last received (docs/adr/0008), "" for a first clone; it never comes from the checkout.
 // Every git call gets a fixed environment and configuration, so nothing from a checkout or the image steers it.
+// Before it contacts the host, fetch removes lock files a killed git left and, above PRUNE_BYTES, prunes the git
+// directory without the credential (TB-018): it prints "Cleaned up git data: ..." and a PRUNED marker with the sizes,
+// or "Cleanup failed: <fixed reason>", and goes on.
 // Exit codes (fetch): 0 ok, 10 authentication-failed, 11 repository-not-found, 12 branch-not-found,
-// 13 network-failed, 14 too-large, 19 anything else; checkout: 0 or 20; adopt: 0 or 19.
+// 13 network-failed, 14 too-large (also when still above the limit after a prune), 19 anything else;
+// checkout: 0 or 20; adopt: 0 or 19.
 // Plain JavaScript, like run-exec.mjs: it runs in the job container without type stripping.
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { lstat, readdir } from "node:fs/promises";
+import { lstat, readdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize } from "node:path";
 
 export const RESULT = "TEST_BENCH_RESULT";
 export const MAX_GIT_BYTES = 2 * 1024 ** 3;
+export const PRUNE_BYTES = 1024 ** 3;
+export const PRUNE_TIMEOUT_MS = 5 * 60_000;
+export const PRUNED = "TEST_BENCH_PRUNE";
 const USERNAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,254}$/;
 const MAX_CAPTURE = 64 * 1024;
 // 12 characters is for rows stored before TB-017 (docs/adr/0009); the fetch step prints the full id.
@@ -34,6 +41,17 @@ const SAFE_CONFIG = [
   ["gc.auto", "0"],
   ["maintenance.auto", "false"],
 ];
+/** The only keys `init --bare` and this script write; any other key could name a command `git prune` runs. */
+const PRUNE_KEYS = new Set([
+  "core.repositoryformatversion",
+  "core.filemode",
+  "core.bare",
+  "core.ignorecase",
+  "core.precomposeunicode",
+  "core.symlinks",
+  "extensions.objectformat",
+  "remote.origin.url",
+]);
 
 /** An https address without user info, query or fragment, exactly as URL writes it (TB-003 field rules). */
 export function validUrl(url) {
@@ -116,10 +134,13 @@ function redactor(credential) {
 
 const defaultWrite = (stream, text) => void process[stream].write(text);
 
-/** Runs git without a shell; stderr goes on to `write` line by line through `redact`. */
-function git(args, env, { write, redact = (text) => text, watch }) {
+/**
+ * Runs git without a shell; stderr goes on to `write` line by line through `redact`. `detached` puts git and the
+ * children it starts (pack-objects) in their own process group, so `killGroup` stops them all.
+ */
+function git(args, env, { write, redact = (text) => text, watch, detached = false }) {
   return new Promise((resolve) => {
-    const child = spawn("git", args, { env, cwd: "/", stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("git", args, { env, cwd: "/", stdio: ["ignore", "pipe", "pipe"], detached });
     let stdout = "";
     let stderr = "";
     let line = "";
@@ -153,6 +174,108 @@ async function treeSize(root) {
   return total;
 }
 
+/**
+ * Git data size as shown to members: "1.5 GB" from 1 GiB on, else whole MB (1024 based, like the 2 GB limit).
+ * Rounded down, so nothing under 1 GiB reads "1024 MB" and nothing under 2 GiB reads "2.0 GB".
+ */
+export function gitSize(bytes) {
+  return bytes >= 1024 ** 3 ? `${(Math.floor((bytes * 10) / 1024 ** 3) / 10).toFixed(1)} GB` : `${Math.floor(bytes / 1024 ** 2)} MB`;
+}
+
+/** Real directories directly under `dir` and their files, links never followed; [] when `dir` is not a real directory. */
+async function entries(dir) {
+  if (!(await lstat(dir).catch(() => null))?.isDirectory()) return [];
+  return (await readdir(dir, { withFileTypes: true }).catch(() => [])).map((entry) => ({ entry, path: join(dir, entry.name) }));
+}
+
+/**
+ * Lock files and half-written packs (.tmp-*, tmp_*) a killed git left (one job at a time uses the git directory);
+ * removes regular files only.
+ */
+async function clearLocks(gitDir) {
+  const found = ["shallow.lock", "HEAD.lock", "config.lock", "packed-refs.lock"].map((name) => join(gitDir, name));
+  const walk = async (dir) => {
+    for (const { entry, path } of await entries(dir)) {
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.name.endsWith(".lock")) found.push(path);
+    }
+  };
+  await walk(join(gitDir, "refs"));
+  if ((await lstat(join(gitDir, "objects")).catch(() => null))?.isDirectory())
+    for (const { entry, path } of await entries(join(gitDir, "objects", "pack")))
+      if (entry.name.endsWith(".keep") || entry.name.startsWith(".tmp-") || entry.name.startsWith("tmp_")) found.push(path);
+  for (const path of found) if ((await lstat(path).catch(() => null))?.isFile()) await unlink(path).catch(() => {});
+}
+
+/**
+ * Drops what no ref reaches, with the base pinned as refs/test-bench/base first; no gc, maintenance or reflog expire.
+ * Branch refs other than HEAD's branch and its refs/remotes/origin twin are deleted, so an old branch's objects go.
+ * Returns null when done or the fixed reason for "Cleanup failed"; at `timeoutMs` the running git and its children
+ * are killed.
+ */
+async function prune(gitDir, base, local, packing, io, timeoutMs) {
+  let child = null;
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    if (child) killGroup(child);
+  }, timeoutMs);
+  const watch = (started) => {
+    child = started;
+    if (late) killGroup(started);
+    return () => (child = null);
+  };
+  const options = { ...io, watch, detached: true };
+  const run = (args, env = local) => git(args, env, options);
+  const exited = (code) => (code === null ? "git was stopped" : `git exited with code ${code}`);
+  try {
+    // No --includes: an include.path key is refused, never followed.
+    const listed = await run(["config", "--file", join(gitDir, "config"), "--name-only", "--list"]);
+    if (late) return "took too long";
+    if (listed.code !== 0 || listed.stdout.split("\n").some((key) => key && !PRUNE_KEYS.has(key.toLowerCase()))) return "unexpected git settings";
+    const from = await resolveBase(base, local, options);
+    if (late) return "took too long";
+    const pinned = await run(from ? ["update-ref", "refs/test-bench/base", from] : ["update-ref", "-d", "refs/test-bench/base"]);
+    if (late) return "took too long";
+    if (pinned.code !== 0) return "the last good commit could not be kept";
+    const head = await run(["symbolic-ref", "-q", "HEAD"]);
+    if (late) return "took too long";
+    if (head.code !== 0) return exited(head.code);
+    const branch = head.stdout.trim();
+    const keep = new Set([branch, "refs/remotes/origin/" + branch.slice("refs/heads/".length)]);
+    const refs = await run(["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+    if (late) return "took too long";
+    if (refs.code !== 0) return exited(refs.code);
+    for (const ref of refs.stdout.split("\n")) {
+      if (!ref || keep.has(ref)) continue;
+      // --no-deref: a symbolic ref goes itself, never the branch it points at.
+      const deleted = await run(["update-ref", "--no-deref", "-d", ref]);
+      if (late) return "took too long";
+      if (deleted.code !== 0) return exited(deleted.code);
+    }
+    for (const [args, env] of [
+      [["repack", "-a", "-d", "-q"], packing],
+      [["prune", "--expire=now"], local],
+    ]) {
+      const done = await run(args, env);
+      if (late) return "took too long";
+      if (done.code !== 0) return exited(done.code);
+    }
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** SIGKILL to the process group of a `detached` git; the child alone when the group is gone or never started. */
+function killGroup(child) {
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
+    child.kill("SIGKILL");
+  }
+}
+
 const absolute = (path) => typeof path === "string" && isAbsolute(path) && normalize(path) === path && path !== "/";
 const validBase = (base) => base === "" || BASE.test(base);
 
@@ -170,7 +293,7 @@ async function resolveBase(base, env, io) {
  * never passes it.
  */
 export async function fetchCommand(args, env = process.env, options = {}) {
-  const { write = defaultWrite, testEnv = {}, maxBytes = MAX_GIT_BYTES, intervalMs = 2000 } = options;
+  const { write = defaultWrite, testEnv = {}, maxBytes = MAX_GIT_BYTES, intervalMs = 2000, pruneBytes = PRUNE_BYTES, pruneTimeoutMs = PRUNE_TIMEOUT_MS } = options;
   const credential = takeCredential(env);
   const [gitDir, url, branch, base] = args;
   if (!credential || args.length !== 4 || !absolute(gitDir) || !validUrl(url) || (branch !== "" && !validBranch(branch)) || !validBase(base)) return 19;
@@ -182,6 +305,26 @@ export async function fetchCommand(args, env = process.env, options = {}) {
 
   if (!(await lstat(join(gitDir, "HEAD")).catch(() => null))) {
     if ((await git(["init", "--bare", "--quiet", "--template="], local, io)).code !== 0) return 19;
+  }
+  await clearLocks(gitDir);
+  const before = await treeSize(gitDir);
+  if (before > pruneBytes) {
+    // `local` has no credential header; takeCredential already removed TB_GIT_* from `env`.
+    const packing = { ...testEnv, ...gitEnv(env, { GIT_DIR: gitDir }, [
+      ["repack.writeBitmaps", "false"],
+      // Bounded memory and CPU in the job container.
+      ["pack.threads", "1"],
+      ["pack.windowMemory", "256m"],
+      ["core.bigFileThreshold", "64m"],
+    ]) };
+    const reason = await prune(gitDir, base, local, packing, io, pruneTimeoutMs);
+    const after = await treeSize(gitDir);
+    if (reason) write("stdout", `Cleanup failed: ${reason}\n`);
+    else {
+      write("stdout", `Cleaned up git data: ${gitSize(before)} to ${gitSize(after)}\n`);
+      write("stdout", `${PRUNED} ${JSON.stringify({ before, after })}\n`);
+    }
+    if (after > maxBytes) return 14;
   }
   let name = branch;
   if (name) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, realpath, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, request, type Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { hostname, tmpdir } from "node:os";
@@ -592,4 +592,115 @@ test("TB-020 AC5, AC7: prepare turns a memory kill into LauncherError out-of-mem
     if (saved === undefined) delete process.env.TB_JOB_MEMORY;
     else process.env.TB_JOB_MEMORY = saved;
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// TB-011: a linked browsers folder is never written through (install) or mounted (run). Criterion numbers are the spec's.
+// ---------------------------------------------------------------------------------------------------------------------
+// A junction needs no privilege on Windows and is a plain link elsewhere.
+const link = (target: string, path: string) => symlink(target, path, "junction");
+
+/** Replaces `<volume>/ms-playwright` by what `build` makes, runs `use`, shows nothing was written through a link, restores it. */
+async function withBrowsersFolder(build: (shared: string, outside: string) => Promise<void>, use: () => Promise<void>) {
+  const shared = join(volumeRoot, "ms-playwright");
+  const kept = shared + ".kept";
+  const outside = join(base, "outside-" + randomUUID());
+  await mkdir(outside, { recursive: true });
+  await rename(shared, kept);
+  try {
+    await build(shared, outside);
+    await use();
+    assert.deepEqual(await readdir(outside), [], "nothing written through the link");
+  } finally {
+    await rm(shared, { recursive: true, force: true });
+    await rename(kept, shared);
+  }
+}
+
+const PW_NAME = "pwprep";
+const prepareBrowsers = () => prepare(["--docker", engineSocket, "--data-dir", dataDir, "browsers", PW_NAME]);
+const refusedNotAllowed = (error: unknown) => error instanceof LauncherError && error.message === "repository-not-allowed" && error.status === 400;
+
+test("TB-011 AC14, AC15, AC16: prepare browsers refuses repository-not-allowed, with no container, when ms-playwright/<name> is a link or a file or ms-playwright is a link", async () => {
+  const tool = join(volumeRoot, "repos", PW_NAME, "node_modules", "@playwright", "test");
+  await mkdir(tool, { recursive: true });
+  await writeFile(join(tool, "cli.js"), "");
+  const cases: Array<[string, (shared: string, outside: string) => Promise<void>]> = [
+    [
+      "AC14: the repository's own folder is a link",
+      async (shared, outside) => {
+        await mkdir(shared);
+        await link(outside, join(shared, PW_NAME));
+      },
+    ],
+    [
+      "AC15: the repository's own folder is a file",
+      async (shared) => {
+        await mkdir(shared);
+        await writeFile(join(shared, PW_NAME), "");
+      },
+    ],
+    ["AC16: ms-playwright itself is a link", async (shared, outside) => link(outside, shared)],
+  ];
+  for (const [label, build] of cases) {
+    const before = engine.containers.length;
+    await withBrowsersFolder(build, async () => {
+      await assert.rejects(prepareBrowsers(), refusedNotAllowed, label);
+    });
+    assert.equal(engine.containers.length, before, label + ": no container created");
+  }
+});
+
+test("TB-011 AC14: control: with real folders prepare browsers goes on and mounts its own folder read-write at the shared path", async () => {
+  engine.output = [[1, SENTINEL + "\n"]];
+  engine.exitCode = 0;
+  const before = engine.containers.length;
+  await withBrowsersFolder(
+    async (shared) => void (await mkdir(join(shared, PW_NAME), { recursive: true })),
+    async () => {
+      assert.equal(await prepareBrowsers(), 0);
+      const made = engine.containers.slice(before);
+      assert.ok(made.length >= 2, "the folder step and the install step");
+      const shared = join(volumeRoot, "ms-playwright");
+      const install = made.at(-1)!.body.HostConfig.Mounts.find((mount: any) => mount.Target === shared);
+      assert.deepEqual([install?.ReadOnly, install?.VolumeOptions.Subpath], [false, `ms-playwright/${PW_NAME}`]);
+    },
+  );
+});
+
+test("TB-011 AC14: a folder the helper container did not make as a real folder is refused before the install container", async () => {
+  engine.output = [[1, SENTINEL + "\n"]];
+  engine.exitCode = 0;
+  const before = engine.containers.length;
+  // The stand-in Engine makes no folder: after the folder step ms-playwright/<name> is still missing.
+  await withBrowsersFolder(
+    async () => {},
+    async () => {
+      await assert.rejects(prepareBrowsers(), refusedNotAllowed);
+    },
+  );
+  const made = engine.containers.slice(before);
+  assert.equal(made.length, 1, "only the folder step ran");
+  assert.ok(made[0]!.body.Cmd.includes("/usr/bin/mkdir"));
+});
+
+test("TB-011 AC17: ms-playwright/sample is a link: the run starts and its container has no mount at the shared browsers path", async () => {
+  engine.output = [[1, SENTINEL + "\n"]];
+  engine.exitCode = 0;
+  const shared = join(volumeRoot, "ms-playwright");
+  await withBrowsersFolder(
+    async (shared, outside) => {
+      await mkdir(shared);
+      await link(outside, join(shared, "sample"));
+    },
+    async () => {
+      const reply = await call("/run", runBody()).done;
+      assert.equal(reply.status, 200, reply.text);
+      assert.deepEqual(reply.lines.at(-1), { exit: 0 });
+      const mounts: any[] = engine.containers.at(-1)!.body.HostConfig.Mounts;
+      assert.ok(!mounts.some((mount) => mount.Target === shared), "no mount at the browsers path");
+      assert.ok(!mounts.some((mount) => String(mount.VolumeOptions.Subpath).startsWith("ms-playwright")), "no mount of the linked folder");
+      assert.equal(mounts.length, 3, "the repository, the scratch folder and the artifacts only");
+    },
+  );
 });

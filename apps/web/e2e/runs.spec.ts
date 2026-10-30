@@ -56,7 +56,8 @@ test("add suites, run them, read results, rerun failed cases and see screenshots
   await runOnly(page, "Unit", "1");
   await expect(page.getByRole("heading", { level: 1, name: /^Unit · #/ })).toBeVisible();
   await expect(page.getByText(/· 1 worker/)).toBeVisible();
-  await expect(page.getByText(/^Finished · /)).toBeVisible({ timeout: 60_000 });
+  // The run bar under the page also says "Finished · <label> …" once the run ends: the badge is the one inside <main>.
+  await expect(page.getByRole("main").getByText(/^Finished · /)).toBeVisible({ timeout: 60_000 });
   await page.getByRole("radio", { name: "Results" }).click();
   await expect(page.getByRole("row", { name: /SUM02/ }).getByRole("img", { name: "failed" })).toBeVisible();
   await page.getByRole("button", { name: /^Passed/ }).click();
@@ -95,7 +96,7 @@ test("add suites, run them, read results, rerun failed cases and see screenshots
   await axe(page);
   await page.getByRole("button", { name: "Rerun failed (1)" }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: /^UI · rerun · #/ })).toBeVisible();
-  await expect(page.getByText(/^Finished · /)).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByRole("main").getByText(/^Finished · /)).toBeVisible({ timeout: 90_000 });
   await page.getByRole("radio", { name: "Results" }).click();
   await expect(page.getByRole("row", { name: /UI02/ })).toBeVisible();
   await expect(page.getByRole("row", { name: /UI01/ })).toHaveCount(0);

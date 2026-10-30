@@ -25,6 +25,7 @@ import {
   Vault,
   VaultError,
 } from "@test-bench/vault";
+import { sweepScratch } from "@test-bench/runners";
 import { AgentManager } from "./agent.ts";
 import { RunManager } from "./runs.ts";
 import { createBenchServer, HOST } from "./server.ts";
@@ -139,6 +140,8 @@ const runs = new RunManager(db, vault, dataDir, {
   // Connections exist only on hosted instances.
   gitHosts: publicOrigin ? gitHosts : [],
 });
+// Hosted: scratch folders kept by an earlier process (ADR 0012). Listed now, before any request can start a run or job.
+if (publicOrigin && values["run-socket"]) void sweepScratch(values["run-socket"], join(dataDir, "tmp"));
 const agent = new AgentManager(db, vault, runs, dataDir);
 if (values["insecure-agent-scripts"]) {
   const dir = resolve(values["insecure-agent-scripts"]);

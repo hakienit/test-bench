@@ -157,7 +157,12 @@ multi-workspace mode can partition data from there.
 Migration 9 also creates `repository_folders` (`location`, `project_id`): the project that last created or connected
 each hosted folder under `/data/repos`. It has no foreign key, so the owner survives the deletion of its repository
 or project. The migration backfills it from existing `/data/repos` rows, the first creator owning each folder.
-A connect of a folder present on the VM whose owner is another project answers `409 folder-in-use`.
+Every hosted repository row, plain or connected, claims its folder, and an add takes it over. Adding a plain
+repository answers `409 folder-in-use` when another row of any project uses the folder, or when another project
+owns it and the `runner` service still sees it on the VM; the service is asked only in that case, and
+`503 runner-unavailable` when it does not answer. A connect of a folder present on the VM whose owner is another
+project answers `409 folder-in-use`. Rows that already shared a folder are left as they are; runs on a
+cross-project pair still end `repository-not-allowed`.
 
 Migration 10 adds the nullable column `runs.code` (JSON `{phase, commit, updateReason, dependenciesReason}`): the
 code a hosted run on a GitLab-connected repository used (section 5, ADR 0008). It is null for local runs, for runs on

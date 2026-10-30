@@ -17,11 +17,16 @@ const ALL = ["cases.write", "runs.start", "suites.manage", "settings.manage", "s
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 /** Hosted with the given account and permissions, or local when `account` is null. */
-function stubServer(account: { user: ReturnType<typeof user>; permissions: string[] } | null) {
+function stubServer(account: { user: ReturnType<typeof user>; permissions: string[] } | null, addAnswer?: { status: number; error: string }) {
+  const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: string) => {
+    vi.fn(async (url: string, init?: RequestInit) => {
       const path = url.replace("/api/v1", "");
+      if (init?.method === "POST" && path === `/projects/${P}/repositories` && addAnswer) {
+        calls.push("POST " + path + " " + init.body);
+        return reply(addAnswer.status, { error: addAnswer.error });
+      }
       if (path === "/me")
         return reply(200, account ? { mode: "hosted", user: account.user, projects: { [P]: account.permissions }, permissions: [] } : { mode: "local", user: null, projects: null, permissions: [] });
       if (path === "/projects") return reply(200, [PROJECT]);
@@ -30,6 +35,7 @@ function stubServer(account: { user: ReturnType<typeof user>; permissions: strin
       return reply(200, []);
     }),
   );
+  return calls;
 }
 
 /** Like the app's Gate: the page mounts once /me has answered, so the hosted tabs exist when it reads ?tab=. */
@@ -177,5 +183,27 @@ describe("repository wording (AC14, AC15, AC22, AC23)", () => {
     await renderProject();
     await userEvent.click(screen.getByRole("tab", { name: "Repositories" }));
     expect(await screen.findByText(LOCAL_EMPTY)).toBeTruthy();
+  });
+});
+
+describe("TB-021 AC16: folder-in-use on the project page dialog", () => {
+  it("AC16: hosted 'Already on the VM': 409 folder-in-use shows the existing text and keeps what was typed", async () => {
+    const calls = stubServer(admin, { status: 409, error: "folder-in-use" });
+    await renderProject("?tab=repositories");
+    await userEvent.click(await screen.findByRole("button", { name: "Add repository" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("radio", { name: "Already on the VM" }));
+    await userEvent.type(within(dialog).getByLabelText("Name"), "web-two");
+    await userEvent.type(within(dialog).getByLabelText("Location"), "/data/repos/web");
+    const branch = within(dialog).getByLabelText("Default branch");
+    await userEvent.clear(branch);
+    await userEvent.type(branch, "trunk");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add repository" }));
+    expect(await within(dialog).findByText("This folder is used by another repository or holds other code. Choose another folder.")).toBeTruthy();
+    expect(calls.filter((call) => call.startsWith("POST"))).toHaveLength(1);
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("web-two");
+    expect((within(dialog).getByLabelText("Location") as HTMLInputElement).value).toBe("/data/repos/web");
+    expect((within(dialog).getByLabelText("Default branch") as HTMLInputElement).value).toBe("trunk");
+    expect(screen.getByRole("dialog")).toBeTruthy();
   });
 });

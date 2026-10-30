@@ -42,9 +42,10 @@ import type { GitCredential, Vault } from "@test-bench/vault";
 import type { ApiContext, Handler } from "./api.ts";
 import { HttpError, readJson } from "./http.ts";
 
-// Hosted repositories connected to GitLab (TB-003, ADR 0007): connect, change, disconnect, jobs and state. The
-// credential (token and user name) is decrypted only by the clone and update jobs, written to their 0600 run.env and
-// to nothing else. Updates (TB-004, ADR 0008) run as lane jobs ("Update now", branch change) or in a run's turn.
+// Hosted repositories connected to GitLab (TB-003, ADR 0007): connect, change, disconnect, jobs and state; a plain add
+// claims its folder as a connect does (TB-021). The credential (token and user name) is decrypted only by the clone
+// and update jobs, written to their 0600 run.env and to nothing else. Updates (TB-004, ADR 0008) run as lane jobs
+// ("Update now", branch change) or in a run's turn.
 
 const PRESENCE_TIMEOUT_MS = 3000;
 export const JOB_TIMEOUT_MS = 10 * 60_000;
@@ -123,7 +124,7 @@ async function folderMode(c: ApiContext, projectId: string, folder: string, url:
   if (!found.present) return { mode: "clone", present: false };
   // Another checkout, one whose origin cannot be read, or one another project left behind: never touched.
   if (!sameGitAddress(found.origin, url)) throw new HttpError(409, "folder-in-use");
-  const owner = folderOwner(c.db, "/data/repos/" + folder);
+  const owner = folderOwner(c.db, "/data/repos/" + folder, projectId);
   if (owner !== null && owner !== projectId) throw new HttpError(409, "folder-in-use");
   return { mode: found.managed ? "clone" : "adopt", present: true };
 }
@@ -257,7 +258,7 @@ async function fetchJob(job: Job, op: "clone" | "update"): Promise<{ reason: str
       if (!found) throw new Error((reason = "runner-unavailable"));
       if (!found.present) throw new Error((reason = "folder-missing"));
       // Another project's folder, or a hand clone that is not this adopted address, is never written.
-      const owner = folderOwner(job.db, repository.location);
+      const owner = folderOwner(job.db, repository.location, repository.projectId);
       if ((owner !== null && owner !== repository.projectId) || (!found.managed && !(git.adopted && sameGitAddress(found.origin, git.url))))
         throw new Error((reason = "folder-in-use"));
     }
@@ -445,6 +446,35 @@ export const connectRepository: Handler = hosted(async (c, [projectId], request)
   startJob(c, repository.id, mode);
   return one(c, repository, new Set(present ? [folder] : []));
 });
+
+/**
+ * POST projects/:id/repositories. Local: as before. Hosted (TB-021): one row per folder, and a folder another project
+ * owns only once it is gone from the VM; the add takes the folder over.
+ */
+export const addRepository: Handler = async (c, [projectId], request) => {
+  const input = await readJson(request);
+  if (!c.user) return createRepository(c.db, projectId!, input);
+  getProject(c.db, projectId!);
+  text(input.name, "name", 80);
+  const folder = VM_REPOSITORY.exec(typeof input.location === "string" ? input.location.trim() : "")?.[1];
+  if (!folder) throw new InputError("location", "invalid-location");
+  const location = "/data/repos/" + folder;
+  if (folderInUse(c.db, location)) throw new HttpError(409, "folder-in-use");
+  const owner = folderOwner(c.db, location, projectId);
+  if (owner !== null && owner !== projectId) {
+    // Another project's left-over code is never handed over: only a folder gone from the VM changes owner.
+    const found = c.runs.socket ? await repositoryOrigin(c.runs.socket, folder, PRESENCE_TIMEOUT_MS) : null;
+    if (!found) throw new HttpError(503, "runner-unavailable");
+    if (found.present) throw new HttpError(409, "folder-in-use");
+  }
+  // Checked again in the same synchronous step as the insert: of two adds for one folder, exactly one wins.
+  return transaction(c.db, () => {
+    if (folderInUse(c.db, location) || folderOwner(c.db, location, projectId) !== owner) throw new HttpError(409, "folder-in-use");
+    const created = createRepository(c.db, projectId!, { ...input, location }, { hosted: true });
+    recordFolderOwner(c.db, location, projectId!);
+    return created;
+  });
+};
 
 /** PUT repositories/:id/git: connect an existing row, or change the address (new token) or the token. */
 export const setRepositoryGit: Handler = hosted(async (c, [id], request) => {

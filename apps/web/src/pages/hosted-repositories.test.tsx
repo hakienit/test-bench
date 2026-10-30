@@ -261,6 +261,28 @@ describe("Add repository (hosted)", () => {
   });
 });
 
+describe("TB-021 AC16: folder-in-use on the Repositories tab", () => {
+  it("AC16: 'Already on the VM': 409 folder-in-use shows the existing text and keeps what was typed", async () => {
+    const calls = stubServer({ repositories: [], fail: { [`POST /projects/${P}/repositories`]: { status: 409, error: "folder-in-use" } } });
+    await renderTab();
+    await userEvent.click(await screen.findByRole("button", { name: "Add repository" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add repository" });
+    await userEvent.click(within(dialog).getByRole("radio", { name: "Already on the VM" }));
+    await userEvent.type(within(dialog).getByLabelText("Name"), "web-two");
+    await userEvent.type(within(dialog).getByLabelText("Location"), "/data/repos/web");
+    const branch = within(dialog).getByLabelText("Default branch");
+    await userEvent.clear(branch);
+    await userEvent.type(branch, "trunk");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add repository" }));
+    expect(await within(dialog).findByText("This folder is used by another repository or holds other code. Choose another folder.")).toBeTruthy();
+    expect(lastBody(calls, `POST /projects/${P}/repositories`)).toMatchObject({ name: "web-two", location: "/data/repos/web", defaultBranch: "trunk" });
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("web-two");
+    expect((within(dialog).getByLabelText("Location") as HTMLInputElement).value).toBe("/data/repos/web");
+    expect((within(dialog).getByLabelText("Default branch") as HTMLInputElement).value).toBe("trunk");
+    expect(screen.getByRole("dialog", { name: "Add repository" })).toBeTruthy();
+  });
+});
+
 describe("Change and Connect an existing row", () => {
   it("Change prefills the address, never a user name, and sends the new token with its user name only", async () => {
     const calls = stubServer({ repositories: [repo()] });

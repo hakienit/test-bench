@@ -265,6 +265,15 @@ the folder (`folder-missing`, `folder-in-use`) and the launcher (`runner-unavail
 clone and update share one code path (`fetchJob`). The install sequence follows only when a lockfile changed. A
 failed update keeps the last good commit; the next update starts from it again.
 
+Every fetch first removes lock files and temporary packs a killed git left. When the git directory is above 1 GB, the
+fetch prunes it before it contacts GitLab ([ADR 0010](adr/0010-hosted-git-data-is-pruned-in-the-fetch-step.md)): it
+pins the base as `refs/test-bench/base`, deletes the refs of earlier branches (only the current branch tip, the new
+tip and the base survive), then runs `git repack -a -d` (one thread, 256 MB window memory) and `git prune
+--expire=now`, within 5 of the update's 10 minutes (at the deadline git and its children are killed), and only when
+the git config holds no key outside a fixed list. Members see `Cleaned up git data:
+<before> to <after>` or `Cleanup failed: <reason>` in the repository's output, and the update goes on; still above
+2 GB afterwards, the update fails `too-large` before any download, keeping the last good commit.
+
 - **Before every run.** A hosted run on a connected repository gets `code.phase = waiting` when queued. At its turn,
   before anything reads the checkout, the run updates (`updating`), installs when a lockfile changed
   (`installing`), then starts the suite (`ready`, with the commit used, a failed update's `updateReason` and a failed
@@ -279,7 +288,7 @@ failed update keeps the last good commit; the next update starts from it again.
   host-not-allowed` and `409 repository-busy` like a job, then an update follows when the code is ready, else a
   clone.
 - **Audit.** `repository.update` with `trigger` (`manual`, `run`, `branch-change`) and the outcome; a run's update and
-  install name the `runId` instead of an account. `repository.branch-change` records the save itself.
+  install name the `runId` instead of an account. `repository.branch-change` records the save itself; `repository.update` also records `pruned` and, when true, the sizes before and after in bytes.
 
 ### CI ingest
 
@@ -685,7 +694,7 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | No multi-factor authentication or company-wide brute-force limit (lockout is per account) | MFA for admins first; rate limits per source address in front of sign-in |
 | One process, SQLite, no horizontal scaling | PostgreSQL store behind the same `core` functions; job queue outside the process; then Container Apps or Kubernetes |
 | Vault master key from a passphrase file | Azure Key Vault key (wrap and unwrap the data key with a managed identity) |
-| A connected repository's git directory grows with each update and is never pruned; at 2 GB updates fail `too-large` (an operator removes `/data/repos/<folder>` and `/data/git/<folder>`, then "Try again") | A prune step in the update (ADR 0008) |
+| A connected repository's git data is limited to 2 GB: "Update now" cleans it up by itself above 1 GB (it also drops earlier branches' objects), but one whose branch tip and last good commit together stay above 2 GB fails `too-large` (use a smaller repository or branch), and one whose checkout alone is above 1 GB cleans up before every update. Removing `/data/repos/<folder>` and `/data/git/<folder>` by hand is a last resort when "Cleanup failed" repeats | A VM setting for the limit if a real repository needs it; a memory limit on the fetch container (ADR 0010, not built) |
 | Untracked files a run writes survive updates and can steer the next install or suite of the same project | A clean step for non-ignored files if this matters |
 | Connected checkouts have no `.git`, so a suite that calls `git` fails there; no company TLS root for GitLab; install and browsers only for pnpm or npm lockfiles and chromium | Read-only mount of `/data/git/<folder>` into runs; a CA setting; other package managers and browsers stay with `prepare.ts` |
 | AI jobs off on hosted instances | Container isolation provider (decision Q11) and per-workspace agent credentials |

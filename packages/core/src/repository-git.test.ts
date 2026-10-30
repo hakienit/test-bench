@@ -350,6 +350,23 @@ test("TB-004 auditGit: trigger and outcome; a run's job names the run instead of
   });
 });
 
+test("TB-018 AC20 auditGit: pruned, sizeBefore and sizeAfter join the details only when given; false keeps no sizes; nothing else changes", async () => {
+  await withDb((db) => {
+    const project = createProject(db, { name: "P" });
+    const repository = connect(db, project.id, "web");
+    auditGit(db, "update", repository.id, "lead.one", "up-to-date", { trigger: "manual", pruned: true, sizeBefore: 1_503_238_554, sizeAfter: 639_631_360 });
+    auditGit(db, "update", repository.id, "", "too-large", { trigger: "run", runId: "RUN-1", pruned: false });
+    auditGit(db, "clone", repository.id, "lead.one", "up-to-date", { pruned: true, sizeBefore: 0, sizeAfter: 0 });
+    auditGit(db, "update", repository.id, "lead.one", "up-to-date", { trigger: "manual" });
+    const [bare, clone, run, manual] = listAudit(db, 4);
+    const base = { projectId: project.id, repository: "web" };
+    assert.deepEqual(manual!.detail, { ...base, trigger: "manual", user: "lead.one", pruned: true, sizeBefore: 1_503_238_554, sizeAfter: 639_631_360, outcome: "up-to-date" });
+    assert.deepEqual(run!.detail, { ...base, trigger: "run", runId: "RUN-1", pruned: false, outcome: "too-large" });
+    assert.deepEqual(clone!.detail, { ...base, user: "lead.one", pruned: true, sizeBefore: 0, sizeAfter: 0, outcome: "up-to-date" }, "a size of 0 is kept");
+    assert.deepEqual(bare!.detail, { ...base, trigger: "manual", user: "lead.one", outcome: "up-to-date" }, "no pruned key unless given");
+  });
+});
+
 test("TB-004 migration 10 and run code: a v9 database with runs upgrades with code null; set, read in one query, cleared", async () => {
   await withDb(async (db, dataDir) => {
     const project = createProject(db, { name: "P" });

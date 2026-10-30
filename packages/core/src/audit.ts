@@ -5,7 +5,7 @@ export interface AuditEntry {
   at: string;
   action: string;
   target: string;
-  detail: Record<string, string | number | null>;
+  detail: Record<string, string | number | boolean | null>;
 }
 
 /** Records what happened to which object. Callers pass names and IDs only, never values. */

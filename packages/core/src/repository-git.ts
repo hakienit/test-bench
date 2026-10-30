@@ -165,13 +165,16 @@ export function gitHostList(value: string): string[] | null {
  * One entry per connection change or job; names and outcome only, never the token or its user name. A job of a run's
  * turn (TB-004) names the run instead of an account.
  */
-export function auditGit(db: Db, action: string, repositoryId: string, user: string, outcome: string, extra: { trigger?: string; runId?: string } = {}) {
+export function auditGit(db: Db, action: string, repositoryId: string, user: string, outcome: string, extra: { trigger?: string; runId?: string; pruned?: boolean; sizeBefore?: number; sizeAfter?: number } = {}) {
   const repository = getRepository(db, repositoryId);
   audit(db, "repository." + action, repositoryId, {
     projectId: repository.projectId,
     repository: repository.name,
     ...(extra.trigger ? { trigger: extra.trigger } : {}),
     ...(extra.runId ? { runId: extra.runId } : { user }),
+    ...(extra.pruned !== undefined ? { pruned: extra.pruned } : {}),
+    ...(extra.sizeBefore !== undefined ? { sizeBefore: extra.sizeBefore } : {}),
+    ...(extra.sizeAfter !== undefined ? { sizeAfter: extra.sizeAfter } : {}),
     outcome,
   });
 }

@@ -1,6 +1,6 @@
 # 0008: A hosted repository update syncs tracked files from the last good commit, inside the run's own turn
 
-Status: accepted (the form of `base` is amended by [ADR 0009](0009-hosted-update-base-is-the-full-commit-id.md))
+Status: accepted (the form of `base` is amended by [ADR 0009](0009-hosted-update-base-is-the-full-commit-id.md)); its size consequence ("never pruned") is superseded by [0010](0010-hosted-git-data-is-pruned-in-the-fetch-step.md)
 Ticket: TB-004
 
 ## Context

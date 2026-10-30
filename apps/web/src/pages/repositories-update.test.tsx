@@ -206,7 +206,7 @@ describe("a failed update says what it was and where the code stands (AC12, AC30
   it.each([
     ["update-failed", "Updating from GitLab failed."],
     ["timeout", "The update took longer than 10 minutes and was stopped."],
-    ["too-large", "The repository's git data is larger than 2 GB, so the update was stopped."],
+    ["too-large", "The repository's git data is larger than 2 GB even after cleaning up, so the update was stopped. Use a smaller repository or branch."],
     ["interrupted", "The update was stopped before it finished: Test Bench or its runner restarted, or its run was cancelled."],
     ["host-not-allowed", "This instance may no longer send a token to this host. Ask whoever operates the VM to add it to TB_GIT_HOSTS."],
   ])("AC69: %s reads in update wording for a repository with code", async (reason, text) => {
@@ -253,6 +253,25 @@ describe("a failed update says what it was and where the code stands (AC12, AC30
     const r = await row();
     await userEvent.click(r.getByText("Output (last 50 lines)"));
     expect(r.getByRole("region", { name: "Output" }).textContent).toBe("fatal: Authentication failed for 'https://gitlab.example.com/g/web.git/'");
+  });
+
+  it("TB-018 AC8, AC10: a healthy up-to-date row shows the cleanup line under Output, with no failure or warning wording", async () => {
+    const line = "Cleaned up git data: 1.4 GB to 610 MB";
+    stubServer([repo({ git: git({ output: [line] }) })]);
+    await renderTab();
+    const r = await row();
+    expect(r.getByText("Up to date")).toBeTruthy();
+    await userEvent.click(r.getByText("Output (last 50 lines)"));
+    expect(r.getByRole("region", { name: "Output" }).textContent).toBe(line);
+    expect(r.queryByText(/Failed|older code|larger than 2 GB/)).toBeNull();
+  });
+
+  it("TB-018 AC9: a Viewer's up-to-date row has no Output and no cleanup text", async () => {
+    stubServer([repo({ git: { state: "up-to-date", reason: null, ready: true, updatedAt: minutesAgo(5), dependencies: "installed", dependenciesReason: null } })], []);
+    await renderTab();
+    const r = await row();
+    expect(r.queryByText(/Output/)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Cleaned up/);
   });
 
   it("AC30: a refused token on an update says the token or its user name may be wrong, and never shows a user name", async () => {

@@ -139,6 +139,12 @@ async function settle(page: Page) {
   await page.waitForLoadState("networkidle");
   await page.locator("h1").first().waitFor({ timeout: 3000 }).catch(() => {});
   await page.waitForLoadState("networkidle");
+  // Members: the roles load apart from the rows, and a row shows its role as plain text until they arrive;
+  // wait until every row that can be removed has its role select.
+  await page.waitForFunction(() => {
+    const table = document.querySelector('[aria-label="Members"]');
+    return !table || table.querySelectorAll('button[aria-label^="Remove "]').length === table.querySelectorAll("button[aria-haspopup]").length;
+  });
 }
 
 /** Loads each route fresh (so the app start counts), then each further tab of it; `measure` sees every step. */

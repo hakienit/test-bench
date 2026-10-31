@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// A stand-in for the `runner` service (TB-003, ADR 0007, plan section 2.7) on a Unix socket: /healthz, /idle,
+// A stand-in for the `runner` service (TB-003, ADR 0007, plan section 2.7) on a Unix socket (a named pipe on Windows): /healthz, /idle,
 // GET /repositories, GET /repositories/<name>, POST /job and POST /run with scripted answers, a "busy" and a
 // "down" switch, and a record of every request. It never starts a container.
 // Like the real launcher (packages/runners/src/launcher.ts) it validates every POST /job body before it answers:
@@ -113,14 +115,14 @@ export class FakeLauncher {
   private readonly gates: Gate[] = [];
   private readonly server: Server;
 
-  constructor(socket: string, dataDir: string | null) {
-    this.socket = socket;
+  constructor(dataDir: string | null) {
+    // Windows has no file sockets: a named pipe there, a short temp path elsewhere (sun_path is ~104 bytes).
+    this.socket = process.platform === "win32" ? `\\\\.\\pipe\\tb-fake-${randomUUID()}` : join(tmpdir(), `tb-fk-${randomUUID().slice(0, 8)}.sock`);
     this.dataDir = dataDir;
     this.server = createServer((request, response) => void this.handle(request, response));
   }
 
   async listen(): Promise<void> {
-    rmSync(this.socket, { force: true });
     await new Promise<void>((done) => this.server.listen(this.socket, done));
   }
 
@@ -128,7 +130,8 @@ export class FakeLauncher {
     this.openAll();
     this.server.closeAllConnections();
     await new Promise<void>((done) => this.server.close(() => done()));
-    rmSync(this.socket, { force: true });
+    // A pipe name is not a file; Node removes the socket file itself on close, this covers a crash.
+    if (process.platform !== "win32") rmSync(this.socket, { force: true });
   }
 
   /** Forgets requests and scripts, drops the switches and opens every held answer; folders stay when `keepFolders`. */
@@ -284,8 +287,9 @@ export class FakeLauncher {
   }
 }
 
-export async function startFakeLauncher(socket: string, dataDir: string | null = null): Promise<FakeLauncher> {
-  const fake = new FakeLauncher(socket, dataDir);
+/** Starts a fake on its own fresh socket (`fake.socket`: a named pipe on Windows); pass that to `--run-socket`. */
+export async function startFakeLauncher(dataDir: string | null = null): Promise<FakeLauncher> {
+  const fake = new FakeLauncher(dataDir);
   await fake.listen();
   return fake;
 }

@@ -43,7 +43,7 @@ test.beforeAll(async ({ browser }) => {
   test.setTimeout(120_000);
   const scratch = mkdtempSync(join(tmpdir(), "tb-web-onboarding-hosted-"));
   writeFileSync(join(scratch, "admin_password"), TEMPORARY + "\n");
-  fake = await startFakeLauncher(join(scratch, "r.sock"), join(scratch, "data"));
+  fake = await startFakeLauncher(join(scratch, "data"));
   server = spawn(
     process.execPath,
     ["../server/src/main.ts", "--port", String(PORT), "--data-dir", join(scratch, "data"), "--insecure-memory-key",

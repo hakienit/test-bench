@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { runConfined, runJob, runnerReady, unlockTree, writeRunEnv } from "./confined.ts";
+import { IDLE_TIMEOUT_MS, runConfined, runJob, runnerReady, unlockTree, writeRunEnv } from "./confined.ts";
 import { executeRun, type ProgressEvent, type RunSpec } from "./index.ts";
 
 // The app side of a hosted run (ADR 0005, C2): executeRun hands the run to a stand-in launcher on a socket.
@@ -20,7 +21,11 @@ let handle: (request: IncomingMessage, response: ServerResponse, body: Record<st
 const seen: Array<{ body: Record<string, unknown>; env: string | null; closedEarly: Promise<boolean> }> = [];
 // The stand-in launcher's /idle: 200 once "the container is removed"; anything else means it was not confirmed.
 let idleStatus = 200;
+// TB-011 AC24: /idle that never answers, so the app's own timeout decides how long it waits.
+let idleSilent = false;
 let idleCalls = 0;
+// TB-011 AC22: the full request target of every /idle call, so the test sees which id was asked about.
+const idleTargets: string[] = [];
 
 const pipe = (name: string) => (process.platform === "win32" ? `\\\\.\\pipe\\tb-${name}-${randomUUID()}` : join(base, name + ".sock"));
 
@@ -28,9 +33,13 @@ before(async () => {
   base = await mkdtemp(join(tmpdir(), "tb-confined-"));
   socket = pipe("launcher");
   launcher = createServer((request, response) => {
-    if (request.url === "/healthz") return void response.writeHead(200).end("ok");
-    if (request.url === "/idle") {
+    // By pathname: the app's /idle call carries `?run=<id>` (TB-011).
+    const { pathname } = new URL(request.url ?? "/", "http://runner");
+    if (pathname === "/healthz") return void response.writeHead(200).end("ok");
+    if (pathname === "/idle") {
       idleCalls++;
+      idleTargets.push(request.url ?? "");
+      if (idleSilent) return;
       return void response.writeHead(idleStatus).end();
     }
     const chunks: Buffer[] = [];
@@ -118,6 +127,8 @@ test("refusals and a launcher that goes away map to stable codes", async () => {
     [(response) => response.writeHead(400).end('{"error":"repository-not-allowed"}'), "repository-not-allowed", false],
     [(response) => response.writeHead(400).end('{"error":"invalid"}'), "runner-unavailable", false],
     [(response) => response.writeHead(409).end('{"error":"busy"}'), "runner-unavailable", false],
+    // TB-011 AC22: the launcher could not remove a container: that is not its clean word, the app must ask /idle.
+    [(response) => response.writeHead(503).end('{"error":"removal-failed"}'), "runner-unavailable", true],
     [(response) => (ndjson(response, { error: "confinement-failed" }), response.end()), "confinement-failed", false],
     [(response) => (ndjson(response, { s: "stdout", d: "partial" }), response.end()), "runner-unavailable", true],
     [(response) => (ndjson(response), response.end("not json\n")), "runner-unavailable", true],
@@ -148,6 +159,7 @@ test("cancel, timeout and output overflow hang up, which tells the launcher to s
   assert.equal((await executeRun(cancelled)).status, "cancelled");
   assert.equal(await seen.at(-1)!.closedEarly, true);
   assert.equal(idleCalls, idleBefore + 1, "waited for the launcher to remove the container");
+  assert.equal(idleTargets.at(-1), "/idle?run=" + RUN_ID, "TB-011 AC22: asked about its own run");
   await assert.rejects(stat(cancelled.scratchDir), "scratch removed once confirmed");
 
   const slow = await executeRun(spec({ timeoutMs: 300 }));
@@ -170,6 +182,7 @@ test("cancel, timeout and output overflow hang up, which tells the launcher to s
   assert.equal(limited.outputLimited, true);
   assert.equal(limited.refused, null);
   assert.equal(await seen.at(-1)!.closedEarly, true);
+  assert.equal(idleTargets.at(-1), "/idle?run=RUN-1-00000000", "TB-011 AC22: runConfined asks about the runId it was given");
 });
 
 test("an unconfirmed hang-up keeps the scratch folder untouched and reads nothing the run wrote", async () => {
@@ -267,6 +280,85 @@ test("TB-020 AC10, AC11: a job that stays silent past the timeout ends timedOut 
   const cancelled = await runJob(jobOptions({ signal: controller.signal }));
   assert.deepEqual([cancelled.cancelled, cancelled.refused, cancelled.timedOut, cancelled.idle], [true, null, false, true], "cancel");
   assert.equal(idleCalls, idleBefore + 2, "each hang-up waited for the launcher to remove the container");
+  assert.deepEqual(idleTargets.slice(-2), Array(2).fill("/idle?run=" + JOB.jobId), "TB-011 AC22: a job asks about its own job id");
+});
+
+test("TB-011 AC22: a job refused with 503 removal-failed is not clean: the app asks /idle?run=<jobId> and keeps its word", async () => {
+  handle = (_request, response) => response.writeHead(503).end('{"error":"removal-failed"}');
+  const idleBefore = idleCalls;
+  const confirmed = await runJob(jobOptions());
+  assert.deepEqual([confirmed.refused, confirmed.started, confirmed.idle], ["runner-unavailable", false, true]);
+  assert.equal(idleCalls, idleBefore + 1);
+  assert.equal(idleTargets.at(-1), "/idle?run=" + JOB.jobId);
+  idleStatus = 503;
+  try {
+    const unconfirmed = await runJob(jobOptions());
+    assert.deepEqual([unconfirmed.refused, unconfirmed.idle], ["runner-unavailable", false], "the launcher's /idle did not confirm");
+  } finally {
+    idleStatus = 200;
+  }
+  // Other refusals stay clean: no container was ever made.
+  handle = (_request, response) => response.writeHead(409).end('{"error":"busy"}');
+  const before = idleCalls;
+  const busy = await runJob(jobOptions());
+  assert.deepEqual([busy.refused, busy.idle, idleCalls], ["busy", true, before]);
+});
+
+test("TB-011 AC22: a run refused with 503 removal-failed whose /idle does not confirm leaves idle false (the folder is kept)", async () => {
+  handle = (_request, response) => response.writeHead(503).end('{"error":"removal-failed"}');
+  idleStatus = 503;
+  try {
+    const run = await runConfined({
+      socket,
+      runId: RUN_ID,
+      repository: SAMPLE,
+      cwd: SAMPLE,
+      argv: [process.execPath],
+      timeoutMs: 60_000,
+      maxOutputBytes: 1024,
+      signal: new AbortController().signal,
+      onLine: () => {},
+    });
+    assert.deepEqual([run.refused, run.idle], ["runner-unavailable", false]);
+    assert.equal(idleTargets.at(-1), "/idle?run=" + RUN_ID);
+  } finally {
+    idleStatus = 200;
+  }
+});
+
+test("TB-011 AC24: with no idleTimeoutMs, the wait for /idle really uses IDLE_TIMEOUT_MS (30 s): read off the socket, not waited out", async () => {
+  assert.equal(IDLE_TIMEOUT_MS, 30_000);
+  // Every socket timeout the app sets is recorded; the 30 s one is cut to 300 ms so the test stays fast.
+  const asked: number[] = [];
+  const original = Socket.prototype.setTimeout;
+  const patched = mock.method(Socket.prototype, "setTimeout", function (this: Socket, ms: number, ...rest: [] ) {
+    asked.push(ms);
+    return original.call(this, ms === IDLE_TIMEOUT_MS ? 300 : ms, ...rest);
+  });
+  handle = (_request, response) => ndjson(response, { s: "stdout", d: "running\n" });
+  idleSilent = true;
+  const hangUp = { timeoutMs: 300, maxOutputBytes: 1024 * 1024, signal: new AbortController().signal, onLine: () => {} };
+  try {
+    const started = Date.now();
+    const run = await runConfined({ ...hangUp, socket, runId: RUN_ID, repository: SAMPLE, cwd: SAMPLE, argv: [process.execPath] });
+    assert.deepEqual([run.timedOut, run.idle], [true, false], "the silent /idle was not confirmed");
+    assert.ok(Date.now() - started < 5000, "the test did not wait 30 s");
+    assert.ok(asked.includes(IDLE_TIMEOUT_MS), `a run waits ${asked.join(", ")} ms, expected ${IDLE_TIMEOUT_MS}`);
+    assert.equal(idleTargets.at(-1), "/idle?run=" + RUN_ID);
+
+    asked.length = 0;
+    const job = await runJob({ ...hangUp, socket, body: JOB });
+    assert.deepEqual([job.timedOut, job.idle], [true, false]);
+    assert.ok(asked.includes(IDLE_TIMEOUT_MS), `a job waits ${asked.join(", ")} ms, expected ${IDLE_TIMEOUT_MS}`);
+
+    // The probe sees the option too: an explicit value replaces the default, so the check above is not vacuous.
+    asked.length = 0;
+    await runConfined({ ...hangUp, socket, runId: RUN_ID, repository: SAMPLE, cwd: SAMPLE, argv: [process.execPath], idleTimeoutMs: 777 });
+    assert.ok(asked.includes(777) && !asked.includes(IDLE_TIMEOUT_MS), asked.join(", "));
+  } finally {
+    patched.mock.restore();
+    idleSilent = false;
+  }
 });
 
 test("TB-020 AC10: the only race: out-of-memory arrives and the timer fires before the stream ends: the result keeps out-of-memory (the kill came first)", async () => {

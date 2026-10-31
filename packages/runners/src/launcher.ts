@@ -14,6 +14,7 @@ import { basename, dirname, isAbsolute, join, normalize, relative, sep } from "n
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { JOB_ID, RUN_ID } from "./confined.ts";
 import { readContained } from "./contained.ts";
 
 // The address and branch rules of the git script itself, so the launcher and the script never disagree.
@@ -78,8 +79,6 @@ export const NEVER_SET = [
   "ReadonlyPaths",
   "OomKillDisable",
 ];
-const RUN_ID = /^RUN-[0-9TZ]+-[A-F0-9]{8}$/;
-const JOB_ID = /^JOB-[0-9TZ]+-[A-F0-9]{8}$/;
 /** The git script of repository jobs, fixed in the image like run-exec.mjs. */
 export const REPO_JOB = fileURLToPath(new URL("./repo-job.mjs", import.meta.url));
 /** Exact key sets of a POST /job body, by operation. */
@@ -277,10 +276,14 @@ async function ensureNetwork(options: LauncherOptions, host: Host) {
   if (!ok) throw unavailable("network-mismatch");
 }
 
-/** Stops (SIGTERM, then SIGKILL after 5 s) and removes a container; a missing one is fine. */
-export async function removeContainer(docker: string, id: string): Promise<void> {
+/**
+ * Stops (SIGTERM, then SIGKILL after 5 s) and removes a container (docs/adr/0012). True only when the Engine confirms
+ * it: DELETE answers 204, or 404 (already gone). The stop's answer does not count; a network error is false.
+ */
+export async function removeContainer(docker: string, id: string): Promise<boolean> {
   await engine(docker, "POST", `${API}/containers/${id}/stop?t=5`).catch(() => null);
-  await engine(docker, "DELETE", `${API}/containers/${id}?force=true`).catch(() => null);
+  const removed = await engine(docker, "DELETE", `${API}/containers/${id}?force=true`).catch(() => null);
+  return removed?.status === 204 || removed?.status === 404;
 }
 
 function attach(docker: string, id: string, signal: AbortSignal): Promise<Socket> {
@@ -387,8 +390,9 @@ export async function runInContainer(
   try {
     if (signal.aborted) stop();
     else {
-      const started = await engine(options.docker, "POST", `${API}/containers/${id}/start`);
-      if (started.status !== 204) throw Object.assign(unavailable("start-failed"), { id });
+      // A start that fails on the wire may still have started the container: the id goes with the error for removal.
+      const started = await engine(options.docker, "POST", `${API}/containers/${id}/start`).catch(() => null);
+      if (started?.status !== 204) throw Object.assign(unavailable("start-failed"), { id });
       if (signal.aborted) stop();
       else {
         onStarted(id);
@@ -427,6 +431,8 @@ export interface Steps {
   started?: (id: string) => void;
   /** The memory limit of each container (job steps and prepare.ts); unset for runs. */
   memory?: number;
+  /** The launcher's containers whose removal the Engine did not confirm; ready() retries them. Unset in prepare.ts. */
+  unremoved?: Set<string>;
 }
 
 /** Whether the kernel killed the container for its memory limit; any failure to tell counts as no. */
@@ -438,9 +444,12 @@ const oomKilled = (docker: string, id: string) =>
 
 /**
  * Runs one container of the template to its end and removes it, also after an abort or an error. A capped container
- * that exits non-zero is inspected before its removal: killed for memory, the result is "out-of-memory".
+ * that exits non-zero is inspected before its removal: killed for memory, the result is "out-of-memory". A removal
+ * the Engine does not confirm replaces the result or error with 503 "removal-failed" and records the id in `unremoved`.
  */
 export async function step(steps: Steps, name: string, input: { mounts: Mount[]; cmd: string[]; env?: string[] }, signal = steps.signal): Promise<StepResult> {
+  // An earlier container of this request may still run: no later step may start or report an end.
+  if (steps.unremoved?.size) throw unavailable("removal-failed");
   if (signal.aborted) return "aborted";
   const config = runTemplate(steps.host, { ...input, labels: steps.labels, memory: steps.memory });
   let id: string | null = null;
@@ -457,7 +466,11 @@ export async function step(steps: Steps, name: string, input: { mounts: Mount[];
     if (steps.memory !== undefined && typeof result === "number" && result !== 0 && id && (await oomKilled(steps.options.docker, id))) return "out-of-memory";
     return result;
   } finally {
-    if (id) await removeContainer(steps.options.docker, id);
+    // A throw here replaces the step's result: no step may report an end while its container may still run.
+    if (id && !(await removeContainer(steps.options.docker, id))) {
+      steps.unremoved?.add(id);
+      throw unavailable("removal-failed");
+    }
   }
 }
 
@@ -469,15 +482,20 @@ export const ensureFolder = (steps: Steps, name: string, ...paths: string[]) =>
  * Installs a repository's Playwright browsers with its own Playwright, into its own folder `<volume>/ms-playwright/<name>`,
  * so no project can change the browsers another project's runs start; runs mount that folder read-only at the shared
  * path (runRequest), which suites name in PLAYWRIGHT_BROWSERS_PATH. The repository itself is read-only here.
+ * Both folders must be link-free real folders, before any container and again after creating them, so the read-write
+ * mount never writes through a link (docs/adr/0012).
  */
 export async function installBrowsers(steps: Steps, repository: string, browsers: string[]): Promise<StepResult> {
   const tool = join(repository, "node_modules", "@playwright", "test", "cli.js");
   if (!existsSync(tool)) throw new LauncherError(400, "tool-not-installed");
   const shared = join(steps.host.volumeRoot, "ms-playwright");
   const own = join(shared, basename(repository));
+  const refuse = () => new LauncherError(400, "repository-not-allowed");
+  for (const path of [shared, own]) if ((await lstat(path).catch(() => null)) && !(await isRealDir(path))) throw refuse();
   const made = await ensureFolder(steps, "browsers-folder", own);
   if (made === "aborted" || made === "confinement-failed") return made;
   if (made !== 0) throw new LauncherError(500, "mkdir-failed");
+  if (!(await isRealDir(shared)) || !(await isRealDir(own))) throw refuse();
   return step(steps, "browsers", {
     mounts: [volumeMount(steps.host, repository, true), volumeMount(steps.host, own, false, shared)],
     env: [...RUN_ENV, "PLAYWRIGHT_BROWSERS_PATH=" + shared],
@@ -654,7 +672,11 @@ async function jobRequest(options: LauncherOptions, host: Host, body: unknown) {
         return (result = await sync(steps, repo, gitDir, true, null));
       } finally {
         // A failed first clone leaves nothing that could count as on the VM, also after a hang-up (own signal).
-        if (fresh && result !== 0) await remove("post-clean", new AbortController().signal).catch(() => {});
+        // With a container left unremoved, step() refuses at once: "removal-failed" replaces the result, never an exit code.
+        if (fresh && result !== 0)
+          await remove("post-clean", new AbortController().signal).catch((error) => {
+            if (error instanceof LauncherError && error.message === "removal-failed") throw error;
+          });
       }
     });
   }
@@ -732,8 +754,10 @@ function reply(response: ServerResponse, status: number, code: string) {
 }
 
 export function startLauncher(socketPath: string, options: LauncherOptions): { server: Server; close: () => Promise<void> } {
-  // Leftovers of a launcher that died are removed once, before the first run.
+  // Leftovers of a launcher that died are removed once, before the first run; every one must be confirmed removed.
   let leftovers: Promise<void> | null = null;
+  // Containers of this launcher whose removal the Engine did not confirm: no new container starts beside them.
+  const unremoved = new Set<string>();
   const ready = async () => {
     const host = await inspectHost(options);
     leftovers ??= (async () => {
@@ -741,19 +765,30 @@ export function startLauncher(socketPath: string, options: LauncherOptions): { s
       const filter = encodeURIComponent(JSON.stringify({ label: [`test-bench.run-of=${host.project}`] }));
       const list = await engine(options.docker, "GET", `${API}/containers/json?all=true&filters=${filter}`);
       if (list.status !== 200 || !Array.isArray(list.body)) throw unavailable("list-failed");
-      for (const item of list.body) if (!item.Labels?.["test-bench.prepare"]) await removeContainer(options.docker, item.Id);
+      let failed = false;
+      for (const item of list.body) if (!item.Labels?.["test-bench.prepare"] && !(await removeContainer(options.docker, item.Id))) failed = true;
+      if (failed) throw unavailable("removal-failed");
     })().catch((error) => {
       leftovers = null;
       throw error;
     });
     await leftovers;
+    for (const id of unremoved) if (await removeContainer(options.docker, id)) unremoved.delete(id);
+    if (unremoved.size) throw unavailable("removal-failed");
     return host;
   };
+  const answerReady = (response: ServerResponse) =>
+    ready().then(
+      () => response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" }).end("ok"),
+      (error) => reply(response, 503, error instanceof LauncherError ? error.message : "runner-unavailable"),
+    );
 
   // One container at a time. A run or job whose client hung up frees the slot at once; the next one waits until
   // the last container of the previous one is removed (and a failed fresh clone is cleaned up).
   let owner: AbortController | null = null;
   let cleanup: Promise<unknown> = Promise.resolve();
+  // The work of each request by its run or job ID, until that work (removal of its containers included) has ended.
+  const pending = new Map<string, Promise<unknown>>();
 
   type Plan = (
     host: Host,
@@ -769,9 +804,14 @@ export function startLauncher(socketPath: string, options: LauncherOptions): { s
       controller.abort();
       if (owner === controller) owner = null;
     });
-    const work = (async () => {
+    const [key, pattern] = request.url === "/run" ? (["runId", RUN_ID] as const) : (["jobId", JOB_ID] as const);
+    let tracked: string | null = null;
+    // Called after its declaration, so the work can register its own promise once the body names its ID.
+    const serve = async () => {
       try {
         const body = await readBody(request);
+        const id = body && typeof body === "object" ? (body as Record<string, unknown>)[key] : undefined;
+        if (typeof id === "string" && pattern.test(id)) pending.set((tracked = id), work);
         await previous;
         const host = await ready();
         const { labels, name, run, memory } = await plan(host, body);
@@ -784,14 +824,17 @@ export function startLauncher(socketPath: string, options: LauncherOptions): { s
           if (!response.headersSent) response.writeHead(200, { "Content-Type": "application/x-ndjson" }).flushHeaders();
         };
         // Each container is removed before `app` hears the end, so no process of it outlives the request.
-        const result = await run({ options, host, labels, name, sink, signal: controller.signal, started, memory });
+        const result = await run({ options, host, labels, name, sink, signal: controller.signal, started, memory, unremoved });
         if (result === "aborted" || controller.signal.aborted) return;
         response.end(JSON.stringify(typeof result === "string" ? { error: result } : { exit: result }) + "\n");
       } catch (error) {
         if (!response.writableEnded && !controller.signal.aborted)
           reply(response, error instanceof LauncherError ? error.status : 503, error instanceof LauncherError ? error.message : "runner-unavailable");
+      } finally {
+        if (tracked && pending.get(tracked) === work) pending.delete(tracked);
       }
-    })();
+    };
+    const work = serve();
     cleanup = work;
     await work;
     if (owner === controller) owner = null;
@@ -804,16 +847,18 @@ export function startLauncher(socketPath: string, options: LauncherOptions): { s
     void (async () => {
       if (request.url === "/healthz") {
         if (request.method !== "GET") return reply(response, 405, "method-not-allowed");
-        return ready().then(
-          () => response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" }).end("ok"),
-          (error) => reply(response, 503, error instanceof LauncherError ? error.message : "runner-unavailable"),
-        );
+        return answerReady(response);
       }
-      // After a hang-up `app` waits here before it touches the run's folders: 200 only once that container is removed.
-      if (request.url === "/idle") {
+      // After a hang-up `app` waits here before it touches a run's or job's folders (docs/adr/0012). `?run=<id>` waits
+      // for the request that carried that ID (none: at once), plain `/idle` for the current one. Then ready() must
+      // confirm every container of this launcher removed: 200, otherwise 503 with its code.
+      const idle = /^\/idle(?:\?run=([^&]*))?$/.exec(request.url ?? "");
+      if (idle) {
         if (request.method !== "GET") return reply(response, 405, "method-not-allowed");
-        await cleanup.catch(() => {});
-        return void response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" }).end("ok");
+        const id = idle[1];
+        if (id !== undefined && !RUN_ID.test(id) && !JOB_ID.test(id)) return reply(response, 400, "invalid");
+        await (id === undefined ? cleanup : pending.get(id))?.catch(() => {});
+        return answerReady(response);
       }
       // What is on the disk, read without a container; a name is only ever a REPOSITORY_NAME.
       const named = /^\/repositories\/([^/?#]*)$/.exec(request.url ?? "");

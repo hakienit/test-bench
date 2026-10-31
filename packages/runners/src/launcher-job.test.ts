@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, request, type Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { tmpdir } from "node:os";
@@ -730,4 +730,36 @@ test("TB-020 AC1, AC2: no container this file made, whatever the step, lacks the
   assert.ok(containers.length > 50, "enough containers to mean something: " + containers.length);
   const unlimited = containers.filter((container) => JSON.stringify(limited(container)) !== JSON.stringify([JOB_MEMORY, JOB_MEMORY]));
   assert.deepEqual(unlimited.map((container) => container.name), []);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// TB-011: a browsers job never writes through a linked browsers folder. Criterion numbers are the spec's.
+// ---------------------------------------------------------------------------------------------------------------------
+test("TB-011 AC14, AC15, AC16: a browsers job is refused 400 repository-not-allowed, with no container, when ms-playwright/<name> is a link or a file or ms-playwright is a link", async () => {
+  behave = () => ({});
+  const shared = join(volumeRoot, "ms-playwright");
+  const outside = join(base, "outside-browsers");
+  await mkdir(outside, { recursive: true });
+  const body = { op: "browsers", jobId: JOB_ID, repository: join(repos, "web") };
+  // A junction needs no privilege on Windows and is a plain link elsewhere.
+  const cases: Array<[string, () => Promise<unknown>]> = [
+    ["AC14: own folder is a link", async () => (await mkdir(shared, { recursive: true }), symlink(outside, join(shared, "web"), "junction"))],
+    ["AC15: own folder is a file", async () => (await mkdir(shared, { recursive: true }), writeFile(join(shared, "web"), ""))],
+    ["AC16: ms-playwright is a link", () => symlink(outside, shared, "junction")],
+  ];
+  for (const [label, build] of cases) {
+    await rm(shared, { recursive: true, force: true });
+    await build();
+    const start = containers.length;
+    const reply = await call("/job", body).done;
+    assert.deepEqual([reply.status, JSON.parse(reply.text).error], [400, "repository-not-allowed"], label + " " + reply.text);
+    assert.equal(containers.length, start, label + ": no container, so nothing mounts the folder read-write");
+    assert.deepEqual(await readdir(outside), [], label + ": nothing written through the link");
+  }
+  // Control: real folders (or none) and the same job installs.
+  await rm(shared, { recursive: true, force: true });
+  const start = containers.length;
+  const reply = await call("/job", body).done;
+  assert.deepEqual(reply.lines.at(-1), { exit: 0 }, reply.text);
+  assert.deepEqual(containers.slice(start).map(stepOf), ["browsers-folder", "browsers"]);
 });

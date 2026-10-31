@@ -1,6 +1,8 @@
 import { request } from "node:http";
-import { chmod, lstat, readdir, writeFile } from "node:fs/promises";
+import { lstatSync, readdirSync } from "node:fs";
+import { chmod, lstat, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { lineReader, type ProcessResult } from "./process.ts";
 
 /** Why a hosted run never started its command (ADR 0005); the run ends `error` with this code. */
@@ -17,7 +19,11 @@ export interface ConfinedResult extends ProcessResult {
 
 /** Longest NDJSON line the launcher sends: one chunk of output, JSON-escaped. */
 const MAX_MESSAGE = 1024 * 1024;
-const IDLE_TIMEOUT_MS = 30_000;
+/** How long the server waits for the launcher's `/idle` by default; tests pass a shorter `idleTimeoutMs`. */
+export const IDLE_TIMEOUT_MS = 30_000;
+/** Run and repository job IDs as the launcher accepts them; each names its scratch folder `tmp/<id>`. */
+export const RUN_ID = /^RUN-[0-9TZ]+-[A-F0-9]{8}$/;
+export const JOB_ID = /^JOB-[0-9TZ]+-[A-F0-9]{8}$/;
 
 /**
  * The run's variables and secrets as `KEY=VALUE\0`, mode 600, in its scratch folder. Only `run-exec.mjs`,
@@ -52,8 +58,8 @@ export const runnerReady = (socket: string, timeoutMs = 10_000) => get(socket, "
 /**
  * Sends one run to the hosted launcher (`--run-socket`) and streams its output back like `runProcess`.
  * Cancel, timeout and output overflow hang up, which makes the launcher stop and remove the container; any end
- * other than the launcher's own last line then waits (30 s at most) for its `/idle`, which answers once the
- * container is removed.
+ * other than the launcher's own last line then waits (`idleTimeoutMs`, 30 s by default) for its `/idle?run=<runId>`,
+ * which answers once the container is removed.
  */
 export async function runConfined(options: {
   socket: string;
@@ -65,6 +71,7 @@ export async function runConfined(options: {
   maxOutputBytes: number;
   signal: AbortSignal;
   onLine: (line: string, stream: "stdout" | "stderr") => void;
+  idleTimeoutMs?: number;
 }): Promise<ConfinedResult> {
   const body = { runId: options.runId, repository: options.repository, cwd: options.cwd, argv: options.argv };
   const { started: _started, ...result } = await post("/run", body, options, (code) => (code === "repository-not-allowed" ? code : "runner-unavailable"));
@@ -92,6 +99,7 @@ export function runJob(options: {
   maxOutputBytes: number;
   signal: AbortSignal;
   onLine: (line: string, stream: "stdout" | "stderr") => void;
+  idleTimeoutMs?: number;
 }): Promise<JobResult> {
   return post("/job", options.body, options, (code) => (typeof code === "string" && JOB_REFUSALS.has(code) ? code : "runner-unavailable"));
 }
@@ -99,7 +107,7 @@ export function runJob(options: {
 async function post(
   path: string,
   payload: Record<string, unknown>,
-  options: { socket: string; timeoutMs: number; maxOutputBytes: number; signal: AbortSignal; onLine: (line: string, stream: "stdout" | "stderr") => void },
+  options: { socket: string; timeoutMs: number; maxOutputBytes: number; signal: AbortSignal; onLine: (line: string, stream: "stdout" | "stderr") => void; idleTimeoutMs?: number },
   refusal: (code: unknown) => string,
 ): Promise<JobResult> {
   const { clean, ...result } = await new Promise<Omit<JobResult, "idle"> & { clean: boolean }>((resolve) => {
@@ -151,7 +159,8 @@ async function post(
           } catch {
             code = null;
           }
-          finish(refusal(code), true);
+          // The launcher could not confirm a container gone: never "nothing to wait for".
+          finish(refusal(code), code !== "removal-failed");
         });
         return;
       }
@@ -184,7 +193,9 @@ async function post(
     });
     call.end(body);
   });
-  return { ...result, idle: clean || (await get(options.socket, "/idle", IDLE_TIMEOUT_MS)) };
+  // Only this run's or job's own request: another one's work must not make the wait time out.
+  const id = encodeURIComponent(String(payload.runId ?? payload.jobId));
+  return { ...result, idle: clean || (await get(options.socket, `/idle?run=${id}`, options.idleTimeoutMs ?? IDLE_TIMEOUT_MS)) };
 }
 
 function getJson(socket: string, path: string, timeoutMs: number): Promise<unknown> {
@@ -234,4 +245,52 @@ export async function unlockTree(root: string): Promise<void> {
   if (!info?.isDirectory()) return;
   await chmod(root, 0o700).catch(() => {});
   for (const name of await readdir(root).catch(() => [] as string[])) await unlockTree(join(root, name));
+}
+
+/**
+ * Hosted start (ADR 0012): removes the scratch folders of runs and jobs that an earlier process kept because the launcher
+ * did not confirm their container removed. The list is read before the first await, so the caller must call this before
+ * the server accepts requests: no run or job started later is in it. Each folder is removed only after
+ * `/idle?run=<id>` answers 200; on the first other answer the rest stays for the next start. Links are removed, never
+ * followed. Logs carry ids only. Returns the ids removed.
+ */
+export async function sweepScratch(
+  socket: string,
+  tmpDir: string,
+  options: { readyWithinMs?: number; idleTimeoutMs?: number } = {},
+): Promise<string[]> {
+  let ids: string[];
+  try {
+    // Only a real folder: a link here could point the removals below at any folder.
+    ids = lstatSync(tmpDir).isDirectory() ? readdirSync(tmpDir).filter((name) => RUN_ID.test(name) || JOB_ID.test(name)) : [];
+  } catch {
+    ids = [];
+  }
+  if (!ids.length) return [];
+  // `app` may start before `runner`: give the launcher a while to come up.
+  const until = Date.now() + (options.readyWithinMs ?? 60_000);
+  while (!(await runnerReady(socket, 2000))) {
+    if (Date.now() >= until) {
+      process.stderr.write("runner: sweep-skipped\n");
+      return [];
+    }
+    await delay(Math.min(2000, until - Date.now()));
+  }
+  const swept: string[] = [];
+  for (const id of ids) {
+    if (!(await get(socket, `/idle?run=${id}`, options.idleTimeoutMs ?? IDLE_TIMEOUT_MS))) {
+      process.stderr.write("runner: sweep-skipped\n");
+      break;
+    }
+    const dir = join(tmpDir, id);
+    try {
+      await unlockTree(dir);
+      await rm(dir, { recursive: true, force: true });
+      swept.push(id);
+      process.stderr.write(`runner: scratch-swept ${id}\n`);
+    } catch {
+      process.stderr.write(`runner: sweep-failed ${id}\n`);
+    }
+  }
+  return swept;
 }

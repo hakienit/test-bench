@@ -32,9 +32,9 @@ export interface RunSpec {
   /**
    * Hosted (ADR 0005): run in a fresh container through the launcher's socket instead of as a child.
    * `repository` is the checkout root (a folder directly under /data/repos); `scratchDir` and
-   * `artifactsDir` must be the data directory's `tmp/<runId>` and `artifacts/<runId>`.
+   * `artifactsDir` must be the data directory's `tmp/<runId>` and `artifacts/<runId>`. `idleTimeoutMs`: see runConfined.
    */
-  confinement?: { socket: string; runId: string; repository: string };
+  confinement?: { socket: string; runId: string; repository: string; idleTimeoutMs?: number };
 }
 
 export interface RunOutcome {

@@ -403,10 +403,10 @@ let fakeOpen = false;
 let folders = 0;
 let started: string[] = [];
 
-// One fake launcher for all of these tests (a second one on the same socket path meets a stale keep-alive connection).
+// One fake launcher for all of these tests, started on first use. Each fake has its own random socket, so sharing one only saves time.
 async function withFake<T>(work: () => Promise<T>): Promise<T> {
   if (!fakeOpen) {
-    fake = await startFakeLauncher(pipe("update"), join(base, "data"));
+    fake = await startFakeLauncher(join(base, "data"));
     fakeOpen = true;
   }
   fake.reset();

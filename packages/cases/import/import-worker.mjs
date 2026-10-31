@@ -326,15 +326,19 @@ async function parseCsv(buffer) {
 
 async function main() {
   // The parent passes only these; anything else (a credential) means it was started some other way.
-  // Windows adds the profile variables (HOMEDRIVE, USERNAME, ...) to every new process itself.
+  // Windows adds the profile variables (HOMEDRIVE, USERNAME, WINDIR, ...) to every new process itself.
+  // Windows names ignore case and it spells some its own way (WINDIR for windir), so compare them folded
+  // there. ASCII letters only: Unicode case mapping would let a name such as "USERPROFıLE" through.
+  // Other platforms compare exactly.
+  const fold = process.platform === "win32" ? (key) => key.replace(/[a-z]+/g, (s) => s.toUpperCase()) : (key) => key;
   const allowed = new Set([
     "PATH", "HOME", "TMPDIR", "SystemRoot", "windir", "TEMP", "TMP", "USERPROFILE",
     "HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "SYSTEMDRIVE", "USERDOMAIN", "USERNAME",
-  ]);
+  ].map(fold));
   // macOS adds __CF_USER_TEXT_ENCODING to every new process itself; the parent never passes it and
   // the worker never reads it. Tolerated on darwin only, so other platforms keep the set above.
   if (process.platform === "darwin") allowed.add("__CF_USER_TEXT_ENCODING");
-  if (Object.keys(process.env).some((key) => !allowed.has(key)))
+  if (Object.keys(process.env).some((key) => !allowed.has(fold(key))))
     fail("ENV_BLOCKED");
   const format = process.argv[2];
   if (!formats.has(format)) fail("FORMAT_INVALID");

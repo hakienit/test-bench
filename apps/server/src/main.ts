@@ -38,8 +38,10 @@ function fail(message: string): never {
 }
 
 // Defence in depth: whatever started this process, nothing but the safe variables stays visible.
-const safe = safeEnvironment(process.env);
-for (const key of Object.keys(process.env)) if (!(key in safe)) delete process.env[key];
+// Windows names ignore ASCII case only: an inherited SYSTEMROOT is the safe SystemRoot, and children need it.
+const envName = (key: string) => (process.platform === "win32" ? key.replace(/[a-z]+/g, (s) => s.toUpperCase()) : key);
+const safe = new Set(Object.keys(safeEnvironment(process.env)).map(envName));
+for (const key of Object.keys(process.env)) if (!safe.has(envName(key))) delete process.env[key];
 
 const { values } = parseArgs({
   options: {

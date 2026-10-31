@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -7,17 +7,19 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { type FakeLauncher, full, resultLine, startFakeLauncher } from "../../web/e2e/fake-launcher.ts";
 
 // TB-004 adds update tests at the end of this file (Update now, a run's own update, branch change); the TB-003 test
 // of `branch-change-not-supported` is gone because the ticket lifts that rule.
 // TB-003: connect, clone and install on a hosted instance, through the real server process (main.ts) and a fake
-// `runner` service on a Unix socket (apps/web/e2e/fake-launcher.ts). Criterion numbers are those of the spec.
+// `runner` service on a Unix socket, a named pipe on Windows (apps/web/e2e/fake-launcher.ts). Criterion numbers are those of the spec.
 // The token and its user name are canaries: they must reach only the clone job's run.env, sealed in the vault.
 // Not covered here (needs a real container or a 10-minute wait): criteria 11 (timeout, partial files), 22 and 23
 // (git side), 27, 32 and 33 (process list of other containers), 34, 35 (checkout files), 36 and 37 (a suite run's
 // environment: the test host has no /data/repos, so no run reaches the launcher), 47 (browsers folder).
 
+const execFileAsync = promisify(execFile);
 const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
 const TOKEN = "glpat-canary-9f3a71c2e0b84d56-do-not-leak";
 const USER = "gitlab+deploy-token-canary-4471";
@@ -32,6 +34,19 @@ const b64 = (text: string) => Buffer.from(text).toString("base64");
 const ENCODED = [TOKEN, USER, NEW_TOKEN, NEW_USER, encodeURIComponent(USER), encodeURIComponent(NEW_USER), `${USER}:${TOKEN}`, encodeURIComponent(`${USER}:${TOKEN}`), `oauth2:${TOKEN}`, `${NEW_USER}:${NEW_TOKEN}`, `oauth2:${NEW_TOKEN}`]
   .flatMap((text) => [text, b64(text)])
   .concat([SECRET]);
+
+/**
+ * The command lines of every process on the host. Windows has no `ps -axww` (Git Bash's `ps` rejects it) and
+ * PowerShell takes about 8 s: asynchronous, so the event loop drops the server's idle keep-alive connections meanwhile.
+ */
+const processList = async () => {
+  const { stdout } = process.platform === "win32"
+    ? await execFileAsync("powershell.exe", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+    : await execFileAsync("ps", ["-axww", "-o", "command"], { encoding: "utf8" });
+  // Every caller has a server running: a list without it is empty or cut, and a needle search on it would pass for nothing.
+  assert.ok(stdout.includes(MAIN), "the process list shows the running server (" + stdout.length + " characters)");
+  return stdout;
+};
 
 interface Reply {
   status: number;
@@ -78,7 +93,7 @@ class Instance {
     this.base = await mkdtemp(join(tmpdir(), "tb-repo-"));
     this.dataDir = join(this.base, "data");
     this.port = await freePort();
-    this.fake = await startFakeLauncher(join(this.base, "r.sock"), this.dataDir);
+    this.fake = await startFakeLauncher(this.dataDir);
     await writeFile(join(this.base, "admin_password"), TEMPORARY + "\n");
     await this.start();
     return this;
@@ -681,7 +696,7 @@ test("AC30, AC31, AC32, AC33: the token and the user name appear in no file of t
   assert.equal((await connect(body)).status, 201);
   await gate.reached;
   // While the clone runs: the process list of the host.
-  const processes = execFileSync("ps", ["-axww", "-o", "command"], { encoding: "utf8" });
+  const processes = await processList();
   for (const needle of [TOKEN, USER, b64(`${USER}:${TOKEN}`)]) assert.ok(!processes.includes(needle), "process list holds " + needle.slice(0, 12));
   const job = fake().jobs("clone")[0]!;
   assert.ok(job.env, "the clone's run.env exists while the job runs");
@@ -1552,7 +1567,7 @@ test("AC23, AC42, AC52: Update now by a Lead: 202 updating, then up-to-date with
   await gate.reached;
   const during = await one(body.name);
   assert.deepEqual([during.git.state, during.git.commit, during.git.ready], ["updating", A1, true], "the previous commit stays shown while it updates");
-  const processes = execFileSync("ps", ["-axww", "-o", "command"], { encoding: "utf8" });
+  const processes = await processList();
   for (const needle of [TOKEN, USER, b64(`${USER}:${TOKEN}`)]) assert.ok(!processes.includes(needle), "process list holds " + needle.slice(0, 12));
   gate.open();
   const done = await idle(body.name);

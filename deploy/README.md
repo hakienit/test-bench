@@ -12,7 +12,7 @@ section 6, deployment in section 9.
 | `run-entry.sh` | First step of every run container, as root: blocks the cloud metadata routes, drops to uid 1000, starts the run (ADR 0005) |
 | `pdf-seccomp.json` | Seccomp profile of the `pdf` service only: Docker's default plus the namespace calls chromium's sandbox needs (ADR 0002) |
 | `Caddyfile` | TLS and the reverse proxy to the app on loopback |
-| `deploy.sh` | Runs on the VM: pull, take the release files from the image, restart, wait until `app` and `runner` are healthy |
+| `deploy.sh` | Runs on the VM: pull, take the release files from the image, restart, wait until `app`, `runner` and `pdf` are healthy |
 | `env.example` | Template of `/opt/test-bench/.env` |
 | `local.example.yaml` | Compose override for the laptop trial (section 7); not used on a VM |
 
@@ -337,7 +337,7 @@ missing folder. A failed update keeps the last good commit: runs start on it and
 
 | Symptom | Cause and fix |
 | ------- | ------------- |
-| `deploy.sh` ends with `DEPLOY FAILED` | It waits up to 200 s each for `app`, then `runner`, to be healthy. `DEPLOY FAILED: runner is <status>`: read the runner log lines it printed and the `runner-unavailable` row below (usually `TB_DOCKER_GID` or Docker Engine below 26); the app is already up but hosted runs fail until `runner` is healthy. Otherwise read the app log lines it printed. `Cannot read the vault passphrase file`: owner or mode of `secrets/vault_passphrase`. `Data directory ...`: `/srv/test-bench/data` must be owned by uid 1000 with mode 700. `This hosted instance has no accounts yet`: `TB_ADMIN_USERNAME` or `secrets/admin_password` is missing. `The first admin's password is not valid (too-short)`: use 12+ characters. `DEPLOY FAILED: invalid image reference` (exit 2, nothing pulled): the argument is not `<host>/test-bench:<tag>` or `<host>/test-bench@sha256:<64 hex>` |
+| `deploy.sh` ends with `DEPLOY FAILED` | It waits up to 200 s each for `app`, then `runner`, then `pdf`, to be healthy. `DEPLOY FAILED: runner is <status>`: read the runner log lines it printed and the `runner-unavailable` row below (usually `TB_DOCKER_GID` or Docker Engine below 26); the app is already up but hosted runs fail until `runner` is healthy. `DEPLOY FAILED: pdf is <status>`: read the pdf log lines it printed and the `PDF export fails` row below; app and runner are already up but PDF exports fail until `pdf` is healthy. Otherwise read the app log lines it printed. `Cannot read the vault passphrase file`: owner or mode of `secrets/vault_passphrase`. `Data directory ...`: `/srv/test-bench/data` must be owned by uid 1000 with mode 700. `This hosted instance has no accounts yet`: `TB_ADMIN_USERNAME` or `secrets/admin_password` is missing. `The first admin's password is not valid (too-short)`: use 12+ characters. `DEPLOY FAILED: invalid image reference` (exit 2, nothing pulled): the argument is not `<host>/test-bench:<tag>` or `<host>/test-bench@sha256:<64 hex>` |
 | `The vault key does not match this data directory` | The passphrase file does not belong to this data. Put back the environment's own passphrase from Key Vault |
 | Browser shows `{"error":"local-origin-required"}` or `same-origin-required` | `TB_HOSTNAME` differs from the hostname users open, or a proxy in between rewrites `Host` or `Origin` |
 | Sign-in says the name or password is wrong for a valid account | The account may be disabled or past its end date (external), which look the same on purpose; check Settings → Users |

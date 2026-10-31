@@ -43,14 +43,24 @@ stub(
 case "$1" in
   create) echo cid-stub ;;
   cp) for last; do :; done; mkdir -p "$last"; : >"$last/deploy.sh"; : >"$last/compose.yaml" ;;
-  inspect) for last; do :; done; case "$last" in runner-stub) echo "$STUB_RUNNER_HEALTH" ;; *) echo "$STUB_HEALTH" ;; esac ;;
+  inspect)
+    for last; do :; done
+    case "$last" in
+      runner-stub) echo "$STUB_RUNNER_HEALTH" ;;
+      pdf-stub)
+        n=$(cat "$STUB_PDF_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$STUB_PDF_COUNT"
+        if [ "$n" -le "\${STUB_PDF_STARTING:-0}" ]; then echo starting; else echo "$STUB_PDF_HEALTH"; fi ;;
+      *) echo "$STUB_HEALTH" ;;
+    esac ;;
   compose)
     service=app
-    for a in "$@"; do [ "$a" = runner ] && service=runner; done
+    for a in "$@"; do [ "$a" = runner ] && service=runner; [ "$a" = pdf ] && service=pdf; done
     for a in "$@"; do
       case "$a" in
-        ps) echo "$service-stub" ;;
-        logs) echo "app log: DEPLOY OK $STUB_REF"; echo "app log: crashed" ;;
+        ps) if [ "$service" != pdf ] || [ -z "$STUB_PDF_MISSING" ]; then echo "$service-stub"; fi ;;
+        logs)
+          if [ "$service" = pdf ]; then echo "pdf log: DEPLOY OK $STUB_REF"; echo "pdf log: chromium failed"
+          else echo "app log: DEPLOY OK $STUB_REF"; echo "app log: crashed"; fi ;;
       esac
     done ;;
 esac
@@ -64,7 +74,7 @@ const tagRef = `${acr}/test-bench:3f2a9c1`;
 
 // `ref` is set by literal assignment inside the script: a newline in an argument would be lost when
 // Windows starts Git Bash. undefined passes no argument.
-const deploy = (ref, health = "healthy", runnerHealth = "healthy") => {
+const deploy = (ref, health = "healthy", runnerHealth = "healthy", { pdf = "healthy", pdfStarting = 0, pdfMissing = false } = {}) => {
   const dir = fresh();
   const root = join(dir, "root");
   mkdirSync(root);
@@ -76,6 +86,10 @@ const deploy = (ref, health = "healthy", runnerHealth = "healthy") => {
     STUB_LOG: posix(log),
     STUB_HEALTH: health,
     STUB_RUNNER_HEALTH: runnerHealth,
+    STUB_PDF_HEALTH: pdf,
+    STUB_PDF_STARTING: String(pdfStarting),
+    STUB_PDF_COUNT: posix(join(dir, "pdf.count")),
+    STUB_PDF_MISSING: pdfMissing ? "1" : "",
     STUB_REF: ref ?? "",
     ...systemRoot,
   };
@@ -178,6 +192,59 @@ for (const runnerHealth of ["unhealthy", "starting"]) {
     assert.doesNotMatch(r.stdout, /DEPLOY OK/);
   });
 }
+
+// TB-026: the stack is not deployed until the pdf service, whose chromium self-check delays its first
+// healthcheck, is healthy too. Order: app, runner, pdf.
+const pdfInspections = (r) => r.calls.filter((c) => c.startsWith("docker inspect") && c.endsWith("pdf-stub")).length;
+
+test("TB-026 AC1, AC2, AC3: app, runner and pdf healthy end with exit 0 and DEPLOY OK <ref> last, pdf looked up and inspected", { skip }, () => {
+  const r = deploy(digestRef);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(lastLine(r.stdout), `DEPLOY OK ${digestRef}`);
+  assert.ok(r.calls.some((c) => c.endsWith(" ps -q pdf")), "the pdf container was looked up: " + r.calls.join(" | "));
+  assert.ok(pdfInspections(r) >= 1, "the pdf health was inspected");
+});
+
+test("TB-026 AC4, AC5, AC6, AC7: an unhealthy pdf fails with exit 1, names pdf, has no DEPLOY OK, and its log tail is on stderr only", { skip }, () => {
+  const r = deploy(digestRef, "healthy", "healthy", { pdf: "unhealthy" });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^DEPLOY FAILED: pdf is unhealthy$/m);
+  assert.doesNotMatch(r.stdout, /DEPLOY OK/);
+  assert.ok(r.calls.some((c) => c.includes("logs --tail 50 pdf")), "the pdf log was read: " + r.calls.join(" | "));
+  assert.ok(r.stderr.includes("pdf log: chromium failed"), "the log text is on stderr");
+  assert.ok(!r.stdout.includes("pdf log:"), r.stdout);
+});
+
+test("TB-026 AC8: a pdf that stays starting for 40 rounds fails with exit 1 and DEPLOY FAILED: pdf is starting", { skip }, () => {
+  const r = deploy(digestRef, "healthy", "healthy", { pdf: "starting" });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^DEPLOY FAILED: pdf is starting$/m);
+  assert.doesNotMatch(r.stdout, /DEPLOY OK/);
+  assert.equal(pdfInspections(r), 40);
+});
+
+test("TB-026 AC9: a pdf that is starting for 3 inspections and then healthy passes after 4 inspections", { skip }, () => {
+  const r = deploy(digestRef, "healthy", "healthy", { pdfStarting: 3 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(lastLine(r.stdout), `DEPLOY OK ${digestRef}`);
+  assert.equal(pdfInspections(r), 4);
+});
+
+test("TB-026 AC10: a missing pdf container fails with exit 1 and DEPLOY FAILED: pdf is missing", { skip }, () => {
+  const r = deploy(digestRef, "healthy", "healthy", { pdfMissing: true });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^DEPLOY FAILED: pdf is missing$/m);
+  assert.doesNotMatch(r.stdout, /DEPLOY OK/);
+});
+
+test("TB-026 AC11: with runner and pdf both unhealthy the runner is named and pdf is never looked at", { skip }, () => {
+  const r = deploy(digestRef, "healthy", "unhealthy", { pdf: "unhealthy" });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /^DEPLOY FAILED: runner is unhealthy$/m);
+  assert.doesNotMatch(r.stderr, /DEPLOY FAILED: pdf/);
+  assert.equal(pdfInspections(r), 0);
+  assert.ok(!r.calls.some((c) => c.endsWith(" ps -q pdf")), "pdf was looked up after the runner failed");
+});
 
 test("AC13: DEPLOY OK <ref> inside the app log of a failed deploy appears on stderr only", { skip }, () => {
   const r = deploy(digestRef, "unhealthy");

@@ -206,7 +206,9 @@ test.describe.serial("an empty project", () => {
         const status = main(page).getByRole("status").first();
         await expect(status).toBeVisible({ timeout: 1500 });
         // All statuses at once: one loaded region may drop its indicator while another still waits.
-        const found = await main(page).getByRole("status").evaluateAll((els) => els.map((el) => getComputedStyle(el).fontSize));
+        // A node removed before the read has no computed style (empty size), so only connected ones count.
+        const found = await main(page).getByRole("status").evaluateAll((els) =>
+          els.filter((el) => el.isConnected).map((el) => getComputedStyle(el).fontSize).filter(Boolean));
         sizes.set(name, [...new Set(found)].join("+"));
       } catch {
         problems.push(name + ": header or loading status not visible while the request is pending");

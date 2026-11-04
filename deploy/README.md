@@ -15,6 +15,7 @@ section 6, deployment in section 9.
 | `deploy.sh` | Runs on the VM: pull, take the release files from the image, restart, wait until `app`, `runner` and `pdf` are healthy |
 | `env.example` | Template of `/opt/test-bench/.env` |
 | `local.example.yaml` | Compose override for the laptop trial (section 7); not used on a VM |
+| `mac-tunnel.example.yaml`, `mac-tunnel.Caddyfile` | Compose override and plain-HTTP Caddyfile for the team instance on a Mac behind a tunnel (section 8); not used on a VM |
 
 ## 1. One-time setup per environment
 
@@ -561,3 +562,538 @@ Open a new PowerShell window later: define `$trial`, `Set-Location $trial` and t
 | Browser shows `{"error":"local-origin-required"}` or `same-origin-required` | The `Host` or `Origin` differs from `https://localhost`, for example `TB_HOSTNAME` was changed in `.env`. Set it back to `localhost` |
 | `The vault key does not match this data directory.` | A secret file was written again or has a BOM (verified with a BOM in `vault_passphrase` on existing data). Put back the saved `vault_passphrase` written without a BOM (step 3) |
 | `Cannot read the vault passphrase file` | `secrets\vault_passphrase` is missing; see step 3 |
+
+## 8. Team instance on a Mac through a tunnel
+
+For a small team that uses one always-on Mac in the office as the hosted instance, reached from the internet
+without opening a port on the office router. It runs the same image and `compose.yaml` as section 7, with an
+override file and a plain-HTTP Caddyfile; a tunnel program on the Mac carries the traffic. It is an interim
+setup for the first release, not the Azure environment of section 1: one machine, one disk, no off-Mac backup
+unless you add one (step 8). Commands are bash or zsh on macOS (Apple silicon, Docker Desktop).
+
+**Not verified.** The Mac steps were written from the product documentation without access to the machine.
+Nothing in this section ran on macOS, on arm64, through Cloudflare or through a dev tunnel. Only
+`docker compose config` of the override was run (on Windows, Compose 5.6, the daemon stopped). Each step
+below marks what is unproven; record the first run's result in the ticket log.
+
+**How it is wired.**
+
+```text
+browser --https--> Cloudflare (TLS, name) --tunnel--> cloudflared on the Mac --http--> 127.0.0.1:8080
+   Caddy (container, plain HTTP, no certificate) --> Test Bench (127.0.0.1:4319 in Caddy's network namespace)
+```
+
+The tunnel ends TLS at the edge, so the origin side is plain HTTP and Caddy must not ask for a certificate or
+redirect every request to HTTPS (the tunnel would loop). `mac-tunnel.Caddyfile` turns `auto_https` off, serves
+`:80`, logs requests (so the client address in `Cf-Connecting-Ip` is recorded), and redirects only a request
+that carries `X-Forwarded-Proto: http`, as a fallback for the edge's own redirect (step 5). `mac-tunnel.example.yaml`
+publishes that port as `127.0.0.1:8080` only (nothing on the office network) and replaces the data volume with a
+Docker volume, as `local.example.yaml` does. The app stays on loopback in Caddy's namespace with no `ports:` of
+its own. The security headers (CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`) come from the app, not from
+Caddy, so they pass through unchanged. The other choice, pointing the tunnel at the app directly, is not
+possible: the app listens on loopback inside Caddy's namespace, so nothing outside can reach it without Caddy.
+The tunnel should not call Caddy over HTTPS: Caddy would need a certificate it cannot get for a name it does
+not serve itself. The app checks `Host` and `Origin` against `TB_PUBLIC_ORIGIN`, which compose builds as
+`https://${TB_HOSTNAME}`, so `TB_HOSTNAME` must be exactly the public host name.
+
+**Separate project name.** The stack runs under `-p test-bench-mac` (same reason as section 7). Its volume is
+`test-bench-mac_tb-data`, its run network `test-bench-mac-runs`.
+
+### Prerequisites
+
+- **Docker Desktop** with Compose 2.24.4 or newer. Settings, Resources: memory 8 GB or more (a suite run may
+  use `TB_RUN_MEMORY` 3 GB, a repository job `TB_JOB_MEMORY` 2 GB, `pdf` 2 GB, plus `app`; section 4 has the
+  budget). Settings, General: start Docker Desktop when you sign in; turn off automatic updates and update it
+  by hand, outside working hours. `restart: unless-stopped` brings the containers back when it starts. Docker
+  keeps container logs without a size limit on Docker Desktop unless you set one (not verified): look at the
+  disk use of Docker Desktop (Settings, Resources, Disk) when you check the instance.
+- **The Mac never sleeps.** System Settings, Battery (or Energy): on the power adapter, prevent automatic
+  sleeping when the display is off. Keep the power adapter connected. A closed lid sleeps the Mac whatever you
+  set, unless an external display is connected: leave the lid open (the display can be dark), or run
+  `sudo pmset -a disablesleep 1` (not verified on this Mac; undo with `0`). Also:
+
+  ```sh
+  sudo pmset -c sleep 0 displaysleep 10       # on the adapter: no system sleep
+  sudo pmset -a autorestart 1                 # start again after a power cut
+  pmset -g | grep -E "sleep|autorestart"
+  mkdir -p "$HOME/Library/LaunchAgents"
+  cat >"$HOME/Library/LaunchAgents/com.test-bench.caffeinate.plist" <<EOF
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0"><dict>
+    <key>Label</key><string>com.test-bench.caffeinate</string>
+    <key>ProgramArguments</key><array><string>/usr/bin/caffeinate</string><string>-is</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+  </dict></plist>
+  EOF
+  launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.test-bench.caffeinate.plist"
+  ```
+
+  (Indent the heredoc lines to column 0 when you paste; `EOF` must start the line.) `caffeinate -is` keeps the
+  Mac awake while it runs on the adapter. Check with `pmset -g assertions`.
+- **macOS updates postponed.** System Settings, General, Software Update: turn off automatic installs. A
+  restart takes the instance down (below). Apply updates by hand, in a planned window, after a backup.
+- **FileVault on** (the data disk holds accounts, sealed secrets and customers' test results). Consequence: after
+  a restart or a power cut the Mac waits at the FileVault login screen, and nothing (Docker Desktop, the tunnel,
+  the backup job) starts until someone signs in at the keyboard. Auto-login is not available with FileVault.
+  Someone in the office must know the password and be told when the instance is down (step 9).
+- Homebrew, Git, Node 24 (`brew install node@24`, same major as the image; the repository needs 24.15 or
+  newer) and `openssl` (macOS has it). Access to the repository's GitLab to clone the tag.
+- A Cloudflare account (free), a registered free name (step 1) and a browser on the Mac for the one-time logins.
+
+### 1. Name and Cloudflare (once, by hand, not verified)
+
+1. Register a free name at DigitalPlat FreeDomain (`https://domain.digitalplat.org/`), for example
+   `<name>.dpdns.org` or `<name>.us.kg`. The registrar login controls the name, and the nameservers decide who
+   answers for it: turn on two-factor sign-in on the DigitalPlat account and on the Cloudflare account, and
+   keep both logins in the password manager (a hijacked account redirects the name and collects every
+   password and token typed into the instance).
+2. In Cloudflare: Add a site, enter the name, pick the Free plan. Cloudflare shows two nameservers. At
+   DigitalPlat set them as the name's nameservers. Wait until Cloudflare shows the site as Active (minutes to
+   hours). Some suffixes may be refused by Cloudflare; `.dpdns.org` and `.us.kg` were reported to work (not
+   tested here). A free name can be withdrawn by its provider: keep the hostname in one place (`.env`) so a
+   move to another name is a single change, and take the backup of step 8 seriously.
+3. The instance host name is `test-bench.<domain>` (any label works). Use it everywhere below.
+
+### 2. Build the image on the Mac
+
+Docker Desktop on Apple silicon builds a `linux/arm64` image natively; `node:24.22.1-bookworm-slim` and
+`caddy:2.10` are multi-architecture. Build from the release tag, so the image is the tagged source:
+
+```sh
+git clone <repository-url> "$HOME/test-bench-src" && cd "$HOME/test-bench-src"
+git checkout v0.1.0
+docker build -t test-bench:0.1.0 .
+docker image inspect test-bench:0.1.0 --format '{{.Architecture}} {{.Id}}'    # arm64 sha256:...
+node scripts/check-image-pdf.mjs test-bench:0.1.0                             # ends with: PDF bytes <n> %PDF-
+```
+
+Write the image ID in the release notes: this image was built on the Mac, not by CI, so it is not the digest
+that CI would push (the CI-built image is the one promoted through staging and production; this instance
+has no registry). Expect the first build to take several minutes. A transient buildkit `EOF` is fixed by
+running the command again.
+
+If a step fails because it is x86-only (not verified, none known): `exec format error` means an `amd64` image
+was pulled (find which line: `docker build --progress=plain`); never set `--platform linux/amd64` as a
+workaround, because emulation makes chromium and the seccomp profile an untested case. Check in order: the
+`apt-get` layer (chromium, git-lfs and iproute2 packages exist for arm64 in Debian bookworm; not verified),
+`pnpm install --frozen-lockfile --ignore-scripts` (a native dependency without an arm64 build), and
+`check-image-pdf.mjs` (the PDF printer and `pdf-seccomp.json`, which is Docker's default profile plus namespace
+calls; arm64 rules not verified). Stop and report the failing step; do not work around it.
+
+**Run the test suites on the Mac (release evidence).** The repository's POSIX scripts and tests have run on
+Windows and in Linux CI; the Mac result is the new evidence. Do it now, before step 3 creates any secret on
+this machine: installing the dependencies can run their scripts, and a script that runs as your user could read
+the instance folder and the tunnel credentials (or run it from a separate macOS account). `--ignore-scripts`
+is what CI and the `Dockerfile` use, so no dependency script runs here either:
+
+```sh
+corepack enable        # if it is missing: npm install -g corepack
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm check
+```
+
+Put the exit code and the last lines in the ticket log. `pnpm check` runs the coupling guard, licences, notices,
+typecheck, tests and the web build; without `private/denylist.txt` or `TEST_BENCH_DENYLIST` the guard prints
+`generic checks only`, which is expected on the Mac. `pnpm test:e2e` is optional (it needs Playwright browsers
+for arm64; not verified). A failure on the Mac that passes in CI is a finding about the platform: report it, do
+not edit the test.
+
+### 3. Create the instance folder and secrets
+
+The folder is `TB_ROOT` and holds secrets: keep it inside your profile, outside the repository, with no spaces
+in the path. From the repository checkout at the tag. The admin name is generated: `admin` is the first name an
+attacker tries, and five wrong passwords lock an account (section 3), so a known name can be locked on purpose.
+
+```sh
+host=test-bench.<domain>                       # the host name of step 1, no https://
+admin="admin-$(openssl rand -hex 4)"           # for example admin-3f9a1c2e; written to .env
+inst="$HOME/TestBenchMac"
+mkdir -p "$inst/release" "$inst/secrets" "$HOME/TestBenchBackups" "$HOME/.cloudflared"
+chmod 700 "$inst" "$inst/secrets" "$HOME/TestBenchBackups" "$HOME/.cloudflared"
+# Time Machine must not copy the secrets or the tunnel credentials
+tmutil addexclusion "$inst/secrets" "$HOME/.cloudflared"
+cp deploy/compose.yaml deploy/pdf-seccomp.json "$inst/release/"
+cp deploy/mac-tunnel.example.yaml "$inst/mac-tunnel.yaml"
+cp deploy/mac-tunnel.Caddyfile "$inst/"
+gid=$(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock --entrypoint stat test-bench:0.1.0 -c %g /var/run/docker.sock)
+printf 'TB_ROOT=%s\nTB_DATA=tb-data\nTB_HOSTNAME=%s\nTB_ADMIN_USERNAME=%s\nTB_DOCKER_GID=%s\n' "$inst" "$host" "$admin" "$gid" >"$inst/.env"
+echo "first admin: $admin"                     # write it in the password manager
+printf 'TB_IMAGE=test-bench:0.1.0\n' >"$inst/release/image.env"
+```
+
+`release/Caddyfile` is not copied: the override mounts `mac-tunnel.Caddyfile` in its place. `TB_DATA` is ignored,
+as in section 7. To use Connect GitLab (section 4) add `TB_GIT_HOSTS=<gitlab host>` to `.env`. Create the
+secrets once; running this again while the data volume exists gives a passphrase that does not match the data:
+
+```sh
+openssl rand -base64 32 >"$inst/secrets/vault_passphrase"
+openssl rand -base64 18 >"$inst/secrets/admin_password"
+chmod 644 "$inst/secrets/"*
+```
+
+**Docker Desktop file sharing.** Settings, Resources, File sharing: remove the default shared folders and keep
+only `$HOME/TestBenchMac` and `$HOME/TestBenchBackups` (the full paths). Then anything that
+reaches the Docker socket (the `runner` service holds it) cannot bind-mount the rest of your home folder.
+Not verified that nothing else breaks (an image build sends its context through the CLI and needs no entry);
+if `tb up` says a path is not shared, add exactly that path. **Time Machine** (if it backs up this Mac): the
+exclusions above are set; turn on "Encrypt backups" for the Time Machine disk, because the nightly backup of
+step 8 and the instance folder's other files go there.
+
+The files are `644` inside a `700` folder on purpose: Docker Desktop shows bind-mounted files to the container
+under another owner, so a `600` file may be unreadable for uid 1000 (not verified; if `tb logs app` says
+`Cannot read the vault passphrase file`, this is the first thing to check). The folder keeps other accounts out.
+`admin_password` is the temporary password of the first admin (24 characters). **Copy
+`secrets/vault_passphrase` into a password manager now: losing it makes every secret stored in the instance
+unrecoverable. It is not in the backup of step 8 and not in Time Machine (the exclusion above), so the
+password manager is its only copy; keep it away from the backups.** Never change it.
+
+Define the compose shortcut for every new terminal (zsh: add it to `~/.zshrc`):
+
+```sh
+tb() { docker compose -p test-bench-mac --project-directory "$HOME/TestBenchMac" --env-file "$HOME/TestBenchMac/.env" --env-file "$HOME/TestBenchMac/release/image.env" -f "$HOME/TestBenchMac/release/compose.yaml" -f "$HOME/TestBenchMac/mac-tunnel.yaml" "$@"; }
+```
+
+### 4. Start the stack
+
+```sh
+tb config | grep -E "host_ip|published|mac-tunnel.Caddyfile|TB_PUBLIC_ORIGIN"
+tb up --no-start
+docker run --rm --user root --entrypoint sh -v test-bench-mac_tb-data:/data test-bench:0.1.0 -c "chown 1000:1000 /data && chmod 700 /data"
+tb up -d
+curl -s http://127.0.0.1:8080/healthz
+tb ps
+```
+
+`tb config` must exit 0 and show `host_ip: 127.0.0.1` with `published: "8080"` and no other published port, the
+`mac-tunnel.Caddyfile` mount, and `TB_PUBLIC_ORIGIN: https://test-bench.<domain>`. (The first three were seen in a
+test of `docker compose config` with this override; the Caddyfile itself was not run through `caddy validate`.) If
+a port shows no `host_ip`, stop: the override is not applied. The `chown` is the same one-off as section 7 step 4
+and must be repeated after every volume delete. The health check prints `{"status":"ok"}` within about 30
+seconds; `tb ps` then shows `app`, `pdf` and `runner` as `healthy`. If `runner` shows `engine-unreachable`, the
+group in `TB_DOCKER_GID` or the Docker socket mount does not fit Docker Desktop on macOS (not verified); report it.
+
+### 5. Connect the tunnel (Cloudflare)
+
+```sh
+brew install cloudflared
+cloudflared tunnel login                               # browser: choose the site of step 1
+cloudflared tunnel create tb                           # prints the tunnel ID, writes ~/.cloudflared/<ID>.json
+cloudflared tunnel route dns tb "$host"                # CNAME in the Cloudflare zone
+chmod 600 "$HOME/.cloudflared/"*.json
+```
+
+`login` needs the site to be Active. It also writes `~/.cloudflared/cert.pem`, a certificate that lets whoever
+holds it create and delete tunnels and DNS routes on the whole Cloudflare zone; running a tunnel needs only the
+`<ID>.json` credentials. Once `route dns` has worked, move `cert.pem` off the Mac (into the password manager as
+an attachment, or an encrypted disk) and delete it here; put it back only to create or remove a tunnel. Not
+verified that `tunnel run` and the service work without it, which is why `config.yml` below names the tunnel
+by its ID: a name needs `cert.pem` to be looked up (also not verified). Write `~/.cloudflared/config.yml`
+(absolute paths: the service may not run with your `~`; replace `<you>`, `<ID>` and the host name):
+
+```yaml
+tunnel: <ID>
+credentials-file: /Users/<you>/.cloudflared/<ID>.json
+ingress:
+  - hostname: test-bench.<domain>
+    service: http://127.0.0.1:8080
+    originRequest:
+      httpHostHeader: test-bench.<domain>
+  - service: http_status:404
+```
+
+Cloudflare passes the browser's `Host` and `Origin` through by default (not verified); `httpHostHeader` pins the
+`Host` to the public name in case it does not. `cloudflared tunnel ingress validate` checks the file. Run it once
+in the foreground to see it connect (`cloudflared tunnel run <ID>`), then stop it with `Ctrl-C` and install the
+service as your own user first, without `sudo` (a user LaunchAgent that starts when you sign in; not verified):
+
+```sh
+cloudflared service install
+launchctl list | grep -i cloudflared
+curl -s "https://$host/healthz"                        # {"status":"ok"}
+```
+
+If the service does not install or does not start as your user (the error or `launchctl list` shows it), use
+`sudo cloudflared service install` instead (a system service; not verified either). Then it may not find
+`~/.cloudflared/config.yml`: copy `config.yml` and the credentials file to `/etc/cloudflared/` and correct the
+`credentials-file` path. Either way it starts again after a restart of the Mac only once someone has signed in
+(FileVault, above). Its log is `~/Library/Logs/com.cloudflare.cloudflared.err.log` (`/Library/Logs/...` for the
+system service); not verified. Restart it with `launchctl kickstart -k "gui/$(id -u)/com.cloudflare.cloudflared"`
+(system service: `sudo launchctl kickstart -k system/com.cloudflare.cloudflared`).
+
+**Browsers must use HTTPS only.** In Cloudflare, SSL/TLS, Edge Certificates: turn on "Always Use HTTPS" (HSTS is
+optional; leave it off until the setup has run for a while). Check from the Mac:
+
+```sh
+curl -sI "http://$host/healthz" | head -1              # HTTP/1.1 301 or 308, not 200
+```
+
+Without it a person who types the name without `https://` sends the password in clear text to the edge. Tell
+whoever sets up CI uploads (`/api/v1/ingest`) to use the `https://` URL: a bearer token sent over `http://` is
+exposed on that first request even if the answer is a redirect. The `Caddyfile` has a second, weaker check (it
+redirects when the tunnel sends `X-Forwarded-Proto: http`; whether `cloudflared` sends it is not verified).
+Check that it does not break the tunnel: `curl -s "https://$host/healthz"` must still print `{"status":"ok"}`, and
+`curl -sI -H 'X-Forwarded-Proto: http' http://127.0.0.1:8080/healthz | head -1` shows the redirect.
+
+**Rate-limit sign-in.** One Free-plan rule in Cloudflare (Security, WAF, Rate limiting rules): when the request
+matches `http.request.method eq "POST" and http.request.uri.path eq "/api/v1/auth/login"`, count by IP address and
+block above 10 requests, for the longest period and duration the Free plan allows (the form shows its limits; not
+verified). It slows guessing and lock-out attempts from one address; it does not stop a distributed one.
+
+Optional second gate, not needed for the release: Cloudflare Access (Zero Trust Free plan) in front of the
+host asks for an email code before the app's own login, so strangers cannot even reach the sign-in page or lock
+accounts. It blocks the CI upload endpoint unless `/api/v1/ingest` gets a bypass rule (it carries its own bearer
+token). Not verified.
+
+### 6. First admin
+
+Open `https://test-bench.<domain>` (no certificate warning: Cloudflare holds a valid one). Sign in as the admin
+name of step 3 (`grep TB_ADMIN_USERNAME "$HOME/TestBenchMac/.env"`) with the temporary password
+(`cat "$HOME/TestBenchMac/secrets/admin_password"`); the app asks for a new one. Right away, before anyone else
+is invited, create a second account with the Admin role (Settings, Users), so a locked or forgotten first
+admin does not lock everyone out (section 3: the only other way back is a restore). Then continue as section 1,
+step 8: Roles, Projects, and switch AI off. A message
+`{"error":"same-origin-required"}` or `local-origin-required` means `Host` or `Origin` does not equal
+`https://$host` (see Troubleshooting).
+
+### 7. Smoke test
+
+1. From the checkout: `MAC_URL="https://$host" node scripts/smoke.mjs MAC_URL` must end with `SMOKE OK`. It may
+   fail on a page Cloudflare serves in front of the app (a challenge, an error page); then the browser checks
+   below decide (not verified).
+2. In the browser, through the tunnel: sign in (done in step 6), open the Settings page, create a project.
+3. **Sample suite.** Put the repository's sample project under the data volume and install it (the first
+   command copies it from the tag; the folder must be real, directly under `/data/repos`, section 4):
+
+   ```sh
+   git -C "$HOME/test-bench-src" archive v0.1.0 examples/sample-project | docker run --rm -i -v test-bench-mac_tb-data:/data --entrypoint sh test-bench:0.1.0 -c "mkdir -p /data/repos/sample && tar -x --strip-components=2 -C /data/repos/sample"
+   tb exec runner node /app/packages/runners/src/prepare.ts repo sample -- npm install
+   ```
+
+   Add the repository in the project with the path `/data/repos/sample`, add an environment and a suite
+   (`npm test`, the `vitest` unit tests), and run it. The run must end `passed` and be shown in the app. The
+   `playwright` suite of the sample also needs `tb exec runner node /app/packages/runners/src/prepare.ts browsers sample`
+   (chromium for arm64; not verified). Or run a small real project instead, through Connect GitLab (section 4).
+4. **PDF export**: open the run's report and export PDF. It must download a file that opens.
+5. **Upload**: upload a small file (a case import or an attachment) through the tunnel and see it in the app.
+6. `tb ps` shows `app`, `pdf`, `runner` healthy; `tb logs --tail 50 app` has no errors.
+
+Write each result (passed, failed, not run) in the ticket log.
+
+### 8. Daily backup and restore rehearsal
+
+The data lives in one Docker volume on the Mac's disk. The backup copies it to `~/TestBenchBackups`: the
+database, vault data and run results, but not `repos`, `git` and `ms-playwright` (a checkout and its browsers can
+be fetched again: after a restore each repository shows `folder-missing`, use "Try again", section 6). It stops
+`app` for the copy so the database is consistent (a few seconds to a minute; a suite run in progress at that
+time is ended), and keeps the last 14 files. A backup on the same disk does not survive a lost Mac: let Time
+Machine copy `~/TestBenchBackups` to another disk (with "Encrypt backups" on, step 3), or copy it to company
+storage by hand each week. The backup holds the sealed data and the accounts, but not the vault passphrase
+(the secrets folder is excluded from Time Machine and is never copied here): the passphrase in the password
+manager is what opens a restored copy.
+
+```sh
+cat >"$HOME/TestBenchMac/backup.sh" <<'EOF'
+#!/bin/sh
+set -eu
+inst="$HOME/TestBenchMac"; dest="$HOME/TestBenchBackups"
+stamp=$(date +%Y%m%d-%H%M%S)
+image=$(sed -n 's/^TB_IMAGE=//p' "$inst/release/image.env")
+tb() { docker compose -p test-bench-mac --project-directory "$inst" --env-file "$inst/.env" --env-file "$inst/release/image.env" -f "$inst/release/compose.yaml" -f "$inst/mac-tunnel.yaml" "$@"; }
+mkdir -p "$dest" && chmod 700 "$dest"
+tb stop app
+trap 'tb start app' EXIT
+docker run --rm --user root --entrypoint tar -v test-bench-mac_tb-data:/data:ro -v "$dest:/backup" "$image" \
+  -C /data --exclude=./repos --exclude=./git --exclude=./ms-playwright --exclude=./test-bench/tmp -czf "/backup/data-$stamp.tar.gz" .
+ls -t "$dest"/data-*.tar.gz | tail -n +15 | xargs rm -f
+echo "BACKUP OK data-$stamp.tar.gz"
+EOF
+chmod 700 "$HOME/TestBenchMac/backup.sh"
+"$HOME/TestBenchMac/backup.sh"
+```
+
+It must end with `BACKUP OK` and `tb ps` must show `app` healthy again. To run it every night at 03:00:
+
+```sh
+cat >"$HOME/Library/LaunchAgents/com.test-bench.backup.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.test-bench.backup</string>
+  <key>ProgramArguments</key><array><string>/bin/sh</string><string>$HOME/TestBenchMac/backup.sh</string></array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string></dict>
+  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/tb-backup.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/tb-backup.log</string>
+</dict></plist>
+EOF
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.test-bench.backup.plist"
+```
+
+`launchd` has a short `PATH`; the `docker` command of Docker Desktop is in `/usr/local/bin` (not verified on this
+Mac; if the log says `docker: command not found`, add the folder `which docker` shows). Read
+`~/Library/Logs/tb-backup.log` the next morning for `BACKUP OK`.
+
+**Restore rehearsal** (do it once before real data goes in, and then monthly). It restores the newest backup
+into a scratch volume and checks the database; it touches nothing of the running stack:
+
+```sh
+f=$(ls -t "$HOME"/TestBenchBackups/data-*.tar.gz | head -1)
+docker volume create tb-restore-test
+docker run --rm --user root --entrypoint sh -v tb-restore-test:/data -v "$HOME/TestBenchBackups:/backup:ro" test-bench:0.1.0 -c "tar -xzf /backup/$(basename "$f") -C /data"
+docker run --rm --entrypoint node -v tb-restore-test:/data test-bench:0.1.0 -e "const {DatabaseSync}=require('node:sqlite');console.log(new DatabaseSync('/data/test-bench/bench.db').prepare('PRAGMA integrity_check').get())"
+docker volume rm tb-restore-test
+```
+
+It must print `integrity_check: 'ok'`. That proves the file is a readable database, not that the passphrase
+opens the secrets in it; a full rehearsal on a second stack was not defined.
+
+**Restore for real** (a damaged or lost volume; the backup holds the same environment's data, so the same
+vault passphrase must still be in `secrets/`):
+
+```sh
+tb stop app runner
+docker run --rm --user root --entrypoint sh -v test-bench-mac_tb-data:/data -v "$HOME/TestBenchBackups:/backup:ro" test-bench:0.1.0 -c "find /data -mindepth 1 -maxdepth 1 ! -name repos ! -name git ! -name ms-playwright -exec rm -rf {} + && tar -xzf /backup/<file>.tar.gz -C /data"
+tb start app runner
+```
+
+If the volume itself is gone, recreate it first (`tb up --no-start`, then the `chown` of step 4). Then check
+`/healthz`, sign in, and press "Try again" on each repository. Section 5 applies for a schema upgrade: a backup
+taken before the upgrade, and the image of the version it came from.
+
+### 9. Health checks and routine operations
+
+| Task | How |
+| ---- | --- |
+| Status | `tb ps` (`app`, `pdf`, `runner` healthy, `caddy` up) |
+| Local health | `curl -s http://127.0.0.1:8080/healthz` returns `{"status":"ok"}` |
+| Health from outside | `curl -s https://test-bench.<domain>/healthz`; or `cloudflared tunnel info <ID>` (connections listed) and the Cloudflare dashboard (Zero Trust, Networks, Tunnels: Healthy) |
+| Service state | `launchctl list \| grep -iE "cloudflared\|test-bench"` |
+| Logs | `tb logs --tail 50 app` (also `caddy`, `runner`, `pdf`) |
+| Memory | `docker stats --no-stream` |
+| Restart the app | `tb restart app` |
+| Restart the tunnel | `launchctl kickstart -k "gui/$(id -u)/com.cloudflare.cloudflared"` (system service: `sudo launchctl kickstart -k system/com.cloudflare.cloudflared`) |
+| Who connects | `tb logs caddy` (access log; the client address is in `Cf-Connecting-Ip`). Look for bursts of `POST /api/v1/auth/login` |
+| After a restart of the Mac | Sign in at the keyboard (FileVault); Docker Desktop and the tunnel start; check `tb ps` and the outside health. The instance is down until then |
+| Upgrade | Backup first (step 8). Check out the new tag, build `test-bench:<new>`, copy `deploy/compose.yaml`, `deploy/pdf-seccomp.json` to `release/` (and the override files if they changed), set `TB_IMAGE` in `release/image.env`, `tb up -d`, wait for healthy |
+| Rollback to the previous image | Keep the previous image (`docker image ls test-bench`). Put its tag back in `release/image.env` (`TB_IMAGE=test-bench:<old>`), restore the previous `compose.yaml` and `pdf-seccomp.json` if they changed, then `tb up -d`. If the new version ran a schema migration, the old image refuses the newer database: restore the backup taken before the upgrade (step 8, "Restore for real") with the old image, as section 5 |
+| Stop everything | `tb stop` (data kept); the tunnel service keeps answering 502 until the stack runs again |
+| Delete everything | `tb down -v`, then `docker network rm test-bench-mac-runs`. Deletes the data volume: the backup and the passphrase are the only way back |
+
+The instance has no alert. Someone should open the outside health URL each morning, or use a free uptime
+monitor on `https://test-bench.<domain>/healthz` that mails the team (not set up here).
+
+### 10. Limits of this setup and what they mean for users
+
+| Limit | What users see | Status |
+| ----- | -------------- | ------ |
+| Cloudflare Free: a proxied request that gets no answer for about 100 s ends with error 524 | A request that takes longer fails at the edge while the app may go on. The `pdf` service already stops a print at 60 s (`pdf-timeout`), so a PDF fails first in the app. Long actions that wait for one reply (a very large import) can show 524 | about 100 s, not verified here |
+| Cloudflare Free: request body up to 100 MB | An upload above it is refused before it reaches the app. The app's own upload limits are lower for most files; keep files small | 100 MB, not verified here |
+| One Mac, one disk, one internet line | No failover; an update, restart, power cut or Docker Desktop update stops it until someone signs in (FileVault) | by design |
+| FileVault login after a restart | Nothing starts without a person at the keyboard | by design |
+| Cloudflare sees the traffic (it ends TLS) | Passwords and reports pass through its edge in clear text | accepted for this setup |
+| The free name can be withdrawn or refused by Cloudflare | The URL stops working; move the name (a change of `TB_HOSTNAME`, `config.yml` and the DNS route) | not under our control |
+| Whoever controls the name's nameservers (the DigitalPlat and Cloudflare accounts) controls where it points | They can send the name to their own server and collect every password and token typed in. Two-factor sign-in on both accounts is required (step 1). A company-owned domain is preferred as soon as one is available | accepted for the first release |
+| Public Suffix List status of the free suffix | If the suffix is not on the list, sibling names under it can set cookies for each other's sites; the session cookie is `SameSite=Strict` and `HttpOnly` but this was not assessed | not verified |
+
+### 11. Security
+
+- **The app login is the only gate.** The tunnel is public: anyone on the internet can open the sign-in page.
+  Use long passwords, keep the admin accounts few, review Settings, Users each week, and do not create accounts
+  for people who do not need them. The first admin has a generated name (step 3) and there is a second admin
+  (step 6).
+- **Lock-out abuse.** Five wrong passwords lock an account for 15 minutes (section 3), whoever types them. A
+  stranger who learns a colleague's user name (usually the email or first name) can keep that account locked,
+  and the app has no per-address limit. The Cloudflare rate-limit rule (step 5) only slows one address. The
+  remedy is Cloudflare Access in front of the host, with a bypass rule for `/api/v1/ingest` (step 5); it is
+  not set up, so this risk is open. Look at `tb logs caddy` for bursts of sign-in attempts.
+- **Trusted projects only.** Suite runs execute a project's own code. On this Mac the run containers run inside
+  Docker Desktop's VM and can reach whatever the Mac reaches on the office network and the internet. The run
+  template blocks only the cloud metadata addresses (`169.254.0.0/16`, `168.63.129.16`), which means nothing
+  here. The network firewall for run containers (TB-012) is for Linux only and is not on main, so there is no
+  egress control. Only add repositories of projects the team owns and trusts; never a customer's or a
+  stranger's code. Keep the Mac off any network segment with sensitive systems if the office can arrange it.
+  A run container can also reach the Mac's own loopback services through `host.docker.internal` (Docker
+  Desktop maps it to the Mac): the instance itself on `127.0.0.1:8080` (it answers as an unauthenticated
+  client, and signs in need a password), the `cloudflared` metrics port, and any development server or
+  database running on the Mac. Do not run anything sensitive on the Mac that listens on loopback without its
+  own login (not verified that Docker Desktop's network setting changes this).
+- **The runner holds the Docker socket** (as on a VM, ADR 0005): whoever controls it controls the Docker VM,
+  and through shared folders possibly files of the Mac user that Docker Desktop shares. Do not add file sharing
+  of your home folder beyond what Docker Desktop needs; the instance folder is mounted for the compose files only.
+- **Secrets**: the vault passphrase is a file in a `700` folder and a password-manager entry, never in `.env`,
+  a chat or the repository. `.env` holds no secret. Only `127.0.0.1:8080` is published, never `0.0.0.0`
+  (check: `netstat -an | grep LISTEN | grep 8080` shows `127.0.0.1.8080`; not verified).
+- Anyone who can sign in to the Mac, or who has the Docker Desktop user, can read the data volume. Use a
+  dedicated macOS account for the instance if the Mac is shared, with FileVault and a screen lock on.
+
+### 12. Troubleshooting
+
+| Symptom | Cause and fix |
+| ------- | ------------- |
+| `{"error":"same-origin-required"}` or `local-origin-required` in the browser | `Host` or `Origin` is not `https://<TB_HOSTNAME>`: `TB_HOSTNAME` in `.env` differs from the name users open (then `tb up -d app`), or the tunnel rewrites `Host` (keep `httpHostHeader` in `config.yml`, restart cloudflared). Open the page only through the public name, not `http://127.0.0.1:8080`: the `Host` there is not the public one and every write is refused |
+| Cloudflare error 1033 or 530 on the name | The tunnel is not connected: `launchctl list \| grep -i cloudflared`, the service log, `cloudflared tunnel info <ID>`; sign in on the Mac (FileVault) |
+| Browser says too many redirects, `tb logs caddy` shows `308` for every request | The tunnel sends `X-Forwarded-Proto: http` on HTTPS requests, so the fallback redirect in `mac-tunnel.Caddyfile` loops. Delete its two lines (`@plain` and `redir`) from `~/TestBenchMac/mac-tunnel.Caddyfile` and `tb restart caddy`; rely on "Always Use HTTPS" (step 5) |
+| Cloudflare 502 | `cloudflared` runs, nothing answers on `127.0.0.1:8080`: `tb ps`, `tb up -d`, `curl http://127.0.0.1:8080/healthz` |
+| Cloudflare 524 | The request took about 100 s or more; shorter action, or a smaller report |
+| `tb config` shows no `host_ip` or ports 80 and 443 | `mac-tunnel.yaml` is not in the `tb` command, or an old copy of the example is used: copy it again from the tag |
+| `tb logs app`: `Cannot prepare the data directory.`, the container restarts | The `chown` of step 4 was skipped (new or deleted volume). Run it, then `tb up -d` |
+| `Cannot read the vault passphrase file` | The file is missing, or unreadable for uid 1000 (see step 3: `chmod 644`, folder `700`) |
+| `The vault key does not match this data directory` | `secrets/vault_passphrase` is not the one that sealed this data. Put back the saved passphrase; never generate a new one over existing data |
+| Caddy redirects to HTTPS or asks for a certificate (`tb logs caddy`) | The standard `Caddyfile` is mounted instead of `mac-tunnel.Caddyfile`: `tb config \| grep Caddyfile` |
+| `runner` unhealthy, `engine-unreachable` | `TB_DOCKER_GID` or the Docker socket mount does not fit Docker Desktop on macOS; section 6 row `runner-unavailable`. Report it, with `tb logs --tail 50 runner` |
+| `pdf` unhealthy or `pdf-failed`, "No usable sandbox" | The arm64 image and `pdf-seccomp.json` were not proven together: `node scripts/check-image-pdf.mjs test-bench:0.1.0` and section 6. Stop and report |
+| Everything is down after the night | Sleep, a restart or an update: `pmset -g log \| grep -E "Sleep\|Wake" \| tail`; check the Energy settings, `pmset -g assertions`, and the FileVault screen |
+| The instance stopped being reachable after some days | The tunnel service lost its connection or the Mac slept: `launchctl kickstart -k "gui/$(id -u)/com.cloudflare.cloudflared"` (or the `sudo ... system/` form), then the outside health check. A cloudflared tunnel needs no re-login |
+| Backup log has no `BACKUP OK` | Read `~/Library/Logs/tb-backup.log`. Docker Desktop not running, `docker` not in the agent's `PATH`, or the disk is full. `tb ps`: if `app` is stopped, `tb start app` |
+
+### Fallback: Microsoft Dev Tunnels (no domain)
+
+Use it only if the name or Cloudflare is not ready. The stack, the override, `.env` (apart from the host name)
+and steps 2 to 4 and 6 to 8 are the same; only the tunnel changes. Dev Tunnels is a preview service, "not for
+production workloads", and its limits are tighter: a fixed request timeout of 60 s, a request body of 16 MB,
+5 GB of bandwidth per user per month, 1500 requests per minute per port, and an anti-phishing page the first
+time a browser opens the URL (each user clicks Continue once per device; it can block scripts and CI uploads,
+not verified). The sign-in token in the user keychain lasts "several days", so the tunnel stops until
+someone signs in again: this is a daily-operations risk, not only a setup step.
+
+```sh
+brew install --cask devtunnel
+devtunnel user login -g                                # GitHub; or: devtunnel user login
+devtunnel create tb-hosted
+devtunnel port create tb-hosted -p 8080 --protocol http
+devtunnel access create tb-hosted --anonymous
+devtunnel port update tb-hosted -p 8080 --host-header unchanged --origin-header unchanged
+devtunnel show tb-hosted                               # the URL: https://<id>-8080.<cluster>.devtunnels.ms
+```
+
+By default web forwarding rewrites `Host` and `Origin` to `localhost`, which the app refuses
+(`same-origin-required`): the last `port update` keeps them (the flags come from a GitHub issue, not from the
+Microsoft Learn pages; check `devtunnel port update --help`). `TB_HOSTNAME` is the URL's host part
+(`<id>-8080.<cluster>.devtunnels.ms`), so `TB_PUBLIC_ORIGIN` is exactly the tunnel's origin; set it in `.env`
+before step 4 and run `tb up -d app` if you change it later. There is no official background service: run
+`devtunnel host tb-hosted` from a user LaunchAgent:
+
+```sh
+cat >"$HOME/Library/LaunchAgents/com.test-bench.devtunnel.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.test-bench.devtunnel</string>
+  <key>ProgramArguments</key><array><string>$(command -v devtunnel)</string><string>host</string><string>tb-hosted</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/tb-devtunnel.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/tb-devtunnel.log</string>
+</dict></plist>
+EOF
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.test-bench.devtunnel.plist"
+```
+
+A host can stop answering after a sleep (the log shows `401` "Refreshed tunnel access token is not valid"):
+`launchctl kickstart -k "gui/$(id -u)/com.test-bench.devtunnel"`. Re-login every few days
+(`devtunnel user login -g`, then the same `kickstart`). Whether a tunnel created without an expiry stays
+for good was not checked: read `devtunnel show tb-hosted`. Limits that differ from step 10: a PDF or any
+request that takes more than 60 s fails at the tunnel, uploads must stay under 16 MB, and a month of use can
+pass 5 GB of bandwidth.

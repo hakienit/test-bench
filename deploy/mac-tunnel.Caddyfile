@@ -1,0 +1,18 @@
+# Plain HTTP in front of Test Bench for a tunnel (deploy/README.md, section 8). The tunnel ends TLS and
+# calls this port over HTTP, so there is no certificate. Only reachable through the port
+# mac-tunnel.example.yaml publishes on 127.0.0.1. The app checks Host and Origin itself.
+{
+	auto_https off
+}
+:80 {
+	# Records the client address the tunnel passes (Cf-Connecting-Ip) in the access log: `tb logs caddy`.
+	log
+	# Fallback for a visitor who reached the edge over plain HTTP: send them to HTTPS. The edge should do this
+	# itself ("Always Use HTTPS"); this only helps if the tunnel sets X-Forwarded-Proto (not verified), and a
+	# request without that header, such as one from 127.0.0.1:8080, is served as before.
+	@plain header X-Forwarded-Proto http
+	redir @plain https://{host}{uri} 308
+	encode zstd gzip
+	# The app shares this container's network namespace and listens on loopback only.
+	reverse_proxy 127.0.0.1:4319
+}

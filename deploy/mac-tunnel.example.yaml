@@ -1,0 +1,28 @@
+# Override for the team instance on a Mac behind a tunnel (deploy/README.md, section 8). Not used on a VM.
+# Copy it as mac-tunnel.yaml into the instance folder, next to mac-tunnel.Caddyfile, and add it after
+# release/compose.yaml with -f.
+# Ports: Caddy answers plain HTTP on 127.0.0.1:8080 only; the tunnel program on the Mac (cloudflared or
+# devtunnel) is the one client. Nothing listens on the office network. The tunnel ends TLS, so Caddy serves
+# HTTP (mac-tunnel.Caddyfile).
+# Data: a Docker volume (ext4), like local.example.yaml; a bind mount from a macOS folder fails the data
+# directory ownership check.
+services:
+  caddy:
+    ports: !override ["127.0.0.1:8080:80"]
+    volumes: !override
+      - ${TB_ROOT}/mac-tunnel.Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+  app:
+    volumes: !override
+      - tb-data:/data
+      - pdf-socket:/run/pdf:ro
+      - runner-socket:/run/runner:ro
+  runner:
+    volumes: !override
+      - /var/run/docker.sock:/var/run/docker.sock
+      - tb-data:/data:ro
+      - runner-socket:/run/runner
+# tb-data replaces the VM's data volume (a bind of TB_DATA); compose then drops the unused data volume.
+volumes:
+  tb-data:

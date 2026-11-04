@@ -3,6 +3,7 @@ import { Download } from "lucide-react";
 import { Button, ChoiceChips, Dialog, SectionLabel, TextField } from "@test-bench/ui";
 import { DEFAULT_STYLE, KIND_TITLES, REPORT_FORMATS, type ReportFormat, type ReportKind, type ReportStyle } from "@test-bench/reports/model";
 import { ApiError, errorMessage, MESSAGES } from "./api";
+import { useMe } from "./me-context";
 
 Object.assign(MESSAGES, {
   "pdf-browser-missing": "PDF needs Chrome, Edge, Chromium or Brave on this computer. Export HTML and print it, or set TEST_BENCH_BROWSER to a browser.",
@@ -24,11 +25,14 @@ const FORMAT_NOTES: Record<ReportFormat, string> = {
   json: "Data only, for scripts and other tools.",
 };
 
+const HOSTED_PDF_NOTE = "Printed from the HTML by this instance's PDF service. Nothing to install on your computer.";
+const HOSTED_PDF_FAILED = "The PDF service could not print this report. Try again, or export HTML and print it from your browser. If it keeps failing, tell an administrator.";
+
 const day = (date: Date) => date.toLocaleDateString("en-CA");
 
 /**
  * Export a report: format (HTML always offered), layout, release and author. The file comes from the
- * local server; errors such as a missing browser for PDF show here instead of a broken download.
+ * server; errors such as a missing browser for PDF show here instead of a broken download.
  */
 export function ExportDialog({
   kind,
@@ -48,6 +52,7 @@ export function ExportDialog({
   /** Summary and gate cover a date range; it starts as this one or the last 7 days. */
   range?: { from: string; to: string };
 }) {
+  const { hosted } = useMe();
   const formats = REPORT_FORMATS[kind];
   const [format, setFormat] = useState<ReportFormat>("html");
   const [style, setStyle] = useState<ReportStyle>(DEFAULT_STYLE[kind]);
@@ -91,7 +96,8 @@ export function ExportDialog({
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
       onOpenChange(false);
     } catch (error) {
-      setFailure({ field: error instanceof ApiError ? error.field : undefined, text: errorMessage(error) });
+      const pdfFailed = hosted && error instanceof ApiError && (error.message === "pdf-failed" || error.message === "pdf-browser-missing");
+      setFailure({ field: error instanceof ApiError ? error.field : undefined, text: pdfFailed ? HOSTED_PDF_FAILED : errorMessage(error) });
     } finally {
       setBusy(false);
     }
@@ -119,7 +125,7 @@ export function ExportDialog({
         <section className="flex flex-col gap-1.5">
           <SectionLabel>Format</SectionLabel>
           <ChoiceChips label="Format" value={format} onChange={(id) => setFormat(id as ReportFormat)} items={formats.map((id) => ({ id, label: id.toUpperCase() }))} />
-          <p className="text-fg-muted">{FORMAT_NOTES[format]}</p>
+          <p className="text-fg-muted">{format === "pdf" && hosted ? HOSTED_PDF_NOTE : FORMAT_NOTES[format]}</p>
         </section>
         {designed ? (
           <fieldset className="flex flex-col gap-1.5">

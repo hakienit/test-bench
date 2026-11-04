@@ -7,6 +7,10 @@ import { href } from "./router";
 
 export type FieldErrors = Record<string, string>;
 
+/** Disabled while the request runs (no double submit); `aria-busy` is set on the element because the Button does not pass it on. */
+// ponytail: ButtonProps has no ref or aria-busy; ask for an `aria-busy` pass-through in packages/ui and drop this.
+export const busyRef = (busy: boolean) => ({ ref: (button: HTMLButtonElement | null) => button?.setAttribute("aria-busy", String(busy)) });
+
 /**
  * Submits a form's values; a thrown ApiError shows under its field, or above the buttons when the form has
  * no such field (for example `credentials` on sign-in). `onDone` runs only on success.

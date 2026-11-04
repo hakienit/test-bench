@@ -3,7 +3,7 @@ import { Check, GitBranch, GitCommitHorizontal, GitPullRequest, Play, Square, Tr
 import { Badge, Button, cx, ErrorBlock, Loading, PageHeader, PageTitle, Panel, ScrollArea, SectionLabel, Select, StatusIcon, TextField } from "@test-bench/ui";
 import { ApiError, errorMessage, runsApi, type Run } from "../api";
 import { agentApi, type Job, type ProposedCase, SCENARIOS } from "../api-agent";
-import { ConfirmDialog, FormDialog } from "../components";
+import { busyRef, ConfirmDialog, FormDialog } from "../components";
 import { useResource } from "../hooks";
 import { href, navigate } from "../router";
 import { runTag, StatusBadge, usePolling } from "../run-ui";
@@ -401,6 +401,9 @@ function WriteJob({
   const [selected, setSelected] = useState(0);
   const [dialog, setDialog] = useState<"verify" | "commit" | "mr" | "reject" | "changes" | null>(null);
   const [busy, setBusy] = useState(false);
+  // The job and status a push was pressed on: pending until the refreshed job leaves that status; a failed push clears it.
+  const [pushedFrom, setPushedFrom] = useState<string>();
+  const pushing = pushedFrom === job.id + ":" + job.status;
   const file = files[Math.min(selected, Math.max(files.length - 1, 0))];
   const hunkKey = (path: string, index: number) => path + "#" + index;
   const keys = files.flatMap((item) => item.hunks.map((_, index) => hunkKey(item.path, index)));
@@ -418,6 +421,16 @@ function WriteJob({
   const gatePassed = reviewed["*all"] === "approve";
   const verified = verify?.status === "passed";
   useEffect(() => setSelected(0), [job.id]);
+  // `act` swallows the error, so the reset sits on the push promise itself.
+  const push = () => {
+    setPushedFrom(job.id + ":" + job.status);
+    act(() =>
+      agentApi.push(job.id).catch((error) => {
+        setPushedFrom(undefined);
+        throw error;
+      }),
+    );
+  };
   const removeRejected = () => {
     setBusy(true);
     // Hunk numbers shift after a removal (or a refused one), so every decision is made again on the new diff.
@@ -588,8 +601,8 @@ function WriteJob({
             <b className="w-14">Push</b>
             {job.status === "pushed" || job.status === "merge-request" ? <Badge tone="success">Done</Badge> : <span className="text-fg-muted">After commit</span>}
             {job.status === "committed" && (
-              <Button size="sm" onPress={() => act(() => agentApi.push(job.id))}>
-                Push
+              <Button size="sm" isDisabled={pushing} {...busyRef(pushing)} onPress={push}>
+                {pushing ? "Pushing…" : "Push"}
               </Button>
             )}
           </li>

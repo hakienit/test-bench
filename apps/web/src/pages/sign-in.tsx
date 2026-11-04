@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Button, PageTitle, TextField } from "@test-bench/ui";
 import { ApiError } from "../api";
 import { accountsApi } from "../api-accounts";
-import { type FieldErrors, FormDialog, useFormSubmit } from "../components";
+import { busyRef, type FieldErrors, FormDialog, useFormSubmit } from "../components";
 import { useMe } from "../me-context";
 
 // Hosted instances only: a local instance signs in by its per-start link and never shows these.
@@ -27,10 +27,6 @@ function FormFailure({ errors, id }: { errors: FieldErrors; id?: string }) {
     </p>
   ) : null;
 }
-
-/** Disabled while the request runs (no double submit); `aria-busy` is set on the element because the Button does not pass it on. */
-// ponytail: ButtonProps has no ref or aria-busy; ask for an `aria-busy` pass-through in packages/ui and drop this.
-const busyRef = (busy: boolean) => ({ ref: (button: HTMLButtonElement | null) => button?.setAttribute("aria-busy", String(busy)) });
 
 function SubmitButton({ busy, label, pending }: { busy: boolean; label: string; pending: string }) {
   return (

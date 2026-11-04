@@ -17,6 +17,7 @@ import {
   getRun,
   InputError,
   listCases,
+  listJobEvents,
   openDb,
   prepareDataDir,
   saveResults,
@@ -184,7 +185,11 @@ test("a write job works in its worktree and moves on only through verify, commit
     await assert.rejects(agent.commit(job.id, "test: automate AI01\n\nCo-Authored-By: Claude <noreply@anthropic.com>"), (e: unknown) => e instanceof InputError && e.code === "commit-message-policy");
     const committed = await agent.commit(job.id, "test: automate AI01");
     assert.match(committed.commitSha!, /^[0-9a-f]{40}$/);
-    await agent.push(job.id);
+    // TB-029: a second push while the first runs is refused (assertWorktreeIdle + busy are set before push's first await), so one git push runs.
+    const first = agent.push(job.id);
+    await assert.rejects(agent.push(job.id), (e: unknown) => e instanceof InputError && e.code === "wrong-state");
+    assert.equal((await first).status, "pushed");
+    assert.equal(listJobEvents(db, job.id).filter((event) => event.code === "pushed").length, 1);
     assert.match(execFileSync("git", ["branch"], { cwd: remote, encoding: "utf8" }), /test\/ai-automate-ai01-/);
     await assert.rejects(agent.mergeRequest(job.id, {}), (e: unknown) => e instanceof InputError && e.code === "secret-missing");
     (agent as unknown as { vault: Vault }).vault.set({ projectId, name: "GITLAB_TOKEN", value: "glpat-test" });

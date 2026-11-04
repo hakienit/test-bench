@@ -20,7 +20,7 @@ export function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" description="Where Test Bench keeps its data and what it changed." />
-      <Panel title="This computer">
+      <Panel title={hosted ? "This instance" : "This computer"}>
         <LoadState loading={health.loading} error={health.error} onRetry={health.reload} empty={!health.data} emptyText="">
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
             <dt className="text-fg-muted">Version</dt>

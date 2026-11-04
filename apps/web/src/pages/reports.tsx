@@ -7,6 +7,7 @@ import { testApi } from "../api-testing";
 import { NoProject } from "../components";
 import { ExportDialog } from "../export-dialog";
 import { useResource } from "../hooks";
+import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href } from "../router";
 import { ago, runTag } from "../run-ui";
@@ -18,6 +19,7 @@ function download(url: string) {
 /** Draft 1 Reports & exports: every report Test Bench builds, each exported through the same dialog. */
 export function ReportsPage() {
   const { projectId, projects } = useProject();
+  const { hosted } = useMe();
   const runs = useResource(() => (projectId ? runsApi.runs({ projectId, limit: 50 }) : Promise.resolve(null)), "reports-runs:" + projectId);
   const cycles = useResource(() => (projectId ? testApi.cycles(projectId) : Promise.resolve([])), "reports-cycles:" + projectId);
   const finished = (runs.data?.items ?? []).filter((run) => run.status !== "running" && run.status !== "queued");
@@ -45,7 +47,11 @@ export function ReportsPage() {
     <>
       <PageHeader
         title="Reports & exports"
-        description="Built on this computer from the stored results; nothing is uploaded. HTML for every report, other formats where they help."
+        description={
+          hosted
+            ? "Built on this instance from its stored results; nothing is sent outside it. HTML for every report, other formats where they help."
+            : "Built on this computer from the stored results; nothing is uploaded. HTML for every report, other formats where they help."
+        }
         actions={
           <LinkButton variant="secondary" href={href("history")}>
             Run history ›

@@ -33,7 +33,8 @@ function call(method: string, path: string, json?: unknown): Promise<{ status: n
     Cookie: `test_bench_session=${token}`,
   };
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+    // A fresh socket each call: seeding 1001 rows can outlast the server's 5 s keep-alive and reset a reused one.
+    const req = httpRequest({ host: "127.0.0.1", port, method, path, headers, agent: false }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => resolve({ status: res.statusCode ?? 0, type: res.headers["content-type"], body: Buffer.concat(chunks).toString("utf8") }));

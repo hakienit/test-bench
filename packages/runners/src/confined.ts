@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { lineReader, type ProcessResult } from "./process.ts";
 
 /** Why a hosted run never started its command (ADR 0005); the run ends `error` with this code. */
-export type Refusal = "runner-unavailable" | "repository-not-allowed" | "confinement-failed";
+export type Refusal = "runner-unavailable" | "repository-not-allowed" | "confinement-failed" | "out-of-memory";
 
 export interface ConfinedResult extends ProcessResult {
   refused: Refusal | null;
@@ -59,7 +59,8 @@ export const runnerReady = (socket: string, timeoutMs = 10_000) => get(socket, "
  * Sends one run to the hosted launcher (`--run-socket`) and streams its output back like `runProcess`.
  * Cancel, timeout and output overflow hang up, which makes the launcher stop and remove the container; any end
  * other than the launcher's own last line then waits (`idleTimeoutMs`, 30 s by default) for its `/idle?run=<runId>`,
- * which answers once the container is removed.
+ * which answers once the container is removed. A run the kernel killed for TB_RUN_MEMORY ends `refused`
+ * "out-of-memory" (ADR 0015).
  */
 export async function runConfined(options: {
   socket: string;

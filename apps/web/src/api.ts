@@ -343,6 +343,8 @@ export const HOSTED_RUN_ERRORS: Record<string, string> = {
   "runner-failed": "The test tool stopped before running tests. Open the Log tab to see why.",
   "tool-not-installed": "The test tool is not installed in the repository. Check its dependencies on the project's Repositories tab.",
   "repository-not-local": "The repository's code is not on the VM as a folder yet. Check its state on the project's Repositories tab.",
+  "out-of-memory":
+    "The run used more memory than this instance allows and was stopped. Try fewer parallel workers in the suite's test configuration, or ask whoever operates the VM to raise TB_RUN_MEMORY.",
 };
 
 export type CaseOutcome = "passed" | "failed" | "flaky" | "skipped";

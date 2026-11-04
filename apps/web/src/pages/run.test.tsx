@@ -1,7 +1,10 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MeProvider } from "../me-context";
+import { ProjectProvider } from "../project-context";
+import { HistoryPage } from "./history";
 import { RunPage } from "./run";
+import { RunsPage } from "./runs";
 
 // The run page reads who is signed in; the stubs answer /me with `{}`, which reads as local.
 const renderRun = (runId: string) =>
@@ -185,5 +188,92 @@ describe("TB-027 run failure wording", () => {
       for (let tick = 0; tick < 20; tick++) await Promise.resolve();
     });
     expect(screen.getByRole("alert").textContent).toBe(text);
+  });
+});
+
+describe("TB-023 out-of-memory wording", () => {
+  const MEMORY_TEXT =
+    "The run used more memory than this instance allows and was stopped. Try fewer parallel workers in the suite's test configuration, or ask whoever operates the VM to raise TB_RUN_MEMORY.";
+  const alertText = async (expected: string) => {
+    await screen.findByRole("alert");
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(expected));
+  };
+
+  it("AC17: hosted: a run that ends out-of-memory shows the exact text and not the raw code", async () => {
+    stubRun("RM-1", "out-of-memory", "error", {}, true);
+    renderRun("RM-1");
+    await alertText(MEMORY_TEXT);
+    expect(screen.getByRole("alert").textContent).not.toBe("out-of-memory");
+    expect(document.body.textContent).not.toMatch(/\bout-of-memory\b/);
+  });
+
+  it("AC19: local: a run that ends runner-failed shows the local text and never the memory text", async () => {
+    stubRun("RM-2", "runner-failed", "error");
+    renderRun("RM-2");
+    await alertText("The test tool stopped before running tests. Run it in a terminal to see why.");
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/me"))).toBe(true));
+    await act(async () => {
+      for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+    });
+    expect(document.body.textContent).not.toContain("TB_RUN_MEMORY");
+  });
+
+  it("AC20: runs stored before this change read as before: hosted runner-failed, and suite-failed with no alert at all", async () => {
+    stubRun("RM-3", "runner-failed", "error", {}, true);
+    renderRun("RM-3");
+    await alertText("The test tool stopped before running tests. Open the Log tab to see why.");
+    expect(document.body.textContent).not.toContain("TB_RUN_MEMORY");
+    cleanup();
+    for (const hosted of [false, true]) {
+      stubRun("RM-4-" + hosted, "suite-failed", "failed", { total: 3, passed: 2, failed: 1 }, hosted);
+      renderRun("RM-4-" + hosted);
+      await screen.findByText(/Unit/);
+      await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/me"))).toBe(true));
+      await act(async () => {
+        for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+      });
+      expect(screen.queryByRole("alert")).toBeNull();
+      cleanup();
+    }
+  });
+});
+
+describe("TB-023 AC18: a run that ends out-of-memory is an ordinary error in the run lists", () => {
+  const P = "11111111-1111-4111-8111-111111111111";
+  const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  const item = {
+    id: "RUN-20261001T090000Z-BBBBBBB1", projectId: P, suiteId: "s1", label: "Memory hog", target: "default", environmentId: null, status: "error", errorCode: "out-of-memory", rerunOf: null, caseFilter: null,
+    source: "native", createdAt: new Date().toISOString(), startedAt: null, finishedAt: new Date().toISOString(), total: 0, passed: 0, failed: 0, skipped: 0, flaky: 0, durationMs: 4000,
+  };
+
+  function stubList() {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const path = new URL(url, "http://localhost").pathname.replace("/api/v1", "");
+        if (path === "/me") return reply(HOSTED_ME);
+        if (path === "/projects") return reply([{ id: P, name: "Shop", description: "", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }]);
+        if (path === "/runs") return reply({ items: [item], total: 1 });
+        if (path === "/live") return reply({ active: null, queued: [] });
+        return reply([]);
+      }),
+    );
+  }
+
+  it.each([
+    ["Live runs, Finished", () => <RunsPage />],
+    ["Run history", () => <HistoryPage location={{ path: ["history"], query: new URLSearchParams() }} />],
+  ])("%s", async (_view, page) => {
+    stubList();
+    render(
+      <MeProvider>
+        <ProjectProvider>{page()}</ProjectProvider>
+      </MeProvider>,
+    );
+    const row = within((await screen.findByText("Memory hog")).closest("tr")!);
+    expect(row.getByText("Error")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/out-of-memory|TB_RUN_MEMORY/);
+    cleanup();
+    location.hash = "";
   });
 });

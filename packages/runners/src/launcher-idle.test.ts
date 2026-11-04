@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { after, afterEach, before, test as nodeTest } from "node:test";
-import { DEFAULT_JOB_MEMORY, SENTINEL, startLauncher } from "./launcher.ts";
+import { DEFAULT_JOB_MEMORY, DEFAULT_RUN_MEMORY, SENTINEL, startLauncher } from "./launcher.ts";
 
 // TB-011 (criterion numbers are the spec's): `/idle` answers 200 only once the Engine confirmed the removal, and per run.
 // Own stand-in Engine with fault switches and own launcher, so a failed removal never leaks into another file's launcher.
@@ -208,7 +208,7 @@ before(async () => {
   });
   await new Promise<void>((done) => engineServer.listen(engineSocket, done));
   launcherSocket = pipe("launcher");
-  launcher = startLauncher(launcherSocket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: DEFAULT_JOB_MEMORY });
+  launcher = startLauncher(launcherSocket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: DEFAULT_JOB_MEMORY, runMemory: DEFAULT_RUN_MEMORY });
   await new Promise<void>((done) => (launcher.server.listening ? done() : launcher.server.once("listening", done)));
 });
 afterEach(async () => {
@@ -471,7 +471,7 @@ test("AC20: a leftover container of a dead launcher that the Engine will not del
   engine.leftovers = [{ Id: "leftover-stuck", Labels: { "test-bench.run-id": RUN_A } }];
   engine.fault.del = 500;
   const socket = pipe("launcher-restarted");
-  const restarted = startLauncher(socket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: DEFAULT_JOB_MEMORY });
+  const restarted = startLauncher(socket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: DEFAULT_JOB_MEMORY, runMemory: DEFAULT_RUN_MEMORY });
   try {
     await new Promise<void>((done) => (restarted.server.listening ? done() : restarted.server.once("listening", done)));
     for (const path of ["/idle", `/idle?run=${RUN_C}`]) {

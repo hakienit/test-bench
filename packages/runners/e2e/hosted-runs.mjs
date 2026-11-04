@@ -11,8 +11,12 @@
 //   --upgrade-from     first start the stack on that image and create a run, then switch to <image> like deploy.sh
 // TB-020 (ADR 0011), with a runner: MEM01 a job that eats memory under TB_JOB_MEMORY=512m ends `prepare: out-of-memory`,
 // MEM02 an invalid value ends `prepare: invalid-job-memory`, MEM03 the prepare container carries Memory and MemorySwap
-// (the default 2 GiB, then an override), MEM04 compose passes the default to `runner`; PRB30 also checks that a suite run
-// container has no memory limit; with --suites the peak memory (cgroup memory.peak) of the npm and chromium installs is logged.
+// (the default 2 GiB, then an override), MEM04 compose passes the default to `runner`; with --suites the peak memory
+// (cgroup memory.peak) of the npm and chromium installs is logged.
+// TB-023 (ADR 0015), with a runner: RUNMEM01 a live run container has Memory = MemorySwap = 3g and the three tmpfs sizes,
+// RUNMEM02 compose passes TB_RUN_MEMORY=3g to `runner`, RUNMEM03 under TB_RUN_MEMORY=1g a suite that eats memory ends
+// error / out-of-memory with app, pdf and caddy up and the next run starting, RUNMEM04 a suite that fills /tmp past 1g fails
+// with ENOSPC as a normal suite failure; PRB30 checks that a suite run container is capped at 3 GiB.
 // Touches only containers, networks and volumes named or labelled with its random project, and one temp folder.
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
@@ -450,8 +454,8 @@ function main(options) {
         if (h.Binds?.length) problems.push("Binds " + h.Binds);
         if (h.LogConfig?.Type !== "none") problems.push("LogConfig " + h.LogConfig?.Type);
         if (!(h.PidsLimit > 0)) problems.push("no PidsLimit");
-        // TB-020 AC4: suite runs have no memory limit (Docker stores 0 for none).
-        if (h.Memory || h.MemorySwap) problems.push(`Memory ${h.Memory} MemorySwap ${h.MemorySwap}: a run container has no limit`);
+        // TB-023: a suite run is capped at 3 GiB, swap equal (the default of TB_RUN_MEMORY); RUNMEM01 reads the tmpfs sizes.
+        if (h.Memory !== 3 * 1024 ** 3 || h.MemorySwap !== 3 * 1024 ** 3) problems.push(`Memory ${h.Memory} MemorySwap ${h.MemorySwap}: want 3 GiB each`);
         const wantMounts = [`/data/repos/${A.repo}`, `/data/test-bench/artifacts/${a.run.id}`, `/data/test-bench/tmp/${a.run.id}`].sort();
         const gotMounts = c.Mounts.map((m) => m.Destination).filter((d) => d !== "/data/ms-playwright").sort();
         if (JSON.stringify(gotMounts) !== JSON.stringify(wantMounts)) problems.push("Mounts " + gotMounts.join(","));
@@ -565,6 +569,86 @@ function main(options) {
       const passed = docker(["exec", runnerId(), "printenv", "TB_JOB_MEMORY"]);
       note("MEM04", passed.stdout.trim() === "2g", `compose passes TB_JOB_MEMORY to runner: '${passed.stdout.trim()}' (want 2g, the default)`);
     } else log("  skip  MEM01 to MEM04: this image has no runner");
+
+    // ---- TB-023 (ADR 0015): the memory limit and sized tmpfs of suite run containers ----
+    // RUNMEM03 recreates `runner` under TB_RUN_MEMORY=1g and restores it afterwards.
+    if (state.hasRunner) {
+      const GIB3 = 3 * 1024 ** 3;
+      const h = a.config?.HostConfig;
+      const tmpfs = h?.Tmpfs ?? {};
+      const sized = (path, size) => new RegExp(`(^|,)size=${size}(,|$)`).test(tmpfs[path] ?? "");
+      note(
+        "RUNMEM01",
+        h?.Memory === GIB3 && h?.MemorySwap === GIB3 && sized("/tmp", "1g") && sized("/home/node", "256m") && sized("/run", "16m"),
+        `live run container: Memory ${h?.Memory} MemorySwap ${h?.MemorySwap} (want ${GIB3}), Tmpfs ${JSON.stringify(tmpfs)} (want size=1g, size=256m, size=16m)`,
+      );
+      const runnerEnv = docker(["exec", must(compose(["ps", "-q", "runner"]), "runner"), "printenv", "TB_RUN_MEMORY"]);
+      note("RUNMEM02", runnerEnv.stdout.trim() === "3g", `compose passes TB_RUN_MEMORY to runner: '${runnerEnv.stdout.trim()}' (want 3g, the default)`);
+
+      // A stand-in tool that fills /tmp (mode "fill") or eats memory (mode "memory"); it writes a CTRF report like the probe.
+      const STRESS = [
+        'import { mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";',
+        'import { dirname } from "node:path";',
+        "const mode = process.env.STRESS_MODE;",
+        'if (mode === "memory") { const hog = []; for (;;) hog.push(Buffer.alloc(64 << 20, 1)); }',
+        'let code = "none";',
+        'try { const fd = openSync("/tmp/fill.bin", "w"); const chunk = Buffer.alloc(16 << 20, 1); for (let i = 0; i < 96; i++) writeSync(fd, chunk); } catch (error) { code = error.code ?? String(error); }',
+        'const status = code === "none" ? "passed" : "failed";',
+        'const test = { name: "FILL01: write 1.5 GiB to /tmp", status, duration: 1, filePath: "stress.mjs", retries: 0, flaky: false, message: status === "failed" ? "write failed: " + code : undefined, extra: { caseId: "FILL01", errorCode: null } };',
+        "const target = process.env.TEST_BENCH_CTRF; mkdirSync(dirname(target), { recursive: true });",
+        'writeFileSync(target, JSON.stringify({ reportFormat: "CTRF", specVersion: "0.0.0", results: { tool: { name: "stress" }, summary: { tests: 1, passed: status === "passed" ? 1 : 0, failed: status === "failed" ? 1 : 0, skipped: 0, pending: 0, other: 0, start: 0, stop: 1 }, tests: [test] } }));',
+        'process.exitCode = status === "failed" ? 1 : 0;',
+      ].join("\n");
+      const stressRepo = "probe-stress";
+      const stressFiles = { "package.json": JSON.stringify({ name: stressRepo, private: true, type: "module" }), "node_modules/vitest/vitest.mjs": STRESS, "node_modules/vitest/package.json": JSON.stringify({ name: "vitest", version: "0.0.0-stress", type: "module" }) };
+      const stressRepoId = expectStatus(api("POST", `/api/v1/projects/${A.id}/repositories`, { cookie: admin, body: { name: stressRepo, location: "/data/repos/" + stressRepo } }), 201, "create stress repository").id;
+      inRepo(stressRepo, ["node", "-e", WRITER(gzipSync(JSON.stringify(stressFiles)).toString("base64"))], "prepare stress repo");
+      const stressSuite = expectStatus(api("POST", `/api/v1/projects/${A.id}/suites`, { cookie: admin, body: { name: "stress", kind: "vitest", repositoryId: stressRepoId, env: { STRESS_MODE: "fill" }, timeoutMinutes: 10 } }), 201, "create stress suite").id;
+      const stressRun = async (mode) => {
+        expectStatus(api("PATCH", `/api/v1/suites/${stressSuite}`, { cookie: admin, body: { env: { STRESS_MODE: mode } } }), 200, "stress mode " + mode);
+        const run = expectStatus(startRun(A, stressSuite), 201, "start stress " + mode);
+        const done = await waitRun(run.id, A.cookie, 300_000);
+        return { run, done, items: results(run.id, A.cookie) };
+      };
+      const runnerHealthy = async () => {
+        for (const end = Date.now() + 90_000; docker(["inspect", "--format", "{{.State.Health.Status}}", must(compose(["ps", "-q", "runner"]), "runner")]).stdout.trim() !== "healthy" && Date.now() < end; ) await sleep(1000);
+      };
+
+      // RUNMEM04, under the default limits: /tmp is 1g, so the write fails before the 3 GiB memory limit is near.
+      const fill = await stressRun("fill");
+      const filled = fill.items.find((item) => item.caseId === "FILL01");
+      note(
+        "RUNMEM04",
+        fill.done.status === "failed" && fill.done.errorCode === "suite-failed" && filled?.status === "failed" && /ENOSPC/.test(filled.message ?? ""),
+        `a suite that writes 1.5 GiB to /tmp: run ${fill.done.status}/${fill.done.errorCode}, FILL01 ${filled?.status} ${JSON.stringify(filled?.message)} (want failed/suite-failed and ENOSPC)`,
+      );
+
+      const envFile = join(work, ".env");
+      const originalEnv = readFileSync(envFile, "utf8");
+      const services = compose(["config", "--services"]).stdout.split("\n").filter((name) => ["app", "pdf", "caddy"].includes(name));
+      const startedAt = (service) => docker(["inspect", "--format", "{{.State.StartedAt}} {{.RestartCount}} {{.State.Running}}", must(compose(["ps", "-q", service]), service)]).stdout.trim();
+      try {
+        writeFileSync(envFile, originalEnv + "TB_RUN_MEMORY=1g\n");
+        composeOk(["up", "-d", "--pull", "never", "runner"], "recreate runner with TB_RUN_MEMORY=1g");
+        await runnerHealthy();
+        const before = Object.fromEntries(services.map((name) => [name, startedAt(name)]));
+        const hog = await stressRun("memory");
+        let left = runContainers();
+        for (const end = Date.now() + 40_000; left.length && Date.now() < end; left = runContainers()) await sleep(1000);
+        const after = Object.fromEntries(services.map((name) => [name, startedAt(name)]));
+        const restarted = services.filter((name) => before[name] !== after[name] || !after[name].endsWith("true"));
+        const next = await waitRun(expectStatus(startRun(A, suiteIds.A), 201, "run after the memory kill").id, A.cookie);
+        note(
+          "RUNMEM03",
+          hog.done.status === "error" && hog.done.errorCode === "out-of-memory" && !hog.items.length && !restarted.length && !left.length && ["passed", "failed"].includes(next.status),
+          `TB_RUN_MEMORY=1g, a suite that eats memory: run ${hog.done.status}/${hog.done.errorCode}, ${hog.items.length} results, services restarted or stopped: ${restarted.join(",") || "none"}, run containers left ${left.length}, next run ${next.status}/${next.errorCode}`,
+        );
+      } finally {
+        writeFileSync(envFile, originalEnv);
+        composeOk(["up", "-d", "--pull", "never", "runner"], "restore runner");
+        await runnerHealthy();
+      }
+    } else log("  skip  RUNMEM01 to RUNMEM04: this image has no runner");
 
     // ---- PRB15: the sample project's own suites ----
     if (sample) await runSample(sample);

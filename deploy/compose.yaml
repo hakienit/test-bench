@@ -76,7 +76,8 @@ services:
   # holder of the Docker socket, so whoever controls it controls the VM: uid 1000 with the socket's group
   # (TB_DOCKER_GID, `stat -c %g /var/run/docker.sock`), no capability, no network, data read-only. No hostname:
   # the launcher finds its own container (image, data volume, project) through the hostname Docker sets. Job
-  # containers (repository copy, update, install) are limited to TB_JOB_MEMORY (ADR 0011).
+  # containers (repository copy, update, install) are limited to TB_JOB_MEMORY (ADR 0011), suite run containers to
+  # TB_RUN_MEMORY (ADR 0015).
   runner:
     image: ${TB_IMAGE:?}
     restart: unless-stopped
@@ -89,6 +90,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       TB_JOB_MEMORY: ${TB_JOB_MEMORY-2g}
+      TB_RUN_MEMORY: ${TB_RUN_MEMORY-3g}
     pids_limit: 64
     mem_limit: 256m
     # The launcher stops and removes the active run's container (5 s grace) before it exits.

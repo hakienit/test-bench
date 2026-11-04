@@ -10,12 +10,14 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_JOB_MEMORY,
+  DEFAULT_RUN_MEMORY,
   type Host,
   LauncherError,
   launcherOptions,
   MIN_JOB_MEMORY,
   NEVER_SET,
   parseJobMemory,
+  parseRunMemory,
   RUN_ENTRY,
   RUN_ENV,
   runTemplate,
@@ -65,6 +67,8 @@ const engine = {
   // TB-020: what GET /containers/<id>/json answers for State.OOMKilled, and each inspect with whether the container was already removed.
   oomKilled: false,
   inspects: [] as Array<{ id: string; removedAlready: boolean }>,
+  // TB-023: when set, the inspect answers this instead of State.OOMKilled (an Engine that fails or says something else).
+  inspectReply: null as [number, unknown] | null,
 };
 
 const pipe = (name: string) => (process.platform === "win32" ? `\\\\.\\pipe\\tb-${name}-${randomUUID()}` : join(base, name + ".sock"));
@@ -104,7 +108,7 @@ function engineHandler(req: IncomingMessage, body: string): [number, unknown] {
   const inspected = /^\/v1\.45\/containers\/([^/]+)\/json$/.exec(path);
   if (req.method === "GET" && inspected && byId(inspected[1]!)) {
     engine.inspects.push({ id: inspected[1]!, removedAlready: byId(inspected[1]!)!.removed });
-    return [200, { State: { OOMKilled: engine.oomKilled } }];
+    return engine.inspectReply ?? [200, { State: { OOMKilled: engine.oomKilled } }];
   }
   let match = /^\/v1\.45\/containers\/([^/]+)\/(start|wait|stop)$/.exec(path);
   if (req.method === "POST" && match) {
@@ -188,7 +192,7 @@ before(async () => {
   });
   await new Promise<void>((done) => engineServer.listen(engineSocket, done));
   launcherSocket = pipe("launcher");
-  launcher = startLauncher(launcherSocket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: DEFAULT_JOB_MEMORY });
+  launcher = startLauncher(launcherSocket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: DEFAULT_JOB_MEMORY, runMemory: DEFAULT_RUN_MEMORY });
   await new Promise<void>((done) => (launcher.server.listening ? done() : launcher.server.once("listening", done)));
 });
 after(async () => {
@@ -260,8 +264,18 @@ test("a run: fixed template, constant environment, output after the sentinel onl
   assert.deepEqual(host.SecurityOpt, ["no-new-privileges:true"]);
   assert.equal(host.ReadonlyRootfs, true);
   assert.ok(host.PidsLimit > 0);
-  // TB-020 AC4: a suite run has no memory limit, as before.
-  assert.ok(!("Memory" in host) && !("MemorySwap" in host), "a run container has no memory limit");
+  // TB-023 AC1, AC2: a suite run is capped at 3 GiB with no swap on top.
+  assert.equal(host.Memory, 3221225472, "TB-023 AC1");
+  assert.equal(host.MemorySwap, 3221225472, "TB-023 AC2");
+  assert.deepEqual(
+    host.Tmpfs,
+    {
+      "/tmp": "rw,nosuid,nodev,mode=1777,size=1g",
+      "/home/node": "rw,nosuid,nodev,mode=0700,uid=1000,gid=1000,size=256m",
+      "/run": "rw,nosuid,nodev,noexec,mode=0755,size=16m",
+    },
+    "TB-023 AC3",
+  );
   assert.equal(host.NetworkMode, PROJECT + "-runs");
   assert.equal(host.LogConfig.Type, "none");
   assert.deepEqual(Object.keys(host.Tmpfs).sort(), ["/home/node", "/run", "/tmp"]);
@@ -309,7 +323,7 @@ test("hang-up stops and removes the container; busy while a run is connected; th
 
 test("SIGTERM (close) stops and removes the active run's container", async () => {
   const socket = pipe("launcher2");
-  const second = startLauncher(socket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: DEFAULT_JOB_MEMORY });
+  const second = startLauncher(socket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: DEFAULT_JOB_MEMORY, runMemory: DEFAULT_RUN_MEMORY });
   await new Promise<void>((done) => (second.server.listening ? done() : second.server.once("listening", done)));
   engine.output = [[1, SENTINEL + "\n"]];
   engine.keepOpen = true;
@@ -488,7 +502,7 @@ test("TB-020 AC3: launcher.ts with TB_JOB_MEMORY=lots, empty or 511m exits non-z
   assert.ok(!usage.stderr.includes("invalid-job-memory"), usage.stderr);
 });
 
-test("TB-020 AC1, AC2, AC4: runTemplate sets Memory and MemorySwap to the same value only when it is given one; none for a run", () => {
+test("TB-020 AC1, AC2, AC4: runTemplate sets Memory and MemorySwap to the same value only when it is given one; none for a call without memory", () => {
   const host: Host = { image: "sha256:x", volume: "tbtest_data", volumeRoot, project: PROJECT, network: PROJECT + "-runs" };
   const input = { labels: {}, mounts: [], cmd: ["-", "/tmp", "true"] };
   for (const memory of [MIN_JOB_MEMORY, 2 * GIB, 3 * GIB]) {
@@ -511,19 +525,188 @@ test("TB-020 AC1, AC3: runTemplate fails closed on a memory that is below the fl
   assert.equal(runTemplate(host, { ...input, memory: MIN_JOB_MEMORY }).HostConfig.Memory, MIN_JOB_MEMORY, "the floor itself is allowed");
 });
 
-test("TB-020 AC4: a run killed with exit 137 is never turned into out-of-memory and its container is never inspected", async () => {
+// ---------------------------------------------------------------------------------------------------------------------
+// TB-023 (ADR 0015): hosted run containers have a memory limit and sized tmpfs. Criterion numbers are the spec's.
+// ---------------------------------------------------------------------------------------------------------------------
+const OOM = { error: "out-of-memory" };
+const SIZED_TMPFS = {
+  "/tmp": "rw,nosuid,nodev,mode=1777,size=1g",
+  "/home/node": "rw,nosuid,nodev,mode=0700,uid=1000,gid=1000,size=256m",
+  "/run": "rw,nosuid,nodev,noexec,mode=0755,size=16m",
+};
+
+/** Posts one run that exits as given and answers what the inspect says. */
+async function endedRun(exitCode: number, oomKilled: boolean, inspectReply: [number, unknown] | null = null) {
   engine.output = [[1, SENTINEL + "\n"]];
+  engine.exitCode = exitCode;
+  engine.oomKilled = oomKilled;
+  engine.inspectReply = inspectReply;
+  engine.inspects.length = 0;
+  try {
+    const reply = await call("/run", runBody()).done;
+    assert.equal(reply.status, 200, reply.text);
+    return { reply, container: engine.containers.at(-1)!, inspects: [...engine.inspects] };
+  } finally {
+    engine.exitCode = 0;
+    engine.oomKilled = false;
+    engine.inspectReply = null;
+  }
+}
+
+test("TB-023 AC1, AC2, AC3, AC4: a posted run's create body has Memory = MemorySwap = 3 GiB, the three sized tmpfs strings and no NEVER_SET key", async () => {
+  const { reply, container } = await endedRun(0, false);
+  assert.deepEqual(reply.lines.at(-1), { exit: 0 });
+  const host = container.body.HostConfig;
+  assert.equal(host.Memory, 3221225472, "AC1");
+  assert.equal(host.MemorySwap, 3221225472, "AC2");
+  assert.deepEqual(host.Tmpfs, SIZED_TMPFS, "AC3");
+  for (const key of NEVER_SET) assert.ok(!(key in host), "AC4: " + key);
+  assert.ok(!("OomKillDisable" in host), "AC4: OomKillDisable");
+  assert.equal(host.ShmSize, 512 * MIB, "ShmSize unchanged");
+});
+
+test("TB-023 AC1, AC2, AC3: the run memory comes from the launcher's options; the tmpfs sizes do not change with it", async () => {
+  const socket = pipe("launcher-6g");
+  const sixGib = startLauncher(socket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: DEFAULT_JOB_MEMORY, runMemory: 6 * GIB });
+  await new Promise<void>((done) => (sixGib.server.listening ? done() : sixGib.server.once("listening", done)));
+  try {
+    engine.output = [[1, SENTINEL + "\n"]];
+    engine.exitCode = 0;
+    const reply = await call("/run", runBody(), undefined, socket).done;
+    assert.deepEqual(reply.lines.at(-1), { exit: 0 }, reply.text);
+    const host = engine.containers.at(-1)!.body.HostConfig;
+    assert.deepEqual([host.Memory, host.MemorySwap], [6442450944, 6442450944]);
+    assert.deepEqual(host.Tmpfs, SIZED_TMPFS);
+  } finally {
+    await sixGib.close();
+  }
+});
+
+test("TB-023 AC6, AC7: parseRunMemory and launcherOptions: unset is 3 GiB; 6g, 6144m and ' 6G ' are 6 GiB; 1g is allowed", () => {
+  assert.equal(DEFAULT_RUN_MEMORY, 3221225472);
+  assert.equal(parseRunMemory(undefined), 3221225472);
+  assert.equal(launcherOptions([], {}).options.runMemory, 3221225472, "AC6");
+  for (const text of ["6g", "6144m", " 6G ", "6291456k", "6442450944"]) {
+    assert.equal(parseRunMemory(text), 6442450944, JSON.stringify(text));
+    assert.equal(launcherOptions([], { TB_RUN_MEMORY: text }).options.runMemory, 6442450944, "AC7 " + JSON.stringify(text));
+  }
+  for (const text of ["1g", "1024m", "1048576k", "1073741824"]) assert.equal(parseRunMemory(text), 1073741824, "the floor itself: " + text);
+  assert.equal(launcherOptions([], {}).options.jobMemory, 2 * GIB, "the job memory is read on its own");
+  assert.equal(launcherOptions([], { TB_RUN_MEMORY: "6g" }).options.jobMemory, 2 * GIB, "TB_RUN_MEMORY does not move the job memory");
+  assert.equal(launcherOptions([], { TB_JOB_MEMORY: "3g" }).options.runMemory, 3221225472, "TB_JOB_MEMORY does not move the run memory");
+});
+
+test("TB-023 AC8: parseRunMemory refuses empty, not a size, zero, negative, fraction and anything below 1g with invalid-run-memory (500)", () => {
+  const refused = (error: unknown) => error instanceof LauncherError && error.message === "invalid-run-memory" && error.status === 500;
+  for (const text of ["", "   ", "abc", "g", "0", "0g", "-1", "-1g", "+3g", "1.5g", "3 g", "3gb", "3t", "1e9", "1023m", "1048575k", "1073741823", "512m", "1", "9007199254740992", "9007199254740991g"])
+    assert.throws(() => parseRunMemory(text), refused, JSON.stringify(text));
+  for (const text of ["abc", "", "0", "-1", "1.5g", "1023m"])
+    assert.throws(() => launcherOptions([], { TB_RUN_MEMORY: text }), refused, "launcherOptions " + JSON.stringify(text));
+  // The job setting keeps its own name: a bad run value is never reported as a job value, and the other way round.
+  assert.throws(() => launcherOptions([], { TB_JOB_MEMORY: "abc", TB_RUN_MEMORY: "3g" }), (error: unknown) => error instanceof LauncherError && error.message === "invalid-job-memory");
+});
+
+test("TB-023 AC8: launcher.ts with TB_RUN_MEMORY=abc, empty or 1023m exits non-zero, prints `launcher: invalid-run-memory` and never listens; a valid value gets past the check", () => {
+  const entry = fileURLToPath(new URL("./launcher.ts", import.meta.url));
+  const socket = join(base, "never-run.sock");
+  for (const value of ["abc", "", "1023m"]) {
+    const run = spawnSync(process.execPath, [entry, socket], { env: { PATH: process.env.PATH ?? "", TB_RUN_MEMORY: value }, encoding: "utf8", timeout: 20_000 });
+    assert.equal(run.signal, null, "it ended by itself: " + JSON.stringify(value));
+    assert.equal(run.status, 1, JSON.stringify(value) + " " + run.stderr);
+    assert.match(run.stderr, /launcher: invalid-run-memory/, JSON.stringify(value));
+  }
+  const usage = spawnSync(process.execPath, [entry], { env: { PATH: process.env.PATH ?? "", TB_RUN_MEMORY: "1g" }, encoding: "utf8", timeout: 20_000 });
+  assert.equal(usage.status, 2, usage.stderr);
+  assert.ok(!usage.stderr.includes("invalid-run-memory"), usage.stderr);
+});
+
+test("TB-023 AC3, AC4, AC9: runTemplate with run: true needs a memory that is a safe integer of at least 1 GiB, sizes the tmpfs, and still refuses NEVER_SET", () => {
+  const host: Host = { image: "sha256:x", volume: "tbtest_data", volumeRoot, project: PROJECT, network: PROJECT + "-runs" };
+  const input = { labels: {}, mounts: [], cmd: ["-", "/tmp", "true"], run: true };
+  for (const memory of [undefined, 1073741823, 1.5e9 + 0.5, Number.NaN, Number.POSITIVE_INFINITY, 0, -1, 2 ** 53, "3221225472" as unknown as number])
+    assert.throws(() => runTemplate(host, { ...input, memory }), /template-not-allowed/, String(memory));
+  for (const memory of [1073741824, 3221225472, 6442450944]) {
+    const config = runTemplate(host, { ...input, memory });
+    assert.deepEqual([config.HostConfig.Memory, config.HostConfig.MemorySwap], [memory, memory]);
+    assert.deepEqual(config.HostConfig.Tmpfs, SIZED_TMPFS);
+    for (const key of NEVER_SET) assert.ok(!(key in config.HostConfig), key);
+    assert.equal(config.HostConfig.ShmSize, 512 * MIB);
+  }
+  // Without `run` (jobs, prepare) the tmpfs stays unsized and memory stays optional.
+  const job = runTemplate(host, { labels: {}, mounts: [], cmd: ["-", "/tmp", "true"], memory: MIN_JOB_MEMORY }).HostConfig;
+  assert.deepEqual(job.Tmpfs, { "/tmp": "rw,nosuid,nodev,mode=1777", "/home/node": "rw,nosuid,nodev,mode=0700,uid=1000,gid=1000", "/run": "rw,nosuid,nodev,noexec,mode=0755" }, "jobs unchanged");
+  assert.ok(!("Memory" in runTemplate(host, { labels: {}, mounts: [], cmd: ["-", "/tmp", "true"] }).HostConfig));
+});
+
+test("TB-023 AC10: a run that exits non-zero with OOMKilled true ends with {error:out-of-memory}, no exit line, inspected before its removal", async () => {
+  for (const exit of [137, 1, 143]) {
+    const { reply, container, inspects } = await endedRun(exit, true);
+    assert.deepEqual(reply.lines.at(-1), OOM, "exit " + exit);
+    assert.ok(!reply.lines.some((line) => "exit" in line), "exit " + exit + ": no exit line");
+    assert.equal(inspects.length, 1, "exit " + exit + ": one inspect");
+    assert.deepEqual([inspects[0]!.id, inspects[0]!.removedAlready], [container.id, false], "exit " + exit + ": inspected before the removal");
+    assert.ok(container.removed, "exit " + exit + ": removed");
+  }
+});
+
+test("TB-023 AC11: a run that exits 0 ends with {exit:0} and is never inspected, even when the stand-in would say OOMKilled", async () => {
+  const { reply, inspects } = await endedRun(0, true);
+  assert.deepEqual(reply.lines.at(-1), { exit: 0 });
+  assert.deepEqual(inspects, []);
+});
+
+test("TB-023 AC12, AC16: a run that exits 137 or 1 with OOMKilled false keeps its exit line", async () => {
+  for (const exit of [137, 1, 3]) {
+    const { reply, inspects } = await endedRun(exit, false);
+    assert.deepEqual(reply.lines.at(-1), { exit }, "exit " + exit);
+    assert.ok(!reply.lines.some((line) => "error" in line), "exit " + exit + ": no error line");
+    assert.equal(inspects.length, 1, "a non-zero exit is inspected once");
+  }
+});
+
+test("TB-023 AC13: an inspect that fails or answers anything but State.OOMKilled === true keeps the exit code", async () => {
+  const replies: Array<[string, [number, unknown]]> = [
+    ["500", [500, { message: "boom" }]],
+    ["404", [404, { message: "no such container" }]],
+    ["200 with no State", [200, {}]],
+    ["200 with a null body", [200, null]],
+    ["200 with a text", [200, "OOMKilled"]],
+    ["State without OOMKilled", [200, { State: { ExitCode: 137 } }]],
+    ["OOMKilled false", [200, { State: { OOMKilled: false } }]],
+    ["OOMKilled as a string", [200, { State: { OOMKilled: "true" } }]],
+    ["OOMKilled as a number", [200, { State: { OOMKilled: 1 } }]],
+    ["404 although OOMKilled is true in the body", [404, { State: { OOMKilled: true } }]],
+  ];
+  for (const [label, answer] of replies) {
+    const { reply, container } = await endedRun(137, true, answer);
+    assert.deepEqual(reply.lines.at(-1), { exit: 137 }, label);
+    assert.ok(container.removed, label + ": still removed");
+  }
+});
+
+test("TB-023 AC14: a client that hangs up during a capped run sees no inspect of the container and no out-of-memory line", async () => {
+  engine.output = [[1, SENTINEL + "\n"]];
+  engine.keepOpen = true;
   engine.exitCode = 137;
   engine.oomKilled = true;
   engine.inspects.length = 0;
   try {
-    const reply = await call("/run", runBody()).done;
-    assert.deepEqual(reply.lines.at(-1), { exit: 137 }, reply.text);
-    assert.deepEqual(engine.inspects, [], "a run is not inspected");
-    assert.ok(!("Memory" in engine.containers.at(-1)!.body.HostConfig));
+    let started!: () => void;
+    const opened = new Promise<void>((done) => (started = done));
+    const run = call("/run", runBody(), () => started());
+    await opened;
+    const container = engine.containers.at(-1)!;
+    assert.equal(container.body.HostConfig.Memory, 3221225472, "the run was capped");
+    run.abort();
+    const gone = await run.done.catch(() => null);
+    assert.ok(!gone || !gone.lines.some((line) => "error" in line || "exit" in line), "nothing like an end line");
+    await until(() => container.stopped && container.removed);
+    assert.equal((await call("/idle").done).status, 200);
+    assert.deepEqual(engine.inspects, [], "an aborted run is never inspected, although the stand-in would say OOMKilled");
   } finally {
-    engine.oomKilled = false;
+    engine.keepOpen = false;
     engine.exitCode = 0;
+    engine.oomKilled = false;
   }
 });
 

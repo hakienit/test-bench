@@ -998,3 +998,45 @@ async function expectPoll(check: () => boolean) {
   for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(check(), true);
 }
+
+// TB-023 (ADR 0015): a run killed for memory ends error / out-of-memory; the launcher's `outOfMemory` reply is the fake of its last line.
+test("TB-023 AC15: a hosted run the launcher answers out-of-memory ends error / out-of-memory with no results and no exit code; the next run starts", () =>
+  withFake(async () => {
+    const stub = await stubRepository("tb023-oom-hosted");
+    const suite = createSuite(db, projectId, { name: "Memory hog", kind: "vitest", repositoryId: stub.repositoryId });
+    const hosted = hostedManager();
+    fake.script("run", { lines: [["stdout", "Killed\n"]], outOfMemory: true });
+    const run = hosted.enqueue({ suiteId: suite.id });
+    await hosted.whenIdle();
+    const ended = getRun(db, run.id);
+    assert.deepEqual([ended.status, ended.errorCode], ["error", "out-of-memory"]);
+    assert.deepEqual(listResults(db, run.id).items, [], "no results follow");
+    assert.equal(fake.runs().length, 1, "the run reached the launcher");
+    assert.ok(!existsSync(join(base, "data", "tmp", run.id)), "scratch removed");
+    const next = hosted.enqueue({ suiteId: suite.id });
+    await hosted.whenIdle();
+    assert.deepEqual([getRun(db, next.id).status, getRun(db, next.id).errorCode], ["passed", null], "the slot is free: the next run goes through");
+  }));
+
+test("TB-023 AC16: a hosted run that exits 1 without an out-of-memory line is never relabelled out-of-memory", () =>
+  withFake(async () => {
+    const stub = await stubRepository("tb023-exit-1-hosted");
+    const suite = createSuite(db, projectId, { name: "Plain exit 1", kind: "vitest", repositoryId: stub.repositoryId });
+    fake.script("run", { exit: 1 }, { exit: 137 });
+    const hosted = hostedManager();
+    for (const exit of [1, 137]) {
+      const run = hosted.enqueue({ suiteId: suite.id });
+      await hosted.whenIdle();
+      assert.deepEqual([getRun(db, run.id).status, getRun(db, run.id).errorCode], ["error", "runner-failed"], "exit " + exit);
+    }
+  }));
+
+test("TB-023 AC19: local mode (no launcher): a tool that exits 137 ends error / runner-failed, never out-of-memory", async () => {
+  const stub = await stubRepository("tb023-local-137");
+  await writeFile(join(stub.dir, "node_modules", "vitest", "vitest.mjs"), "process.exit(137);\n");
+  const suite = createSuite(db, projectId, { name: "Killed locally", kind: "vitest", repositoryId: stub.repositoryId });
+  const run = runs.enqueue({ suiteId: suite.id });
+  await runs.whenIdle();
+  assert.deepEqual([getRun(db, run.id).status, getRun(db, run.id).errorCode], ["error", "runner-failed"]);
+  assert.deepEqual(listResults(db, run.id).items, []);
+});

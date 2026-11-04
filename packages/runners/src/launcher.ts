@@ -3,7 +3,8 @@
 // own image from the fixed template below, streams the output back as NDJSON, and stops and removes the
 // container when the run ends or `app` hangs up. On the same one-container slot it runs the fixed steps of a hosted
 // repository job (POST /job, docs/adr/0007 and 0008) and reports which repository folders exist (GET /repositories).
-// Job containers get the memory limit TB_JOB_MEMORY (docs/adr/0011); a job killed for it ends "out-of-memory".
+// Job containers get the memory limit TB_JOB_MEMORY (docs/adr/0011), run containers TB_RUN_MEMORY and sized tmpfs
+// (docs/adr/0015); a job or run killed for its limit ends "out-of-memory".
 // Usage: node launcher.ts <socketPath> [--data-dir <dir>] [--docker <socket>]
 import { chmodSync, existsSync, lstatSync, unlinkSync } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
@@ -27,8 +28,10 @@ export interface LauncherOptions {
   dataDir: string;
   /** This container's ID or name; Docker sets the hostname to the short ID. */
   self: string;
-  /** Memory and swap limit in bytes of every repository job container (TB_JOB_MEMORY); run containers have none. */
+  /** Memory and swap limit in bytes of every repository job container (TB_JOB_MEMORY). */
   jobMemory: number;
+  /** Memory and swap limit in bytes of every suite run container (TB_RUN_MEMORY). */
+  runMemory: number;
 }
 
 /** What the launcher learns about its own container: every run container is built from it. */
@@ -110,14 +113,22 @@ export const DEFAULT_JOB_MEMORY = 2 * 1024 ** 3;
 export const MIN_JOB_MEMORY = 512 * 1024 ** 2;
 const UNITS: Record<string, number> = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 };
 
-/** TB_JOB_MEMORY in bytes: unset gives 2 GiB; otherwise a whole number with k, m or g (1024 based), at least 512 MiB. */
-export function parseJobMemory(value: string | undefined): number {
-  if (value === undefined) return DEFAULT_JOB_MEMORY;
+export const DEFAULT_RUN_MEMORY = 3 * 1024 ** 3;
+export const MIN_RUN_MEMORY = 1024 ** 3;
+
+/** A memory setting in bytes: unset gives `fallback`; otherwise a whole number with k, m or g (1024 based), at least `floor`. */
+function parseMemory(value: string | undefined, fallback: number, floor: number, code: string): number {
+  if (value === undefined) return fallback;
   const match = /^([0-9]+)([kmg])?$/i.exec(value.trim());
   const bytes = match ? Number(match[1]) * (match[2] ? UNITS[match[2].toLowerCase()]! : 1) : NaN;
-  if (!Number.isSafeInteger(bytes) || bytes < MIN_JOB_MEMORY) throw new LauncherError(500, "invalid-job-memory");
+  if (!Number.isSafeInteger(bytes) || bytes < floor) throw new LauncherError(500, code);
   return bytes;
 }
+
+/** TB_JOB_MEMORY in bytes: unset gives 2 GiB; otherwise at least 512 MiB. */
+export const parseJobMemory = (value: string | undefined) => parseMemory(value, DEFAULT_JOB_MEMORY, MIN_JOB_MEMORY, "invalid-job-memory");
+/** TB_RUN_MEMORY in bytes: unset gives 3 GiB; otherwise at least 1 GiB (an empty value is invalid, not unset). */
+export const parseRunMemory = (value: string | undefined) => parseMemory(value, DEFAULT_RUN_MEMORY, MIN_RUN_MEMORY, "invalid-run-memory");
 
 /** One call to the Docker Engine API; the body is JSON or empty. */
 export function engine(docker: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
@@ -178,10 +189,15 @@ export function volumeMount(host: Host, source: string, readOnly: boolean, targe
  * The only container configuration the launcher sends to Docker (C4): its own image, a constant
  * environment, a root stage that may only change routes and drop to uid 1000, a read-only root with
  * tmpfs for the writable places, and nothing of the host but the given subpaths of the data volume.
- * `memory` (job steps only) sets the memory and swap limit; without it no limit is set, as for runs.
+ * `memory` sets the memory and swap limit; jobs may omit it (prepare.ts). `run` (suite runs, docs/adr/0015) requires a
+ * memory of at least MIN_RUN_MEMORY and caps each tmpfs with a fixed size, since tmpfs pages count against the limit.
  */
-export function runTemplate(host: Host, input: { labels: Record<string, string>; mounts: Mount[]; cmd: string[]; env?: string[]; memory?: number }) {
-  if (input.memory !== undefined && (!Number.isSafeInteger(input.memory) || input.memory < MIN_JOB_MEMORY)) throw new Error("template-not-allowed");
+export function runTemplate(host: Host, input: { labels: Record<string, string>; mounts: Mount[]; cmd: string[]; env?: string[]; memory?: number; run?: boolean }) {
+  const memoryAllowed =
+    input.run === true
+      ? Number.isSafeInteger(input.memory) && input.memory! >= MIN_RUN_MEMORY
+      : input.memory === undefined || (Number.isSafeInteger(input.memory) && input.memory >= MIN_JOB_MEMORY);
+  if (!memoryAllowed) throw new Error("template-not-allowed");
   const config = {
     Image: host.image,
     Entrypoint: [RUN_ENTRY],
@@ -208,16 +224,23 @@ export function runTemplate(host: Host, input: { labels: Record<string, string>;
       SecurityOpt: ["no-new-privileges:true"],
       ReadonlyRootfs: true,
       // /run is empty, so the pdf socket's mount point and anything else under /run in the image is gone.
-      Tmpfs: {
-        "/tmp": "rw,nosuid,nodev,mode=1777",
-        "/home/node": "rw,nosuid,nodev,mode=0700,uid=1000,gid=1000",
-        "/run": "rw,nosuid,nodev,noexec,mode=0755",
-      },
+      Tmpfs:
+        input.run === true
+          ? {
+              "/tmp": "rw,nosuid,nodev,mode=1777,size=1g",
+              "/home/node": "rw,nosuid,nodev,mode=0700,uid=1000,gid=1000,size=256m",
+              "/run": "rw,nosuid,nodev,noexec,mode=0755,size=16m",
+            }
+          : {
+              "/tmp": "rw,nosuid,nodev,mode=1777",
+              "/home/node": "rw,nosuid,nodev,mode=0700,uid=1000,gid=1000",
+              "/run": "rw,nosuid,nodev,noexec,mode=0755",
+            },
       IpcMode: "private",
       // Chromium needs more than Docker's 64 MiB of /dev/shm.
       ShmSize: 512 * 1024 * 1024,
       PidsLimit: 4096,
-      // Swap equal to the limit: no swap on top, so a job over it fails instead of slowing the VM.
+      // Swap equal to the limit: no swap on top, so a job or run over it fails instead of slowing the VM.
       ...(input.memory === undefined ? {} : { Memory: input.memory, MemorySwap: input.memory }),
       LogConfig: { Type: "none", Config: {} },
       RestartPolicy: { Name: "no" },
@@ -429,7 +452,7 @@ export interface Steps {
   sink: Sink;
   signal: AbortSignal;
   started?: (id: string) => void;
-  /** The memory limit of each container (job steps and prepare.ts); unset for runs. */
+  /** The memory limit of each container (TB_JOB_MEMORY for job steps and prepare.ts, TB_RUN_MEMORY for runs). */
   memory?: number;
   /** The launcher's containers whose removal the Engine did not confirm; ready() retries them. Unset in prepare.ts. */
   unremoved?: Set<string>;
@@ -447,7 +470,7 @@ const oomKilled = (docker: string, id: string) =>
  * that exits non-zero is inspected before its removal: killed for memory, the result is "out-of-memory". A removal
  * the Engine does not confirm replaces the result or error with 503 "removal-failed" and records the id in `unremoved`.
  */
-export async function step(steps: Steps, name: string, input: { mounts: Mount[]; cmd: string[]; env?: string[] }, signal = steps.signal): Promise<StepResult> {
+export async function step(steps: Steps, name: string, input: { mounts: Mount[]; cmd: string[]; env?: string[]; run?: boolean }, signal = steps.signal): Promise<StepResult> {
   // An earlier container of this request may still run: no later step may start or report an end.
   if (steps.unremoved?.size) throw unavailable("removal-failed");
   if (signal.aborted) return "aborted";
@@ -721,7 +744,8 @@ async function runRequest(options: LauncherOptions, host: Host, body: unknown) {
   return {
     labels: { "test-bench.run-of": host.project, "test-bench.run-id": runId },
     name: () => `${host.project}-run-${runId}`,
-    run: (steps: Steps) => step(steps, "run", { mounts, cmd: [join(scratch, "run.env"), cwd, ...(argv as string[])] }),
+    memory: options.runMemory,
+    run: (steps: Steps) => step(steps, "run", { mounts, cmd: [join(scratch, "run.env"), cwd, ...(argv as string[])], run: true }),
   };
 }
 
@@ -893,18 +917,18 @@ export function startLauncher(socketPath: string, options: LauncherOptions): { s
   };
 }
 
-/** Command line and environment of the launcher and prepare.ts; throws invalid-job-memory for a bad TB_JOB_MEMORY. */
+/** Command line and environment of the launcher and prepare.ts; throws invalid-job-memory or invalid-run-memory for a bad TB_JOB_MEMORY or TB_RUN_MEMORY. */
 export function launcherOptions(args: string[], env: NodeJS.ProcessEnv = process.env): { positionals: string[]; options: LauncherOptions } {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
     options: { "data-dir": { type: "string", default: "/data/test-bench" }, docker: { type: "string", default: "/var/run/docker.sock" } },
   });
-  return { positionals, options: { docker: values.docker, dataDir: values["data-dir"], self: hostname(), jobMemory: parseJobMemory(env.TB_JOB_MEMORY) } };
+  return { positionals, options: { docker: values.docker, dataDir: values["data-dir"], self: hostname(), jobMemory: parseJobMemory(env.TB_JOB_MEMORY), runMemory: parseRunMemory(env.TB_RUN_MEMORY) } };
 }
 
 if (import.meta.main) {
-  // A bad TB_JOB_MEMORY stops the runner before it listens: no silent fallback (docs/adr/0011).
+  // A bad TB_JOB_MEMORY or TB_RUN_MEMORY stops the runner before it listens: no silent fallback (docs/adr/0011, 0015).
   const { positionals, options } = (() => {
     try {
       return launcherOptions(process.argv.slice(2));

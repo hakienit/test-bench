@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { repositoryOrigin, repositoryPresence, runJob } from "./confined.ts";
-import { parseOrigin, REPO_JOB, RUN_ENTRY, RUN_ENV, SENTINEL, startLauncher } from "./launcher.ts";
+import { DEFAULT_RUN_MEMORY, parseOrigin, REPO_JOB, RUN_ENTRY, RUN_ENV, SENTINEL, startLauncher } from "./launcher.ts";
 
 // A limit unlike the default (2 GiB), so a test shows that the value comes from the launcher's options.
 const JOB_MEMORY = 3 * 1024 ** 3;
@@ -162,7 +162,7 @@ before(async () => {
   });
   await new Promise<void>((done) => engineServer.listen(engineSocket, done));
   launcherSocket = pipe("launcher");
-  launcher = startLauncher(launcherSocket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: JOB_MEMORY });
+  launcher = startLauncher(launcherSocket, { docker: engineSocket, dataDir, self: "self-id", jobMemory: JOB_MEMORY, runMemory: DEFAULT_RUN_MEMORY });
   await new Promise<void>((done) => (launcher.server.listening ? done() : launcher.server.once("listening", done)));
 });
 after(async () => {
@@ -730,6 +730,16 @@ test("TB-020 AC1, AC2: no container this file made, whatever the step, lacks the
   assert.ok(containers.length > 50, "enough containers to mean something: " + containers.length);
   const unlimited = containers.filter((container) => JSON.stringify(limited(container)) !== JSON.stringify([JOB_MEMORY, JOB_MEMORY]));
   assert.deepEqual(unlimited.map((container) => container.name), []);
+});
+
+test("TB-023 AC5: every job container keeps Memory = MemorySwap = the job memory and a Tmpfs map where no value has size=", () => {
+  assert.ok(containers.length > 50, "enough containers to mean something: " + containers.length);
+  for (const container of containers) {
+    const host = container.body.HostConfig;
+    assert.deepEqual([host.Memory, host.MemorySwap], [JOB_MEMORY, JOB_MEMORY], container.name);
+    assert.deepEqual(Object.keys(host.Tmpfs).sort(), ["/home/node", "/run", "/tmp"], container.name);
+    for (const [path, options] of Object.entries<string>(host.Tmpfs)) assert.ok(!options.includes("size="), `${container.name} ${path}: ${options}`);
+  }
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

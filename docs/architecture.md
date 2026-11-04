@@ -232,7 +232,10 @@ On a hosted instance the runner child is not a child of the server: the server s
 `runner` service, which runs it in a fresh container for that run and streams its output back
 ([ADR 0005](adr/0005-hosted-runs-in-a-container-per-run.md)). Cancel, timeout and a server restart stop and
 remove that container. Without the `runner` service a hosted run ends `error / runner-unavailable`; when the
-container cannot confine itself, `error / confinement-failed`.
+container cannot confine itself, `error / confinement-failed`. A run container has a memory limit, swap included, of
+`TB_RUN_MEMORY` (default 3 GiB, at least 1 GiB) and sized tmpfs (`/tmp` 1 GiB, `/home/node` 256 MiB, `/run` 16 MiB); a
+run that exits non-zero after Docker reports a memory kill ends `error / out-of-memory` with no results
+([ADR 0015](adr/0015-hosted-run-containers-have-a-memory-limit-and-sized-tmpfs.md)).
 
 ### Repository from GitLab (hosted)
 
@@ -255,7 +258,7 @@ memory only; a restart starts it fresh (both queues are emptied then). A clone i
 installs dependencies (`pnpm` or `npm` lockfile, else `manual / no-lockfile`) and the repository's Playwright
 chromium. Failures keep the last good commit and store a reason code with the last 50 redacted output lines.
 Every job step container has a memory limit, swap included, of `TB_JOB_MEMORY` (default 2 GiB, at least 512m;
-suite run containers have none) ([ADR 0011](adr/0011-hosted-job-containers-have-a-memory-limit.md)). A step that
+suite runs have their own, `TB_RUN_MEMORY`) ([ADR 0011](adr/0011-hosted-job-containers-have-a-memory-limit.md)). A step that
 exits non-zero after Docker reports a memory kill ends `out-of-memory` (clone, update, install and adopt alike); a
 timeout stays `timeout` and a cancel or restart `interrupted`.
 A clone is fresh only when the launcher finds `/data/repos/<folder>` absent at job time (never when it does not answer): it cleans both folders before the fetch and after a failure. Any other clone, an address
@@ -480,7 +483,9 @@ reach it anyway.
 the company GitLab host), `TB_JOB_MEMORY` (optional, given to the `runner` service: memory limit of each repository
 job container, e.g. `3g`; default `2g`, at least `512m`, otherwise `runner` refuses to start with
 `invalid-job-memory`; `TB_JOB_MEMORY` plus `pdf`'s 2 GB plus `app` must fit in the VM; a job above it ends
-`out-of-memory`).
+`out-of-memory`), `TB_RUN_MEMORY` (optional, given to the `runner` service: memory limit of each suite run container,
+e.g. `6g` on a 16 GiB VM; default `3g`, at least `1g`, otherwise `runner` refuses to start with `invalid-run-memory`;
+`TB_RUN_MEMORY` plus `pdf`'s 2 GB plus `app` must fit in the VM; a run above it ends `error / out-of-memory`).
 
 ## 9. Deployment
 
@@ -505,7 +510,7 @@ flowchart LR
 | `app` | `<acr>/test-bench:<commit>` | Test Bench server and web app; `network_mode: service:caddy` |
 | `pdf` | same image | Prints report PDFs for `app` over the `pdf-socket` tmpfs volume (`app` mounts it read-only); no network, data or secrets; `deploy/pdf-seccomp.json` (ADR 0002) |
 | `runner` | same image | Starts one container per suite run or repository job step for `app` over the `runner-socket` tmpfs volume (`app` mounts it read-only); holds the Docker socket and the data volume read-only; no network (ADR 0005, ADR 0007) |
-| run containers | same image | One per active run or job step, created and removed by `runner`, on the `<project>-runs` network; not compose services; job steps limited to `TB_JOB_MEMORY` (ADR 0011) |
+| run containers | same image | One per active run or job step, created and removed by `runner`, on the `<project>-runs` network; not compose services; job steps limited to `TB_JOB_MEMORY` (ADR 0011), runs to `TB_RUN_MEMORY` (ADR 0015) |
 
 The data disk is mounted through the named volume `data` (a bind of `TB_DATA`), so `runner` can mount
 parts of it into run containers by subpath. Docker Engine 26 or newer.
@@ -714,7 +719,7 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | One process, SQLite, no horizontal scaling | PostgreSQL store behind the same `core` functions; job queue outside the process; then Container Apps or Kubernetes |
 | Vault master key from a passphrase file | Azure Key Vault key (wrap and unwrap the data key with a managed identity) |
 | A connected repository's git data is limited to 2 GB: "Update now" cleans it up by itself above 1 GB (it also drops earlier branches' objects), but one whose branch tip and last good commit together stay above 2 GB fails `too-large` (use a smaller repository or branch), and one whose checkout alone is above 1 GB cleans up before every update. Removing `/data/repos/<folder>` and `/data/git/<folder>` by hand is a last resort when "Cleanup failed" repeats | A VM setting for the limit if a real repository needs it |
-| Suite run containers have no memory limit (repository jobs do, ADR 0011) | A run limit once real browser suites are measured |
+| The run memory limit (`TB_RUN_MEMORY`, 3 GiB) and tmpfs sizes are budget estimates, not measured on real browser suites (ADR 0015) | Measure the sample and a heavy suite on dev; adjust the default and the sizes |
 | Untracked files a run writes survive updates and can steer the next install or suite of the same project | A clean step for non-ignored files if this matters |
 | Connected checkouts have no `.git`, so a suite that calls `git` fails there; no company TLS root for GitLab; install and browsers only for pnpm or npm lockfiles and chromium | Read-only mount of `/data/git/<folder>` into runs; a CA setting; other package managers and browsers stay with `prepare.ts` |
 | AI jobs off on hosted instances | Container isolation provider (decision Q11) and per-workspace agent credentials |

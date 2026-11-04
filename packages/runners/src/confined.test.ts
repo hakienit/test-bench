@@ -130,6 +130,8 @@ test("refusals and a launcher that goes away map to stable codes", async () => {
     // TB-011 AC22: the launcher could not remove a container: that is not its clean word, the app must ask /idle.
     [(response) => response.writeHead(503).end('{"error":"removal-failed"}'), "runner-unavailable", true],
     [(response) => (ndjson(response, { error: "confinement-failed" }), response.end()), "confinement-failed", false],
+    // TB-023 AC15: a run killed for memory; the launcher's last line already means the container is removed.
+    [(response) => (ndjson(response, { s: "stdout", d: "Killed\n" }, { error: "out-of-memory" }), response.end()), "out-of-memory", false],
     [(response) => (ndjson(response, { s: "stdout", d: "partial" }), response.end()), "runner-unavailable", true],
     [(response) => (ndjson(response), response.end("not json\n")), "runner-unavailable", true],
     [(response) => response.destroy(), "runner-unavailable", true],
@@ -148,6 +150,27 @@ test("refusals and a launcher that goes away map to stable codes", async () => {
   assert.equal(gone.errorCode, "runner-unavailable");
   assert.equal(await runnerReady(pipe("nobody")), false);
   assert.equal(await runnerReady(socket), true);
+});
+
+test("TB-023 AC15: an out-of-memory last line ends the run as error / out-of-memory with no exit code and no results, even with a report on disk", async () => {
+  handle = (_request, response) => {
+    const ctrf = { reportFormat: "CTRF", results: { tests: [{ name: "SUM01 adds", status: "passed", extra: { caseId: "SUM01" } }] } };
+    void writeFile(join(base, "scratch", "report.ctrf.json"), JSON.stringify(ctrf)).then(() => (ndjson(response, { error: "out-of-memory" }), response.end()));
+  };
+  const idleBefore = idleCalls;
+  const outcome = await executeRun(spec());
+  assert.deepEqual([outcome.status, outcome.errorCode, outcome.exitCode, outcome.results], ["error", "out-of-memory", null, []]);
+  assert.equal(idleCalls, idleBefore, "no /idle ask");
+});
+
+test("TB-023 AC16: exit 1 with a failed case and no out-of-memory line stays failed / suite-failed", async () => {
+  handle = (_request, response) => {
+    const ctrf = { reportFormat: "CTRF", results: { tests: [{ name: "SUM01 adds", status: "failed", message: "boom", extra: { caseId: "SUM01" } }] } };
+    void writeFile(join(base, "scratch", "report.ctrf.json"), JSON.stringify(ctrf)).then(() => (ndjson(response, { exit: 1 }), response.end()));
+  };
+  const outcome = await executeRun(spec());
+  assert.deepEqual([outcome.status, outcome.errorCode, outcome.exitCode], ["failed", "suite-failed", 1]);
+  assert.deepEqual(outcome.results.map((item) => item.caseId), ["SUM01"]);
 });
 
 test("cancel, timeout and output overflow hang up, which tells the launcher to stop the container", async () => {

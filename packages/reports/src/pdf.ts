@@ -6,6 +6,7 @@ import { request as httpRequest } from "node:http";
 import { delimiter, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { safeEnvironment } from "@test-bench/core";
+import { PDF_SECONDS } from "./model.ts";
 
 export class ReportError extends Error {}
 
@@ -43,7 +44,10 @@ export async function findBrowser(env: NodeJS.ProcessEnv = process.env): Promise
 
 const MAX_PDF = 64 * 1024 * 1024;
 
-/** Hosted: the `pdf` container prints (print-server.ts, ADR 0002); every failure is pdf-failed. */
+/**
+ * Hosted: the `pdf` container prints (print-server.ts, ADR 0002). Its 503 pdf-timeout stays pdf-timeout;
+ * every other failure is pdf-failed.
+ */
 function printThrough(socket: string, html: string): Promise<Buffer> {
   const body = Buffer.from(html, "utf8");
   return new Promise((resolve, reject) => {
@@ -54,15 +58,32 @@ function printThrough(socket: string, html: string): Promise<Buffer> {
       headers: { "Content-Type": "text/html; charset=utf-8", "Content-Length": body.length },
       agent: false,
     });
-    const fail = () => {
+    const fail = (code = "pdf-failed") => {
       clearTimeout(timer);
       request.destroy();
-      reject(new ReportError("pdf-failed"));
+      reject(new ReportError(code));
     };
-    // Whole exchange, queue wait included; the service stops each print after 90 s.
-    const timer = setTimeout(fail, 150_000);
-    request.on("error", fail);
+    // Whole exchange: two queued rounds of PDF_SECONDS (print-server.ts) plus this request's own print.
+    const timer = setTimeout(fail, 200_000);
+    request.on("error", () => fail());
     request.on("response", (response) => {
+      if (response.statusCode === 503) {
+        // Only the service's pdf-timeout keeps its code; the body is tiny JSON, so 1 KiB is plenty.
+        let answer = "";
+        response.on("data", (chunk: Buffer) => {
+          if (answer.length <= 1024) answer += chunk.toString("utf8");
+        });
+        response.on("end", () => {
+          let code: unknown;
+          try {
+            code = answer.length <= 1024 ? JSON.parse(answer)?.error : undefined;
+          } catch {}
+          fail(code === "pdf-timeout" ? "pdf-timeout" : "pdf-failed");
+        });
+        response.on("error", () => fail());
+        response.on("close", () => response.complete || fail());
+        return;
+      }
       if (response.statusCode !== 200) return fail();
       const chunks: Buffer[] = [];
       let size = 0;
@@ -77,7 +98,7 @@ function printThrough(socket: string, html: string): Promise<Buffer> {
         clearTimeout(timer);
         resolve(pdf);
       });
-      response.on("error", fail);
+      response.on("error", () => fail());
       response.on("close", () => response.complete || fail());
     });
     request.end(body);
@@ -87,9 +108,10 @@ function printThrough(socket: string, html: string): Promise<Buffer> {
 /**
  * Prints the HTML to PDF in a throw-away browser profile with networking blocked; the page size and
  * footer come from the report's own @page rules. With `socket`, the hosted `pdf` container prints instead.
- * `scripts: false` (the print service) also turns JavaScript off; reports are CSS only.
+ * `scripts: false` (the print service) also turns JavaScript off; reports are CSS only. A print that
+ * passes `timeout` (ms) is stopped and rejects pdf-timeout.
  */
-export async function htmlToPdf(html: string, scratch: string, env: NodeJS.ProcessEnv = process.env, { socket, scripts = true }: { socket?: string; scripts?: boolean } = {}): Promise<Buffer> {
+export async function htmlToPdf(html: string, scratch: string, env: NodeJS.ProcessEnv = process.env, { socket, scripts = true, timeout = PDF_SECONDS * 1000 }: { socket?: string; scripts?: boolean; timeout?: number } = {}): Promise<Buffer> {
   if (socket !== undefined) return printThrough(socket, html);
   const browser = await findBrowser(env);
   if (!browser) throw new ReportError("pdf-browser-missing");
@@ -120,8 +142,9 @@ export async function htmlToPdf(html: string, scratch: string, env: NodeJS.Proce
           `--print-to-pdf=${output}`,
           pathToFileURL(page).href,
         ],
-        { timeout: 90_000, windowsHide: true, env: safeEnvironment(env) },
-        (error) => (error ? reject(new ReportError("pdf-failed")) : resolve()),
+        { timeout, windowsHide: true, env: safeEnvironment(env) },
+        // killed: node stopped the browser for the timeout.
+        (error) => (error ? reject(new ReportError(error.killed ? "pdf-timeout" : "pdf-failed")) : resolve()),
       ),
     );
     const pdf = await readFile(output).catch(() => null);

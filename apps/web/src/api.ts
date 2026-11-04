@@ -338,6 +338,13 @@ export const RUN_ERRORS: Record<string, string> = {
   "confinement-failed": "The run could not be isolated, so the suite was not started. Ask an admin to check the runner service.",
 };
 
+/** Hosted overrides of RUN_ERRORS where the local advice points to a terminal or a local folder. */
+export const HOSTED_RUN_ERRORS: Record<string, string> = {
+  "runner-failed": "The test tool stopped before running tests. Open the Log tab to see why.",
+  "tool-not-installed": "The test tool is not installed in the repository. Check its dependencies on the project's Repositories tab.",
+  "repository-not-local": "The repository's code is not on the VM as a folder yet. Check its state on the project's Repositories tab.",
+};
+
 export type CaseOutcome = "passed" | "failed" | "flaky" | "skipped";
 
 export interface CatalogEntry {

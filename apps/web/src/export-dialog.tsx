@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { Button, ChoiceChips, Dialog, SectionLabel, TextField } from "@test-bench/ui";
-import { DEFAULT_STYLE, KIND_TITLES, REPORT_FORMATS, type ReportFormat, type ReportKind, type ReportStyle } from "@test-bench/reports/model";
+import { DEFAULT_STYLE, KIND_TITLES, PDF_ROW_LIMIT, PDF_SECONDS, REPORT_FORMATS, type ReportFormat, type ReportKind, type ReportStyle } from "@test-bench/reports/model";
 import { ApiError, errorMessage, MESSAGES } from "./api";
+import { useMe } from "./me-context";
 
 Object.assign(MESSAGES, {
   "pdf-browser-missing": "PDF needs Chrome, Edge, Chromium or Brave on this computer. Export HTML and print it, or set TEST_BENCH_BROWSER to a browser.",
@@ -24,11 +25,14 @@ const FORMAT_NOTES: Record<ReportFormat, string> = {
   json: "Data only, for scripts and other tools.",
 };
 
+const HOSTED_PDF_NOTE = "Printed from the HTML by this instance's PDF service. Nothing to install on your computer.";
+const HOSTED_PDF_FAILED = "The PDF service could not print this report. Try again, or export HTML and print it from your browser. If it keeps failing, tell an administrator.";
+
 const day = (date: Date) => date.toLocaleDateString("en-CA");
 
 /**
  * Export a report: format (HTML always offered), layout, release and author. The file comes from the
- * local server; errors such as a missing browser for PDF show here instead of a broken download.
+ * server; errors such as a missing browser for PDF show here instead of a broken download.
  */
 export function ExportDialog({
   kind,
@@ -48,6 +52,7 @@ export function ExportDialog({
   /** Summary and gate cover a date range; it starts as this one or the last 7 days. */
   range?: { from: string; to: string };
 }) {
+  const { hosted } = useMe();
   const formats = REPORT_FORMATS[kind];
   const [format, setFormat] = useState<ReportFormat>("html");
   const [style, setStyle] = useState<ReportStyle>(DEFAULT_STYLE[kind]);
@@ -56,10 +61,20 @@ export function ExportDialog({
   const [from, setFrom] = useState(range?.from ?? day(new Date(Date.now() - 6 * 86_400_000)));
   const [to, setTo] = useState(range?.to ?? day(new Date()));
   const [busy, setBusy] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const [failure, setFailure] = useState<{ field?: string; text: string }>();
+  const abort = useRef<AbortController>(undefined);
   const designed = format === "html" || format === "pdf";
   const document = designed || format === "docx";
   const ranged = kind === "summary" || kind === "gate";
+
+  useEffect(() => () => abort.current?.abort(), []);
+
+  // Any close, also Escape and the Cancel button, stops a download that is still building.
+  const changeOpen = (open: boolean) => {
+    if (!open) abort.current?.abort();
+    onOpenChange(open);
+  };
 
   const download = async () => {
     if (ranged && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)) {
@@ -79,20 +94,41 @@ export function ExportDialog({
       end.setDate(end.getDate() + 1);
       params.set("to", end.toISOString());
     }
+    const controller = new AbortController();
+    const { signal } = controller;
+    abort.current = controller;
+    const timer = setTimeout(() => setWaiting(true), 10_000);
     try {
-      const response = await fetch(`/api/v1${path}?${params}`, { credentials: "same-origin" });
+      const response = await fetch(`/api/v1${path}?${params}`, { credentials: "same-origin", signal });
+      if (signal.aborted) return;
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         throw new ApiError(response.status, data.error ?? "request-failed", data.field);
       }
       const name = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? `report.${format}`;
-      const url = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      if (signal.aborted) return;
+      const url = URL.createObjectURL(blob);
       Object.assign(window.document.createElement("a"), { href: url, download: name }).click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
       onOpenChange(false);
     } catch (error) {
-      setFailure({ field: error instanceof ApiError ? error.field : undefined, text: errorMessage(error) });
+      if (signal.aborted) return;
+      const code = error instanceof ApiError ? error.message : "";
+      const pdfFailed = hosted && (code === "pdf-failed" || code === "pdf-browser-missing");
+      let text = pdfFailed ? HOSTED_PDF_FAILED : errorMessage(error);
+      if (code === "pdf-too-large" || code === "pdf-timeout") {
+        const names = (["html", "docx", "xlsx"] as const).filter((id) => formats.includes(id)).map((id) => id.toUpperCase());
+        const alternatives = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}` : names.join("");
+        text =
+          code === "pdf-too-large"
+            ? `PDF is limited to ${PDF_ROW_LIMIT} rows and this report has more. Export ${alternatives} instead.`
+            : `Printing took longer than ${PDF_SECONDS} seconds, which happens with reports near the ${PDF_ROW_LIMIT}-row PDF limit. Export ${alternatives} instead.`;
+      }
+      setFailure({ field: error instanceof ApiError ? error.field : undefined, text });
     } finally {
+      clearTimeout(timer);
+      setWaiting(false);
       setBusy(false);
     }
   };
@@ -101,10 +137,10 @@ export function ExportDialog({
     <Dialog
       title={"Export " + KIND_TITLES[kind].toLowerCase()}
       isOpen={isOpen}
-      onOpenChange={onOpenChange}
+      onOpenChange={changeOpen}
       footer={
         <>
-          <Button variant="secondary" onPress={() => onOpenChange(false)}>
+          <Button variant="secondary" onPress={() => changeOpen(false)}>
             Cancel
           </Button>
           <Button isDisabled={busy} onPress={() => void download()}>
@@ -119,7 +155,7 @@ export function ExportDialog({
         <section className="flex flex-col gap-1.5">
           <SectionLabel>Format</SectionLabel>
           <ChoiceChips label="Format" value={format} onChange={(id) => setFormat(id as ReportFormat)} items={formats.map((id) => ({ id, label: id.toUpperCase() }))} />
-          <p className="text-fg-muted">{FORMAT_NOTES[format]}</p>
+          <p className="text-fg-muted">{format === "pdf" && hosted ? HOSTED_PDF_NOTE : FORMAT_NOTES[format]}</p>
         </section>
         {designed ? (
           <fieldset className="flex flex-col gap-1.5">
@@ -158,6 +194,7 @@ export function ExportDialog({
             <TextField label="Prepared by" placeholder="QC lead" value={author} onChange={setAuthor} isInvalid={failure?.field === "author"} />
           </div>
         )}
+        {busy && waiting && <p role="status" className="text-fg-muted">{`Large reports can take up to ${PDF_SECONDS} seconds.`}</p>}
         {failure && (
           <p role="alert" className="text-danger-fg">
             {failure.text}

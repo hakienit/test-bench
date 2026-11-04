@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./app";
@@ -216,12 +216,14 @@ describe("App start and sign-in states (TB-001)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
     const pending = await screen.findByRole("button", { name: "Signing in…" });
     expect(pending.getAttribute("aria-busy")).toBe("true");
-    // A second press while pending must not send a second request.
-    await userEvent.click(pending);
-    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/auth/login"))).toHaveLength(1);
+    // A second press while pending must not send a second request. A pointer click would leave React Aria's 80 ms
+    // fallback click timer running, and it fires after the button is enabled again when the machine is busy.
+    fireEvent.click(pending);
+    const logins = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/auth/login"));
+    expect(logins()).toHaveLength(1);
     finish(reply(400, { error: "invalid-credentials", field: "credentials" }));
-    expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Sign in" }).getAttribute("aria-busy")).not.toBe("true");
+    expect((await screen.findByRole("button", { name: "Sign in" })).getAttribute("aria-busy")).not.toBe("true");
+    expect(logins()).toHaveLength(1);
   });
 
   it("the sign-in title is the only heading and the brand is not one", async () => {

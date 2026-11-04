@@ -116,3 +116,16 @@ export interface ReportData {
   cycle: CycleDetail | null;
   cases: Array<{ key: string; title: string; module: string; priority: string; owner: string; type: string; last: string | null; steps: Array<{ action: string; expected: string }>; requirements: string[] }>;
 }
+
+/** PDF refuses reports with more rows than this (ADR 0014); HTML, DOCX and XLSX have no limit. */
+export const PDF_ROW_LIMIT = 1000;
+/** A print is stopped after this many seconds, locally and in the hosted `pdf` service. */
+export const PDF_SECONDS = 60;
+
+/** Rows a PDF of this kind prints; summary and gate are not counted, so only the print time limit stops a very long one. */
+export function pdfRows(kind: ReportKind, data: ReportData): number {
+  if (kind === "run") return data.run?.results.length ?? 0;
+  if (kind === "cycle") return data.cycle?.items.length ?? 0;
+  if (kind === "cases") return data.cases.length;
+  return 0;
+}

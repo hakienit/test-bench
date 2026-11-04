@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -46,7 +45,7 @@ async function start(hosted: boolean) {
     await writeFile(join(dataDir, "tmp", id, "run.env"), `TOKEN=${CANARY}\0`);
   }
   await writeFile(join(dataDir, "tmp", "revert-1.patch"), "keep");
-  const fake: FakeLauncher = await startFakeLauncher(process.platform === "win32" ? `\\\\.\\pipe\\tb-sweep-srv-${randomUUID()}` : join(base, "r.sock"), dataDir);
+  const fake: FakeLauncher = await startFakeLauncher(dataDir);
   const port = await freePort();
   const args = [MAIN, "--port", String(port), "--data-dir", dataDir, "--insecure-memory-key", "--run-socket", fake.socket];
   if (hosted) {
@@ -77,6 +76,7 @@ test("TB-011 AC6, AC26, AC11, AC13: a hosted start removes tmp/RUN-X and tmp/JOB
     const idle = server.fake.requests.filter((item) => item.method === "GET" && item.path === "/idle");
     assert.equal(idle.length, 2, "one /idle call per folder");
     assert.ok(server.fake.requests.some((item) => item.path === "/healthz"), "the launcher was asked whether it is ready");
+    await until("both swept lines in the log", () => [RUN_X, JOB_X].every((id) => server.output.text.includes("runner: scratch-swept " + id)));
     for (const id of [RUN_X, JOB_X]) assert.equal(server.output.text.split("\n").filter((line) => line.includes(id)).join("|"), "runner: scratch-swept " + id);
     assert.ok(!server.output.text.includes(CANARY) && !server.output.text.includes("run.env"), "no file name or content in the log");
   } finally {

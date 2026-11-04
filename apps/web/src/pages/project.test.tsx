@@ -186,6 +186,56 @@ describe("repository wording (AC14, AC15, AC22, AC23)", () => {
   });
 });
 
+describe("TB-027 wording", () => {
+  const flat = (text: string | null) => (text ?? "").replace(/\s+/g, " ").trim();
+  const SECRETS_LOCAL = "Values are encrypted in this computer's Test Bench vault. They can be replaced or deleted but never shown again, and only test runs receive them.";
+  const SECRETS_HOSTED = "Values are encrypted in this instance's Test Bench vault. They can be replaced or deleted but never shown again, and only test runs receive them.";
+  const DELETE_LOCAL = "The project, its environments, repositories and secrets are removed from this computer.";
+  const DELETE_HOSTED = "The project, its environments, repositories and secrets are removed from this instance.";
+
+  async function secretsIntro() {
+    return flat((await screen.findByText(/Values are encrypted in/)).textContent);
+  }
+
+  async function deleteBody() {
+    await userEvent.click(await screen.findByRole("button", { name: "Project actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete project" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete project?" });
+    return flat(within(dialog).getByText(/removed from/).textContent);
+  }
+
+  it("AC5: local: the Secrets tab intro is today's text", async () => {
+    stubServer(null);
+    await renderProject();
+    await userEvent.click(screen.getByRole("tab", { name: "Secrets" }));
+    expect(await secretsIntro()).toBe(SECRETS_LOCAL);
+  });
+
+  it("AC6: hosted: the Secrets tab intro names the instance and has neither 'this computer' nor 'terminal'", async () => {
+    stubServer(admin);
+    await renderProject("?tab=secrets");
+    const text = await secretsIntro();
+    expect(text).toBe(SECRETS_HOSTED);
+    expect(text).not.toContain("this computer");
+    expect(text).not.toContain("terminal");
+  });
+
+  it("AC7: local: the Delete project confirm body is today's text", async () => {
+    stubServer(null);
+    await renderProject();
+    expect(await deleteBody()).toBe(DELETE_LOCAL);
+  });
+
+  it("AC8: hosted: the Delete project confirm body names the instance and has neither 'this computer' nor 'terminal'", async () => {
+    stubServer(admin);
+    await renderProject();
+    const text = await deleteBody();
+    expect(text).toBe(DELETE_HOSTED);
+    expect(text).not.toContain("this computer");
+    expect(text).not.toContain("terminal");
+  });
+});
+
 describe("TB-021 AC16: folder-in-use on the project page dialog", () => {
   it("AC16: hosted 'Already on the VM': 409 folder-in-use shows the existing text and keeps what was typed", async () => {
     const calls = stubServer(admin, { status: 409, error: "folder-in-use" });

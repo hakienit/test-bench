@@ -77,7 +77,8 @@ test("AI workbench: proposals need acceptance; a code job goes through diff, ver
   await page.getByRole("dialog", { name: "Commit" }).getByRole("button", { name: "Commit" }).click();
   await expect(page.getByRole("button", { name: "Push", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Push", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Open merge request" })).toBeVisible();
+  // A push spawns git several times; on a loaded machine it takes about 5 s, the default wait.
+  await expect(page.getByRole("button", { name: "Open merge request" })).toBeVisible({ timeout: 30_000 });
   const branches = execFileSync("git", ["branch"], { cwd: join(repoPath, "..", "remote.git"), encoding: "utf8" });
   expect(branches).toMatch(/test\/ai-automate-approved-cases-/);
   await axe(page);

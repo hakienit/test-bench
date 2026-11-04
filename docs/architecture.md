@@ -337,7 +337,9 @@ Reports render to HTML (single offline file), PDF (printed by a Chromium-family 
 host), DOCX, XLSX, CSV and JSON. The container image includes Debian's `chromium` for PDF. On a hosted
 instance the server does not start it: it sends the HTML over a Unix socket to the `pdf` container, which
 prints with chromium's sandbox on under its own seccomp profile, with no network, data or secrets
-([ADR 0002](adr/0002-chromium-sandbox-seccomp-profile.md)).
+([ADR 0002](adr/0002-chromium-sandbox-seccomp-profile.md)). A PDF of more than 1000 rows (run results, cycle
+items or cases) is refused before printing with `pdf-too-large`, and a print still running after 60 s stops with
+`pdf-timeout` ([ADR 0014](adr/0014-pdf-export-has-a-row-limit-and-a-print-time-limit.md)).
 
 ## 6. Accounts, roles and permissions (hosted mode)
 
@@ -609,8 +611,8 @@ flowchart LR
 - `deploy-*` jobs log in with the environment's service principal and run
   `az vm run-command invoke … /opt/test-bench/deploy.sh <acr>/test-bench@sha256:…`. `deploy.sh` refuses
   any other reference, pulls the image, copies `/app/deploy` from it into `/opt/test-bench/release`
-  (keeping the previous one as `release.previous`), runs `docker compose up -d` and waits up to 200 s for
-  the app's health check. The job passes only if the last line of the script's stdout is exactly
+  (keeping the previous one as `release.previous`), runs `docker compose up -d` and waits up to 200 s each for
+  the `app`, `runner` and `pdf` health checks. The job passes only if the last line of the script's stdout is exactly
   `DEPLOY OK <reference>` (`scripts/check-deploy-output.sh`).
 - After each deploy job, `smoke-<env>` (`scripts/smoke.mjs`, [ADR 0001](adr/0001-post-deploy-smoke-job.md))
   checks the live URL from the runner without signing in: `/healthz`, the page, one asset, 401 from

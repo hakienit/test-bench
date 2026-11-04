@@ -28,7 +28,7 @@ Used by the EM and devops-engineer. Anything touching production needs the PM's 
    "/opt/test-bench/deploy.sh <acr>/test-bench@sha256:…"`, the digest `build-image` handed over in
    `build.env` (`DEPLOY_IMAGE`). On the VM `deploy.sh` refuses any other reference, pulls, copies
    `/app/deploy` to `release/` (old one kept in `release.previous`), runs `docker compose up -d`, waits up
-   to 200 s each for `app` and `runner` health, prints `DEPLOY OK <reference>`. The job passes only on that exact last stdout line.
+   to 200 s each for `app`, `runner` and `pdf` health, prints `DEPLOY OK <reference>`. The job passes only on that exact last stdout line.
    Production refuses a digest that `deploy-staging` of the same pipeline did not deploy.
 6. **Smoke checks.** `smoke-<env>` runs automatically after each deploy (`scripts/smoke.mjs`: `/healthz`,
    the page, one asset, 401 without a session); it must end with `SMOKE OK`. A red smoke job does not

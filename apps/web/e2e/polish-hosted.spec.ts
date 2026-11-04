@@ -253,3 +253,25 @@ test.describe("accounts that may not act", () => {
     await page.context().close();
   });
 });
+
+test("TB-025 AC2, AC6, AC8: a hosted viewer's PDF note and failure name the PDF service; the dialog stays open", async ({ browser }) => {
+  const page = await as(browser, "viewer.one");
+  await go(page, "reports");
+  await page.getByRole("button", { name: "Export Test specification" }).click();
+  const dialog = page.getByRole("dialog", { name: "Export test specification" });
+  await dialog.getByRole("radio", { name: "PDF" }).click();
+  const pdfNote = dialog.getByText("Printed from the HTML by this instance's PDF service. Nothing to install on your computer.", { exact: true });
+  await expect(pdfNote).toBeVisible();
+  await expect(dialog).not.toContainText("Chrome");
+  await expect(dialog).not.toContainText("this computer");
+
+  await page.route("**/api/v1/projects/*/cases/export?*", (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "pdf-failed" }) }));
+  await dialog.getByRole("button", { name: "Download PDF" }).click();
+  const alert = dialog.getByRole("alert");
+  await expect(alert).toHaveText("The PDF service could not print this report. Try again, or export HTML and print it from your browser. If it keeps failing, tell an administrator.");
+  await expect(alert).not.toContainText("TEST_BENCH_BROWSER");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Download PDF" })).toBeEnabled();
+  await axe(page);
+  await page.context().close();
+});

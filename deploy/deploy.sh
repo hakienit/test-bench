@@ -2,7 +2,7 @@
 # Runs on the VM as root (GitLab CI calls it through `az vm run-command invoke`):
 #   deploy.sh <registry>/test-bench@sha256:<digest>   (CI, ADR 0004)
 #   deploy.sh <registry>/test-bench:<tag>             (by hand; a tag can be pushed again, so unprotected)
-# Pulls the image, takes the compose files from it, restarts the stack and waits until app and runner are healthy.
+# Pulls the image, takes the compose files from it, restarts the stack and waits until app, runner and pdf are healthy.
 # Prints `DEPLOY OK <reference>` as the last stdout line on success; the CI job checks that exact line
 # (scripts/check-deploy-output.sh). Logs and errors go to stderr.
 set -eu
@@ -38,7 +38,9 @@ compose up -d --remove-orphans
 
 # Waits up to 200 s for a service's healthcheck. app: the image's HEALTHCHECK calls /healthz, and a pending
 # migration can take a while on first start. runner: its /healthz needs the Docker socket (TB_DOCKER_GID);
-# without it every hosted run ends runner-unavailable (ADR 0005).
+# without it every hosted run ends runner-unavailable (ADR 0005). pdf: chromium checks itself before it
+# listens and the service reports healthy only after its first healthcheck (about 30 s); without it report
+# exports end pdf-failed.
 wait_healthy() {
   id=$(compose ps -q "$1")
   [ -n "$id" ] || { echo "DEPLOY FAILED: $1 is missing" >&2; exit 1; }
@@ -54,4 +56,5 @@ wait_healthy() {
 }
 wait_healthy app
 wait_healthy runner
+wait_healthy pdf
 echo "DEPLOY OK $IMAGE"

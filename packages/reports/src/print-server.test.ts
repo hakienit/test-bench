@@ -145,6 +145,33 @@ test("print service: print failures answer 503 with their code", async (t) => {
   await assert.rejects(htmlToPdf(report(), tmpdir(), process.env, { socket: path }), isPdfFailed);
 });
 
+test("AC7: a print that passes the limit answers 503 pdf-timeout and the client rejects pdf-timeout as soon as it hears", { timeout: 15_000 }, async (t) => {
+  const path = await start(t, () => new Promise<Buffer>((_, reject) => setTimeout(() => reject(new ReportError("pdf-timeout")), 200)));
+  assert.deepEqual(await call(path, "POST", "/pdf", report()), { status: 503, body: '{"error":"pdf-timeout"}' });
+  const started = Date.now();
+  await assert.rejects(htmlToPdf(report(), tmpdir(), process.env, { socket: path }), (e: unknown) => e instanceof ReportError && e.message === "pdf-timeout");
+  assert.ok(Date.now() - started < 5000, "answered by the service, not by the client's own wait");
+  assert.equal((await health(path)).status, 200, "the slot is given back");
+});
+
+test("AC7: busy, not-a-report and a bad body stay pdf-failed for the client", async (t) => {
+  const { state, print } = gated();
+  const path = await start(t, print);
+  t.after(() => state.open());
+  // Not a report: refused by the service, never printed.
+  await assert.rejects(htmlToPdf("<p>x</p>", tmpdir(), process.env, { socket: path }), isPdfFailed);
+  assert.equal(state.started, 0);
+  // Busy: two running, four waiting, the seventh is refused with 503 busy.
+  const held = [call(path, "POST", "/pdf", report()), call(path, "POST", "/pdf", report())];
+  held.forEach((request) => request.catch(() => undefined));
+  await state.reached(2);
+  for (let n = 0; n < 4; n++) held.push((await submit(path)).answer);
+  assert.deepEqual(await call(path, "POST", "/pdf", report()), BUSY);
+  await assert.rejects(htmlToPdf(report(), tmpdir(), process.env, { socket: path }), isPdfFailed);
+  state.open();
+  assert.deepEqual((await Promise.all(held)).map((r) => r.status), Array(6).fill(200));
+});
+
 test("print service: HTML over 32 MiB is refused unread", async (t) => {
   let calls = 0;
   const path = await start(t, async () => {
@@ -219,7 +246,7 @@ test("print service client: every failure is pdf-failed", async (t) => {
   await assert.rejects(htmlToPdf(report(), tmpdir(), process.env, { socket: path }), isPdfFailed, "over 64 MiB");
 });
 
-test("print service client: gives up after 150 s", async (t) => {
+test("print service client: gives up after 200 s", async (t) => {
   let reached!: () => void;
   const printing = new Promise<void>((resolve) => (reached = resolve));
   const path = await start(t, () => {
@@ -229,7 +256,7 @@ test("print service client: gives up after 150 s", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const result = htmlToPdf(report(), tmpdir(), process.env, { socket: path });
   await printing;
-  t.mock.timers.tick(149_999);
+  t.mock.timers.tick(199_999);
   t.mock.timers.tick(1);
   await assert.rejects(result, isPdfFailed);
 });

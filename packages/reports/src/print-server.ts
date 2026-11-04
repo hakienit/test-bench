@@ -8,9 +8,9 @@ import { REPORT_HEAD } from "./render.ts";
 
 const MAX_HTML = 32 * 1024 * 1024;
 const PARALLEL = 2;
-// shortcut: the queue assumes prints of 40 s or less, so a queued request waits two rounds at most and
-// still ends inside the app's 150 s limit (pdf.ts); slower prints can time the client out, upgrade to a
-// deadline shared with the app. A request whose connection closes leaves the queue at once. Bodies are
+// shortcut: prints stop at PDF_SECONDS (pdf.ts), so a queued request waits two rounds at most (2 x 60 s)
+// plus its own print, inside the app's 200 s wait (pdf.ts); upgrade to a deadline shared with the app if
+// either grows. A request whose connection closes leaves the queue at once. Bodies are
 // read before queueing, so memory is bounded near (PARALLEL + QUEUE) x 2 x MAX_HTML = 384 MiB, since a
 // non-Latin-1 body is held as a UTF-16 string (container limit 2 GiB); upgrade to spooling bodies to disk if either constant grows.
 const QUEUE = 4;

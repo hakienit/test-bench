@@ -7,6 +7,8 @@ import { allResults, canonicalCases, getCycle, getProject, getRun, InputError, l
 import {
   DEFAULT_STYLE,
   htmlToPdf,
+  PDF_ROW_LIMIT,
+  pdfRows,
   REPORT_FORMATS,
   REPORT_STYLES,
   type ReportFormat,
@@ -76,6 +78,8 @@ async function exportReport(c: ApiContext, target: Target, params: URLSearchPara
   else if (format === "docx") buffer = await renderDocx(target.kind, data);
   else if (format === "xlsx") buffer = await workbook(reportSheets(target.kind, data));
   else {
+    // Before any browser or socket call (ADR 0014): a long list prints for minutes.
+    if (pdfRows(target.kind, data) > PDF_ROW_LIMIT) throw new HttpError(503, "pdf-too-large");
     try {
       buffer = await htmlToPdf(renderHtml(target.kind, style, data, { print: true }), join(c.dataDir, "tmp"), process.env, { socket: c.pdfSocket });
     } catch (error) {

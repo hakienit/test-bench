@@ -1,6 +1,15 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MeProvider } from "../me-context";
 import { RunPage } from "./run";
+
+// The run page reads who is signed in; the stubs answer /me with `{}`, which reads as local.
+const renderRun = (runId: string) =>
+  render(
+    <MeProvider>
+      <RunPage runId={runId} />
+    </MeProvider>,
+  );
 
 afterEach(() => {
   cleanup();
@@ -35,12 +44,19 @@ describe("RunPage", () => {
         return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
       }),
     );
-    render(<RunPage runId="R1" />);
+    renderRun("R1");
     await waitFor(() => expect(since).toEqual([-1, 199, 399]));
   });
 });
 
-function stubRun(id: string, errorCode: string | null, status = "failed", extra: Record<string, unknown> = {}) {
+const HOSTED_ME = {
+  mode: "hosted",
+  user: { id: "u1", username: "lee", name: "Lee", kind: "internal", admin: false, disabled: false, expiresAt: null, mustChangePassword: false, createdAt: "2026-01-01T00:00:00Z", lastLoginAt: null },
+  projects: { P1: [] },
+  permissions: [],
+};
+
+function stubRun(id: string, errorCode: string | null, status = "failed", extra: Record<string, unknown> = {}, hosted = false) {
   const run = {
     id, projectId: "P1", suiteId: null, label: "Unit", target: "default", environmentId: null, status, errorCode, rerunOf: null,
     caseFilter: null, source: "native", createdAt: "2026-10-01T09:00:00Z", startedAt: null, finishedAt: "2026-10-01T09:00:01Z",
@@ -50,6 +66,7 @@ function stubRun(id: string, errorCode: string | null, status = "failed", extra:
     "fetch",
     vi.fn(async (url: string) => {
       const path = new URL(url, "http://localhost").pathname;
+      if (hosted && path.endsWith("/me")) return new Response(JSON.stringify(HOSTED_ME), { status: 200, headers: { "Content-Type": "application/json" } });
       const body = path.endsWith("/runs/" + id) ? run : path.endsWith("/events") || path.endsWith("/environments") ? [] : path.endsWith("/compare") ? comparison : path.includes("/results") ? { items: [], total: 0 } : {};
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     }),
@@ -59,7 +76,7 @@ function stubRun(id: string, errorCode: string | null, status = "failed", extra:
 describe("RunPage refusal reason", () => {
   it("TB-003 AC74: a run that ends repository-not-allowed first points to the repository's state, then to the folder rule, and asks whoever operates the VM last", async () => {
     stubRun("R2", "repository-not-allowed");
-    render(<RunPage runId="R2" />);
+    renderRun("R2");
     const reason = await screen.findByText(/The repository was refused\./);
     const text = reason.textContent!;
     expect(text).toContain("Repositories tab");
@@ -74,7 +91,7 @@ describe("RunPage refusal reason", () => {
 
   it("TB-003 AC58: a run that ends repository-not-ready says the code was not on the VM and points to the Repositories tab", async () => {
     stubRun("R3", "repository-not-ready", "error");
-    render(<RunPage runId="R3" />);
+    renderRun("R3");
     const reason = await screen.findByText(/not on the VM when the run started/);
     expect(reason.textContent).toContain("being copied from GitLab");
     expect(reason.textContent).toContain("Repositories tab");
@@ -85,7 +102,7 @@ describe("RunPage refusal reason", () => {
 describe("RunPage code (TB-004)", () => {
   it("a run that used older code says so with the reason, and shows the commit", async () => {
     stubRun("R4", null, "passed", { code: { phase: "ready", commit: "1a2b3c4d5e6f", updateReason: "network-failed", dependenciesReason: "install-failed" } });
-    render(<RunPage runId="R4" />);
+    renderRun("R4");
     expect((await screen.findByText(/Ran on older code because the update failed\./)).textContent).toContain("GitLab could not be reached");
     expect(screen.getByText(/Ran with dependencies that failed to install\./).textContent).toContain("Install failed.");
     expect(screen.getByText("Commit 1a2b3c4d5e6f")).toBeTruthy();
@@ -93,7 +110,7 @@ describe("RunPage code (TB-004)", () => {
 
   it("a run whose update worked has no warning; a run without code reads as before", async () => {
     stubRun("R5", null, "passed", { code: { phase: "ready", updateReason: null, dependenciesReason: null } });
-    render(<RunPage runId="R5" />);
+    renderRun("R5");
     await screen.findByText(/Unit/);
     expect(screen.queryByText(/older code/)).toBeNull();
     expect(screen.queryByText(/^Commit /)).toBeNull();
@@ -101,24 +118,72 @@ describe("RunPage code (TB-004)", () => {
 
   it("shows the update phase and the queue text", async () => {
     stubRun("R6", null, "running", { code: { phase: "updating", updateReason: null, dependenciesReason: null } });
-    render(<RunPage runId="R6" />);
+    renderRun("R6");
     expect(await screen.findByText("◉ Updating code")).toBeTruthy();
     expect(screen.getByText("Updating code from GitLab.")).toBeTruthy();
     cleanup();
     stubRun("R7", null, "queued", { queuePosition: 2, code: { phase: "waiting", updateReason: null, dependenciesReason: null } });
-    render(<RunPage runId="R7" />);
+    renderRun("R7");
     expect(await screen.findByText("Waiting for another job: 2 runs ahead. Test Bench updates the code from GitLab before the run starts.")).toBeTruthy();
   });
 
   it("a run cancelled while queued keeps phase waiting but shows no phase text; a refused run shows no warning or commit", async () => {
     stubRun("R8", "cancelled", "cancelled", { code: { phase: "waiting", updateReason: null, dependenciesReason: null } });
-    render(<RunPage runId="R8" />);
+    renderRun("R8");
     await screen.findByText(/Unit/);
     expect(screen.queryByText(/Waiting for another job|Updating code|Installing dependencies/)).toBeNull();
     cleanup();
     stubRun("R9", "runner-unavailable", "error", { code: { phase: "ready", commit: null, updateReason: null, dependenciesReason: null } });
-    render(<RunPage runId="R9" />);
+    renderRun("R9");
     await screen.findByText(/Unit/);
     expect(screen.queryByText(/older code|failed to install|^Commit /)).toBeNull();
+  });
+});
+
+describe("TB-027 run failure wording", () => {
+  const CASES = [
+    ["runner-failed", "The test tool stopped before running tests. Run it in a terminal to see why.", "The test tool stopped before running tests. Open the Log tab to see why."],
+    ["tool-not-installed", "The test tool is not installed in the repository. Run its package install first.", "The test tool is not installed in the repository. Check its dependencies on the project's Repositories tab."],
+    ["repository-not-local", "The repository is not a local folder yet.", "The repository's code is not on the VM as a folder yet. Check its state on the project's Repositories tab."],
+  ] as const;
+
+  /** The run's alert text once it equals `expected`; hosted is false until /me answers, so the first paint is local. */
+  async function alertIs(expected: string) {
+    await screen.findByRole("alert");
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(expected));
+    return screen.getByRole("alert").textContent!;
+  }
+
+  it.each(CASES)("AC11: local: %s reads today's text", async (code, local) => {
+    stubRun("RL-" + code, code, "error");
+    renderRun("RL-" + code);
+    await alertIs(local);
+  });
+
+  it.each([
+    ["AC12", ...CASES[0]],
+    ["AC13", ...CASES[1]],
+    ["AC14", ...CASES[2]],
+  ] as const)("%s: hosted: %s reads the hosted text, with neither 'this computer' nor 'terminal'", async (_ac, code, _local, hosted) => {
+    stubRun("RH-" + code, code, "error", {}, true);
+    renderRun("RH-" + code);
+    const text = await alertIs(hosted);
+    expect(text).not.toContain("this computer");
+    expect(text).not.toContain("terminal");
+  });
+
+  it.each([
+    ["runner-unavailable", "The isolated runner is not available, so the suite was not started. Ask an admin to check the runner service."],
+    ["timeout", "The run took longer than the suite's timeout."],
+  ])("AC15: hosted: %s keeps the text shown today", async (code, text) => {
+    stubRun("RO-" + code, code, "error", {}, true);
+    renderRun("RO-" + code);
+    await alertIs(text);
+    // Give /me time to land: the alert must still be today's text once hosted is known.
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/me"))).toBe(true));
+    await act(async () => {
+      for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+    });
+    expect(screen.getByRole("alert").textContent).toBe(text);
   });
 });

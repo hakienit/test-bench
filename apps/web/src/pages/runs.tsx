@@ -1,6 +1,7 @@
 import { Badge, Button, EmptyState, ErrorBlock, LinkButton, Loading, PageHeader, Panel, ResultBar, ScrollArea } from "@test-bench/ui";
 import { dashboardApi, errorMessage, runsApi, type Run } from "../api";
 import { useResource } from "../hooks";
+import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href } from "../router";
 import { ago, CodeNotes, duration, runTag, StatusBadge, usePolling } from "../run-ui";
@@ -10,6 +11,7 @@ const RECENT = 25;
 /** Draft 1 Live runs: the active run and the queue in order, then the latest finished runs. */
 export function RunsPage() {
   const { projectId } = useProject();
+  const { hosted } = useMe();
   const live = useResource(dashboardApi.live, "live");
   const recent = useResource(() => runsApi.runs({ projectId: projectId ?? undefined, limit: RECENT }), "recent:" + projectId);
   usePolling(true, live.reload, 2000);
@@ -21,7 +23,11 @@ export function RunsPage() {
     <>
       <PageHeader
         title="Live runs"
-        description="One run at a time on this computer; the rest wait in order. Leaving a page never cancels a run."
+        description={
+          hosted
+            ? "One run at a time on this instance; the rest wait in order. Leaving a page never cancels a run."
+            : "One run at a time on this computer; the rest wait in order. Leaving a page never cancels a run."
+        }
         actions={
           <LinkButton href={href("run")}>▶ Run suites</LinkButton>
         }

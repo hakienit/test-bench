@@ -23,12 +23,13 @@ import {
   TextField,
   type Outcome,
 } from "@test-bench/ui";
-import { api, errorMessage, type Result, RUN_ERRORS, type Run, type RunEvent, runsApi } from "../api";
+import { api, errorMessage, HOSTED_RUN_ERRORS, type Result, RUN_ERRORS, type Run, type RunEvent, runsApi } from "../api";
 import { testApi } from "../api-testing";
 import { FormDialog } from "../components";
 import { ExportDialog } from "../export-dialog";
 import { shortcutsOn } from "../shell/shortcuts";
 import { useResource } from "../hooks";
+import { useMe } from "../me-context";
 import { href, navigate } from "../router";
 import { ago, CodeWarnings, duration, runTag, usePolling } from "../run-ui";
 
@@ -42,6 +43,7 @@ const typing = (target: EventTarget | null) =>
 
 /** Draft 1 frames (c) live and (d) finished: one page per run, a live view while it runs. */
 export function RunPage({ runId, query }: { runId: string; query?: URLSearchParams }) {
+  const { hosted } = useMe();
   const run = useResource(() => runsApi.run(runId), runId);
   const data = run.data;
   const live = data?.status === "queued" || data?.status === "running";
@@ -194,7 +196,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
       <CodeWarnings code={data.code} />
       {!live && data.errorCode && data.errorCode !== "suite-failed" && (
         <div role="alert" className="rounded-xl border border-warning bg-warning-subtle px-4 py-2.5 text-xs text-warning-fg">
-          {RUN_ERRORS[data.errorCode] ?? data.errorCode}
+          {(hosted ? HOSTED_RUN_ERRORS[data.errorCode] : undefined) ?? RUN_ERRORS[data.errorCode] ?? data.errorCode}
         </div>
       )}
 

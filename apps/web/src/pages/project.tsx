@@ -255,8 +255,9 @@ export function ProjectPage({ projectId }: { projectId: string }) {
 
         <TabPanel id="secrets" className="flex flex-col gap-4">
           <p className="max-w-2xl text-sm text-fg-muted">
-            Values are encrypted in this computer's Test Bench vault. They can be replaced or deleted but never shown
-            again, and only test runs receive them.
+            {hosted
+              ? "Values are encrypted in this instance's Test Bench vault. They can be replaced or deleted but never shown again, and only test runs receive them."
+              : "Values are encrypted in this computer's Test Bench vault. They can be replaced or deleted but never shown again, and only test runs receive them."}
           </p>
           <div>
             <Button
@@ -441,7 +442,9 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         onOpenChange={(open) => !open && setPending(null)}
         body={
           pending?.kind === "project"
-            ? "The project, its environments, repositories and secrets are removed from this computer."
+            ? hosted
+              ? "The project, its environments, repositories and secrets are removed from this instance."
+              : "The project, its environments, repositories and secrets are removed from this computer."
             : pending?.kind === "secret"
               ? "Runs that need " + pending.item.name + " will fail until it is set again."
               : "This cannot be undone."

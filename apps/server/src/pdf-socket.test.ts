@@ -5,7 +5,7 @@ import { createServer, request as httpRequest, type Server, type ServerResponse 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { openDb, prepareDataDir, type Db } from "@test-bench/core";
+import { createCase, createCycle, createRun, openDb, prepareDataDir, saveResults, type Db } from "@test-bench/core";
 import { REPORT_HEAD } from "@test-bench/reports";
 import { MemoryProvider, Vault } from "@test-bench/vault";
 import { AgentManager } from "./agent.ts";
@@ -112,4 +112,74 @@ test("TB-004: a print service that refuses or answers badly gives 503 pdf-failed
     assert.equal(reply.status, 503, reply.body);
     assert.equal(JSON.parse(reply.body).error, "pdf-failed");
   }
+});
+
+// TB-024: the row limit and the two new codes, through the route with a stand-in print service.
+const ok = (res: ServerResponse) => res.writeHead(200, { "Content-Type": "application/pdf" }).end(PDF);
+const refuse = (error: string) => (res: ServerResponse) => res.writeHead(503, { "Content-Type": "application/json" }).end(JSON.stringify({ error }));
+
+/** A project with `rows` cases, a run of `rows` results and a cycle of the same cases, made straight in the database. */
+async function bigProject(rows: number) {
+  const project = JSON.parse((await call("POST", "/api/v1/projects", { name: `Big ${rows} ${randomUUID()}` })).body);
+  for (let i = 1; i <= rows; i++) createCase(db, project.id, { key: `BIG-${i}`, title: `Case ${i}`, steps: [{ action: "Do it", expected: "It works" }] });
+  const run = createRun(db, { projectId: project.id, suiteId: null, label: "Big run", status: "passed" });
+  saveResults(db, run.id, Array.from({ length: rows }, (_, i) => ({ caseId: `BIG-${i + 1}`, title: `Case ${i + 1}`, file: null, status: "passed" as const, durationMs: 1, retries: 0, flaky: false, errorCode: null, message: null })));
+  const cycle = createCycle(db, project.id, { name: `Big cycle ${rows}` });
+  const urls = {
+    cases: `/api/v1/projects/${project.id}/cases/export?format=pdf`,
+    run: `/api/v1/runs/${run.id}/report?format=pdf`,
+    cycle: `/api/v1/cycles/${cycle.id}/report?format=pdf`,
+    summary: `/api/v1/projects/${project.id}/reports/summary?format=pdf`,
+    gate: `/api/v1/projects/${project.id}/reports/gate?format=pdf`,
+  };
+  return urls;
+}
+
+test("AC4: 1001 cases, run results or cycle items answer 503 pdf-too-large and nothing reaches the print service", { timeout: 120_000 }, async () => {
+  const urls = await bigProject(1001);
+  answer = ok;
+  for (const kind of ["cases", "run", "cycle"] as const) {
+    const before = sent.length;
+    const reply = await call("GET", urls[kind]);
+    assert.equal(reply.status, 503, kind + " " + reply.body.slice(0, 200));
+    assert.deepEqual(JSON.parse(reply.body), { error: "pdf-too-large" }, kind);
+    assert.equal(sent.length, before, kind + ": nothing was printed");
+  }
+  // AC3: summary and gate cap their lists, so a big project still prints them.
+  for (const kind of ["summary", "gate"] as const) {
+    const before = sent.length;
+    const reply = await call("GET", urls[kind]);
+    assert.equal(reply.status, 200, kind + " " + reply.body.slice(0, 200));
+    assert.equal(reply.type, "application/pdf");
+    assert.equal(reply.body, PDF);
+    assert.equal(sent.length, before + 1, kind);
+  }
+});
+
+test("AC4: exactly 1000 cases, run results or cycle items are printed", { timeout: 120_000 }, async () => {
+  const urls = await bigProject(1000);
+  answer = ok;
+  for (const kind of ["cases", "run", "cycle"] as const) {
+    const before = sent.length;
+    const reply = await call("GET", urls[kind]);
+    assert.equal(reply.status, 200, kind + " " + reply.body.slice(0, 200));
+    assert.equal(reply.body, PDF);
+    assert.equal(sent.length, before + 1, kind);
+  }
+});
+
+test("AC6, AC7: a print service that answers 503 pdf-timeout gives 503 pdf-timeout; busy and the rest stay pdf-failed", async () => {
+  const project = JSON.parse((await call("POST", "/api/v1/projects", { name: "Hosted PDF timeout " + randomUUID() })).body);
+  const url = `/api/v1/projects/${project.id}/reports/summary?format=pdf`;
+  answer = refuse("pdf-timeout");
+  const timeout = await call("GET", url);
+  assert.equal(timeout.status, 503);
+  assert.deepEqual(JSON.parse(timeout.body), { error: "pdf-timeout" });
+  for (const respond of [refuse("busy"), refuse("pdf-failed"), refuse("pdf-browser-missing"), (res: ServerResponse) => res.writeHead(413).end('{"error":"too-large"}')]) {
+    answer = respond;
+    const reply = await call("GET", url);
+    assert.equal(reply.status, 503, reply.body);
+    assert.equal(JSON.parse(reply.body).error, "pdf-failed");
+  }
+  answer = ok;
 });

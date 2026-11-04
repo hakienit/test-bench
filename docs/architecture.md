@@ -337,7 +337,9 @@ Reports render to HTML (single offline file), PDF (printed by a Chromium-family 
 host), DOCX, XLSX, CSV and JSON. The container image includes Debian's `chromium` for PDF. On a hosted
 instance the server does not start it: it sends the HTML over a Unix socket to the `pdf` container, which
 prints with chromium's sandbox on under its own seccomp profile, with no network, data or secrets
-([ADR 0002](adr/0002-chromium-sandbox-seccomp-profile.md)).
+([ADR 0002](adr/0002-chromium-sandbox-seccomp-profile.md)). A PDF of more than 1000 rows (run results, cycle
+items or cases) is refused before printing with `pdf-too-large`, and a print still running after 60 s stops with
+`pdf-timeout` ([ADR 0014](adr/0014-pdf-export-has-a-row-limit-and-a-print-time-limit.md)).
 
 ## 6. Accounts, roles and permissions (hosted mode)
 

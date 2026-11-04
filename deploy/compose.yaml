@@ -58,7 +58,8 @@ services:
     cap_add: [SYS_CHROOT]
     security_opt: ["no-new-privileges:true", "seccomp=${TB_ROOT:-/opt/test-bench}/release/pdf-seccomp.json"]
     # Measured on Docker Desktop with two prints at a time (print-server's limit): pids peak 314; memory peak
-    # about 1.1 GiB for a 500-case report and 1.9 GiB for a 1000-case one.
+    # about 1.1 GiB for a 500-case report and 1.9 GiB for a 1000-case one. PDFs are capped at 1000 rows
+    # (ADR 0014): a larger run, cycle or cases report is refused before it prints.
     pids_limit: 512
     mem_limit: 2g
     volumes:

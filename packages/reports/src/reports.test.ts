@@ -167,6 +167,30 @@ test("AC10: a browser that cannot print gives pdf-failed", async () => {
   }
 });
 
+test("AC6: a browser that outlives the print limit gives pdf-timeout, not pdf-failed", async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), "tb-reports-"));
+  try {
+    let env = process.env;
+    let timeout = 1000;
+    if (process.platform === "win32") {
+      // No stand-in program sleeps through the browser's arguments here (cmd.exe reads the file URL as a command and
+      // exits), so the real browser gets a limit it cannot meet.
+      if (!(await findBrowser())) return t.skip("no Chromium-family browser on this computer");
+      timeout = 1;
+    } else {
+      const sleeper = join(scratch, "sleeping-browser");
+      await writeFile(sleeper, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+      env = { ...process.env, TEST_BENCH_BROWSER: sleeper };
+      assert.equal(await findBrowser(env), sleeper);
+    }
+    const started = Date.now();
+    await assert.rejects(htmlToPdf("<p>x</p>", scratch, env, { timeout }), (e: unknown) => e instanceof ReportError && e.message === "pdf-timeout");
+    assert.ok(Date.now() - started < 10_000, "stopped by the limit, not by the sleep running out");
+  } finally {
+    await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => undefined);
+  }
+});
+
 test("PDF: a real A4 PDF from the formal layout", async (t) => {
   if (!(await findBrowser())) return t.skip("no Chromium-family browser on this computer");
   const scratch = await mkdtemp(join(tmpdir(), "tb-reports-"));

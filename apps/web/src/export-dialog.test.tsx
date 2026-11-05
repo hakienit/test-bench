@@ -9,7 +9,7 @@ import { MeProvider } from "./me-context";
 
 const LOCAL_PDF_NOTE = "Printed from the HTML by Chrome, Edge, Chromium or Brave on this computer.";
 const HOSTED_PDF_NOTE = "Printed from the HTML by this instance's PDF service. Nothing to install on your computer.";
-const LOCAL_MISSING = "PDF needs Chrome, Edge, Chromium or Brave on this computer. Export HTML and print it, or set TEST_BENCH_BROWSER to a browser.";
+const LOCAL_MISSING = "PDF needs Chrome, Edge, Chromium or Brave on this computer. Export HTML instead and print it from your browser.";
 const LOCAL_FAILED = "The browser could not print the PDF. Export HTML and print it from the browser.";
 const HOSTED_FAILED = "The PDF service could not print this report. Try again, or export HTML and print it from your browser. If it keeps failing, tell an administrator.";
 
@@ -100,13 +100,15 @@ describe("PDF note (AC1, AC2, AC3)", () => {
 });
 
 describe("PDF failures (AC4 to AC8)", () => {
-  it("AC4: local, 503 pdf-browser-missing shows the text of today", async () => {
+  it("AC4: local, 503 pdf-browser-missing shows the text without TEST_BENCH_BROWSER", async () => {
     const served = stubServer("local", { status: 503, body: { error: "pdf-browser-missing" } });
     renderDialog();
     await meLoaded(served);
     await chip("PDF");
     await download("PDF");
-    expect((await screen.findByRole("alert")).textContent).toBe(LOCAL_MISSING);
+    const text = (await screen.findByRole("alert")).textContent;
+    expect(text).toBe(LOCAL_MISSING);
+    expect(text).not.toContain("TEST_BENCH_BROWSER");
   });
 
   it("AC5: local, 503 pdf-failed shows the text of today", async () => {

@@ -406,6 +406,18 @@ export function openDb(dataDir: string, file = "bench.db", options: { readOnly?:
   return db;
 }
 
+/** Opens `path` and holds an exclusive lock on it until the handle closes; throws the SQLite error (`errcode` 5) when another process holds it. */
+export function holdLock(path: string): Db {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE");
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  return db;
+}
+
 export function transaction<T>(db: Db, work: () => T): T {
   // Nested work joins the outer transaction, which commits or rolls back all of it.
   if (db.isTransaction) return work();

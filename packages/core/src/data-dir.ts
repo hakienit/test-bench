@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { type Db, holdLock } from "./db.ts";
 
 /** The per-user data directory; every project, secret and run lives here, outside all repositories. */
 export function defaultDataDir(): string {
@@ -22,6 +23,19 @@ export function isTemporaryDir(dir: string): boolean {
 }
 
 export class DataDirError extends Error {}
+
+// Open for the life of the process (ADR 0017): the OS drops the lock however the process ends.
+let instanceLock: Db | null = null;
+
+/** One local server per data directory: throws `DataDirError` while another process holds `<dir>/instance.lock`. */
+export function lockDataDir(dir: string): void {
+  try {
+    instanceLock = holdLock(join(dir, "instance.lock"));
+  } catch (error) {
+    if ((error as { errcode?: unknown }).errcode !== 5) throw error;
+    throw new DataDirError("Another Test Bench is using this data directory: " + dir + ". Close it, then start again.");
+  }
+}
 
 function system32(exe: string) {
   return join(process.env.SystemRoot ?? "C:\\Windows", "System32", exe);

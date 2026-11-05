@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Test Bench</title>
+    <link rel="stylesheet" href="launcher.css" />
+  </head>
+  <body>
+    <main>
+      <section id="starting" hidden>
+        <h1 tabindex="-1">Starting Test Bench…</h1>
+        <div class="actions"><button type="button" class="secondary" data-quit>Quit</button></div>
+      </section>
+
+      <section id="passphrase" hidden>
+        <h1 tabindex="-1">Enter your passphrase</h1>
+        <p>
+          This computer has no system keystore. Enter the passphrase that protects your secrets in Test Bench. Use at
+          least 12 characters.
+        </p>
+        <form id="passphrase-form" novalidate>
+          <label for="passphrase-input">Passphrase</label>
+          <input id="passphrase-input" type="password" autocomplete="off" aria-describedby="passphrase-error" />
+          <p id="passphrase-error" class="error" role="alert"></p>
+          <div class="actions">
+            <button type="submit">Continue</button>
+            <button type="button" class="secondary" data-quit>Quit</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="error" hidden>
+        <h1 tabindex="-1">Test Bench could not start</h1>
+        <p id="error-message" class="error" role="alert"></p>
+        <details id="error-detail" hidden>
+          <summary>Details</summary>
+          <pre id="error-detail-text"></pre>
+        </details>
+        <div class="actions"><button type="button" data-quit>Quit</button></div>
+      </section>
+    </main>
+    <script src="launcher.js"></script>
+  </body>
+</html>

@@ -6,7 +6,7 @@ import { ApiError, errorMessage, MESSAGES } from "./api";
 import { useMe } from "./me-context";
 
 Object.assign(MESSAGES, {
-  "pdf-browser-missing": "PDF needs Chrome, Edge, Chromium or Brave on this computer. Export HTML and print it, or set TEST_BENCH_BROWSER to a browser.",
+  "pdf-browser-missing": "PDF needs Chrome, Edge, Chromium or Brave on this computer. Export HTML instead and print it from your browser.",
   "pdf-failed": "The browser could not print the PDF. Export HTML and print it from the browser.",
 });
 

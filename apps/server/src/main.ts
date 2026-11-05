@@ -6,12 +6,14 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   bootstrapAdmin,
+  type Db,
   countUsers,
   DataDirError,
   InputError,
   defaultDataDir,
   gitHostList,
   isTemporaryDir,
+  lockDataDir,
   openDb,
   prepareDataDir,
   safeEnvironment,
@@ -32,9 +34,10 @@ import { createBenchServer, HOST } from "./server.ts";
 
 export const VERSION = "0.1.0";
 
-function fail(message: string): never {
+// Exit codes (TB-030, contract with the desktop shell): 1 refusal or crash, 3 no keystore, 4 vault key mismatch, 5 port busy, 6 data directory in use.
+function fail(message: string, code = 1): never {
   process.stderr.write(message + "\n");
-  process.exit(1);
+  process.exit(code);
 }
 
 // Defence in depth: whatever started this process, nothing but the safe variables stays visible.
@@ -86,7 +89,23 @@ const insecure = values["insecure-memory-key"] || values["insecure-token"] !== u
 if (insecure && !isTemporaryDir(dataDir))
   fail("--insecure-* options are for tests and only work with a data directory inside the OS temp folder.");
 
-const db = openDb(dataDir);
+// One local server per data directory (ADR 0017); a hosted container owns its volume alone.
+if (publicOrigin === undefined) {
+  try {
+    lockDataDir(dataDir);
+  } catch (error) {
+    fail(error instanceof DataDirError ? error.message : "Cannot prepare the data directory.", error instanceof DataDirError ? 6 : 1);
+  }
+}
+
+let db: Db;
+try {
+  db = openDb(dataDir);
+} catch (error) {
+  if (error instanceof Error && error.message === "database-newer-than-app")
+    fail("This data directory was written by a newer Test Bench. Install that version or newer to open it: " + dataDir);
+  throw error;
+}
 
 // A hosted instance without accounts creates its first admin; the password must be changed at first sign-in.
 if (publicOrigin && countUsers(db) === 0) {
@@ -121,17 +140,15 @@ else if (values["passphrase-stdin"]) {
     fail("The passphrase must have at least 12 characters.");
   }
 } else if (KeyringProvider.available()) keys = new KeyringProvider(dataDir);
-else fail("No OS keystore is available. Start with --passphrase-stdin and pipe the passphrase in.");
+else fail("No OS keystore is available. Start with --passphrase-stdin and pipe the passphrase in.", 3);
 
 let vault: Vault;
 try {
   vault = Vault.open(db, keys);
 } catch (error) {
-  fail(
-    error instanceof VaultError && error.message === "VAULT_KEY_MISSING"
-      ? "The vault key for this data directory is missing from the OS keystore; secrets cannot be read."
-      : "The vault key does not match this data directory.",
-  );
+  if (error instanceof VaultError && error.message === "VAULT_KEY_MISSING")
+    fail("The vault key for this data directory is missing from the OS keystore; secrets cannot be read.");
+  fail("The vault key does not match this data directory.", 4);
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -177,13 +194,36 @@ const { server, token, origin } = createBenchServer({
   gitHosts: publicOrigin ? gitHosts : [],
 });
 
-server.on("error", () => fail(`Port ${port} is busy or unavailable.`));
+server.on("error", () => fail(`Port ${port} is busy or unavailable.`, 5));
 server.listen(port, HOST, () => {
   const open = publicOrigin ? publicOrigin + " (sign in with a Test Bench account)" : `${origin}/?token=${token}`;
   process.stdout.write(`Test Bench ${VERSION}\nData: ${dataDir}\nOpen: ${open}\n`);
+  // The desktop shell (TB-030) starts the server with an IPC channel; the sign-in token travels only over it.
+  if (process.send && process.connected) process.send({ type: "ready", origin, token, version: VERSION });
 });
 
+// One query each, through the primary key, in the order given (oldest first).
+const names = (table: "runs" | "agent_jobs", column: "label" | "title", ids: string[]) =>
+  (db.prepare(`SELECT t.${column} AS name FROM json_each(?) AS j JOIN ${table} AS t ON t.id = j.value ORDER BY j.key`).all(JSON.stringify(ids)) as Array<{ name: string }>).map(
+    (row) => row.name,
+  );
+
+let stopping = false;
+if (process.send) {
+  process.on("message", (message: { type?: unknown } | null) => {
+    if (message?.type === "shutdown") shutdown();
+    else if (message?.type === "status" && !stopping && process.connected)
+      process.send!({ type: "status", runs: names("runs", "label", runs.pending().slice(0, 20)), jobs: names("agent_jobs", "title", agent.running()) });
+  });
+  // The shell is gone (quit or crash): nothing may outlive it.
+  process.on("disconnect", shutdown);
+  // The channel may have closed during the start's awaits, before the listener existed; the event fires only once.
+  if (!process.connected) shutdown();
+}
+
 function shutdown() {
+  if (stopping) return;
+  stopping = true;
   // Cancel the active run and every agent first so their process trees end before Test Bench does.
   void Promise.all([runs.stop(), agent.stop()]).then(() =>
     server.close(() => {

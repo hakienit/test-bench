@@ -203,12 +203,20 @@ test.describe.serial("an empty project", () => {
       await page.goto(`${ORIGIN}/#/${hash}`);
       try {
         await expect(page.locator("main h1:visible")).toHaveCount(1, { timeout: 1500 });
-        const status = main(page).getByRole("status").first();
-        await expect(status).toBeVisible({ timeout: 1500 });
         // All statuses at once: one loaded region may drop its indicator while another still waits.
         // A node removed before the read has no computed style (empty size), so only connected ones count.
-        const found = await main(page).getByRole("status").evaluateAll((els) =>
-          els.filter((el) => el.isConnected).map((el) => getComputedStyle(el).fontSize).filter(Boolean));
+        // Looking and reading are one step: a status that goes away between a visibility check and a later read
+        // (a loaded machine) leaves nothing to read, and the poll then reads again instead of recording an empty size.
+        let found: string[] = [];
+        await expect
+          .poll(
+            async () =>
+              (found = await main(page).getByRole("status").evaluateAll((els) =>
+                els.filter((el) => el.isConnected && el.getClientRects().length > 0).map((el) => getComputedStyle(el).fontSize).filter(Boolean),
+              )),
+            { timeout: 1500 },
+          )
+          .not.toEqual([]);
         sizes.set(name, [...new Set(found)].join("+"));
       } catch {
         problems.push(name + ": header or loading status not visible while the request is pending");

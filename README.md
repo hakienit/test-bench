@@ -39,6 +39,7 @@ operations runbook in [deploy/README.md](deploy/README.md).
 | -------------------- | ----------------------------------------------- |
 | `apps/server`        | API and runner orchestration                    |
 | `apps/web`           | React dashboard                                 |
+| `apps/desktop`       | Desktop app: Electron shell around the server   |
 | `packages/ui`        | Design system                                   |
 | `packages/core`      | Domain model, schemas, migrations               |
 | `packages/vault`     | Encrypted secret store                          |
@@ -68,6 +69,23 @@ change, run `pnpm --filter @test-bench/ui exec playwright test --update-snapshot
 `pnpm guard` fails when source reaches into another repository or names a pilot client or another
 testing product. The names come from a private denylist kept outside the repository
 (`private/denylist.txt` locally, the `TEST_BENCH_DENYLIST` CI variable); see [Contributing](#contributing).
+
+## Desktop app
+
+The desktop app runs local mode in its own window, with the server on a bundled Node, so the tester's
+computer needs no Node or pnpm (ADR 0016). Build the unpacked app on the platform it is for, with network
+access to nodejs.org and the Electron download host:
+
+```sh
+pnpm --filter @test-bench/desktop package   # apps/desktop/dist/app
+```
+
+- It uses the same data directory as `pnpm start`, but only one of them can run at a time: the second one
+  stops with "Another Test Bench is using this data directory" (ADR 0017).
+- When the server refuses to start, `pnpm start` exits with 3 (no OS keystore), 4 (the vault key does not
+  match), 5 (port busy) or 6 (data directory in use); other failures exit with 1.
+- The app is not code-signed: macOS and Windows warn on first open. Installers are a separate release step.
+- On macOS the keychain may ask once to allow the app's bundled Node to read the key `pnpm start` stored.
 
 ## Adding a project
 

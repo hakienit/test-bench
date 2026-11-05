@@ -8,7 +8,7 @@ import { MeProvider } from "./me-context";
 // TB-024: large reports in the export dialog. Criteria 5 (too large), 8 (too slow), 9 (other failures stay),
 // 10 (the waiting line) and 11 (Cancel aborts).
 
-const LOCAL_MISSING = "PDF needs Chrome, Edge, Chromium or Brave on this computer. Export HTML and print it, or set TEST_BENCH_BROWSER to a browser.";
+const LOCAL_MISSING = "PDF needs Chrome, Edge, Chromium or Brave on this computer. Export HTML instead and print it from your browser.";
 const LOCAL_FAILED = "The browser could not print the PDF. Export HTML and print it from the browser.";
 const HOSTED_FAILED = "The PDF service could not print this report. Try again, or export HTML and print it from your browser. If it keeps failing, tell an administrator.";
 const TOO_LARGE = (alternatives: string) => `PDF is limited to 1000 rows and this report has more. Export ${alternatives} instead.`;
@@ -138,7 +138,9 @@ describe("AC9: other PDF failures keep their text", () => {
   it("AC9: local, pdf-failed and pdf-browser-missing", async () => {
     expect((await failWith("local", "run", "pdf-failed")).alert).toBe(LOCAL_FAILED);
     cleanup();
-    expect((await failWith("local", "cases", "pdf-browser-missing")).alert).toBe(LOCAL_MISSING);
+    const missing = (await failWith("local", "cases", "pdf-browser-missing")).alert;
+    expect(missing).toBe(LOCAL_MISSING);
+    expect(missing).not.toContain("TEST_BENCH_BROWSER");
   });
 
   for (const code of ["pdf-failed", "pdf-browser-missing"])

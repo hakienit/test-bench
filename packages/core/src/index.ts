@@ -1,5 +1,5 @@
 export { audit, listAudit, type AuditEntry } from "./audit.ts";
-export { DataDirError, allowedTrustees, defaultDataDir, isTemporaryDir, prepareDataDir } from "./data-dir.ts";
+export { DataDirError, allowedTrustees, defaultDataDir, isTemporaryDir, lockDataDir, prepareDataDir } from "./data-dir.ts";
 export { getMeta, MIGRATIONS, openDb, setMeta, transaction, type Db } from "./db.ts";
 export { safeEnvironment } from "./environment.ts";
 export * from "./projects.ts";

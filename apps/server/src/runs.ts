@@ -117,6 +117,11 @@ export class RunManager {
     return this.queue.map((entry) => entry.runId);
   }
 
+  /** The active run, then the queued ones in order: everything a shutdown would cancel. */
+  pending(): string[] {
+    return [...(this.active ? [this.active.runId] : []), ...this.queued()];
+  }
+
   /** Resolves when no run or repository job is active and both queues are empty (tests and shutdown). */
   async whenIdle(): Promise<void> {
     while (this.active || this.queue.length || this.activeJob || this.jobs.length) await this.idle;

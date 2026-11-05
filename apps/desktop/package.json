@@ -1,0 +1,26 @@
+{
+  "name": "@test-bench/desktop",
+  "productName": "Test Bench",
+  "description": "Test Bench desktop app: an Electron shell around the local-mode server (ADR 0016).",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "author": "Test Bench",
+  "type": "module",
+  "main": "dist/main/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p .",
+    "test": "node --test \"src/**/*.test.ts\"",
+    "e2e": "playwright test --config e2e/playwright.config.ts",
+    "test:e2e": "pnpm e2e",
+    "package": "node ../../scripts/desktop-package.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "^24",
+    "electron": "45.2.3",
+    "electron-builder": "^26.18.0",
+    "typescript": "^6.0.3"
+  }
+}

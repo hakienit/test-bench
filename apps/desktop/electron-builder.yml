@@ -1,0 +1,35 @@
+# Unpacked build only (scripts/desktop-package.mjs runs this with --dir). Installers and signing are TB-031.
+appId: dev.testbench.desktop
+productName: Test Bench
+asar: true
+directories:
+  output: dist/app
+files:
+  - dist/main/**
+  - static/**
+  - preload.cjs
+  - package.json
+# resources/node and resources/server. One entry from dist/stage: electron-builder never copies a node_modules
+# folder at the root of a `from` folder, so a `from` of dist/stage/server would lose the server's dependencies.
+extraResources:
+  - from: dist/stage
+    to: .
+    filter:
+      - node/**
+      - server/**
+# The Electron binary the package script already installed; no second download.
+electronDist: node_modules/electron/dist
+# No native rebuild: the shell has no native module, the server tree is built by pnpm on this platform.
+npmRebuild: false
+# The packaged app is not a general Node: no ELECTRON_RUN_AS_NODE, NODE_OPTIONS or --inspect.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableCookieEncryption: true
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
+# No auto-update, no publishing.
+publish: null
+mac:
+  identity: null

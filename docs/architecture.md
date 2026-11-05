@@ -16,6 +16,7 @@ It runs in two modes from the same code:
 | Mode | Who uses it | How it starts | Sign-in |
 | ---- | ----------- | ------------- | ------- |
 | Local (v1 default) | One developer on their own computer | `pnpm start` / `test-bench start` | Per-start link printed by the server |
+| Local, desktop app | One tester on their own computer, no Node needed | The `apps/desktop` app starts the same server on a bundled Node ([ADR 0016](adr/0016-desktop-app-is-an-electron-shell-around-the-unchanged-server-on-a-bundled-node.md)) | Signed in by the app with the per-start token |
 | Hosted (this MVP) | A team, per environment | Container image on one VM per environment | Test Bench accounts (username and password) created by admins; roles per project (section 6) |
 
 Both modes keep the same invariants: the server listens on loopback only, its process holds no
@@ -99,6 +100,7 @@ flowchart TB
 | `packages/agent` | AI providers (Claude Code, Codex), escape probe, git worktrees, commit and branch policy, merge requests | Agents get a credential-free environment |
 | `packages/cli` | `test-bench start, doctor, ingest, secrets import, import-legacy, mcp` | MCP is read-only over stdio (local mode) |
 | `packages/ui` | Design system with Storybook and visual tests | |
+| `apps/desktop` | Electron shell: starts the server on the bundled Node over an IPC channel, launcher page (starting, passphrase, error), dashboard window, quit confirmation | Imports no `@test-bench/*` package; the page has no Node, no preload, no other origin (ADR 0016) |
 
 ### Server request pipeline
 
@@ -128,6 +130,7 @@ Administrators). The server refuses to start if it is a link or readable by othe
 | Path | Content |
 | ---- | ------- |
 | `bench.db`, `bench.db-wal`, `bench.db-shm` | SQLite database in WAL mode |
+| `instance.lock` | Held exclusively by the running local server; a second server on the directory refuses to start ([ADR 0017](adr/0017-a-local-server-locks-its-data-directory.md)) |
 | `backups/` | `bench.db.v<N>-<timestamp>.bak`, taken automatically before pending migrations |
 | `artifacts/<runId>/` | Reports, traces and screenshots a run left behind |
 | `worktrees/<jobId>/` | Git worktrees of AI code jobs |

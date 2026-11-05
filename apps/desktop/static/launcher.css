@@ -1,0 +1,147 @@
+/* Colours copied from the design tokens of packages/ui (light and dark); this page has no build step. */
+:root {
+  color-scheme: light dark;
+  --canvas: #f3f7fa;
+  --surface: #ffffff;
+  --border: #7d90a6;
+  --fg: #122744;
+  --fg-muted: #52637a;
+  --heading: #123456;
+  --accent: #087f83;
+  --on-accent: #ffffff;
+  --focus: #087f83;
+  --danger-fg: #b03a40;
+  --danger-subtle: #fff0ef;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #0d1520;
+    --surface: #152030;
+    --border: #6b7f96;
+    --fg: #e3ebf4;
+    --fg-muted: #a3b1c2;
+    --heading: #d7e6f6;
+    --focus: #5fd3ce;
+    --danger-fg: #ff9aa0;
+    --danger-subtle: #3d1d21;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: var(--canvas);
+  color: var(--fg);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+main {
+  width: min(32rem, 100% - 2rem);
+  padding: 2rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+h1 {
+  margin: 0 0 1rem;
+  font-size: 1.5rem;
+  color: var(--heading);
+}
+
+p {
+  margin: 0 0 1rem;
+}
+
+label {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-weight: 600;
+}
+
+input {
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.75rem;
+  font: inherit;
+  color: var(--fg);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+.error {
+  color: var(--danger-fg);
+  background: var(--danger-subtle);
+  border-radius: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.error:empty {
+  display: none;
+}
+
+.actions {
+  display: flex;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+button {
+  min-height: 2.5rem;
+  padding: 0.5rem 1.25rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+
+button.secondary {
+  color: var(--fg);
+  background: transparent;
+  border-color: var(--border);
+}
+
+summary {
+  cursor: pointer;
+  color: var(--fg-muted);
+}
+
+pre {
+  max-height: 12rem;
+  overflow: auto;
+  padding: 0.75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  button,
+  input {
+    border: 2px solid ButtonText;
+  }
+}

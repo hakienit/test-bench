@@ -159,6 +159,11 @@ export class AgentManager {
     return job;
   }
 
+  /** IDs of the jobs whose agent is running in this process. */
+  running(): string[] {
+    return [...this.active.keys()];
+  }
+
   cancel(id: string) {
     const job = getJob(this.db, id);
     const controller = this.active.get(id);

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { safeEnvironment } from "@test-bench/core";
@@ -241,8 +241,10 @@ export async function worktreeDiff(repository: string, path: string, base: strin
   const scratch = await mkdtemp(join(tmpdir(), "tb-diff-"));
   try {
     const extra = stage ? undefined : { GIT_INDEX_FILE: join(scratch, "index") };
-    // Without the copy an empty index works too; it only costs hashing every file again.
-    if (!stage) await copyFile(join(run.dir, "index"), join(scratch, "index")).catch(() => undefined);
+    // Without the copy an empty index works too; it only costs hashing every file again. The copy keeps the
+    // index's mtime: git's racy-entry check compares file mtimes with it, so a fresh mtime would hide a file
+    // rewritten with the same size in the same second.
+    if (!stage) await cp(join(run.dir, "index"), join(scratch, "index"), { preserveTimestamps: true }).catch(() => undefined);
     await stageAll(run, extra);
     await assertBaseFilters(run, base, join(scratch, "base"), extra);
     // No textconv: the converters are configured, but the agent's .gitattributes picks the files they read.

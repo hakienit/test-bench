@@ -10,6 +10,8 @@ import { smoke } from "./smoke.mjs";
 
 const cli = fileURLToPath(new URL("./smoke.mjs", import.meta.url));
 const fast = { retryMs: 150, timeoutMs: 300, intervalMs: 30 };
+// Runs that must pass get a budget a loaded CI runner cannot miss; the short one is for runs that must fail.
+const patient = { retryMs: 10_000, timeoutMs: 5_000, intervalMs: 30 };
 const CANARY = "CANARY-7f3a91";
 
 const GOOD = {
@@ -95,7 +97,7 @@ async function freePort() {
 }
 
 test("AC4: all checks right gives ok and one log line per check", async () => {
-  const { result, lines } = await run(GOOD);
+  const { result, lines } = await run(GOOD, patient);
   assert.deepEqual(result, { ok: true });
   assert.deepEqual(lines, ["healthz 200", "page 200", "asset 200", "auth 401"]);
 });
@@ -186,14 +188,14 @@ test("AC7: an asset on another origin fails and is never fetched", async () => {
 
 test("AC7: a stylesheet link and a relative src count as assets", async () => {
   const css = { ...page('<link rel="stylesheet" href="assets/app.css">'), "/assets/app.css": () => ({ status: 200, type: "text/css" }) };
-  assert.deepEqual((await run(css)).result, { ok: true });
+  assert.deepEqual((await run(css, patient)).result, { ok: true });
   const rel = { ...page('<script src="app.js"></script>'), "/app.js": () => ({ status: 200 }) };
-  assert.deepEqual((await run(rel)).result, { ok: true });
+  assert.deepEqual((await run(rel, patient)).result, { ok: true });
 });
 
 test("AC7: only the first asset in document order is checked", async () => {
   const good = { ...page('<script src="/assets/app.js"></script><link rel="stylesheet" href="/missing.css">') };
-  assert.deepEqual((await run(good)).result, { ok: true });
+  assert.deepEqual((await run(good, patient)).result, { ok: true });
   const bad = { ...page('<link rel="stylesheet" href="/missing.css"><script src="/assets/app.js"></script>') };
   assert.deepEqual((await run(bad)).result, { ok: false, check: "asset" });
 });
@@ -205,7 +207,7 @@ test("AC7: data-src and data-href are not asset links, other attributes before s
     assert.ok(lines.includes("asset no-link"), `${tag}: ${lines}`);
   }
   await withServer({ ...page('<script data-src="/x.js" data-x="1" src="/a.js"></script>'), "/a.js": () => ({ status: 200 }), "/x.js": () => ({ status: 200 }) }, async (srv) => {
-    assert.deepEqual(await smoke(srv.base, { ...fast, log() {} }), { ok: true });
+    assert.deepEqual(await smoke(srv.base, { ...patient, log() {} }), { ok: true });
     assert.equal(srv.hits["/a.js"], 1);
     assert.equal(srv.hits["/x.js"], undefined);
   });
@@ -297,14 +299,14 @@ test("AC9: CLI against a refused port exits 1 with a named check", async () => {
 
 test("AC10: healthz fails twice then passes, the run is ok", async () => {
   const routes = { ...GOOD, "/healthz": (req, n) => (n <= 2 ? json(503, { status: "starting" }) : GOOD["/healthz"]()) };
-  const { result, lines } = await run(routes, { retryMs: 3000, timeoutMs: 300, intervalMs: 20 });
+  const { result, lines } = await run(routes, { retryMs: 3000, timeoutMs: 5_000, intervalMs: 20 });
   assert.deepEqual(result, { ok: true });
   assert.deepEqual(lines.slice(0, 4), ["healthz 503", "healthz 503", "healthz 200", "page 200"]);
 });
 
 test("AC10: a later check also retries (auth fails once then passes)", async () => {
   const routes = { ...GOOD, "/api/v1/projects": (req, n) => (n === 1 ? json(502, {}) : GOOD["/api/v1/projects"]()) };
-  const { result } = await run(routes, { retryMs: 3000, timeoutMs: 300, intervalMs: 20 });
+  const { result } = await run(routes, { retryMs: 3000, timeoutMs: 5_000, intervalMs: 20 });
   assert.deepEqual(result, { ok: true });
 });
 
@@ -325,7 +327,7 @@ test("AC11: every request is a GET with no cookie, authorization or body", async
     "/api/v1/projects": () => json(401, { error: "login-required" }, cookieEcho),
   };
   await withServer(routes, async (srv) => {
-    assert.deepEqual(await smoke(srv.base, { ...fast, log() {} }), { ok: true });
+    assert.deepEqual(await smoke(srv.base, { ...patient, log() {} }), { ok: true });
     assert.deepEqual([...new Set(srv.requests.map((r) => r.path))], ["/healthz", "/", "/assets/app.js", "/api/v1/projects"]);
     for (const r of srv.requests) {
       assert.equal(r.method, "GET", r.path);

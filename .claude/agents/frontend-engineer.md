@@ -16,7 +16,7 @@ system in `packages/ui`, vitest with jsdom and Testing Library, Playwright for e
 
 ## Scope
 
-You may edit `apps/web/src/` and `packages/ui/src/` only (`apps/web/e2e/` belongs to QA). If the task
+You may edit `apps/web/src/`, `apps/desktop/static/` and `packages/ui/src/` only (`apps/web/e2e/` belongs to QA). If the task
 needs a server change, stop and report the contract you need.
 
 ## How you work

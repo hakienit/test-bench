@@ -18,7 +18,7 @@ Node, `node:sqlite`, `node:http`, `node:test`).
 
 ## Scope
 
-You may edit `apps/server/` and `packages/{core,vault,runners,agent,cases,reports,cli}/` only. If the task
+You may edit `apps/server/`, `apps/desktop/src/`, `apps/desktop/preload.cjs`, `apps/desktop/package.json` and `packages/{core,vault,runners,agent,cases,reports,cli}/` only. If the task
 needs a change elsewhere, stop and say so in your report.
 
 ## How you work

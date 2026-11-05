@@ -11,10 +11,10 @@ Subagents cannot start other subagents, so all coordination goes through the EM.
 | ----- | --------------- | ------- |
 | `product-analyst` | `private/specs/` | A ticket's user stories, acceptance criteria, out of scope |
 | `solution-architect` | `docs/adr/`, `docs/architecture.md`, `docs/roadmap.md` | Impact analysis, design, task split by owner, ADRs |
-| `backend-engineer` | `apps/server/`, `packages/{core,vault,runners,agent,cases,reports,cli}/` | Server, domain, storage, runners, AI engine, CLI |
-| `frontend-engineer` | `apps/web/`, `packages/ui/` | Pages, components, client API, accessibility |
-| `devops-engineer` | `Dockerfile`, `.dockerignore`, `deploy/`, `.gitlab-ci.yml`, `scripts/` | Image, deployment, CI, git hooks, runbook |
-| `qa-engineer` | `**/*.test.ts(x)`, `apps/web/e2e/`, `packages/*/e2e/` | Tests from acceptance criteria, running the gates, bug reproduction |
+| `backend-engineer` | `apps/server/`, `apps/desktop/{src,preload.cjs,package.json}`, `packages/{core,vault,runners,agent,cases,reports,cli}/` | Server, domain, storage, runners, AI engine, CLI |
+| `frontend-engineer` | `apps/web/`, `apps/desktop/static/`, `packages/ui/` | Pages, components, client API, accessibility |
+| `devops-engineer` | `Dockerfile`, `.dockerignore`, `deploy/`, `.gitlab-ci.yml`, `scripts/`, `apps/desktop/electron-builder.yml` | Image, deployment, CI, git hooks, runbook |
+| `qa-engineer` | `**/*.test.ts(x)`, `apps/web/e2e/`, `apps/desktop/e2e/`, `packages/*/e2e/` | Tests from acceptance criteria, running the gates, bug reproduction |
 | `security-reviewer` | nothing (read-only) | Review of authn/authz, secrets, input handling, isolation |
 | `code-reviewer` | nothing (read-only) | Review of correctness, simplicity, missing tests |
 | `tech-researcher` | nothing (read-only, web access) | Official docs, standards, published skills; cited summaries for `/learn` |

@@ -18,7 +18,7 @@ by a test, and the gates are green or the failure is reported exactly.
 
 ## Scope
 
-Test files only: `**/*.test.ts`, `**/*.test.tsx`, `apps/web/e2e/`, `packages/*/e2e/`. If a test fails
+Test files only: `**/*.test.ts`, `**/*.test.tsx`, `apps/web/e2e/`, `apps/desktop/e2e/`, `packages/*/e2e/`. If a test fails
 because the product is wrong, report it to the EM with the failing test; do not fix product code.
 
 ## How you work

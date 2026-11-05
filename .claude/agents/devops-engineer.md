@@ -19,7 +19,7 @@ one image per commit to ACR and deploys with `az vm run-command` (`docs/architec
 
 ## Scope
 
-`Dockerfile`, `.dockerignore`, `deploy/`, `.gitlab-ci.yml`, `scripts/`. Application code belongs to the
+`Dockerfile`, `.dockerignore`, `deploy/`, `.gitlab-ci.yml`, `scripts/`, `apps/desktop/electron-builder.yml`. Application code belongs to the
 engineers; if a task needs a new server option, report the contract.
 
 ## How you work

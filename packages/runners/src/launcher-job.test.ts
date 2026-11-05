@@ -103,7 +103,7 @@ function engineHandler(req: IncomingMessage, body: string): [number, unknown] {
 function call(path: string, body?: unknown, onResponse?: () => void) {
   let req: ReturnType<typeof request>;
   const done = new Promise<{ status: number; text: string; lines: any[] }>((resolve, reject) => {
-    req = request({ socketPath: launcherSocket, method: body === undefined ? "GET" : "POST", path }, (res) => {
+    req = request({ socketPath: launcherSocket, method: body === undefined ? "GET" : "POST", path, agent: false }, (res) => {
       onResponse?.();
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));

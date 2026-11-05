@@ -65,15 +65,19 @@ for (const [name, stdio] of [
 }
 
 test("runProcess: the delayed SIGKILL skips a process group that is already gone", { skip: process.platform === "win32" }, async (t) => {
-  const signals: Array<string | number | undefined> = [];
+  const signals: Array<[number, string | number | undefined]> = [];
   const kill = process.kill.bind(process);
   t.mock.method(process, "kill", (pid: number, signal?: string | number) => {
-    if (pid < 0) signals.push(signal);
+    if (pid < 0) signals.push([pid, signal]);
     return kill(pid, signal);
   });
   // The descendant ends on SIGTERM, so its group no longer exists when the SIGKILL would follow.
-  const script = 'require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" }).unref();';
-  await runProcess({ ...options, argv: [process.execPath, "-e", script], signal: new AbortController().signal, onLine: () => {} });
-  await new Promise((done) => setTimeout(done, 5500));
-  assert.deepEqual(signals, ["SIGTERM", 0]);
+  const script = 'console.log(process.pid); require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" }).unref();';
+  const lines: string[] = [];
+  await runProcess({ ...options, argv: [process.execPath, "-e", script], signal: new AbortController().signal, onLine: (line) => lines.push(line) });
+  // Only this run's group: the delayed probes of the tests above fire in this window too.
+  const mine = () => signals.filter(([pid]) => pid === -Number(lines[0])).map(([, signal]) => signal);
+  // The probe comes 5 s after the SIGTERM, and a SIGKILL would follow it in the same turn.
+  for (let i = 0; i < 300 && !mine().includes(0); i++) await new Promise((done) => setTimeout(done, 50));
+  assert.deepEqual(mine(), ["SIGTERM", 0]);
 });

@@ -5,7 +5,7 @@ import { createServer, request as httpRequest, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { bootstrapAdmin, createCase, createCycle, createRun, openDb, prepareDataDir, saveResults, type Db } from "@test-bench/core";
+import { bootstrapAdmin, createCase, createCycle, createRun, openDb, prepareDataDir, saveResults, transaction, type Db } from "@test-bench/core";
 import { findBrowser } from "@test-bench/reports";
 import { MemoryProvider, Vault } from "@test-bench/vault";
 import { AgentManager } from "./agent.ts";
@@ -79,12 +79,17 @@ function call(bench: Bench, method: string, path: string, options: { cookie?: st
   });
 }
 
-/** Cases, one run of that many results and a cycle of the same cases, made straight in the database; the export URLs. */
+/**
+ * Cases, one run of that many results and a cycle of the same cases, made straight in the database; the export URLs.
+ * One commit: a commit per row costs minutes on a CI disk with slow fsync, and the test timeout cannot stop a synchronous loop.
+ */
 function seed(bench: Bench, projectId: string, rows: number) {
-  for (let i = 1; i <= rows; i++) createCase(bench.db, projectId, { key: `BIG-${i}`, title: `Case ${i}`, steps: [{ action: "Do it", expected: "It works" }] });
-  const run = createRun(bench.db, { projectId, suiteId: null, label: "Big run", status: "passed" });
-  saveResults(bench.db, run.id, Array.from({ length: rows }, (_, i) => ({ caseId: `BIG-${i + 1}`, title: `Case ${i + 1}`, file: null, status: "passed" as const, durationMs: 1, retries: 0, flaky: false, errorCode: null, message: null })));
-  const cycle = createCycle(bench.db, projectId, { name: `Cycle ${rows}` });
+  const { run, cycle } = transaction(bench.db, () => {
+    for (let i = 1; i <= rows; i++) createCase(bench.db, projectId, { key: `BIG-${i}`, title: `Case ${i}`, steps: [{ action: "Do it", expected: "It works" }] });
+    const run = createRun(bench.db, { projectId, suiteId: null, label: "Big run", status: "passed" });
+    saveResults(bench.db, run.id, Array.from({ length: rows }, (_, i) => ({ caseId: `BIG-${i + 1}`, title: `Case ${i + 1}`, file: null, status: "passed" as const, durationMs: 1, retries: 0, flaky: false, errorCode: null, message: null })));
+    return { run, cycle: createCycle(bench.db, projectId, { name: `Cycle ${rows}` }) };
+  });
   return {
     cases: `/api/v1/projects/${projectId}/cases/export?format=pdf`,
     run: `/api/v1/runs/${run.id}/report?format=pdf`,

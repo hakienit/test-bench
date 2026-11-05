@@ -245,6 +245,7 @@ async function fetchJob(job: Job, op: "clone" | "update"): Promise<{ reason: str
   let lockfileChanged = false;
   let notes: string[] = [];
   let prune: { before: number; after: number } | null = null;
+  let removed: Promise<void> | undefined;
   try {
     const git = getRepositoryGit(job.db, job.repositoryId);
     if (!git) return null;
@@ -306,10 +307,12 @@ async function fetchJob(job: Job, op: "clone" | "update"): Promise<{ reason: str
   } catch {
     updateRepositoryGit(job.db, job.repositoryId, { state: "failed", reason });
   } finally {
-    if (scratch && !keepScratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
+    // Awaited after the audit entry: a reader who sees the job's end state also finds its entry.
+    if (scratch && !keepScratch) removed = rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
   const pruned = prune ? { pruned: true, sizeBefore: prune.before, sizeAfter: prune.after } : { pruned: false };
   auditGit(job.db, op, job.repositoryId, job.user, reason ?? "up-to-date", { ...(op === "update" ? { trigger: job.trigger, runId: job.runId } : {}), ...pruned });
+  await removed;
   return { reason, lockfileChanged: !reason && lockfileChanged, notes: reason ? [] : notes };
 }
 

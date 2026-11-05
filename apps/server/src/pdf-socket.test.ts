@@ -5,7 +5,7 @@ import { createServer, request as httpRequest, type Server, type ServerResponse 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { createCase, createCycle, createRun, openDb, prepareDataDir, saveResults, type Db } from "@test-bench/core";
+import { createCase, createCycle, createRun, openDb, prepareDataDir, saveResults, transaction, type Db } from "@test-bench/core";
 import { REPORT_HEAD } from "@test-bench/reports";
 import { MemoryProvider, Vault } from "@test-bench/vault";
 import { AgentManager } from "./agent.ts";
@@ -119,13 +119,18 @@ test("TB-004: a print service that refuses or answers badly gives 503 pdf-failed
 const ok = (res: ServerResponse) => res.writeHead(200, { "Content-Type": "application/pdf" }).end(PDF);
 const refuse = (error: string) => (res: ServerResponse) => res.writeHead(503, { "Content-Type": "application/json" }).end(JSON.stringify({ error }));
 
-/** A project with `rows` cases, a run of `rows` results and a cycle of the same cases, made straight in the database. */
+/**
+ * A project with `rows` cases, a run of `rows` results and a cycle of the same cases, made straight in the database.
+ * One commit: a commit per row costs minutes on a CI disk with slow fsync, and the test timeout cannot stop a synchronous loop.
+ */
 async function bigProject(rows: number) {
   const project = JSON.parse((await call("POST", "/api/v1/projects", { name: `Big ${rows} ${randomUUID()}` })).body);
-  for (let i = 1; i <= rows; i++) createCase(db, project.id, { key: `BIG-${i}`, title: `Case ${i}`, steps: [{ action: "Do it", expected: "It works" }] });
-  const run = createRun(db, { projectId: project.id, suiteId: null, label: "Big run", status: "passed" });
-  saveResults(db, run.id, Array.from({ length: rows }, (_, i) => ({ caseId: `BIG-${i + 1}`, title: `Case ${i + 1}`, file: null, status: "passed" as const, durationMs: 1, retries: 0, flaky: false, errorCode: null, message: null })));
-  const cycle = createCycle(db, project.id, { name: `Big cycle ${rows}` });
+  const { run, cycle } = transaction(db, () => {
+    for (let i = 1; i <= rows; i++) createCase(db, project.id, { key: `BIG-${i}`, title: `Case ${i}`, steps: [{ action: "Do it", expected: "It works" }] });
+    const run = createRun(db, { projectId: project.id, suiteId: null, label: "Big run", status: "passed" });
+    saveResults(db, run.id, Array.from({ length: rows }, (_, i) => ({ caseId: `BIG-${i + 1}`, title: `Case ${i + 1}`, file: null, status: "passed" as const, durationMs: 1, retries: 0, flaky: false, errorCode: null, message: null })));
+    return { run, cycle: createCycle(db, project.id, { name: `Big cycle ${rows}` }) };
+  });
   const urls = {
     cases: `/api/v1/projects/${project.id}/cases/export?format=pdf`,
     run: `/api/v1/runs/${run.id}/report?format=pdf`,

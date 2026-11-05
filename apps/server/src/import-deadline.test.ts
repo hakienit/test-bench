@@ -28,7 +28,8 @@ function call(method: string, path: string, options: { json?: unknown; binary?: 
     ...options.headers,
   };
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+    // agent: false, as the idle keep-alive sockets close after 5 s and a slow seed would reuse a dead one.
+    const req = httpRequest({ host: "127.0.0.1", port, method, path, headers, agent: false }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk) => chunks.push(chunk));
       res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks) }));

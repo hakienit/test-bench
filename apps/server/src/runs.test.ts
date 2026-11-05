@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
@@ -35,6 +36,9 @@ import { abortedBeforeInstall, type Job } from "./repositories.ts";
 import { optionArgs, RunManager } from "./runs.ts";
 
 const SAMPLE = resolve(dirname(fileURLToPath(import.meta.url)), "../../../examples/sample-project");
+// Playwright's own Chromium (`playwright install chromium`) and the system libraries it needs; a bare CI image has neither.
+const playwright = createRequire(createRequire(join(SAMPLE, "package.json")).resolve("@playwright/test"))("playwright");
+const pwBrowser: boolean = await playwright.chromium.launch().then((browser: { close(): Promise<void> }) => browser.close().then(() => true), () => false);
 const TOKEN = "canary-runs-77aa-do-not-leak";
 let base: string;
 let db: Db;
@@ -109,7 +113,8 @@ test("refuses to start without its secrets, outside allowed origins or after the
   await refuse({ name: "No repo", repositoryId: null }, "repository-required");
 });
 
-test("playwright: rerun only the failed cases and list screenshots by index", async () => {
+test("playwright: rerun only the failed cases and list screenshots by index", async (t) => {
+  if (!pwBrowser) return t.skip("no Playwright Chromium on this computer");
   const suite = createSuite(db, projectId, { name: "UI", kind: "playwright", repositoryId, env: { SAMPLE_FAIL: "1" } });
   const run = runs.enqueue({ suiteId: suite.id });
   await runs.whenIdle();

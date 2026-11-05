@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -2699,6 +2700,19 @@ test("TB-018 AC18, AC20: a token in a cleanup line or a marker is redacted in th
   assert.deepEqual([entry!.detail.pruned, entry!.detail.sizeBefore, entry!.detail.sizeAfter], [true, 10, 5]);
   assert.deepEqual(Object.keys(entry!.detail).sort(), ["outcome", "projectId", "pruned", "repository", "sizeAfter", "sizeBefore", "trigger", "user"]);
   clean("audit", JSON.stringify(await audit()));
+});
+
+test("TB-018 AC20: the update's audit entry is there as soon as the repository shows the update ended", async () => {
+  await fresh();
+  const { body, id } = await connected();
+  // A full scratch folder takes a while to remove after the job ends: the end state must not show before the entry.
+  fake().script("update", (job) => {
+    for (let i = 0; i < 5000; i++) writeFileSync(join(hosted.dataDir, "tmp", String(job.jobId), "f" + i), "");
+    return { lines: [resultLine("main", full(B2), false)] };
+  });
+  assert.equal((await press("lead.one", id)).status, 202);
+  await until("the new commit", async () => (await one(body.name)).git.commit === B2);
+  assert.equal((await updateEntries(body.name)).length, 1);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

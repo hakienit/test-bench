@@ -55,7 +55,8 @@ function call(
     ...options.headers,
   };
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "127.0.0.1", port: target, method, path, headers }, (res) => {
+    // agent: false, as the idle keep-alive sockets close after 5 s and a slow seed would reuse a dead one.
+    const req = httpRequest({ host: "127.0.0.1", port: target, method, path, headers, agent: false }, (res) => {
       let data = "";
       res.setEncoding("utf8");
       res.on("data", (chunk) => (data += chunk));

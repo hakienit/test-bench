@@ -99,7 +99,8 @@ export function failure(stderr) {
   // With the credential in a header and prompts off, git answers a 401 with "could not read Username".
   if (/Authentication failed|could not read (Username|Password)|returned error: 40[13]\b/.test(stderr)) return 10;
   if (/repository '[^']*' not found|returned error: 404\b/.test(stderr)) return 11;
-  if (/Could not resolve host|Failed to connect|Connection timed out|Connection refused|SSL|gnutls|TLS/.test(stderr)) return 13;
+  // Debian's git (libcurl-gnutls) says "server certificate verification failed" without naming SSL or TLS.
+  if (/Could not resolve host|Failed to connect|Connection timed out|Connection refused|SSL|gnutls|TLS|server certificate/.test(stderr)) return 13;
   return 19;
 }
 

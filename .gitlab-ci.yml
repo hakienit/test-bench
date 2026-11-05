@@ -21,7 +21,10 @@ check:
   script:
     - corepack enable
     - pnpm install --frozen-lockfile --ignore-scripts
-    - pnpm check
+    # Each SQLite commit costs ~100 ms of fsync on the runner's disk, so tests that seed thousands of rows ran
+    # into the job timeout; eatmydata drops fsync for the tests only (the product keeps its durable writes).
+    - apt-get update -qq && apt-get install -y -qq eatmydata > /dev/null
+    - eatmydata pnpm check
 
 # Screenshot baselines are recorded per platform; add a Linux baseline before enabling on CI runners.
 visual:

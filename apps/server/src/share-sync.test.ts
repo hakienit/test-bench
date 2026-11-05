@@ -21,6 +21,7 @@ import {
   SHARE_LIMITS,
   shareStatus,
   syncProject,
+  transaction,
   updateCase,
   type Db,
 } from "@test-bench/core";
@@ -1288,8 +1289,11 @@ test("AC27: a second sync while one runs answers 409 sync-running", async () => 
 test("AC28: 5,000 unchanged cases: a second sync writes no file, finishes in time, and listing cases is not slower", { timeout: 300_000 }, async () => {
   const limit = process.env.CI ? 30_000 : 10_000; // developer laptop 10 s (architect, TB-032); looser on shared CI machines
   const pid = await project(alice, "ac28");
-  for (let index = 0; index < 5000; index++)
-    createCase(alice.db, pid, { key: "BIG-" + index, title: "Big case " + index, folder: "Bulk", steps: [{ action: "Do " + index, expected: "Done " + index }], tags: ["bulk"] });
+  // One commit: 10,000 on a CI disk with slow fsync took longer than the job, and the test timeout cannot stop a synchronous loop.
+  transaction(alice.db, () => {
+    for (let index = 0; index < 5000; index++)
+      createCase(alice.db, pid, { key: "BIG-" + index, title: "Big case " + index, folder: "Bulk", steps: [{ action: "Do " + index, expected: "Done " + index }], tags: ["bulk"] });
+  });
   const timeList = async () => {
     const times: number[] = [];
     for (let run = 0; run < 3; run++) {

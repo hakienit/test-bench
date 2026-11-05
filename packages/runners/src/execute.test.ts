@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fsp, { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
@@ -10,6 +10,10 @@ import { executeRun, type ProgressEvent, redactor, resolveTool, type RunSpec } f
 const SAMPLE = resolve(dirname(fileURLToPath(import.meta.url)), "../../../examples/sample-project");
 const TOKEN = "canary-runner-4be1-do-not-leak";
 let base: string;
+
+// Playwright's own Chromium (`playwright install chromium`) and the system libraries it needs; a bare CI image has neither.
+const playwright = createRequire(createRequire(join(SAMPLE, "package.json")).resolve("@playwright/test"))("playwright");
+const pwBrowser: boolean = await playwright.chromium.launch().then((browser: { close(): Promise<void> }) => browser.close().then(() => true), () => false);
 
 before(async () => {
   base = await mkdtemp(join(tmpdir(), "tb-runner-"));
@@ -91,7 +95,8 @@ test("timeout and cancel end the process tree", async () => {
   assert.equal(cancelled.status, "cancelled");
 });
 
-test("playwright run: CTRF results, artifacts in the run folder and grep reruns", async () => {
+test("playwright run: CTRF results, artifacts in the run folder and grep reruns", async (t) => {
+  if (!pwBrowser) return t.skip("no Playwright Chromium on this computer");
   const all = spec("pw", { kind: "playwright", env: { SAMPLE_FAIL: "1" } });
   const outcome = await executeRun(all);
   assert.equal(outcome.status, "failed");

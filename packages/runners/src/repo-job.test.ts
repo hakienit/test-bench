@@ -507,6 +507,8 @@ test("pure parts: address and branch rules, error mapping, ls-remote parsing, gi
   assert.equal(job.failure("remote: The project you were looking for could not be found.\nfatal: repository 'https://h/a.git/' not found"), 11);
   assert.equal(job.failure("fatal: unable to access 'https://h/': Could not resolve host: h"), 13);
   assert.equal(job.failure("fatal: unable to access 'https://h/': SSL certificate problem: self-signed certificate"), 13);
+  // Debian's git, built with GnuTLS: the CI image's untrusted-TLS answer.
+  assert.equal(job.failure("fatal: unable to access 'https://h/app.git/': server certificate verification failed. CAfile: none CRLfile: none"), 13);
   assert.equal(job.failure("fatal: something else"), 19);
 
   assert.equal(job.defaultBranch("ref: refs/heads/trunk\tHEAD\n0123456789012345678901234567890123456789\tHEAD\n"), "trunk");

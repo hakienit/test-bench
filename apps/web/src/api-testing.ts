@@ -1,4 +1,4 @@
-import { ApiError, type Input, MESSAGES, params, request } from "./api";
+import { ApiError, type Input, MESSAGES, params, type Project, request } from "./api";
 
 export interface Step {
   action: string;
@@ -22,6 +22,36 @@ export interface TestCase {
   version: number;
   requirementKeys: string[];
   updatedAt: string;
+  /** Tester name of the last change; "" when unknown. */
+  updatedBy: string;
+}
+
+export interface SyncResult {
+  at: string;
+  ok: boolean;
+  error?: "share-folder-unavailable" | "share-folder-invalid" | "tester-name-required";
+  written: number;
+  applied: number;
+  conflicts: number;
+  skipped: Array<{ file: string; field: string; error: string }>;
+  attention: Array<{ file: string; reason: "invalid-json" | "conflict-markers" | "conflicted-copy" | "unknown-file" | "too-large" }>;
+}
+
+export interface ShareItem {
+  shareId: string;
+  caseId: string | null;
+  key: string;
+  state: "pending" | "conflict" | "key-clash" | "kept";
+  reason: "changed-both" | "deleted-remote" | "has-results" | null;
+  by: string | null;
+  at: string | null;
+}
+
+export interface ShareStatus {
+  folder: string | null;
+  lastSync: SyncResult | null;
+  running: boolean;
+  items: ShareItem[];
 }
 
 export interface Requirement {
@@ -146,7 +176,17 @@ export const testApi = {
   createCase: (projectId: string, input: Input) => request<TestCase>("POST", `/projects/${projectId}/cases`, input),
   updateCase: (id: string, input: Input) => request<TestCase>("PATCH", `/cases/${id}`, input),
   deleteCase: (id: string) => request<void>("DELETE", `/cases/${id}`),
-  versions: (id: string) => request<Array<TestCase & { createdAt: string }>>("GET", `/cases/${id}/versions`),
+  versions: (id: string) => request<Array<TestCase & { createdAt: string; author: string }>>("GET", `/cases/${id}/versions`),
+  tester: () => request<{ name: string | null; suggested: string }>("GET", "/tester"),
+  setTester: (name: string) => request<{ name: string }>("PUT", "/tester", { name }),
+  share: (projectId: string) => request<ShareStatus>("GET", `/projects/${projectId}/share`),
+  setShare: (projectId: string, path: string) => request<ShareStatus>("PUT", `/projects/${projectId}/share`, { path }),
+  removeShare: (projectId: string) => request<void>("DELETE", `/projects/${projectId}/share`),
+  syncShare: (projectId: string) => request<SyncResult>("POST", `/projects/${projectId}/share/sync`, {}),
+  resolveShare: (projectId: string, input: { shareId: string; choice: "mine" | "theirs" | "rename"; key?: string }) =>
+    request<ShareStatus>("POST", `/projects/${projectId}/share/resolve`, input),
+  joinShare: (path: string) =>
+    request<{ project: Project; imported: { cases: number; requirements: number }; status: ShareStatus }>("POST", "/share/join", { path }),
   importCases: (projectId: string, format: string, file: File) =>
     upload<{ created: number; updated: number; unchanged: number }>(`/projects/${projectId}/cases/import?format=${format}`, file),
   templateUrl: (format: string) => `/api/v1/case-template?format=${format}`,
@@ -206,4 +246,11 @@ Object.assign(MESSAGES, {
   "import-zip-invalid": "The file is damaged, encrypted or not an Office file.",
   "import-timeout": "The file took too long to read.",
   "import-format-invalid": "Choose a JSON, CSV, XLSX, PDF or DOCX file.",
+  "share-folder-unavailable": "The folder does not exist or cannot be written.",
+  "share-folder-invalid": "Choose a folder outside Test Bench's data folder that no other project here uses.",
+  "share-folder-not-set": "Set a shared folder first.",
+  "tester-name-required": "Enter your name first; teammates see it on your changes.",
+  "sync-running": "A sync is already running for this project.",
+  // Client-made: a join answered `taken` (a project of that name exists; the folder is connected from it instead).
+  "share-name-taken": "A project with this name already exists here. Open it and connect the folder on its Shared folder tab.",
 });

@@ -30,6 +30,11 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["GET", /^(agent\/providers|roles)$/, "internal"],
   ["POST", /^extract-text$/, "internal"],
   ["POST", /^projects$/, "admin"],
+  // Shared folders (TB-032) are local mode only: every account reaches the handler, which answers 404.
+  ["GET PUT", /^tester$/, "user"],
+  ["POST", /^share\/join$/, "user"],
+  ["GET PUT DELETE", new RegExp(`^${P}/share$`), "user"],
+  ["POST", new RegExp(`^${P}/share/(sync|resolve)$`), "user"],
   ["DELETE", new RegExp(`^${P}$`), "admin"],
 
   // Project settings, secrets and integrations

@@ -31,6 +31,7 @@ import { sweepScratch } from "@test-bench/runners";
 import { AgentManager } from "./agent.ts";
 import { RunManager } from "./runs.ts";
 import { createBenchServer, HOST } from "./server.ts";
+import { syncAllShared } from "./share.ts";
 
 export const VERSION = "0.1.0";
 
@@ -200,6 +201,8 @@ server.listen(port, HOST, () => {
   process.stdout.write(`Test Bench ${VERSION}\nData: ${dataDir}\nOpen: ${open}\n`);
   // The desktop shell (TB-030) starts the server with an IPC channel; the sign-in token travels only over it.
   if (process.send && process.connected) process.send({ type: "ready", origin, token, version: VERSION });
+  // Shared folders (TB-032), local mode only: after listen, so the app opens at once and the project page shows the result.
+  if (publicOrigin === undefined) void syncAllShared(db);
 });
 
 // One query each, through the primary key, in the order given (oldest first).

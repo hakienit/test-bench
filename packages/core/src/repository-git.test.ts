@@ -86,7 +86,7 @@ test("migration 9: a new database has repository_git; a v8 database with reposit
     createRepository(db, later.id, { name: "web", location: "/data/repos/web" });
     createRepository(db, later.id, { name: "api", location: "/data/repos/api" });
     createRepository(db, later.id, { name: "local", location: "/srv/local" });
-    db.exec("DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 8;");
+    db.exec("DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 8;");
     db.close();
 
     const upgraded = openDb(dataDir);
@@ -371,7 +371,7 @@ test("TB-004 migration 10 and run code: a v9 database with runs upgrades with co
   await withDb(async (db, dataDir) => {
     const project = createProject(db, { name: "P" });
     const old = createRun(db, { projectId: project.id, suiteId: null, label: "Before" });
-    db.exec("ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 9;");
+    db.exec("DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 9;");
     db.close();
     const upgraded = openDb(dataDir);
     try {

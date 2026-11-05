@@ -143,7 +143,7 @@ directories of repositories connected to GitLab, ADR 0007; never edited by hand)
 
 ### Schema
 
-The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 10 steps). Each step runs
+The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 11 steps). Each step runs
 under `BEGIN IMMEDIATE` and is skipped if another process already applied it. `projects`, `users` and
 `roles` carry a `workspace_id` (default `local`); every other table hangs off a project, so a later
 multi-workspace mode can partition data from there.
@@ -172,6 +172,13 @@ code a hosted run on a GitLab-connected repository used (section 5, ADR 0008). I
 other repositories and for every run before the migration; no row is rewritten. The API adds it to such runs as
 `code`, without `commit` for those who do not see the repository's commit, read for a whole page in one query
 (`runCodes`); reports and exports leave it out.
+
+Migration 11 (TB-032, [ADR 0018](adr/0018-shared-cases-are-json-files-in-a-folder-merged-three-way.md)) adds
+`cases.share_id` (the case's stable shared identity, backfilled with `cases.id`, unique per project),
+`cases.updated_by` and `case_versions.author` (the tester name, empty for older rows and on hosted instances), and the
+local-only tables `share_folders` (one shared folder per project, its shared project ID and the last sync result) and
+`share_state` (per shared case or requirement: the content hash at the last sync and a state such as `conflict`). No
+existing value is rewritten except the backfill.
 
 Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
 latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run
@@ -329,6 +336,21 @@ The upload goes to a sandboxed Node worker (`--permission`, read access only to 
 upload, row, column and field limits, no formulas). The whole file is imported in one transaction: one
 invalid case leaves nothing imported.
 
+### Shared folder (local mode)
+
+Testers on separate installs share cases and requirements through a folder they already share: a folder in the
+project's git repository (recommended) or a synced OneDrive/SharePoint folder
+([ADR 0018](adr/0018-shared-cases-are-json-files-in-a-folder-merged-three-way.md)). Test Bench only reads and writes
+JSON files there (`test-bench.json`, `cases/<id>.json`, `requirements/<hash>.json`); git and the sync client move them.
+A sync runs at server start, after each case save (that case only) and on "Sync now", one per project at a time
+(`409 sync-running`). Each item is merged three-way against its state at the last sync: a change on one side is
+applied, the same change on both is no conflict, different changes or a delete against a change are a conflict the
+tester resolves. Version numbers stay per install and history is listed by time. Every file is validated like the
+cases API; broken files, git conflict markers and synced-folder conflicted copies are listed as needing attention.
+Only whitelisted case and requirement fields are written: never secrets, tokens, runs, results, cycles, defects,
+quarantine or the audit log. The folder may not be, contain or lie inside the data directory. Authorship is the
+tester name stored per install. Hosted instances have no shared folder: the routes answer 404.
+
 ### AI jobs
 
 Text jobs (cases from a requirement, coverage gaps, failure triage) return proposals that a person
@@ -419,7 +441,7 @@ creating and deleting projects, the audit log, AI provider verification and the 
 `apps/server/src/access.ts` holds one rule per route: who may call it (any account, internal accounts,
 admins, project members, internal project members, a permission, or any of several permissions) and how the project is found from
 the path. A route without a rule is admin-only, so new routes stay closed until they are classified.
-`apps/server/src/access.test.ts` walks every route of the server (119 today) and fails when one falls
+`apps/server/src/access.test.ts` walks every route of the server and fails when one falls
 through to admin-only by accident. Lists that span projects (projects, overview, runs, queue, live runs)
 show only the projects the account belongs to. A project the account is no member of answers 404, so its
 existence stays hidden. Every member, external accounts included, may read

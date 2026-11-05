@@ -108,8 +108,9 @@ export function CaseDialog({
               <summary className="cursor-pointer font-semibold text-fg">History ({versions.data.length} versions)</summary>
               <ol className="mt-2 flex flex-col gap-1 text-fg-muted">
                 {versions.data.map((version) => (
-                  <li key={version.version}>
-                    v{version.version} · {formatTime(version.createdAt)} · {version.title} · {version.steps.length} steps
+                  <li key={version.version + version.createdAt}>
+                    v{version.version} · {formatTime(version.createdAt)}
+                    {version.author ? " · by " + version.author : ""} · {version.title} · {version.steps.length} steps
                   </li>
                 ))}
               </ol>

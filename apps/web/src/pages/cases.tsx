@@ -18,7 +18,7 @@ import {
   TextField,
 } from "@test-bench/ui";
 import { dashboardApi, errorMessage, runsApi, type CatalogEntry } from "../api";
-import { type TestCase, testApi } from "../api-testing";
+import { type ShareItem, type TestCase, testApi } from "../api-testing";
 import { ConfirmDialog, LoadState, NoProject } from "../components";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
@@ -26,6 +26,7 @@ import { useProject } from "../project-context";
 import { href, type Location, navigate } from "../router";
 import { ago, runTag } from "../run-ui";
 import { CaseDialog, Requirements, TraceabilityView } from "./case-forms";
+import { OfflineBanner, useShareStatus } from "./share";
 
 const SHOWN = 200;
 const VIEWS: Record<string, { label: string; match: (entry: CatalogEntry) => boolean }> = {
@@ -76,6 +77,17 @@ function brief(entry: CatalogEntry, item?: TestCase) {
     .join("\n");
 }
 
+/** The "Conflict" / "Not shared yet" mark of a case a sync left alone, and its last author. */
+function ShareMarks({ mark, author }: { mark: ShareItem | undefined; author?: string }) {
+  return (
+    <>
+      {mark?.state === "conflict" && <Badge tone="warning" className="ml-2">Conflict</Badge>}
+      {mark?.state === "pending" && <Badge className="ml-2">Not shared yet</Badge>}
+      {author && <span className="block text-[11px] text-fg-muted">Last change by {author}</span>}
+    </>
+  );
+}
+
 /** Draft 1 frame (e): the case catalog with saved views, inline history and the case drawer. */
 export function CasesPage({ location }: { location: Location }) {
   const { projectId } = useProject();
@@ -108,7 +120,11 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
   const [editing, setEditing] = useState<TestCase | "new" | null>(null);
   const [notice, setNotice] = useState("");
   const table = useRef<HTMLTableSectionElement>(null);
-  const reload = () => (catalog.reload(), cases.reload());
+  const share = useShareStatus(projectId);
+  const reload = () => (catalog.reload(), cases.reload(), share.reload());
+  // Cases a sync left alone, by local case id.
+  const marks = new Map((share.data?.items ?? []).filter((mark) => mark.caseId).map((mark) => [mark.caseId, mark]));
+  const markOf = (key: string): ShareItem | undefined => marks.get(byKey.get(key)?.id ?? null);
 
   const all = catalog.data ?? [];
   const modules = [...new Set(all.map(module))].sort();
@@ -180,6 +196,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
           </>
         }
       />
+      <OfflineBanner status={share.data} />
       {notice && (
         <p role="status" className="text-xs text-success-fg">
           {notice}
@@ -297,7 +314,10 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
                               {item.key}
                             </a>
                           </td>
-                          <td className="border-b border-border px-2.5 py-2">{item.title}</td>
+                          <td className="border-b border-border px-2.5 py-2">
+                            {item.title}
+                            <ShareMarks mark={markOf(item.key)} author={byKey.get(item.key)?.updatedBy} />
+                          </td>
                           <td className="border-b border-border px-2.5 py-2 whitespace-nowrap">{typeLabel(item)}</td>
                           <td className="border-b border-border px-2.5 py-2">
                             <Badge tone={tone}>{word}</Badge>
@@ -334,6 +354,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
         projectId={projectId}
         entry={entry}
         item={entry ? byKey.get(entry.key) : undefined}
+        mark={entry ? markOf(entry.key) : undefined}
         isOpen={Boolean(open)}
         missing={Boolean(open && catalog.data && !entry)}
         openKey={open}
@@ -350,6 +371,7 @@ function CaseDrawer({
   projectId,
   entry,
   item,
+  mark,
   isOpen,
   missing,
   openKey,
@@ -360,6 +382,7 @@ function CaseDrawer({
   projectId: string;
   entry: CatalogEntry | undefined;
   item: TestCase | undefined;
+  mark: ShareItem | undefined;
   isOpen: boolean;
   missing: boolean;
   openKey: string | null;
@@ -387,6 +410,12 @@ function CaseDrawer({
               {entry.latestAt ? " · " + ago(entry.latestAt) : ""}
             </Badge>
             {entry.manual && <Badge tone="neutral">Manual: {entry.manual.status}</Badge>}
+            <ShareMarks mark={mark} />
+            {mark?.state === "conflict" && (
+              <a href={href("projects/" + projectId, { tab: "share" })} className="font-bold text-accent-fg hover:underline">
+                Resolve
+              </a>
+            )}
           </div>
           <h3 className="text-[15px] leading-snug font-extrabold text-heading">{entry.title}</h3>
           <dl className="grid grid-cols-[96px_1fr] gap-x-2.5 gap-y-1">
@@ -407,6 +436,12 @@ function CaseDrawer({
                 <dd>
                   v{item.version} · {item.status}
                 </dd>
+                {item.updatedBy && (
+                  <>
+                    <dt className="text-fg-muted">Last change by</dt>
+                    <dd>{item.updatedBy}</dd>
+                  </>
+                )}
               </>
             )}
             {entry.file && (

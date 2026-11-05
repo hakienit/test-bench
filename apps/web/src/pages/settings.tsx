@@ -1,6 +1,8 @@
-import { Cell, Column, PageHeader, Panel, Row, Table, TableBody, TableHeader } from "@test-bench/ui";
+import { useState } from "react";
+import { Button, Cell, Column, PageHeader, Panel, Row, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
 import { api } from "../api";
-import { formatTime, LoadState } from "../components";
+import { testApi } from "../api-testing";
+import { formatTime, LoadState, useFormSubmit } from "../components";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { RolesPanel, UsersPanel } from "./accounts";
@@ -10,6 +12,48 @@ const VAULT_LABELS = {
   passphrase: "Passphrase (no OS keystore)",
   memory: "In memory (test mode, lost on exit)",
 } as const;
+
+/** The name teammates see on this install's changes to shared cases. */
+function TesterPanel() {
+  const tester = useResource(testApi.tester, "tester");
+  const [saved, setSaved] = useState(false);
+  const { errors, busy, submit } = useFormSubmit(async (values) => {
+    setSaved(false);
+    await testApi.setTester((values.name ?? "").trim());
+    setSaved(true);
+    tester.reload();
+  });
+  return (
+    <Panel title="Your name">
+      <p className="text-sm text-fg-muted">Teammates see this name on the cases you change in a shared folder. New versions use the name you set when you save them.</p>
+      <LoadState loading={tester.loading} error={tester.error} onRetry={tester.reload} empty={!tester.data} emptyText="">
+        <form key={tester.data?.name ?? ""} onSubmit={submit} className="flex flex-wrap items-start gap-2" autoComplete="off">
+          <TextField
+            name="name"
+            label="Your name"
+            defaultValue={tester.data?.name ?? tester.data?.suggested ?? ""}
+            maxLength={80}
+            isInvalid={!!errors.name}
+            errorMessage={errors.name}
+          />
+          <Button type="submit" variant="secondary" className="mt-6" isDisabled={busy}>
+            Save name
+          </Button>
+          {errors.form && (
+            <p role="alert" className="basis-full text-sm text-danger-fg">
+              {errors.form}
+            </p>
+          )}
+          {saved && (
+            <p role="status" className="basis-full text-sm text-success-fg">
+              Saved.
+            </p>
+          )}
+        </form>
+      </LoadState>
+    </Panel>
+  );
+}
 
 export function SettingsPage() {
   const { hosted, user } = useMe();
@@ -32,6 +76,7 @@ export function SettingsPage() {
           </dl>
         </LoadState>
       </Panel>
+      {!hosted && <TesterPanel />}
       {hosted && admin && (
         <>
           <UsersPanel />

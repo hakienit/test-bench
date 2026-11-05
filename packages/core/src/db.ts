@@ -369,6 +369,16 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE runs ADD COLUMN code TEXT;
   `,
+  // Shared folders between local installs (TB-032, ADR 0018): stable case share ids, authorship and the three-way merge base.
+  `
+  ALTER TABLE cases ADD COLUMN share_id TEXT;
+  ALTER TABLE cases ADD COLUMN updated_by TEXT NOT NULL DEFAULT '';
+  UPDATE cases SET share_id = id;
+  CREATE UNIQUE INDEX cases_share ON cases (project_id, share_id);
+  ALTER TABLE case_versions ADD COLUMN author TEXT NOT NULL DEFAULT '';
+  CREATE TABLE share_folders (project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, path TEXT NOT NULL, shared_project_id TEXT NOT NULL, last_sync TEXT);
+  CREATE TABLE share_state (project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, kind TEXT NOT NULL, share_id TEXT NOT NULL, base_hash TEXT, state TEXT NOT NULL DEFAULT 'synced', detail TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (project_id, kind, share_id));
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

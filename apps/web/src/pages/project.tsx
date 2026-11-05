@@ -30,6 +30,7 @@ import { Integrations } from "./integrations";
 import { readLocation } from "../router";
 import { Members } from "./members";
 import { AddRepositoryDialog, ExternalRepositories, HostedRepositories } from "./repositories";
+import { OfflineBanner, SharePanel, useShareStatus } from "./share";
 
 type Pending =
   | { kind: "environment"; item: Environment }
@@ -53,7 +54,10 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   // `?tab=` picks a tab only if this account sees it; anything else keeps the first tab.
   const showIntegrations = can(projectId, "integrations.manage");
   const showMembers = hosted && user?.kind === "internal";
-  const shown = ["environments", "repositories", showSecrets && "secrets", showIntegrations && "integrations", showMembers && "members"];
+  // Sharing through a folder exists on local instances only.
+  const showShare = !hosted;
+  const share = useShareStatus(projectId);
+  const shown = ["environments", "repositories", showSecrets && "secrets", showIntegrations && "integrations", showMembers && "members", showShare && "share"];
   const requestedTab = readLocation().query.get("tab");
   const defaultTab = shown.find((key) => key && key === requestedTab) || undefined;
   const [dialog, setDialog] = useState<"environment" | "repository" | "secret" | null>(null);
@@ -118,6 +122,8 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         }
       />
 
+      {showShare && <OfflineBanner status={share.data} />}
+
       <Tabs defaultSelectedKey={defaultTab}>
         <TabList aria-label="Project settings">
           <Tab id="environments">Environments</Tab>
@@ -125,6 +131,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
           {showSecrets && <Tab id="secrets">Secrets</Tab>}
           {showIntegrations && <Tab id="integrations">Integrations</Tab>}
           {showMembers && <Tab id="members">Members</Tab>}
+          {showShare && <Tab id="share">Shared folder</Tab>}
         </TabList>
 
         <TabPanel id="environments" className="flex flex-col gap-4">
@@ -329,6 +336,11 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         <TabPanel id="members">
           <Members projectId={projectId} />
         </TabPanel>
+        {showShare && (
+          <TabPanel id="share">
+            <SharePanel projectId={projectId} share={share} />
+          </TabPanel>
+        )}
       </Tabs>
 
       <FormDialog

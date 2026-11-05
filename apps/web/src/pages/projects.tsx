@@ -1,15 +1,19 @@
 import { useState } from "react";
-import { Plus } from "lucide-react";
+import { FolderInput, Plus } from "lucide-react";
 import { Button, Cell, Column, PageHeader, Panel, Row, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
 import { api } from "../api";
 import { FormDialog, formatTime, LoadState } from "../components";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
+import { useProject } from "../project-context";
+import { JoinFolderDialog } from "./share";
 
 export function ProjectsPage() {
   const projects = useResource(api.projects, "projects");
   const [creating, setCreating] = useState(false);
+  const [joining, setJoining] = useState(false);
   const { hosted, user } = useMe();
+  const { reload: reloadSwitcher } = useProject();
   // Hosted: only admins create projects.
   const mayCreate = !hosted || Boolean(user?.admin);
 
@@ -20,10 +24,18 @@ export function ProjectsPage() {
         description="Each project has its own environments, repositories, suites and secrets."
         actions={
           mayCreate && (
-            <Button onPress={() => setCreating(true)}>
-              <Plus aria-hidden="true" />
-              New project
-            </Button>
+            <>
+              {!hosted && (
+                <Button variant="secondary" onPress={() => setJoining(true)}>
+                  <FolderInput aria-hidden="true" />
+                  Join a shared folder
+                </Button>
+              )}
+              <Button onPress={() => setCreating(true)}>
+                <Plus aria-hidden="true" />
+                New project
+              </Button>
+            </>
           )
         }
       />
@@ -95,6 +107,17 @@ export function ProjectsPage() {
           </>
         )}
       </FormDialog>
+      {!hosted && (
+        <JoinFolderDialog
+          isOpen={joining}
+          onOpenChange={(open) => {
+            setJoining(open);
+            // The switcher reloads on close: a new current project remounts the page, which would end the dialog's result.
+            if (!open) reloadSwitcher();
+          }}
+          onJoined={projects.reload}
+        />
+      )}
     </>
   );
 }

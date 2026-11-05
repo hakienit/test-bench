@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { audit } from "./audit.ts";
 import type { Db } from "./db.ts";
-import { transaction } from "./db.ts";
+import { getMeta, transaction } from "./db.ts";
 import { getProject, NotFoundError } from "./projects.ts";
 import { httpUrl, InputError, text } from "./validate.ts";
 
@@ -9,7 +9,7 @@ export const CATEGORIES = ["functional", "authentication", "authorization", "sec
 export const PRIORITIES = ["blocker", "critical", "high", "medium", "low"];
 export const CASE_STATUSES = ["draft", "ready", "deprecated"];
 // Same IDs the reporters derive from test titles, so a manual case and its automation share a key.
-const CASE_KEY = /^(?:[A-Z]{1,8}\d{2}[a-z]?|[A-Z][A-Z0-9]{0,9}(?:-[A-Z0-9]{1,12}){1,2})$/;
+export const CASE_KEY = /^(?:[A-Z]{1,8}\d{2}[a-z]?|[A-Z][A-Z0-9]{0,9}(?:-[A-Z0-9]{1,12}){1,2})$/;
 
 export interface Step {
   action: string;
@@ -35,6 +35,8 @@ export interface TestCase {
   requirementKeys: string[];
   createdAt: string;
   updatedAt: string;
+  /** Tester name of the last change (TB-032); "" when unknown and on hosted instances. */
+  updatedBy: string;
 }
 
 export interface Requirement {
@@ -69,6 +71,7 @@ function toCase(db: Db, row: Row): TestCase {
     requirementKeys: keys.map((item) => item.key),
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
+    updatedBy: (row.updated_by as string | null) ?? "",
   };
 }
 
@@ -78,7 +81,8 @@ function list(value: unknown, field: string, max: number, itemMax: number): stri
   return value.map((item) => text(item, field, itemMax)).filter(Boolean);
 }
 
-function fields(input: Record<string, unknown>) {
+/** The cases API's validation, shared with the shared-folder sync (same field and code per error). */
+export function caseFields(input: Record<string, unknown>) {
   const key = text(input.key, "key", 40);
   if (!CASE_KEY.test(key)) throw new InputError("key", "invalid-case-key");
   const category = text(input.category ?? "functional", "category", 30).toLowerCase();
@@ -107,7 +111,7 @@ function fields(input: Record<string, unknown>) {
   };
 }
 
-function linkRequirements(db: Db, projectId: string, caseId: string, keys: string[]) {
+export function linkRequirements(db: Db, projectId: string, caseId: string, keys: string[]) {
   db.prepare("DELETE FROM case_requirements WHERE case_id = ?").run(caseId);
   for (const key of keys) {
     const requirement = db.prepare("SELECT id FROM requirements WHERE project_id = ? AND key = ?").get(projectId, key) as
@@ -121,13 +125,17 @@ function linkRequirements(db: Db, projectId: string, caseId: string, keys: strin
 function snapshot(db: Db, id: string) {
   const current = getCase(db, id);
   const { id: _id, projectId: _p, createdAt: _c, ...data } = current;
-  db.prepare("INSERT OR REPLACE INTO case_versions (case_id, version, data, created_at) VALUES (?, ?, ?, ?)").run(
+  db.prepare("INSERT OR REPLACE INTO case_versions (case_id, version, data, created_at, author) VALUES (?, ?, ?, ?, ?)").run(
     id,
     current.version,
     JSON.stringify(data),
     current.updatedAt,
+    current.updatedBy,
   );
 }
+
+/** The per-install tester name (TB-032); "" when none is stored. */
+const testerName = (db: Db) => getMeta(db, "tester_name") ?? "";
 
 export function listCases(
   db: Db,
@@ -159,15 +167,17 @@ export function getCase(db: Db, id: string): TestCase {
 
 export function createCase(db: Db, projectId: string, input: Record<string, unknown>, source: TestCase["source"] = "manual"): TestCase {
   getProject(db, projectId);
-  const value = fields(input);
+  const value = caseFields(input);
   const id = randomUUID();
   const now = new Date().toISOString();
   transaction(db, () => {
     try {
       db.prepare(
-        "INSERT INTO cases (id, project_id, key, title, folder, category, priority, owner, preconditions, steps, tags, status, source, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+        "INSERT INTO cases (id, share_id, updated_by, project_id, key, title, folder, category, priority, owner, preconditions, steps, tags, status, source, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
       ).run(
         id,
+        id,
+        testerName(db),
         projectId,
         value.key,
         value.title,
@@ -197,7 +207,7 @@ export function createCase(db: Db, projectId: string, input: Record<string, unkn
 /** Saves a new version when anything changed; earlier versions stay readable. */
 export function updateCase(db: Db, id: string, input: Record<string, unknown>): TestCase {
   const current = getCase(db, id);
-  const value = fields({ ...current, ...input });
+  const value = caseFields({ ...current, ...input });
   const changed =
     JSON.stringify({ ...value }) !==
     JSON.stringify({
@@ -217,7 +227,7 @@ export function updateCase(db: Db, id: string, input: Record<string, unknown>): 
   transaction(db, () => {
     try {
       db.prepare(
-        "UPDATE cases SET key = ?, title = ?, folder = ?, category = ?, priority = ?, owner = ?, preconditions = ?, steps = ?, tags = ?, status = ?, version = version + 1, updated_at = ? WHERE id = ?",
+        "UPDATE cases SET key = ?, title = ?, folder = ?, category = ?, priority = ?, owner = ?, preconditions = ?, steps = ?, tags = ?, status = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE id = ?",
       ).run(
         value.key,
         value.title,
@@ -230,6 +240,7 @@ export function updateCase(db: Db, id: string, input: Record<string, unknown>): 
         JSON.stringify(value.tags),
         value.status,
         new Date().toISOString(),
+        testerName(db),
         id,
       );
     } catch (error) {
@@ -243,21 +254,48 @@ export function updateCase(db: Db, id: string, input: Record<string, unknown>): 
   return getCase(db, id);
 }
 
-export function deleteCase(db: Db, id: string) {
-  const current = getCase(db, id);
-  db.prepare("DELETE FROM cases WHERE id = ?").run(id);
-  audit(db, "case.delete", id, { projectId: current.projectId, key: current.key });
+/**
+ * Shared folders (TB-032): an item deleted after a sync is marked 'deleted' so the next sync writes its tombstone; one
+ * never synced only loses its state row. Projects without a folder have no state rows and are left alone.
+ */
+function markShareDeleted(db: Db, projectId: string, kind: "case" | "requirement", shareId: string, key: string) {
+  if (!db.prepare("SELECT 1 FROM share_folders WHERE project_id = ?").get(projectId)) return;
+  const state = db.prepare("SELECT base_hash FROM share_state WHERE project_id = ? AND kind = ? AND share_id = ?").get(projectId, kind, shareId) as
+    | { base_hash: string | null }
+    | undefined;
+  if (!state?.base_hash) db.prepare("DELETE FROM share_state WHERE project_id = ? AND kind = ? AND share_id = ?").run(projectId, kind, shareId);
+  else
+    db.prepare("UPDATE share_state SET state = 'deleted', detail = ? WHERE project_id = ? AND kind = ? AND share_id = ?").run(
+      JSON.stringify({ by: testerName(db), at: new Date().toISOString(), key }),
+      projectId,
+      kind,
+      shareId,
+    );
 }
 
+/** Returns the project and share id for the shared-folder delete hook. */
+export function deleteCase(db: Db, id: string): { projectId: string; shareId: string } {
+  const current = getCase(db, id);
+  const { share_id: shareId } = db.prepare("SELECT share_id FROM cases WHERE id = ?").get(id) as { share_id: string };
+  transaction(db, () => {
+    db.prepare("DELETE FROM cases WHERE id = ?").run(id);
+    markShareDeleted(db, current.projectId, "case", shareId, current.key);
+  });
+  audit(db, "case.delete", id, { projectId: current.projectId, key: current.key });
+  return { projectId: current.projectId, shareId };
+}
+
+/** Newest first by time: versions taken from a shared folder are numbered after the local ones (TB-032, Q7). */
 export function caseVersions(db: Db, id: string) {
   getCase(db, id);
   return (
-    db.prepare("SELECT version, data, created_at FROM case_versions WHERE case_id = ? ORDER BY version DESC").all(id) as Array<{
+    db.prepare("SELECT version, data, created_at, author FROM case_versions WHERE case_id = ? ORDER BY created_at DESC, version DESC").all(id) as Array<{
       version: number;
       data: string;
       created_at: string;
+      author: string;
     }>
-  ).map((row) => ({ version: row.version, createdAt: row.created_at, ...JSON.parse(row.data) }));
+  ).map((row) => ({ ...JSON.parse(row.data), version: row.version, createdAt: row.created_at, author: row.author }));
 }
 
 /**
@@ -327,18 +365,24 @@ export function listRequirements(db: Db, projectId: string): Requirement[] {
   }));
 }
 
-export function createRequirement(db: Db, projectId: string, input: Record<string, unknown>): Requirement {
-  getProject(db, projectId);
-  const id = randomUUID();
+/** The requirements API's rules, shared with the shared-folder sync. */
+export function requirementFields(input: Record<string, unknown>) {
   const key = text(input.key, "key", 60);
   if (!/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(key)) throw new InputError("key", "invalid");
   const url = input.url ? httpUrl(input.url, "url") : null;
+  return { key, title: text(input.title, "title", 300), url };
+}
+
+export function createRequirement(db: Db, projectId: string, input: Record<string, unknown>): Requirement {
+  getProject(db, projectId);
+  const id = randomUUID();
+  const { key, title, url } = requirementFields(input);
   try {
     db.prepare("INSERT INTO requirements (id, project_id, key, title, url, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
       id,
       projectId,
       key,
-      text(input.title, "title", 300),
+      title,
       url,
       new Date().toISOString(),
     );
@@ -353,6 +397,9 @@ export function createRequirement(db: Db, projectId: string, input: Record<strin
 export function deleteRequirement(db: Db, id: string) {
   const row = db.prepare("SELECT project_id, key FROM requirements WHERE id = ?").get(id) as Row | undefined;
   if (!row) throw new NotFoundError("requirement");
-  db.prepare("DELETE FROM requirements WHERE id = ?").run(id);
+  transaction(db, () => {
+    db.prepare("DELETE FROM requirements WHERE id = ?").run(id);
+    markShareDeleted(db, row.project_id as string, "requirement", row.key as string, row.key as string);
+  });
   audit(db, "requirement.delete", id, { projectId: row.project_id as string, key: row.key as string });
 }

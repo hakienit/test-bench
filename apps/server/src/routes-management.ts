@@ -43,6 +43,18 @@ import {
 import { caseTemplate, EXPORT_FORMATS, type ExportFormat, importCases } from "@test-bench/cases";
 import { type ApiContext, Download, query, type Route } from "./api.ts";
 import { HttpError, readBuffer, readJson } from "./http.ts";
+import {
+  afterCaseDelete,
+  afterCaseSave,
+  deleteShare,
+  getShare,
+  getTester,
+  joinShare,
+  putShare,
+  putTester,
+  resolveShareItem,
+  syncShare,
+} from "./share.ts";
 import { createIssue } from "./trackers.ts";
 
 const ID = "([0-9a-f-]{36})";
@@ -70,10 +82,35 @@ export const managementRoutes: Route[] = [
       });
     },
   ],
-  ["POST", new RegExp(`^/api/v1/projects/${ID}/cases$`), async (c, [id], r) => createCase(c.db, id!, await readJson(r)), 201],
+  [
+    "POST",
+    new RegExp(`^/api/v1/projects/${ID}/cases$`),
+    async (c, [id], r) => {
+      const item = createCase(c.db, id!, await readJson(r));
+      await afterCaseSave(c, item.id);
+      return item;
+    },
+    201,
+  ],
   ["GET", new RegExp(`^/api/v1/cases/${ID}$`), (c, [id]) => getCase(c.db, id!)],
-  ["PATCH", new RegExp(`^/api/v1/cases/${ID}$`), async (c, [id], r) => updateCase(c.db, id!, await readJson(r))],
-  ["DELETE", new RegExp(`^/api/v1/cases/${ID}$`), (c, [id]) => deleteCase(c.db, id!), 204],
+  [
+    "PATCH",
+    new RegExp(`^/api/v1/cases/${ID}$`),
+    async (c, [id], r) => {
+      const item = updateCase(c.db, id!, await readJson(r));
+      await afterCaseSave(c, item.id);
+      return item;
+    },
+  ],
+  [
+    "DELETE",
+    new RegExp(`^/api/v1/cases/${ID}$`),
+    async (c, [id]) => {
+      const { projectId, shareId } = deleteCase(c.db, id!);
+      await afterCaseDelete(c, projectId, shareId);
+    },
+    204,
+  ],
   ["GET", new RegExp(`^/api/v1/cases/${ID}/versions$`), (c, [id]) => caseVersions(c.db, id!)],
   [
     "POST",
@@ -96,6 +133,16 @@ export const managementRoutes: Route[] = [
       return new Download(file.buffer, file.type, `test-bench-case-template.${file.extension}`);
     },
   ],
+
+  // Shared folders between local installs (TB-032): local mode only, 404 on hosted instances
+  ["GET", /^\/api\/v1\/tester$/, getTester],
+  ["PUT", /^\/api\/v1\/tester$/, putTester],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/share$`), getShare],
+  ["PUT", new RegExp(`^/api/v1/projects/${ID}/share$`), putShare],
+  ["DELETE", new RegExp(`^/api/v1/projects/${ID}/share$`), deleteShare, 204],
+  ["POST", new RegExp(`^/api/v1/projects/${ID}/share/sync$`), syncShare],
+  ["POST", new RegExp(`^/api/v1/projects/${ID}/share/resolve$`), resolveShareItem],
+  ["POST", /^\/api\/v1\/share\/join$/, joinShare, 201],
 
   // Requirements and traceability
   ["GET", new RegExp(`^/api/v1/projects/${ID}/requirements$`), (c, [id]) => listRequirements(c.db, id!)],

@@ -3,7 +3,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createCase, createCycle, createProject, createRepository, createRun, cycleItems, getCase, getRun, listRoles, MIGRATIONS, openDb, prepareDataDir } from "./index.ts";
+import { caseVersions, createCase, createCycle, createProject, createRepository, createRun, cycleItems, getCase, getRun, listRoles, MIGRATIONS, openDb, prepareDataDir, updateCase } from "./index.ts";
 
 test("v6 to v8 upgrade a v5 database: existing rows get the defaults and a backup is kept", async () => {
   const base = await mkdtemp(join(tmpdir(), "tb-migrate-"));
@@ -16,7 +16,7 @@ test("v6 to v8 upgrade a v5 database: existing rows get the defaults and a backu
     const cycle = createCycle(db, project.id, { name: "Old cycle", caseIds: [item.id] });
     const run = createRun(db, { projectId: project.id, suiteId: null, label: "Old run" });
     db.exec(
-      "DROP TABLE repository_folders; DROP TABLE repository_git; DROP TABLE project_members; DROP TABLE roles; DROP TABLE sessions; DROP TABLE users;" +
+      "DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; DROP TABLE repository_folders; DROP TABLE repository_git; DROP TABLE project_members; DROP TABLE roles; DROP TABLE sessions; DROP TABLE users;" +
         "ALTER TABLE cycle_items DROP COLUMN step_results; ALTER TABLE cases DROP COLUMN owner; ALTER TABLE runs DROP COLUMN options; ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 5;",
     );
     db.close();
@@ -56,7 +56,7 @@ test("TB-003: a v8 database with repositories upgrades to the current version: r
     const project = createProject(db, { name: "Old" });
     const first = createRepository(db, project.id, { name: "web", location: "/data/repos/web" });
     const second = createRepository(db, project.id, { name: "api", location: "/srv/legacy/api" });
-    db.exec("DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 8;");
+    db.exec("DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 8;");
     db.close();
 
     db = openDb(dataDir);
@@ -105,7 +105,7 @@ test("TB-004 AC70: a v9 database with runs upgrades to the current version: runs
     const project = createProject(db, { name: "Old" });
     const run = createRun(db, { projectId: project.id, suiteId: null, label: "Before TB-004" });
     const other = createRun(db, { projectId: project.id, suiteId: null, label: "Also before" });
-    db.exec("ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 9;");
+    db.exec("DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; ALTER TABLE runs DROP COLUMN code; PRAGMA user_version = 9;");
     db.close();
 
     db = openDb(dataDir);
@@ -134,6 +134,39 @@ test("TB-004: a new database has runs.code, and a new run starts with code null"
     const run = createRun(db, { projectId: project.id, suiteId: null, label: "New run" });
     assert.equal((db.prepare("SELECT code FROM runs WHERE id = ?").get(run.id) as { code: string | null }).code, null);
     db.close();
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+// TB-032 (ADR 0018): migration 11 adds share ids, authorship and the share tables; it creates no version.
+test("TB-032 AC9: a v10 database with cases and versions upgrades with share_id = id, its versions and numbers unchanged, a backup is kept", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-migrate-share-"));
+  try {
+    const dataDir = await prepareDataDir(join(base, "data"));
+    let db = openDb(dataDir);
+    const project = createProject(db, { name: "Old" });
+    const item = createCase(db, project.id, { key: "M01", title: "Old case" });
+    updateCase(db, item.id, { title: "Old case, edited" });
+    const other = createCase(db, project.id, { key: "M02", title: "Other" });
+    db.exec(
+      "DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; PRAGMA user_version = 10;",
+    );
+    const versions = db.prepare("SELECT case_id, version, data, created_at FROM case_versions ORDER BY case_id, version").all().map((row) => ({ ...row }));
+    db.close();
+
+    db = openDb(dataDir);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
+    assert.deepEqual(
+      db.prepare("SELECT id, share_id, updated_by, version FROM cases ORDER BY key").all().map((row) => ({ ...row })),
+      [{ id: item.id, share_id: item.id, updated_by: "", version: 2 }, { id: other.id, share_id: other.id, updated_by: "", version: 1 }],
+    );
+    assert.deepEqual(db.prepare("SELECT case_id, version, data, created_at FROM case_versions ORDER BY case_id, version").all().map((row) => ({ ...row })), versions, "no version added or renumbered");
+    assert.deepEqual(caseVersions(db, item.id).map((version) => [version.version, version.author]), [[2, ""], [1, ""]]);
+    assert.equal((db.prepare("SELECT count(*) AS n FROM share_folders").get() as { n: number }).n, 0);
+    assert.equal((db.prepare("SELECT count(*) AS n FROM share_state").get() as { n: number }).n, 0);
+    db.close();
+    assert.ok((await readdir(join(dataDir, "backups"))).some((name) => /^bench\.db\.v10-\d{14}\.bak$/.test(name)));
   } finally {
     await rm(base, { recursive: true, force: true });
   }

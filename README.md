@@ -87,6 +87,20 @@ pnpm --filter @test-bench/desktop package   # apps/desktop/dist/app
 - The app is not code-signed: macOS and Windows warn on first open. Installers are a separate release step.
 - On macOS the keychain may ask once to allow the app's bundled Node to read the key `pnpm start` stored.
 
+### Sharing cases between installs
+
+In local mode a team shares test cases and requirements through a folder of JSON files, one folder per
+project (ADR 0018). Set it on the project's **Shared folder** tab, or use **Join a shared folder** on the
+Projects page to create a project from a folder a teammate set up.
+
+- Prefer a folder inside the project's git repository: commit and push the files as you do code. A
+  OneDrive or SharePoint folder also works, but its client can leave conflicted copies.
+- Test Bench only reads and writes the files. It never runs git or the sync client and never shares
+  secrets, runs, results, plans, cycles or defects.
+- Everyone with access to the folder can read the case text: never type passwords into cases.
+- Test Bench syncs at start, on each case save and with **Sync now**. A case changed by two testers is
+  shown as a conflict to resolve with **Keep mine** or **Take theirs**; both versions stay in its history.
+
 ## Adding a project
 
 1. **Projects → New project**, then add its environments (base URL and allowed origins), the local

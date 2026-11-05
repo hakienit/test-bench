@@ -67,6 +67,11 @@ const EXPECTED: Record<string, string> = {
   "POST projects/:id/defects/create": "defects.write",
   "GET projects/:id/jobs": "ai.use",
   "POST jobs/:id/push": "ai.deliver",
+  // TB-032: the shared-folder routes are local-mode only; in hosted mode every signed-in account reaches the handler, which answers 404.
+  "GET tester": "user",
+  "PUT projects/:id/share": "user",
+  "POST projects/:id/share/sync": "user",
+  "POST share/join": "user",
 };
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {

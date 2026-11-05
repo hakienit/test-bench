@@ -82,14 +82,16 @@
       "GET /api/v1/projects/:id",
       "GET /api/v1/projects/:id/environments",
       "GET /api/v1/projects/:id/repositories",
-      "GET /api/v1/projects/:id/secrets"
+      "GET /api/v1/projects/:id/secrets",
+      "GET /api/v1/projects/:id/share"
     ],
     "settings": [
       "GET /api/v1/audit",
       "GET /api/v1/health",
       "GET /api/v1/live",
       "GET /api/v1/me",
-      "GET /api/v1/projects"
+      "GET /api/v1/projects",
+      "GET /api/v1/tester"
     ]
   },
   "with project": {
@@ -152,6 +154,7 @@
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/cases",
       "GET /api/v1/projects/:id/catalog",
+      "GET /api/v1/projects/:id/share",
       "GET /api/v1/projects/:id/suites",
       "GET /api/v1/projects/:id/summary"
     ],
@@ -226,6 +229,7 @@
       "GET /api/v1/projects/:id/environments",
       "GET /api/v1/projects/:id/repositories",
       "GET /api/v1/projects/:id/secrets",
+      "GET /api/v1/projects/:id/share",
       "GET /api/v1/projects/:id/summary"
     ],
     "projects/:id#Repositories": [],
@@ -235,13 +239,15 @@
       "GET /api/v1/projects/:id/quarantine",
       "GET /api/v1/projects/:id/tracker"
     ],
+    "projects/:id#Shared folder": [],
     "settings": [
       "GET /api/v1/audit",
       "GET /api/v1/health",
       "GET /api/v1/live",
       "GET /api/v1/me",
       "GET /api/v1/projects",
-      "GET /api/v1/projects/:id/summary"
+      "GET /api/v1/projects/:id/summary",
+      "GET /api/v1/tester"
     ]
   }
 }

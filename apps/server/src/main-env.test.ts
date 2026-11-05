@@ -60,9 +60,19 @@ console.log("codex-cli 0.0.1");
   // The system names the parent really has, written upper case as a launcher may; on other platforms they only add noise.
   if (process.platform === "win32") Object.assign(env, { SYSTEMROOT: process.env.SystemRoot, WINDIR: process.env.windir, COMSPEC: process.env.ComSpec });
   env[CANARY] = "must-not-reach-children";
-  port = await freePort();
-  server = spawn(process.execPath, [MAIN, "--port", String(port), "--data-dir", join(base, "data"), "--insecure-memory-key", "--insecure-token", TOKEN], { env, stdio: "ignore" });
-  await until("the server to answer /healthz", () => fetch(`http://127.0.0.1:${port}/healthz`).then((r) => r.status === 200, () => false));
+  // Another test file may take the free port first; then this server exits and the other one answers /healthz.
+  // So wait for an answer to this server's own token, and start again on a new port if the server ended.
+  for (let attempt = 1; ; attempt++) {
+    port = await freePort();
+    const child = spawn(process.execPath, [MAIN, "--port", String(port), "--data-dir", join(base, "data"), "--insecure-memory-key", "--insecure-token", TOKEN], { env, stdio: "ignore" });
+    server = child;
+    await until("the server to answer with its own token, or end", async () =>
+      child.exitCode !== null ||
+      (await fetch(`http://127.0.0.1:${port}/api/v1/me`, { headers: { Cookie: "test_bench_session=" + TOKEN } }).then((r) => r.status === 200, () => false)),
+    );
+    if (child.exitCode === null) break;
+    if (attempt === 3) assert.fail("the server ended three times before answering");
+  }
 });
 
 after(async () => {

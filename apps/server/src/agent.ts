@@ -4,6 +4,7 @@ import {
   type AgentJob,
   aiEnabled,
   audit,
+  codeJobsAllowed,
   compareRun,
   createCase,
   createJob,
@@ -139,6 +140,7 @@ export class AgentManager {
     const scenario = input.scenario as ScenarioId;
     const definition = SCENARIO_DEFINITIONS[scenario];
     if (!definition) throw new InputError("scenario", "invalid");
+    if (definition.capability === "write" && !codeJobsAllowed(this.db)) throw new InputError("scenario", "code-jobs-off");
     const agent = input.agent === "codex" || input.agent === "claude" ? input.agent : undefined;
     const provider = chooseProvider(await this.providers(), definition.capability, agent, toolIsolationAllowed(this.db));
     if (!provider) throw new InputError("provider", definition.capability === "write" ? "no-write-provider" : "no-text-provider");

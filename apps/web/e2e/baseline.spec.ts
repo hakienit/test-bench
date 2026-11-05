@@ -133,18 +133,32 @@ function routes(ids: Ids): Array<[string, string, "radio" | "tab" | undefined]> 
   ];
 }
 
+/** A wait bounded well under the test's own timeout, so a hang under load names what it waited for. */
+async function within(what: string, wait: Promise<unknown>) {
+  await wait.catch((error: Error) => {
+    throw new Error(`settle: timed out waiting for ${what}: ${error.message}`);
+  });
+}
+
 async function settle(page: Page) {
   // A click returns before React renders and starts the tab's requests; give them time to begin.
   await page.waitForTimeout(400);
-  await page.waitForLoadState("networkidle");
+  await within("the network to go idle", page.waitForLoadState("networkidle", { timeout: 30_000 }));
   await page.locator("h1").first().waitFor({ timeout: 3000 }).catch(() => {});
-  await page.waitForLoadState("networkidle");
+  await within("the network to go idle after the heading", page.waitForLoadState("networkidle", { timeout: 30_000 }));
   // Members: the roles load apart from the rows, and a row shows its role as plain text until they arrive;
   // wait until every row that can be removed has its role select.
-  await page.waitForFunction(() => {
-    const table = document.querySelector('[aria-label="Members"]');
-    return !table || table.querySelectorAll('button[aria-label^="Remove "]').length === table.querySelectorAll("button[aria-haspopup]").length;
-  });
+  await within(
+    "every Members row to show its role select",
+    page.waitForFunction(
+      () => {
+        const table = document.querySelector('[aria-label="Members"]');
+        return !table || table.querySelectorAll('button[aria-label^="Remove "]').length === table.querySelectorAll("button[aria-haspopup]").length;
+      },
+      undefined,
+      { timeout: 30_000 },
+    ),
+  );
 }
 
 /** Loads each route fresh (so the app start counts), then each further tab of it; `measure` sees every step. */

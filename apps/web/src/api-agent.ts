@@ -4,6 +4,8 @@ import type { Step } from "./api-testing";
 export type Scenario = "cases-from-requirements" | "automate-cases" | "triage-failures" | "fix-tests" | "coverage-gaps";
 export type JobStatus = "running" | "review" | "accepted" | "rejected" | "committed" | "pushed" | "merge-request" | "failed" | "cancelled";
 
+export const CODE_JOBS_OFF = "Code jobs are off. An admin can turn them on in AI settings.";
+
 export const SCENARIOS: Array<{ id: Scenario; label: string; capability: "text" | "write"; description: string }> = [
   { id: "cases-from-requirements", label: "Write cases from a requirement", capability: "text", description: "Paste or load an FRD section; review the proposed cases before any is created." },
   { id: "coverage-gaps", label: "Find coverage gaps", capability: "text", description: "Compare requirements with their cases and propose the missing ones." },
@@ -65,6 +67,12 @@ export interface Job {
   events?: Array<{ seq: number; at: string; code: string; detail: Record<string, unknown> }>;
 }
 
+export interface AgentSettings {
+  enabled: boolean;
+  allowToolIsolation: boolean;
+  codeJobs: boolean;
+}
+
 export interface Remote {
   provider: "gitlab" | "github";
   baseUrl: string;
@@ -79,9 +87,8 @@ export const agentApi = {
   providers: () => request<Provider[]>("GET", "/agent/providers"),
   verify: (id: string, model?: string) =>
     request<{ passed: boolean; inconclusive?: boolean; checks: Array<{ name: string; passed: boolean; informational?: boolean }>; costUsd: number }>("POST", `/agent/providers/${id}/verify`, { model }),
-  settings: () => request<{ enabled: boolean; allowToolIsolation: boolean }>("GET", "/agent/settings"),
-  setSettings: (input: { enabled?: boolean; allowToolIsolation?: boolean }) =>
-    request<{ enabled: boolean; allowToolIsolation: boolean }>("PUT", "/agent/settings", input),
+  settings: () => request<AgentSettings>("GET", "/agent/settings"),
+  setSettings: (input: Partial<AgentSettings>) => request<AgentSettings>("PUT", "/agent/settings", input),
   jobs: (projectId: string) => request<Job[]>("GET", `/projects/${projectId}/jobs`),
   start: (projectId: string, input: Input) => request<Job>("POST", `/projects/${projectId}/jobs`, input),
   job: (id: string) => request<Job>("GET", `/jobs/${id}`),
@@ -118,6 +125,7 @@ export const agentApi = {
 Object.assign(MESSAGES, {
   "ai-disabled": "AI is switched off for this workspace.",
   "agent-busy": "Two agent jobs are already running. Wait for one to finish.",
+  "code-jobs-off": CODE_JOBS_OFF,
   "no-text-provider": "No verified AI provider. Verify one in the provider list first.",
   "no-write-provider":
     "No code-changing provider is ready: verify Claude Code restricted mode and allow tool-level isolation, or install Codex CLI or use Claude Code on macOS, Linux or WSL2.",

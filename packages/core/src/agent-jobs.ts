@@ -98,6 +98,16 @@ export function setToolIsolationAllowed(db: Db, allowed: boolean) {
   audit(db, allowed ? "ai.tool-isolation.allow" : "ai.tool-isolation.forbid", "workspace");
 }
 
+/** Whether new code (write) jobs may start. Off until an admin turns it on; text jobs are unaffected. */
+export function codeJobsAllowed(db: Db): boolean {
+  return getMeta(db, "ai.codeJobs") === "true";
+}
+
+export function setCodeJobsAllowed(db: Db, allowed: boolean) {
+  setMeta(db, "ai.codeJobs", allowed ? "true" : "false");
+  audit(db, allowed ? "ai.code-jobs.allow" : "ai.code-jobs.forbid", "workspace");
+}
+
 export function createJob(
   db: Db,
   input: {

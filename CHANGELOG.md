@@ -19,7 +19,8 @@ First release. Test Bench is a desktop app that runs on each tester's computer (
 - Test management: versioned cases, requirements and traceability, import and export (JSON, CSV, XLSX,
   PDF, DOCX), plans, cycles, manual execution, quarantine, defects linked to GitLab or Jira, reports.
 - AI workbench: text jobs that return proposals a person accepts, and code jobs on an agent branch that
-  move on only by hand (diff review, verification run, commit, push, merge request).
+  move on only by hand (diff review, verification run, commit, push, merge request). Code jobs are off by
+  default; an admin turns them on.
 
 ### Notes for this release
 
@@ -29,6 +30,9 @@ First release. Test Bench is a desktop app that runs on each tester's computer (
 - The hosted team instance (accounts and roles, connected GitLab repositories, a confined container per run, PDF printing in its own service) is not part of 0.1.0; its code, `deploy/` and CI jobs stay in the repository.
 
 ### Known issues
+
+- AI code jobs have open isolation risks (an agent process that outlives the job can change the worktree before
+  the verification run); they are off by default and should be turned on only for trusted repositories and models.
 
 - The installers are unsigned. macOS (Gatekeeper) and Windows (SmartScreen) warn on first open; docs/install.md shows the steps past each warning. Intel Macs, Windows on ARM and Linux arm64 have no installer.
 - The installers were checked by hand with apps/desktop/e2e/RELEASE-CHECKLIST.md on macOS 14, Windows 11 and Ubuntu 24; the OS versions used and each step not verified are listed in that release's checklist record.

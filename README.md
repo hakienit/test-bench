@@ -162,6 +162,11 @@ agent's code, so the UI asks you to read the diff first. Agent pushes go only to
 repository's agent prefix (default `test/ai-`, set in the repository's Delivery settings), never force,
 never merge. The workspace switch on the Workbench page turns AI off entirely.
 
+Code jobs are off by default in 0.1.0: an admin (in local mode, the person at the computer) turns them on with
+**Allow AI code jobs** on the Workbench page. They still have open isolation risks on every platform, for example
+an agent process that outlives the job can change the worktree before the verification run; use them only with
+repositories and models you trust.
+
 ## Design system rules
 
 - Components use only the semantic colour tokens in `packages/ui/src/styles.css` (`bg-surface`,

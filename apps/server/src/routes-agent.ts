@@ -1,9 +1,11 @@
-import { aiEnabled, getJob, setToolIsolationAllowed, toolIsolationAllowed, getProject, getRemote, getRepository, listJobEvents, listJobs, setAiEnabled, setRemote } from "@test-bench/core";
+import { aiEnabled, codeJobsAllowed, type Db, getJob, setCodeJobsAllowed, setToolIsolationAllowed, toolIsolationAllowed, getProject, getRemote, getRepository, listJobEvents, listJobs, setAiEnabled, setRemote } from "@test-bench/core";
 import { extractText } from "@test-bench/cases";
 import { query, type Route } from "./api.ts";
 import { HttpError, readBuffer, readJson } from "./http.ts";
 
 const ID = "([0-9a-f-]{36})";
+
+const settings = (db: Db) => ({ enabled: aiEnabled(db), allowToolIsolation: toolIsolationAllowed(db), codeJobs: codeJobsAllowed(db) });
 
 export const agentRoutes: Route[] = [
   [
@@ -28,7 +30,7 @@ export const agentRoutes: Route[] = [
       return { text: result.text };
     },
   ],
-  ["GET", /^\/api\/v1\/agent\/settings$/, (c) => ({ enabled: aiEnabled(c.db), allowToolIsolation: toolIsolationAllowed(c.db) })],
+  ["GET", /^\/api\/v1\/agent\/settings$/, (c) => settings(c.db)],
   [
     "PUT",
     /^\/api\/v1\/agent\/settings$/,
@@ -36,7 +38,8 @@ export const agentRoutes: Route[] = [
       const body = await readJson(r);
       if (typeof body.enabled === "boolean") setAiEnabled(c.db, body.enabled);
       if (typeof body.allowToolIsolation === "boolean") setToolIsolationAllowed(c.db, body.allowToolIsolation);
-      return { enabled: aiEnabled(c.db), allowToolIsolation: toolIsolationAllowed(c.db) };
+      if (typeof body.codeJobs === "boolean") setCodeJobsAllowed(c.db, body.codeJobs);
+      return settings(c.db);
     },
   ],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/jobs$`), (c, [id]) => (getProject(c.db, id!), listJobs(c.db, id!))],

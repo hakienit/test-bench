@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -18,10 +18,12 @@ import {
   InputError,
   listCases,
   listJobEvents,
+  listAudit,
   openDb,
   prepareDataDir,
   saveResults,
   setAiEnabled,
+  setCodeJobsAllowed,
   updateJob,
   updateRunStatus,
 } from "@test-bench/core";
@@ -58,6 +60,7 @@ before(async () => {
   base = await mkdtemp(join(tmpdir(), "tb-agent-api-"));
   const dataDir = await prepareDataDir(join(base, "data"));
   db = openDb(dataDir);
+  setCodeJobsAllowed(db, true); // off by default (TB-036); the tests below start code jobs
   const vault = Vault.open(db, new MemoryProvider());
   runs = new RunManager(db, vault, dataDir);
   agent = new AgentManager(db, vault, runs, dataDir);
@@ -151,6 +154,29 @@ test("the AI switch stops new jobs", async () => {
   } finally {
     setAiEnabled(db, true);
   }
+});
+
+test("TB-036: with code jobs off a write scenario is refused before any worktree; text jobs still start", async () => {
+  const [aiCase] = listCases(db, projectId);
+  const worktrees = join(base, "data", "worktrees");
+  const existing = await readdir(worktrees).catch(() => []);
+  const jobs = (db.prepare("SELECT COUNT(*) AS n FROM agent_jobs").get() as { n: number }).n;
+  setCodeJobsAllowed(db, false);
+  try {
+    for (const scenario of ["automate-cases", "fix-tests"])
+      await assert.rejects(
+        agent.start(projectId, { scenario, suiteId, caseIds: [aiCase!.id] }),
+        (e: unknown) => e instanceof InputError && e.code === "code-jobs-off" && e.field === "scenario",
+      );
+    assert.deepEqual(await readdir(worktrees).catch(() => []), existing);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM agent_jobs").get() as { n: number }).n, jobs, "no job row is left");
+    const text = await agent.start(projectId, { scenario: "coverage-gaps" });
+    assert.equal((await settled(text.id)).status, "review");
+  } finally {
+    setCodeJobsAllowed(db, true);
+  }
+  const actions = listAudit(db).map((entry) => entry.action);
+  assert.ok(actions.includes("ai.code-jobs.forbid") && actions.includes("ai.code-jobs.allow"));
 });
 
 test("a write job works in its worktree and moves on only through verify, commit, push and merge request", async () => {

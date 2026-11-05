@@ -33,7 +33,9 @@ test("AI workbench: proposals need acceptance; a code job goes through diff, ver
   await expect(page.getByRole("status").filter({ hasText: "Created 1 case(s)" })).toBeVisible();
   await axe(page);
 
-  // A code job: diff, then verification before commit, then push.
+  // A code job: diff, then verification before commit, then push. Code jobs are off by default (TB-036): this test switches them on itself.
+  const settings = await page.request.put("/api/v1/agent/settings", { data: { codeJobs: true }, headers: { Origin: origin } });
+  expect(settings.status()).toBe(200);
   await page.goto("/#/ai/new");
   await page.getByRole("radio", { name: /Automate approved cases/ }).check();
   await page.locator("label", { has: page.getByRole("checkbox", { name: /CHK-01/ }) }).click();
@@ -82,4 +84,55 @@ test("AI workbench: proposals need acceptance; a code job goes through diff, ver
   const branches = execFileSync("git", ["branch"], { cwd: join(repoPath, "..", "remote.git"), encoding: "utf8" });
   expect(branches).toMatch(/test\/ai-automate-approved-cases-/);
   await axe(page);
+});
+
+test("TB-036: with code jobs off the code scenarios are unavailable; the switch and its confirm turn them on", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto("/?token=" + TOKEN);
+  const origin = new URL(page.url()).origin;
+  const put = (data: object) => page.request.put("/api/v1/agent/settings", { data, headers: { Origin: origin } });
+  const post = (path: string, data: object) => page.request.post("/api/v1" + path, { data, headers: { Origin: origin } }).then((r) => r.json());
+  await post("/projects", { name: "Code gate" });
+  expect((await put({ codeJobs: false })).status()).toBe(200);
+  expect(((await (await page.request.get("/api/v1/agent/settings")).json()) as { codeJobs: boolean }).codeJobs).toBe(false);
+
+  await page.goto("/#/ai/new");
+  await chooseProject(page, "Code gate");
+  const automate = page.getByRole("radio", { name: /Automate approved cases/ });
+  const fix = page.getByRole("radio", { name: /Fix failing or flaky tests/ });
+  await expect(automate).toBeDisabled({ timeout: 15_000 });
+  await expect(fix).toBeDisabled();
+  await expect(page.getByRole("radio", { name: /Write cases from a requirement/ })).toBeEnabled();
+  await expect(page.locator("label", { has: automate })).toContainText("Unavailable. Code jobs are off. An admin can turn them on in AI settings.");
+  const code = page.getByRole("switch", { name: "Allow AI code jobs" });
+  await expect(code).not.toBeChecked();
+  // The input is visually hidden under its track: click the label, as a person clicks the switch.
+  const toggle = page.locator("label", { has: code });
+  await axe(page);
+
+  // Cancel in the confirm dialog changes nothing.
+  await toggle.click();
+  const confirm = page.getByRole("dialog", { name: "Allow AI code jobs?" });
+  await expect(confirm).toContainText("known isolation risks");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(code).not.toBeChecked();
+  await expect(automate).toBeDisabled();
+
+  // Confirm turns it on.
+  await toggle.click();
+  await confirm.getByRole("button", { name: "Allow code jobs" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(code).toBeChecked({ timeout: 15_000 });
+  await expect(automate).toBeEnabled();
+  await automate.check();
+  await expect(page.getByRole("button", { name: "Start agent" })).toBeEnabled();
+  await axe(page);
+
+  // Switching off again with a code scenario chosen: Start is disabled and the reason shows.
+  await toggle.click();
+  await expect(code).not.toBeChecked({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "Start agent" })).toBeDisabled();
+  await expect(page.getByRole("alert").filter({ hasText: "Code jobs are off" })).toBeVisible();
+  expect(((await (await page.request.get("/api/v1/agent/settings")).json()) as { codeJobs: boolean }).codeJobs).toBe(false);
 });

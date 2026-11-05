@@ -17,10 +17,11 @@ import {
   TextField,
 } from "@test-bench/ui";
 import { ApiError, errorMessage, runsApi } from "../api";
-import { agentApi, type JobStatus, type Scenario, SCENARIOS } from "../api-agent";
+import { agentApi, CODE_JOBS_OFF, type JobStatus, type Scenario, SCENARIOS } from "../api-agent";
 import { testApi } from "../api-testing";
-import { list, LoadState, NoProject } from "../components";
+import { ConfirmDialog, list, LoadState, NoProject } from "../components";
 import { useResource } from "../hooks";
+import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href, navigate } from "../router";
 import { ago, usePolling } from "../run-ui";
@@ -37,6 +38,9 @@ export const JOB_STATUS: Record<JobStatus, [BadgeTone, string]> = {
   failed: ["danger", "Failed"],
   cancelled: ["neutral", "Cancelled"],
 };
+
+const CODE_JOBS_WARNING =
+  "Code jobs let an AI change files in a worktree and run your suite on them. They have known isolation risks that are not fixed in this version; turn them on only for repositories and models you trust.";
 
 /** `#/ai/new`, `#/ai/drafts` and `#/ai/jobs/:id` (older `#workbench/:id` links too). */
 export function WorkbenchPage({ view, jobId }: { view?: string; jobId?: string }) {
@@ -155,7 +159,13 @@ function FeedIdea({ projectId }: { projectId: string }) {
   const failedRuns = useResource(() => runsApi.runs({ projectId, status: "failed", limit: 30 }), projectId + "-failed");
   const runItems = (failedRuns.data?.items ?? []).map((run) => ({ id: run.id, label: `${run.label} · ${run.failed} failed · ${ago(run.createdAt)}` }));
   const suiteItems = (suites.data ?? []).filter((suite) => suite.repositoryId && suite.kind !== "lighthouse").map((suite) => ({ id: suite.id, label: suite.name }));
-  const writeReady = Boolean(providers.data?.some((p) => p.capability === "write" && p.verified && (p.isolation === "os" || settings.data?.allowToolIsolation)));
+  const writeReady = Boolean(
+    settings.data?.codeJobs && providers.data?.some((p) => p.capability === "write" && p.verified && (p.isolation === "os" || settings.data?.allowToolIsolation)),
+  );
+  const codeOff = Boolean(settings.data && !settings.data.codeJobs);
+  const { hosted, user } = useMe();
+  const canChangeAi = !hosted || Boolean(user?.admin);
+  const [confirmCode, setConfirmCode] = useState(false);
   const textReady = Boolean(providers.data?.some((p) => p.verified));
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -192,11 +202,14 @@ function FeedIdea({ projectId }: { projectId: string }) {
         title="Feed idea"
         description="AI proposes; you decide. Text jobs return drafts, code jobs work in their own worktree and stop at the review gate."
         actions={
-          settings.data && (
+          settings.data &&
+          (canChangeAi ? (
             <Switch className="h-8" isSelected={settings.data.enabled} onChange={(enabled) => agentApi.setSettings({ enabled }).then(settings.reload, (error) => setNotice(errorMessage(error)))}>
               AI enabled
             </Switch>
-          )
+          ) : (
+            <span className="text-xs text-fg-muted">AI enabled: {settings.data.enabled ? "On" : "Off"}</span>
+          ))
         }
       />
       {notice && (
@@ -210,27 +223,50 @@ function FeedIdea({ projectId }: { projectId: string }) {
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-1.5 text-xs font-semibold text-fg">What should the agent do?</legend>
               <div className="grid gap-2 md:grid-cols-2">
-                {SCENARIOS.map((item) => (
-                  <label
-                    key={item.id}
-                    className={
-                      "flex cursor-default gap-2.5 rounded-xl border px-3 py-2.5 text-xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus " +
-                      (scenario === item.id ? "border-accent bg-accent-subtle" : "border-border hover:bg-surface-muted")
-                    }
-                  >
-                    <input type="radio" name="scenario" value={item.id} checked={scenario === item.id} onChange={() => setScenario(item.id)} className="mt-0.5 size-4 shrink-0 self-start accent-[var(--tb-accent)]" />
-                    <span>
-                      <b className="text-fg">{item.label}</b>
-                      <span className="mt-0.5 block text-fg-muted">{item.description}</span>
-                      <Badge tone={item.capability === "write" ? "warning" : "neutral"} className="mt-1.5">
-                        {item.capability === "write" ? "Changes code in a worktree" : "Text only"}
-                      </Badge>
-                    </span>
-                  </label>
-                ))}
+                {SCENARIOS.map((item) => {
+                  const off = item.capability === "write" && codeOff;
+                  return (
+                    <label
+                      key={item.id}
+                      className={
+                        "flex gap-2.5 rounded-xl border px-3 py-2.5 text-xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus " +
+                        (off ? "cursor-not-allowed border-border bg-surface-muted" : "cursor-default ") +
+                        (!off && scenario === item.id ? "border-accent bg-accent-subtle" : !off ? "border-border hover:bg-surface-muted" : "")
+                      }
+                    >
+                      <input
+                        type="radio"
+                        name="scenario"
+                        value={item.id}
+                        checked={scenario === item.id}
+                        disabled={off}
+                        aria-describedby={off ? "code-jobs-off-" + item.id : undefined}
+                        onChange={() => setScenario(item.id)}
+                        className="mt-0.5 size-4 shrink-0 self-start accent-[var(--tb-accent)]"
+                      />
+                      <span>
+                        <b className="text-fg">{item.label}</b>
+                        <span className="mt-0.5 block text-fg-muted">{item.description}</span>
+                        <Badge tone={item.capability === "write" ? "warning" : "neutral"} className="mt-1.5">
+                          {item.capability === "write" ? "Changes code in a worktree" : "Text only"}
+                        </Badge>
+                        {off && (
+                          <span id={"code-jobs-off-" + item.id} className="mt-1.5 block font-semibold text-warning-fg">
+                            Unavailable. {CODE_JOBS_OFF}
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
             </fieldset>
-            {definition.capability === "write" && !writeReady && (
+            {definition.capability === "write" && codeOff && (
+              <p role="alert" className="rounded-lg bg-warning-subtle px-3 py-2 text-xs text-warning-fg">
+                {CODE_JOBS_OFF}
+              </p>
+            )}
+            {definition.capability === "write" && !codeOff && !writeReady && (
               <p role="alert" className="rounded-lg bg-warning-subtle px-3 py-2 text-xs text-warning-fg">
                 No code-changing provider is ready: verify one on the right, and for Claude Code restricted mode also allow tool-level isolation.
               </p>
@@ -307,13 +343,13 @@ function FeedIdea({ projectId }: { projectId: string }) {
               <TextField name="model" label="Model" description="Empty: the agent CLI's default." />
               <TextField name="budgetUsd" label="Budget (USD)" defaultValue="2" isInvalid={!!errors.budgetUsd} errorMessage={errors.budgetUsd} />
             </div>
-            {(errors.form || errors.provider || errors.ai) && (
+            {(errors.form || errors.provider || errors.ai || errors.scenario) && (
               <p role="alert" className="text-xs text-danger-fg">
-                {errors.form ?? errors.provider ?? errors.ai}
+                {errors.form ?? errors.provider ?? errors.ai ?? errors.scenario}
               </p>
             )}
             <div>
-              <Button type="submit" size="lg" isDisabled={busy}>
+              <Button type="submit" size="lg" isDisabled={busy || (definition.capability === "write" && codeOff)}>
                 <Sparkles aria-hidden="true" />
                 {busy ? "Starting…" : "Start agent"}
               </Button>
@@ -371,18 +407,46 @@ function FeedIdea({ projectId }: { projectId: string }) {
           </ul>
           {settings.data && (
             <div className="flex flex-col gap-1.5 rounded-lg bg-warning-subtle px-3 py-2.5">
-              <Switch
-                className="min-h-6"
-                isSelected={settings.data.allowToolIsolation}
-                onChange={(allowToolIsolation) => agentApi.setSettings({ allowToolIsolation }).then(settings.reload, (error) => setNotice(errorMessage(error)))}
-              >
-                Allow code jobs on tool-level isolation
-              </Switch>
+              {canChangeAi ? (
+                <Switch
+                  className="min-h-6"
+                  isSelected={settings.data.allowToolIsolation}
+                  onChange={(allowToolIsolation) => agentApi.setSettings({ allowToolIsolation }).then(settings.reload, (error) => setNotice(errorMessage(error)))}
+                >
+                  Allow code jobs on tool-level isolation
+                </Switch>
+              ) : (
+                <span className="text-xs font-semibold text-fg">Allow code jobs on tool-level isolation: {settings.data.allowToolIsolation ? "On" : "Off"}</span>
+              )}
               <p className="text-[11px] text-warning-fg">
                 Claude Code's restricted mode keeps the agent to file tools inside its worktree. Claude Code enforces that, not the operating system. The agent never gets secrets, and you review the diff before anything runs.
               </p>
             </div>
           )}
+          {settings.data && (
+            <div className="flex flex-col gap-1.5 rounded-lg bg-warning-subtle px-3 py-2.5">
+              {canChangeAi ? (
+                <Switch
+                  className="min-h-6"
+                  isSelected={settings.data.codeJobs}
+                  onChange={(on) => (on ? setConfirmCode(true) : agentApi.setSettings({ codeJobs: false }).then(settings.reload, (error) => setNotice(errorMessage(error))))}
+                >
+                  Allow AI code jobs
+                </Switch>
+              ) : (
+                <span className="text-xs font-semibold text-fg">Allow AI code jobs: {settings.data.codeJobs ? "On" : "Off"}</span>
+              )}
+              <p className="text-[11px] text-warning-fg">{CODE_JOBS_WARNING}</p>
+            </div>
+          )}
+          <ConfirmDialog
+            title="Allow AI code jobs?"
+            body={CODE_JOBS_WARNING}
+            confirmLabel="Allow code jobs"
+            isOpen={confirmCode}
+            onOpenChange={setConfirmCode}
+            onConfirm={() => agentApi.setSettings({ codeJobs: true }).then(settings.reload)}
+          />
         </aside>
       </div>
     </>

@@ -5,7 +5,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { bootstrapAdmin, createProject, createRun, createSuite, openDb, prepareDataDir, updateRunStatus, type Db } from "@test-bench/core";
+import { bootstrapAdmin, createProject, createRun, createSuite, listAudit, openDb, prepareDataDir, updateRunStatus, type Db } from "@test-bench/core";
 import { MemoryProvider, Vault } from "@test-bench/vault";
 import { AgentManager } from "./agent.ts";
 import { RunManager } from "./runs.ts";
@@ -187,6 +187,13 @@ test("hosted: accounts sign in, roles decide what each one may do, and external 
     assert.equal((await call("GET", `/api/v1/projects/${project.id}/jobs`, as(client.cookie))).status, 403);
     assert.equal((await call("PATCH", `/api/v1/cases/${JSON.parse(item.body).id}`, { ...as(client.cookie), body: { title: "x" } })).status, 403);
     assert.equal((await call("GET", "/api/v1/users", as(client.cookie))).status, 403);
+    // TB-036: only an admin switches code jobs on.
+    const switchOn = { body: { codeJobs: true } };
+    assert.equal((await call("PUT", "/api/v1/agent/settings", { ...as(lead.cookie), ...switchOn })).status, 403);
+    assert.equal((await call("PUT", "/api/v1/agent/settings", { ...as(tester.cookie), ...switchOn })).status, 403);
+    assert.equal((await call("PUT", "/api/v1/agent/settings", { port: hostedPort, session: false, ...switchOn })).status, 401);
+    assert.equal(JSON.parse((await call("GET", "/api/v1/agent/settings", as(admin.cookie))).body).codeJobs, false, "refused calls changed nothing");
+    assert.equal(JSON.parse((await call("PUT", "/api/v1/agent/settings", { ...as(admin.cookie), ...switchOn })).body).codeJobs, true);
 
     const outsider = await login("outsider");
     assert.deepEqual(JSON.parse((await call("GET", "/api/v1/projects", as(outsider.cookie))).body), []);
@@ -205,6 +212,24 @@ test("hosted: accounts sign in, roles decide what each one may do, and external 
     hostedDb.close();
     await rm(hostedBase, { recursive: true, force: true });
   }
+});
+
+test("TB-036: code jobs are off by default; the settings route switches them and audits it", async () => {
+  const read = async () => JSON.parse((await call("GET", "/api/v1/agent/settings")).body);
+  assert.equal((await read()).codeJobs, false);
+  // Over HTTP a write scenario answers code-jobs-off while off; once on, it gets past the switch (this server has no agent CLI).
+  const project = createProject(db, { name: "Code jobs" });
+  const start = async () => JSON.parse((await call("POST", `/api/v1/projects/${project.id}/jobs`, { body: { scenario: "fix-tests" } })).body);
+  assert.deepEqual(await start(), { error: "code-jobs-off", field: "scenario" });
+  const on =await call("PUT", "/api/v1/agent/settings", { body: { codeJobs: true } });
+  assert.deepEqual([on.status, JSON.parse(on.body).codeJobs], [200, true]);
+  assert.equal((await read()).codeJobs, true);
+  assert.notEqual((await start()).error, "code-jobs-off");
+  // A body without the field, or with a non-boolean, leaves it alone.
+  await call("PUT", "/api/v1/agent/settings", { body: { codeJobs: "no" } });
+  assert.equal((await read()).codeJobs, true);
+  assert.equal(JSON.parse((await call("PUT", "/api/v1/agent/settings", { body: { codeJobs: false } })).body).codeJobs, false);
+  assert.deepEqual(listAudit(db).filter((entry) => entry.action.startsWith("ai.code-jobs.")).map((entry) => entry.action), ["ai.code-jobs.forbid", "ai.code-jobs.allow"]);
 });
 
 test("sends security headers", async () => {

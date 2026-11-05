@@ -409,8 +409,8 @@
         "Write cases from a requirementPaste or load an FRD section; review the proposed cases before any is created.Text only",
         "Find coverage gapsCompare requirements with their cases and propose the missing ones.Text only",
         "Triage a failed runClassify each failure as defect, flaky, environment or intended change.Text only",
-        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktree",
-        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktree"
+        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktreeUnavailable. Code jobs are off. An admin can turn them on in AI settings.",
+        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktreeUnavailable. Code jobs are off. An admin can turn them on in AI settings."
       ],
       "buttons": [
         "Load PDF, DOCX, TXT or MD",
@@ -1184,8 +1184,8 @@
         "Write cases from a requirementPaste or load an FRD section; review the proposed cases before any is created.Text only",
         "Find coverage gapsCompare requirements with their cases and propose the missing ones.Text only",
         "Triage a failed runClassify each failure as defect, flaky, environment or intended change.Text only",
-        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktree",
-        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktree"
+        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktreeUnavailable. Code jobs are off. An admin can turn them on in AI settings.",
+        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktreeUnavailable. Code jobs are off. An admin can turn them on in AI settings."
       ],
       "buttons": [
         "Load PDF, DOCX, TXT or MD",
@@ -1947,8 +1947,8 @@
         "Write cases from a requirementPaste or load an FRD section; review the proposed cases before any is created.Text only",
         "Find coverage gapsCompare requirements with their cases and propose the missing ones.Text only",
         "Triage a failed runClassify each failure as defect, flaky, environment or intended change.Text only",
-        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktree",
-        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktree"
+        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktreeUnavailable. Code jobs are off. An admin can turn them on in AI settings.",
+        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktreeUnavailable. Code jobs are off. An admin can turn them on in AI settings."
       ],
       "buttons": [
         "Load PDF, DOCX, TXT or MD",
@@ -2568,8 +2568,8 @@
         "Write cases from a requirementPaste or load an FRD section; review the proposed cases before any is created.Text only",
         "Find coverage gapsCompare requirements with their cases and propose the missing ones.Text only",
         "Triage a failed runClassify each failure as defect, flaky, environment or intended change.Text only",
-        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktree",
-        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktree"
+        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktreeUnavailable. Code jobs are off. An admin can turn them on in AI settings.",
+        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktreeUnavailable. Code jobs are off. An admin can turn them on in AI settings."
       ],
       "buttons": [
         "Load PDF, DOCX, TXT or MD",
@@ -3145,8 +3145,8 @@
         "Write cases from a requirementPaste or load an FRD section; review the proposed cases before any is created.Text only",
         "Find coverage gapsCompare requirements with their cases and propose the missing ones.Text only",
         "Triage a failed runClassify each failure as defect, flaky, environment or intended change.Text only",
-        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktree",
-        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktree"
+        "Automate approved casesThe agent writes tests in its own worktree; you review, verify and deliver.Changes code in a worktreeUnavailable. Code jobs are off. An admin can turn them on in AI settings.",
+        "Fix failing or flaky testsThe agent repairs tests in its own worktree; you review, verify and deliver.Changes code in a worktreeUnavailable. Code jobs are off. An admin can turn them on in AI settings."
       ],
       "buttons": [
         "Load PDF, DOCX, TXT or MD",

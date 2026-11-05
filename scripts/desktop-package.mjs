@@ -316,6 +316,8 @@ export async function main(argv = process.argv.slice(2)) {
     writeFileSync(config, `${JSON.stringify({ extends: "file:electron-builder.yml", electronDownload: { checksums } }, null, 2)}\n`);
   }
   const args = values.installer ? installerArgs(target) : ["--dir", ...installerArgs(target).filter((arg) => arg.startsWith("--"))];
+  // A .deb needs a homepage; the release host's origin, never a value in tracked files.
+  if (values["release-source"] !== undefined) electron.push(`-c.extraMetadata.homepage=${new URL(values["release-source"]).origin}`);
   const out = join(desktop, "dist", "app");
   const installer = join(out, fileName);
   if (values.installer) rmSync(installer, { force: true }); // "produced" means by this run

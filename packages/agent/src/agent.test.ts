@@ -161,7 +161,8 @@ setTimeout(() => {}, 60_000);`,
   const started = Date.now();
   try {
     await assert.rejects(runAgent({ provider: provider(wrapper, "text"), prompt: "x", signal: new AbortController().signal, timeoutMs: 1000 }), /agent-timeout/);
-    assert.ok(Date.now() - started <= 1000 + 5000, "the job ends within the deadline plus the 3 s grace, not when the detached child exits");
+    // The detached child lives 60 s; 20 s tells the two apart with room for a loaded runner (6.04 s was seen).
+    assert.ok(Date.now() - started <= 20_000, "the job ends near the deadline plus the 3 s grace, not when the detached child exits");
   } finally {
     const pid = Number(await readFile(pidFile, "utf8").catch(() => "0"));
     if (pid) {

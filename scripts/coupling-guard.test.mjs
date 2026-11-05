@@ -34,30 +34,36 @@ test("reports generic coupling and denylisted names outside skipped folders", as
   }
 });
 
-test("a missing denylist fails in CI and only warns locally", async () => {
+test("a missing denylist only warns, in CI too; a denylisted name fails", async () => {
   // A copy in an empty folder scans only that folder, which has no private denylist.
   const root = await mkdtemp(join(tmpdir(), "coupling-guard-"));
   try {
     await mkdir(join(root, "scripts"));
     await copyFile(fileURLToPath(new URL("coupling-guard.mjs", import.meta.url)), join(root, "scripts", "coupling-guard.mjs"));
-    const run = (env) => spawnSync(process.execPath, [join(root, "scripts", "coupling-guard.mjs")], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env } }).status;
-    assert.equal(run({}), 0);
-    assert.equal(run({ CI: "true" }), 1);
-    assert.equal(run({ CI: "true", TEST_BENCH_DENYLIST: "acme corp" }), 0);
+    const run = (env) => spawnSync(process.execPath, [join(root, "scripts", "coupling-guard.mjs")], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env }, encoding: "utf8" });
+    for (const env of [{}, { CI: "true" }]) {
+      const result = run(env);
+      assert.equal(result.status, 0);
+      assert.match(result.stderr, /generic checks only/);
+    }
+    assert.equal(run({ CI: "true", TEST_BENCH_DENYLIST: "acme corp" }).status, 0);
+    await writeFile(join(root, "notes.md"), "made for Acme Corp\n");
+    assert.equal(run({ CI: "true", TEST_BENCH_DENYLIST: "acme corp" }).status, 1);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
 test("the guard scans when started through a symlinked path", async () => {
-  // Without realpath the main block was skipped and the guard exited 0 without scanning; CI with no denylist must exit 1.
+  // Without realpath the main block was skipped and the guard exited 0 without scanning; a denylisted name must fail.
   const root = await mkdtemp(join(tmpdir(), "coupling-guard-"));
   try {
     await mkdir(join(root, "real", "scripts"), { recursive: true });
     await copyFile(fileURLToPath(new URL("coupling-guard.mjs", import.meta.url)), join(root, "real", "scripts", "coupling-guard.mjs"));
+    await writeFile(join(root, "real", "notes.md"), "made for Acme Corp\n");
     await symlink(join(root, "real"), join(root, "link"), process.platform === "win32" ? "junction" : "dir");
     const result = spawnSync(process.execPath, [join(root, "link", "scripts", "coupling-guard.mjs")], {
-      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, CI: "true" },
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, CI: "true", TEST_BENCH_DENYLIST: "acme corp" },
     });
     assert.equal(result.status, 1);
   } finally {

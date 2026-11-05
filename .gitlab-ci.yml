@@ -1,5 +1,5 @@
 # TEST_BENCH_DENYLIST (CI/CD variable, one pattern per line) holds the client and vendor names the
-# coupling guard blocks; it is kept out of the repository.
+# coupling guard blocks; it is kept out of the repository. Optional: without it the guard runs its generic checks only.
 
 stages: [test, image, deploy, smoke]
 

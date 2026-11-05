@@ -97,8 +97,8 @@ Replace `<env>` with `dev`, `staging` or `production`.
      environment; `DEV_` too);
    - `ACR_USERNAME`, `ACR_PASSWORD`: protected, scope `registry`;
    - `DEV_URL`, `STG_URL`, `PROD_URL` and `ACR_LOGIN_SERVER`: protected, scope `*`;
-   - `TEST_BENCH_DENYLIST`: NOT protected, scope `*`. Merge request pipelines run on unprotected refs and
-     need it; `check` fails without it.
+   - `TEST_BENCH_DENYLIST` (optional): NOT protected, scope `*`. Without it `check` runs the generic coupling
+     checks only and client names are checked only by the pre-commit hook.
 
    A URL or a registry host is not a secret, and `check` and the smoke jobs declare no `environment:`, so
    a scoped value would never reach them.

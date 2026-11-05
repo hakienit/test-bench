@@ -40,9 +40,10 @@ Pitfalls
 - Do not weaken an assertion to go green; a flaky test is a defect to fix or report.
 - Local mode has no accounts: hosted tests must not use the local e2e server on port 4395.
 
-Tests that hold under load (`pnpm check` runs every package's tests at once; seven gate failures in TB-024..028 came from these)
+Tests that hold under load (`pnpm check` runs every package's tests at once; gate failures in TB-024..028 and TB-030..033 came from these)
 - A step that spawns processes (git push, clone, a browser print) gets an explicit wait like its neighbours (`{ timeout: 30_000 }`); the 5 s default is the idle-machine time.
 - Raw `http.request` helpers in server tests pass `agent: false`: the server closes idle keep-alive sockets after 5 s, and a slow seed between calls reuses a dead one (`ECONNRESET`).
 - Child process output arrives after its side effects: poll the log for the line (`until(...)`), never read it once after a file disappears.
 - Pages using `useMe()` render the local text until `/me` answers: wait for `/me` in local tests too, or a local assertion proves nothing; wrap renders in `MeProvider`.
+- Every `waitForFunction`, `expect.poll` or hand-written wait loop gets its own timeout, well under the test's, and a message naming what it waited for: a wait bounded only by the test timeout hangs for minutes under load and then reports the timeout, not the cause.
 - Vitest: a click on a pending React Aria button uses `fireEvent.click` (a pointer click leaves an 80 ms timer that fires after the button is enabled); `evaluateAll` reads only `isConnected` nodes.

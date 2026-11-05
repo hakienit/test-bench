@@ -137,7 +137,8 @@ function engineHandler(req: IncomingMessage, body: string): [number, unknown] {
 function call(path: string, body?: unknown, onResponse?: (status: number) => void, socket = launcherSocket) {
   let req: ReturnType<typeof request>;
   const done = new Promise<{ status: number; text: string; lines: any[] }>((resolve, reject) => {
-    req = request({ socketPath: socket, method: body === undefined ? "GET" : "POST", path }, (res) => {
+    // A fresh socket per call: a reused keep-alive socket the launcher already closed resets on a loaded runner.
+    req = request({ socketPath: socket, method: body === undefined ? "GET" : "POST", path, agent: false }, (res) => {
       onResponse?.(res.statusCode ?? 0);
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));

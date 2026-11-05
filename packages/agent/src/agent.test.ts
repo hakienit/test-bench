@@ -121,7 +121,8 @@ test("runAgent: text answers come back as JSON, write agents change only their f
 writeFileSync(${JSON.stringify(pidFile)}, String(spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: "inherit", detached: process.platform === "win32" }).pid));
 setTimeout(() => {}, 60_000);`,
   );
-  await assert.rejects(runAgent({ provider: provider(wrapper, "text"), prompt: "x", signal, timeoutMs: 1000 }), /agent-timeout/);
+  // 5 s, not 1: on a loaded runner node needs over a second to start the wrapper and write the pid file.
+  await assert.rejects(runAgent({ provider: provider(wrapper, "text"), prompt: "x", signal, timeoutMs: 5000 }), /agent-timeout/);
   const grandchild = Number(await readFile(pidFile, "utf8"));
   try {
     // A killed process can stay a zombie until it is reaped, so poll briefly.

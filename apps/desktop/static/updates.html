@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Updates - Test Bench</title>
+    <link rel="stylesheet" href="updates.css" />
+  </head>
+  <body>
+    <main>
+      <p class="meta">Installed version: <span id="installed"></span></p>
+
+      <section id="checking" hidden>
+        <h1 tabindex="-1">Checking for updates…</h1>
+        <p>Asking the release page for the newest version.</p>
+      </section>
+
+      <section id="not-configured" hidden>
+        <h1 tabindex="-1">Updates are not set up in this build</h1>
+        <p>This build of Test Bench does not know where to look for new versions. Install new versions by hand.</p>
+      </section>
+
+      <section id="up-to-date" hidden>
+        <h1 tabindex="-1">Up to date</h1>
+        <div class="actions"><button type="button" data-action="check">Check for updates</button></div>
+      </section>
+
+      <section id="available" hidden>
+        <h1 tabindex="-1">Update available</h1>
+        <p id="available-prerelease" class="label" hidden>Pre-release</p>
+        <p>Installed version: <strong id="available-installed"></strong></p>
+        <p>New version: <strong id="available-version"></strong></p>
+        <p id="available-cancelled" role="status" class="notice"></p>
+        <p id="available-no-installer" hidden>
+          There is no installer for this computer. Open the release page to get the new version by hand.
+        </p>
+        <h2 id="notes-title">Release notes</h2>
+        <pre id="notes" tabindex="0" aria-labelledby="notes-title"></pre>
+        <p id="notes-cut" hidden>(shortened)</p>
+        <div class="actions">
+          <button type="button" data-action="download" id="download">Download</button>
+          <button type="button" class="secondary" data-action="release-page" id="available-page">
+            Open release page
+          </button>
+          <button type="button" class="secondary" data-action="later">Later</button>
+          <button type="button" class="secondary" data-action="skip">Skip this version</button>
+        </div>
+      </section>
+
+      <section id="no-installer" hidden>
+        <h1 tabindex="-1">No installer</h1>
+        <p>This version is published, but its installer for this computer is not there yet. Try again later.</p>
+        <div class="actions">
+          <button type="button" class="secondary" data-action="release-page" id="no-installer-page">
+            Open release page
+          </button>
+          <button type="button" data-action="check">Check for updates</button>
+        </div>
+      </section>
+
+      <section id="progress" hidden>
+        <h1 tabindex="-1">Downloading</h1>
+        <p>Version <strong id="progress-version"></strong></p>
+        <ol id="steps" class="steps" aria-label="Steps">
+          <li>Download</li>
+          <li>Check</li>
+          <li>Install</li>
+        </ol>
+
+        <div id="download-block" hidden>
+          <div
+            id="bar"
+            class="bar"
+            role="progressbar"
+            aria-label="Download progress"
+            aria-valuemin="0"
+            aria-valuemax="100"
+          >
+            <div id="bar-fill" class="bar-fill"></div>
+          </div>
+          <p id="progress-percent"></p>
+          <p id="progress-size"></p>
+          <p id="progress-speed"></p>
+          <p id="progress-left"></p>
+          <div class="actions"><button type="button" class="secondary" data-action="cancel">Cancel</button></div>
+        </div>
+
+        <p id="verify-block" hidden>Comparing the file with the published checksum. Nothing is opened yet.</p>
+
+        <div id="ready-block" hidden>
+          <p id="ready-text"></p>
+          <p>
+            Test Bench is not signed, so your computer may show a warning, as it did when you first installed it.
+            Follow the same steps as in the install guide.
+          </p>
+          <div class="actions"><button type="button" data-action="install">Install</button></div>
+        </div>
+      </section>
+
+      <section id="installer-opened" hidden>
+        <h1 tabindex="-1">Finish the install in a terminal</h1>
+        <p>Quit Test Bench first, then run this command in a terminal. Test Bench never runs it for you.</p>
+        <p><code id="command"></code></p>
+        <p id="copied" role="status" class="notice"></p>
+        <div class="actions"><button type="button" class="secondary" data-action="copy">Copy</button></div>
+      </section>
+
+      <section id="failed" hidden>
+        <h1 tabindex="-1">Could not check for updates</h1>
+        <p id="failed-text" class="error"></p>
+        <div class="actions"><button type="button" data-action="retry">Try again</button></div>
+      </section>
+
+      <section id="settings" aria-labelledby="settings-title">
+        <h2 id="settings-title">Settings</h2>
+        <div class="check">
+          <input id="auto-check" type="checkbox" />
+          <label for="auto-check">Check for updates automatically</label>
+        </div>
+        <div class="check">
+          <input id="prerelease" type="checkbox" />
+          <label for="prerelease">Include pre-release versions</label>
+        </div>
+        <p class="hint">
+          The check contacts the release host about once a day. It sends nothing about you, your computer or your
+          projects.
+        </p>
+
+        <form id="token-form" novalidate>
+          <label for="token-input">GitLab access token</label>
+          <input
+            id="token-input"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby="token-help token-unavailable token-error"
+          />
+          <p id="token-help" class="hint">
+            Optional. Only needed when the release page asks you to sign in. Use a read-only token. It is kept in the
+            system keystore and never shown again.
+          </p>
+          <p id="token-unavailable" class="hint" hidden>
+            This computer has no system keystore, so a token cannot be stored here.
+          </p>
+          <p id="token-error" class="error" role="alert"></p>
+          <p>Token: <span id="token-state"></span></p>
+          <div class="actions">
+            <button type="submit" id="token-save">Save token</button>
+            <button type="button" class="secondary" id="token-remove" hidden>Remove token</button>
+          </div>
+        </form>
+      </section>
+    </main>
+    <script src="updates.js"></script>
+  </body>
+</html>

@@ -100,7 +100,7 @@ flowchart TB
 | `packages/agent` | AI providers (Claude Code, Codex), escape probe, git worktrees, commit and branch policy, merge requests | Agents get a credential-free environment |
 | `packages/cli` | `test-bench start, doctor, ingest, secrets import, import-legacy, mcp` | MCP is read-only over stdio (local mode) |
 | `packages/ui` | Design system with Storybook and visual tests | |
-| `apps/desktop` | Electron shell: starts the server on the bundled Node over an IPC channel, launcher page (starting, passphrase, error), dashboard window, quit confirmation | Imports no `@test-bench/*` package; the page has no Node, no preload, no other origin (ADR 0016) |
+| `apps/desktop` | Electron shell: starts the server on the bundled Node over an IPC channel, launcher page (starting, passphrase, error), dashboard window, quit confirmation, Updates window (check of the GitLab release, download, SHA-256 check, start of the installer) | Imports no `@test-bench/*` package; the dashboard has no Node, no preload, no other origin (ADR 0016); the update check runs in the main process, only the Updates and launcher pages have a bridge (ADR 0020) |
 
 ### Server request pipeline
 

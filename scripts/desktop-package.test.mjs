@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  NODE_VERSION, PLATFORMS, checkTarget, electronChecksums, findLinks, includeInStage, installerArgs, installerFileName,
+  NODE_VERSION, PLATFORMS, checkReleaseSource, checkTarget, electronChecksums, findLinks, includeInStage, installerArgs, installerFileName,
   nodeRuntime, removeWorkspaceLinks,
 } from "./desktop-package.mjs";
 
@@ -113,6 +113,25 @@ test("AC1: electron-builder gets the platform, the format and the CPU of each ta
   assert.deepEqual(installerArgs("win32-x64"), ["--win", "nsis", "--x64"]);
   assert.deepEqual(installerArgs("linux-x64"), ["--linux", "deb", "--x64"]);
   assert.throws(() => installerArgs("win32-arm64"), /No desktop build for win32-arm64/);
+});
+
+// TB-033 AC52: the release address is baked in at build time, only when valid.
+test("the release source is https, has no query, fragment or credentials and ends /api/v4/projects/<one segment>", () => {
+  for (const ok of [
+    "https://gitlab.example.test/api/v4/projects/42",
+    "https://gitlab.example.test/api/v4/projects/group%2Ftest-bench",
+    "https://example.test/gitlab/api/v4/projects/42",
+    "https://example.test:8443/api/v4/projects/42",
+  ]) assert.equal(checkReleaseSource(ok), ok);
+  for (const bad of [
+    "", undefined, "gitlab.example.test/api/v4/projects/42", "http://gitlab.example.test/api/v4/projects/42",
+    "http://127.0.0.1:4000/api/v4/projects/42", "https://u:p@gitlab.example.test/api/v4/projects/42",
+    "https://u@gitlab.example.test/api/v4/projects/42", "https://gitlab.example.test/api/v4/projects/42?x=1",
+    "https://gitlab.example.test/api/v4/projects/42?", "https://gitlab.example.test/api/v4/projects/42#a",
+    "https://gitlab.example.test/api/v4/projects/", "https://gitlab.example.test/api/v4/projects/42/",
+    "https://gitlab.example.test/api/v4/projects/a/b", "https://gitlab.example.test/api/v4/projects/42/releases",
+    "https://gitlab.example.test/v4/projects/42", "https://gitlab.example.test/api/v4/projects/4 2",
+  ]) assert.throws(() => checkReleaseSource(bad), /^Error: Not a release source/, String(bad));
 });
 
 test("AC1: a target builds on itself, Windows also on Linux x64, macOS only on a Mac", () => {

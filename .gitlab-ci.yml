@@ -206,7 +206,7 @@ desktop-linux:
     - corepack enable
     - pnpm install --frozen-lockfile --ignore-scripts
     - node scripts/desktop-release.mjs check --tag "$CI_COMMIT_TAG"
-    - node scripts/desktop-package.mjs --installer --target linux-x64 --label "${CI_COMMIT_TAG#v}"
+    - node scripts/desktop-package.mjs --installer --target linux-x64 --label "${CI_COMMIT_TAG#v}" --release-source "$CI_API_V4_URL/projects/$CI_PROJECT_ID"
   artifacts: { paths: [apps/desktop/dist/app/test-bench-*-linux-x64.deb], expire_in: 30 days }
   rules:
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-rc\.\d+)?$/
@@ -231,7 +231,7 @@ desktop-windows:
     - corepack enable
     - pnpm install --frozen-lockfile --ignore-scripts
     - node scripts/desktop-release.mjs check --tag "$CI_COMMIT_TAG"
-    - node scripts/desktop-package.mjs --installer --target win32-x64 --label "${CI_COMMIT_TAG#v}"
+    - node scripts/desktop-package.mjs --installer --target win32-x64 --label "${CI_COMMIT_TAG#v}" --release-source "$CI_API_V4_URL/projects/$CI_PROJECT_ID"
   artifacts: { paths: [apps/desktop/dist/app/test-bench-*-windows-x64-setup.exe], expire_in: 30 days }
   rules:
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-rc\.\d+)?$/

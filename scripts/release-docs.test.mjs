@@ -31,7 +31,7 @@ const install = (() => {
 
 test("AC9: docs/install.md has the seven headings in order", () => {
   const headings = install.split("\n").filter((line) => line.startsWith("## "));
-  assert.deepEqual(headings, ["## Download and check", "## macOS", "## Windows", "## Linux", "## Upgrade", "## Uninstall", "## Not supported in 0.1.0"]);
+  assert.deepEqual(headings, ["## Download and check", "## macOS", "## Windows", "## Linux", "## Updates", "## Upgrade", "## Uninstall", "## Not supported in 0.1.0"]);
 });
 
 test("AC9: the guide names SHA256SUMS, the GitLab release page and the check command for macOS, Windows and Linux", () => {

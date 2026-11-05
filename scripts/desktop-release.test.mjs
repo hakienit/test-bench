@@ -192,7 +192,10 @@ test("AC3, AC7: mac builds the dmg, uploads it and a SHA256SUMS that keeps the C
     };
     const env = { GITLAB_TOKEN: "glpat-secret-value" };
     await run(["mac", "--tag", "v0.1.0"], { env, fetch: gitlab.fetch, git: cleanGit, build, root, platform: "darwin-arm64", log: noLog });
-    assert.deepEqual(builds, [["--installer", "--target", "darwin-arm64", "--label", "0.1.0"]]);
+    assert.deepEqual(builds, [[
+      "--installer", "--target", "darwin-arm64", "--label", "0.1.0",
+      "--release-source", "https://gitlab.example.test/api/v4/projects/group%2Ftest-bench",
+    ]]);
     assert.equal(gitlab.store.get("0.1.0/SHA256SUMS").toString(), `${ciSums}${sha("dmg bytes")}  ${names.dmg}\n`);
     assert.equal(gitlab.store.get("0.1.0/SHA256SUMS.ci").toString(), ciSums);
     assert.deepEqual(gitlab.calls.filter((c) => c.method === "PUT").map((c) => c.url.split("/").at(-1)), [names.dmg, "SHA256SUMS"]);

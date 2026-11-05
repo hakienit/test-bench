@@ -9,7 +9,7 @@ import { defineConfig } from "@playwright/test";
 // On Linux without a user namespace sandbox (a container), set TB_E2E_NO_SANDBOX=1; a display is needed (xvfb-run).
 export default defineConfig({
   testDir: ".",
-  testMatch: "desktop.spec.ts",
+  testMatch: ["desktop.spec.ts", "updates.spec.ts"],
   workers: 1,
   fullyParallel: false,
   // Starting the server (data directory ACL, migrations) and a run takes longer than a browser page.

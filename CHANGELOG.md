@@ -7,6 +7,8 @@ First release. Test Bench is a desktop app that runs on each tester's computer (
 ### Features
 
 - Desktop app: Test Bench in its own window, with no Node or pnpm to install, one installer per system, and the same data directory and OS keystore as `pnpm start`.
+- Update notice: the app checks the release page about once a day, shows a new version with its notes, and
+  downloads and checks its installer with visible progress; the tester starts the install.
 - Shared cases: a project can keep its test cases and requirements in a folder of JSON files (in the
   project's git repository or a synced folder) that every tester's install syncs with; a case changed by
   two testers shows as a conflict to keep or take. Secrets, runs and results stay on each computer.

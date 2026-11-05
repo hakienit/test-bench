@@ -3,6 +3,7 @@
 // 4 electron-builder into apps/desktop/dist/app: unpacked (default) or, with `--installer`, the release file.
 // `--stage-only` stops after step 3. `--target` defaults to this computer; the one cross build is win32-x64 on
 // linux-x64 (CI, Wine). `--label` (X.Y.Z or X.Y.Z-rc.N) defaults to the version in apps/desktop/package.json.
+// `--release-source <url>` writes dist/main/release.json for the app's update check (ADR 0020); without it none.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -60,6 +61,21 @@ export function installerFileName(target, label) {
   if (!INSTALLERS[target]) throw new Error(`No desktop build for ${target}. Supported: ${PLATFORMS.join(", ")}.`);
   if (!/^\d+\.\d+\.\d+(-rc\.\d+)?$/.test(label)) throw new Error(`Not a release label: ${label} (expected X.Y.Z or X.Y.Z-rc.N).`);
   return `test-bench-${label}-${INSTALLERS[target].suffix}`;
+}
+
+// The release address baked into the app (ADR 0020): https, no query, fragment or credentials, ending in
+// /api/v4/projects/<one segment>. The app applies the same rule and treats a bad file as missing.
+export function checkReleaseSource(source) {
+  const bad = new Error("Not a release source: expected https://<host>[/<path>]/api/v4/projects/<id or encoded path>, no query, fragment or credentials.");
+  if (typeof source !== "string" || /[?#\s]/.test(source)) throw bad;
+  let url;
+  try {
+    url = new URL(source);
+  } catch {
+    throw bad;
+  }
+  if (url.protocol !== "https:" || url.username || url.password || !/\/api\/v4\/projects\/[^/]+$/.test(url.pathname)) throw bad;
+  return source;
 }
 
 export function installerArgs(target) {
@@ -246,15 +262,24 @@ export async function main(argv = process.argv.slice(2)) {
       installer: { type: "boolean", default: false },
       label: { type: "string" },
       "stage-only": { type: "boolean", default: false },
+      "release-source": { type: "string" },
     },
   });
   const { target } = values;
   checkTarget(target, host);
+  if (values["release-source"] !== undefined) checkReleaseSource(values["release-source"]);
   const label = values.label ?? JSON.parse(readFileSync(join(desktop, "package.json"), "utf8")).version;
   const fileName = installerFileName(target, label);
 
   pnpm(["--filter", "@test-bench/web", "build"], root);
   pnpm(["--filter", "@test-bench/desktop", "build"], root);
+  // Only a release build carries an address; a stale file from an earlier run must not leak into a dev build.
+  const releaseFile = join(desktop, "dist", "main", "release.json");
+  rmSync(releaseFile, { force: true });
+  if (values["release-source"] !== undefined) {
+    mkdirSync(dirname(releaseFile), { recursive: true });
+    writeFileSync(releaseFile, `${JSON.stringify({ source: values["release-source"] })}\n`);
+  }
 
   const server = join(stage, "server");
   stageServer(root, server);

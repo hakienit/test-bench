@@ -15,6 +15,8 @@ export interface DevArgs {
   agentScripts?: string;
   /** Ask for a passphrase before the server starts, as on a computer without a keystore. */
   passphrase: boolean;
+  /** The release host of the update check (a packaged app reads only dist/main/release.json, ADR 0020). */
+  releaseSource?: string;
 }
 
 export function devArgs(argv: string[], packaged: boolean): DevArgs {
@@ -27,6 +29,7 @@ export function devArgs(argv: string[], packaged: boolean): DevArgs {
     else if (rest[i] === "--insecure-agent-scripts") result.agentScripts = rest[++i];
     else if (rest[i] === "--insecure-memory-key") result.memoryKey = true;
     else if (rest[i] === "--passphrase") result.passphrase = true;
+    else if (rest[i] === "--release-source") result.releaseSource = rest[++i];
   }
   return result;
 }
@@ -96,4 +99,23 @@ export function startFailure(code: number | null, stderr: string): Extract<Launc
 /** The confirmation shown when a quit would stop work: what is active, by name. */
 export function activeWork(status: { runs: string[]; jobs: string[] }): string {
   return [...status.runs.map((name) => `Test run: ${name}`), ...status.jobs.map((name) => `AI job: ${name}`)].join("\n");
+}
+
+/**
+ * The dialog before a quit or an install stops the server, or null when nothing is active. A status that could not
+ * be read (undefined) asks too: it is never taken as "nothing active" (TB-030 F5, TB-033 AC42).
+ */
+export function stopConfirmation(status: { runs: string[]; jobs: string[] } | undefined, action: "quit" | "install") {
+  const work = status ? activeWork(status) : "";
+  if (status && !work) return null;
+  const verb = action === "quit" ? "quit" : "install now";
+  return {
+    type: "warning" as const,
+    title: action === "quit" ? "Quit Test Bench?" : "Install the update?",
+    message: status ? "Test Bench is still working." : "Test Bench could not check for active work.",
+    detail: (work || "Test Bench could not check whether a test run or AI job is active.") + `\n\nIf you ${verb}, this work is stopped and recorded as cancelled.`,
+    buttons: [action === "quit" ? "Stop and quit" : "Stop and install", "Keep running"],
+    defaultId: 1,
+    cancelId: 1,
+  };
 }

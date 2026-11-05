@@ -106,6 +106,31 @@ Needs Ubuntu LTS on x64 with a desktop session. Other distributions that use `.d
 4. The app keeps its key in the desktop keyring (GNOME Keyring or KWallet). A session with no keyring asks for a
    passphrase at start instead.
 
+## Updates
+
+Test Bench checks the release page for a newer version when it starts and about once a day while it is open. The
+check asks the release host for the list of releases and sends nothing about you, your projects or your data. When
+a newer version exists, the menu shows `Update available: <version>`: on macOS under Test Bench, on Windows and
+Linux under Help. **Check for Updates…** in the same place checks at once.
+
+The Updates window shows the version and its release notes. **Download** fetches the installer for this computer
+with its progress (percent, size, speed, time left) and a **Cancel** button, then checks the file against the
+published `SHA256SUMS`; a file that does not match is deleted. **Install** asks first when a run or AI job is
+active, stops them as Quit does, and opens the installer:
+
+- macOS and Windows: Test Bench closes and the installer opens. The first-open warning may show again; follow the
+  steps above.
+- Linux: the window shows the `sudo apt install` command for the downloaded file; run it in a terminal.
+
+**Later** hides the notice until the next start, **Skip this version** until a newer one comes out. In the
+Updates window you can turn off **Check for updates automatically**, or turn on **Include pre-release versions**
+(off by default).
+
+If the release page asks you to sign in, create a GitLab personal access token with only the `read_api` scope and
+save it under **GitLab access token** in the Updates window. It is kept in the system keystore and never shown
+again. On a Linux computer without a system keystore a token cannot be stored, and the check cannot reach a
+release page that needs one. The check does not use a system proxy.
+
 ## Upgrade
 
 Quit Test Bench first, on every system. Closing the window quits the app on Windows and Linux; on macOS press
@@ -152,5 +177,5 @@ There is no installer, and no support, for these. Do not try a file built for an
 - Windows on ARM.
 - Linux arm64, and Linux distributions other than Ubuntu LTS.
 - Windows 10 and earlier, macOS 13 and earlier (not tested).
-- Automatic updates: you download and install each new version yourself.
+- Silent updates: the app tells you about a new version and downloads it, but you start each install yourself.
 - The hosted team instance. It is not part of 0.1.0; this guide is for the desktop app only.

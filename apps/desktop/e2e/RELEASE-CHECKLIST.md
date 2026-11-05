@@ -32,6 +32,35 @@ Steps (the same for each OS; the proof path of acceptance criteria 6, 8, 10 to 1
    prevents a half-replaced install. Then the upgraded app shows the same data.
 9. Uninstall the normal way for the OS: the data folder stays, the OS keystore entry stays, and a reinstall shows the same projects.
 
+## Update path (TB-033, ADR 0020)
+
+Run after steps 1 to 9, on each OS, with the packaged build that is to be published. The in-app check and download are
+automated (`e2e/updates.spec.ts`); this block proves the part that needs the real installer, the real release host and the
+OS. The steps are written out in [MANUAL.md](MANUAL.md) (U1 to U10).
+
+Setup: the older build (the previous release, or a build of this release's code under an earlier `--label`) installed
+for a clean user, carrying the release source (`desktop-package --release-source`; CI and `desktop-release.mjs mac` pass
+it), and a newer release published or staged with its installers and `SHA256SUMS` (a throwaway GitLab project does for a
+rehearsal). The two versions must differ in `X.Y.Z`: an rc with the same `X.Y.Z` as the installed build is not offered
+(TB-033 criterion 15), so rc.N to rc.N+1 cannot be rehearsed this way. While no second release exists, say "not run: no
+previous release" in the ticket log.
+
+10. The old build announces the newer one once, with notes, and Download shows percent, size, speed, time left; the file
+    lands in the app's `updates` folder, `Checking the file` and `Ready to install` follow (U1).
+11. The `Ready to install` text names this OS's steps and says the app is unsigned; Install starts the installer (Windows:
+    setup starts, app closes, no prompt from the app; macOS: image opens, app closes; Ubuntu: the package opens, app stays,
+    `sudo apt install '<path>'` works after Quit) (U3 to U5).
+12. Nothing was removed or run beyond the installer: no quarantine or Mark of the Web change, no script, no `sudo` by the
+    app; record what the OS warned for the app-saved file (finding F6) (U4, U6).
+13. After the install: About and Settings show the new version, and the project, the case, the run and the secret from
+    before are present (criterion 48, U7).
+14. Release-host redirects and tokens: the download is not redirected to another host by this GitLab (if it is, the
+    update fails by design; record it), and a stored token is shown only as `stored` (U8). Proxy-only networks are listed
+    in the ticket log as unsupported for the check (U10).
+
+Result per OS, in the ticket log: steps 10 to 14, each `pass`, `fail` or `not run`, with the date, OS version, the old
+and the new file name and SHA-256.
+
 ## macOS arm64 14+
 
 File: `test-bench-<label>-macos-arm64.dmg`

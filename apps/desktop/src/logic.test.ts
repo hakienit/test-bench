@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeWork, devArgs, externalUrl, parseLoginPath, sameOrigin, serverEnvironment, startFailure } from "./logic.ts";
+import { activeWork, devArgs, externalUrl, parseLoginPath, sameOrigin, serverEnvironment, startFailure, stopConfirmation } from "./logic.ts";
 
 test("dev switches are read after the first --, and never from a packaged app", () => {
-  const argv = ["electron", "app", "--user-data-dir=x", "--", "--data-dir", "d", "--insecure-memory-key", "--insecure-agent-scripts", "a", "--passphrase"];
-  assert.deepEqual(devArgs(argv, false), { dataDir: "d", memoryKey: true, agentScripts: "a", passphrase: true });
+  const argv = ["electron", "app", "--user-data-dir=x", "--", "--data-dir", "d", "--insecure-memory-key", "--insecure-agent-scripts", "a", "--passphrase", "--release-source", "http://127.0.0.1:9/api/v4/projects/1"];
+  assert.deepEqual(devArgs(argv, false), { dataDir: "d", memoryKey: true, agentScripts: "a", passphrase: true, releaseSource: "http://127.0.0.1:9/api/v4/projects/1" });
   assert.deepEqual(devArgs(argv, true), { memoryKey: false, passphrase: false });
   assert.deepEqual(devArgs(["electron", "app"], false), { memoryKey: false, passphrase: false });
 });
@@ -55,4 +55,21 @@ test("a stack or an empty stderr gets a generic sentence and the text as details
 test("the quit confirmation names every active run and job", () => {
   assert.equal(activeWork({ runs: [], jobs: [] }), "");
   assert.equal(activeWork({ runs: ["Nightly", "Smoke"], jobs: ["Draft cases"] }), "Test run: Nightly\nTest run: Smoke\nAI job: Draft cases");
+});
+
+test("quit and install ask when work is active or the status could not be read, never when nothing is active", () => {
+  assert.equal(stopConfirmation({ runs: [], jobs: [] }, "quit"), null);
+  assert.equal(stopConfirmation({ runs: [], jobs: [] }, "install"), null);
+  const install = stopConfirmation({ runs: ["Nightly"], jobs: [] }, "install");
+  assert.deepEqual(install, {
+    type: "warning", title: "Install the update?", message: "Test Bench is still working.",
+    detail: "Test run: Nightly\n\nIf you install now, this work is stopped and recorded as cancelled.",
+    buttons: ["Stop and install", "Keep running"], defaultId: 1, cancelId: 1,
+  });
+  const quit = stopConfirmation(undefined, "quit");
+  assert.equal(quit?.title, "Quit Test Bench?");
+  assert.equal(quit?.message, "Test Bench could not check for active work.");
+  assert.equal(quit?.detail, "Test Bench could not check whether a test run or AI job is active.\n\nIf you quit, this work is stopped and recorded as cancelled.");
+  assert.deepEqual(quit?.buttons, ["Stop and quit", "Keep running"]);
+  assert.equal(stopConfirmation(undefined, "install")?.message, "Test Bench could not check for active work.");
 });

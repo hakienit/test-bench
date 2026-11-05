@@ -1,0 +1,1449 @@
+import { execFileSync } from "node:child_process";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { hostname, userInfo } from "node:os";
+import { join, relative } from "node:path";
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
+import {
+  activeTree,
+  allFiles,
+  api,
+  appArgs,
+  appEnv,
+  cleanup,
+  dashboard,
+  dialogs,
+  ELECTRON,
+  exitWithin,
+  freePort,
+  killTree,
+  logFiles,
+  newScratch,
+  query,
+  requestQuit,
+  ROOT,
+  seedActiveRun,
+  serverProcesses,
+  stubDialogs,
+  type Options,
+  type Session,
+} from "./fixtures/launch";
+import { checksumOf, HAS_INSTALLER, installerName, MB, minorAbove, OS_NAME, ReleaseHost, type Release } from "./fixtures/release-host";
+
+// TB-033 acceptance (ADR 0020) on the unpackaged shell with a loopback release host (`--release-source`, a dev argument).
+// The packaged build, the real installers and the OS warnings are in MANUAL.md and RELEASE-CHECKLIST.md. Each test names its
+// criterion. Pure rules (24 h, version order, suffix map, command quoting, source rules) are in src/acceptance.test.ts.
+// "Nothing happens" is shown by `expectQuiet`: a bounded watch (about 2 s) over windows, menu and dialogs, because no event marks a non-event.
+const WINDOWS = process.platform === "win32";
+const INSTALLED = (JSON.parse(readFileSync(join(ROOT, "apps", "desktop", "package.json"), "utf8")) as { version: string }).version;
+const NEW = minorAbove(INSTALLED);
+const NEWER = minorAbove(INSTALLED, 2);
+const HOUR = 3_600_000;
+const NAME = installerName(NEW);
+const needInstaller = () => test.skip(!HAS_INSTALLER, "no installer is built for this computer (Intel Mac, Windows on ARM, Linux arm64)");
+
+let scratch = "";
+let host: ReleaseHost;
+let other: ReleaseHost;
+const sessions: Session[] = [];
+let restarts = 0;
+
+test.beforeEach(async () => {
+  scratch = await newScratch();
+  host = await ReleaseHost.start();
+  other = await ReleaseHost.start();
+  restarts = 0;
+});
+test.afterEach(async () => {
+  for (const session of sessions.splice(0)) {
+    killTree(session.pid);
+    for (const server of await serverProcesses(session.dataDir).catch(() => [])) killTree(server.pid);
+  }
+  await host.close();
+  await other.close();
+  await cleanup(scratch);
+});
+
+const tick = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const newRelease = (extra: Partial<Release> = {}) => (host.releases = [{ tag: "v" + NEW, notes: "Fixes things.", ...extra }]);
+
+interface StartOptions extends Options {
+  /** The `--release-source` value; `null` passes none; default the loopback host. */
+  source?: string | null;
+}
+
+/** Starts the app with the release source argument and the quit/install confirmations answered "keep running". */
+async function start(options: StartOptions = {}): Promise<Session> {
+  const args = appArgs(scratch, options);
+  const source = options.source === undefined ? host.source : options.source;
+  if (source !== null) args.push("--release-source", source);
+  const app = await electron.launch({ executablePath: ELECTRON, args, env: appEnv(options.env) });
+  const output = { text: "" };
+  for (const stream of [app.process().stdout, app.process().stderr]) stream?.on("data", (chunk) => (output.text += chunk));
+  const session: Session = {
+    app,
+    pid: app.process().pid!,
+    dataDir: options.dataDir ?? join(scratch, "data"),
+    userData: options.userData ?? join(scratch, "user-data"),
+    scratch,
+    output,
+  };
+  sessions.push(session);
+  await stubDialogs(app, "decline");
+  return session;
+}
+
+async function quit(session: Session) {
+  const done = exitWithin(session.app, 90_000);
+  await requestQuit(session.app);
+  await done;
+}
+
+/**
+ * The same app profile again (settings and updates folder), on a new data directory: a memory key does not survive a restart.
+ * `afterQuit` runs once the old app is gone, so a test can edit settings.json without the app writing over it.
+ */
+async function restart(previous: Session, options: StartOptions = {}, afterQuit?: () => void): Promise<Session> {
+  await quit(previous);
+  afterQuit?.();
+  return start({ ...options, userData: previous.userData, dataDir: join(scratch, "data-" + ++restarts) });
+}
+
+// ---- settings file ----
+
+const settingsFile = (userData: string) => join(userData, "settings.json");
+function readSettings(userData: string): Record<string, any> {
+  try {
+    return (JSON.parse(readFileSync(settingsFile(userData), "utf8")) as { updates?: Record<string, any> }).updates ?? {};
+  } catch {
+    return {};
+  }
+}
+function writeSettings(userData: string, updates: Record<string, unknown>) {
+  mkdirSync(userData, { recursive: true });
+  writeFileSync(settingsFile(userData), JSON.stringify({ updates }));
+}
+const patchSettings = (userData: string, patch: Record<string, unknown>) => writeSettings(userData, { ...readSettings(userData), ...patch });
+/** No automatic check at start: the last attempt was an hour ago. */
+const recently = (extra: Record<string, unknown> = {}) => ({ lastAttempt: Date.now() - HOUR, ...extra });
+const longAgo = () => Date.now() - 25 * HOUR;
+
+// ---- windows and menu ----
+
+const windowUrls = (app: ElectronApplication): Promise<string[]> =>
+  // A window that is closing is destroyed between the list and the read: skip it.
+  app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()
+      .filter((window: { isDestroyed(): boolean; webContents: { isDestroyed(): boolean } }) => !window.isDestroyed() && !window.webContents.isDestroyed())
+      .map((window: { webContents: { getURL(): string } }) => window.webContents.getURL()),
+  );
+const isUpdatesUrl = (url: string) => url.startsWith("file:") && /updates\.html/.test(url);
+
+/** The Updates window: the only page with the `testBenchUpdates` bridge. */
+async function updatesWindow(app: ElectronApplication, timeout = 60_000): Promise<Page> {
+  let found: Page | undefined;
+  await expect
+    .poll(
+      async () => {
+        for (const page of app.windows()) {
+          const kind = await page.evaluate(() => typeof (window as unknown as { testBenchUpdates?: unknown }).testBenchUpdates).catch(() => "");
+          if (kind === "object") {
+            found = page;
+            return true;
+          }
+        }
+        return false;
+      },
+      { message: "the Updates window", timeout },
+    )
+    .toBe(true);
+  return found!;
+}
+const updatesWindows = async (app: ElectronApplication) => (await windowUrls(app)).filter(isUpdatesUrl).length;
+
+const heading = (page: Page) => page.locator("h1:visible");
+const expectHeading = (page: Page, text: string | RegExp, timeout?: number) => expect(heading(page)).toHaveText(text, timeout === undefined ? {} : { timeout });
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+/** The label of the update item of the application menu (Help on Windows and Linux, the app menu on macOS). */
+const menuLabel = (app: ElectronApplication): Promise<string | undefined> =>
+  app.evaluate(({ Menu }) => {
+    const find = (items: any[]): string | undefined => {
+      for (const item of items) {
+        if (/^(Check for Updates|Update available|Downloading)/.test(String(item.label ?? ""))) return String(item.label);
+        const inner = item.submenu ? find(item.submenu.items) : undefined;
+        if (inner !== undefined) return inner;
+      }
+    };
+    return find(Menu.getApplicationMenu()?.items ?? []);
+  });
+
+async function clickUpdateItem(app: ElectronApplication) {
+  const clicked = await app.evaluate(({ Menu }) => {
+    const find = (items: any[]): any => {
+      for (const item of items) {
+        if (/^(Check for Updates|Update available|Downloading)/.test(String(item.label ?? ""))) return item;
+        const inner = item.submenu ? find(item.submenu.items) : undefined;
+        if (inner) return inner;
+      }
+    };
+    const item = find(Menu.getApplicationMenu()?.items ?? []);
+    item?.click();
+    return item !== undefined;
+  });
+  expect(clicked, "the menu has an update item").toBe(true);
+}
+
+/** A manual check from the menu; returns the Updates window. */
+async function manualCheck(app: ElectronApplication): Promise<Page> {
+  await clickUpdateItem(app);
+  return updatesWindow(app);
+}
+
+/** Nothing shown for about 2 s: no Updates window, the default menu label, no message box. */
+async function expectQuiet(session: Session, label = /^Check for Updates/) {
+  for (let i = 0; i < 10; i++) {
+    expect((await windowUrls(session.app)).filter(isUpdatesUrl), "no Updates window").toEqual([]);
+    expect(await menuLabel(session.app), "the menu label").toMatch(label);
+    expect(await dialogs(session.app), "no message box").toEqual([]);
+    await tick(200);
+  }
+}
+
+/** Starts a new check from the open window and waits until it is running (held at the gate), so a stale screen cannot pass. */
+async function recheck(win: Page, releases: Release[]) {
+  host.releases = releases;
+  host.hold("releases");
+  await win.evaluate(() => (window as unknown as { testBenchUpdates: { check(): void } }).testBenchUpdates.check());
+  await expectHeading(win, "Checking for updates…");
+  host.open("releases");
+}
+
+// ---- the update flow ----
+
+const updatesDir = (session: Session) => join(session.userData, "updates");
+const names = async (session: Session) => (await allFiles(updatesDir(session))).map((file) => relative(updatesDir(session), file)).sort();
+
+/** The shell's `shell.openPath` replaced: each path is appended to a file (the app may exit right after), and with `hold` the call stays pending. */
+async function stubOpenPath(session: Session, hold = false, answer = "") {
+  const file = join(scratch, "opened.log");
+  await session.app.evaluate(({ shell }, { file, hold, answer }) => {
+    const g = globalThis as any;
+    (shell as any).openPath = (path: string) => {
+      process.getBuiltinModule("node:fs").appendFileSync(file, path + "\n");
+      g.__openCalls = (g.__openCalls ?? 0) + 1;
+      return new Promise<string>((done) => {
+        g.__openDone = () => done(answer);
+        if (!hold) done(answer);
+      });
+    };
+  }, { file, hold, answer });
+  return {
+    file,
+    opened: () => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : []),
+    release: () => session.app.evaluate(() => (globalThis as any).__openDone?.()).catch(() => undefined),
+  };
+}
+
+/**
+ * Message boxes replaced, each appended as JSON to a file (the app may exit right after the last one). Every box answers
+ * the first button at once, except the install confirmation when `holdConfirmation` is set: it stays open until `answer`.
+ */
+async function stubMessageBoxes(session: Session, holdConfirmation = false) {
+  const file = join(scratch, "boxes.log");
+  await session.app.evaluate(({ dialog }, { file, holdConfirmation }) => {
+    const g = globalThis as any;
+    (dialog as any).showMessageBox = (...args: any[]) => {
+      const options = args[args.length - 1];
+      process.getBuiltinModule("node:fs").appendFileSync(file, JSON.stringify(options) + "\n");
+      if (holdConfirmation && options.title === "Install the update?") return new Promise((done) => (g.__confirm = () => done({ response: 0, checkboxChecked: false })));
+      return Promise.resolve({ response: 0, checkboxChecked: false });
+    };
+  }, { file, holdConfirmation });
+  return {
+    shown: (): Array<{ type: string; title: string; message: string; detail: string; buttons: string[] }> =>
+      existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [],
+    answer: () => session.app.evaluate(() => (globalThis as any).__confirm()),
+  };
+}
+
+/** The app up to "Update available" for `NEW`; returns the dashboard and the Updates window. */
+async function toAvailable(options: StartOptions = {}) {
+  if (host.releases.length === 0) newRelease();
+  const session = await start(options);
+  const dash = await dashboard(session.app);
+  const win = await updatesWindow(session.app);
+  await expectHeading(win, "Update available");
+  return { session, dash, win };
+}
+
+async function toReady(options: StartOptions = {}) {
+  const found = await toAvailable(options);
+  await button(found.win, "Download").click();
+  await expectHeading(found.win, "Ready to install");
+  return found;
+}
+
+/** `userData/updates/<name>` of the standard release. */
+const installerPath = (session: Session, label = NEW) => join(updatesDir(session), installerName(label));
+
+// =====================================================================================================================
+// When the check runs
+// =====================================================================================================================
+
+test("AC1: with no attempt in the last 24 hours, one check request is made, after the dashboard is shown", async () => {
+  newRelease();
+  writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo() });
+  const ref: { app?: ElectronApplication } = {};
+  let shown: boolean | undefined;
+  host.onRequest = async (request) => {
+    if (!request.path.endsWith("/releases")) return;
+    while (!ref.app) await tick(20);
+    shown = await ref.app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().some((window: any) => /^http:\/\/127\.0\.0\.1:\d+\//.test(window.webContents.getURL()) && window.isVisible()),
+    );
+  };
+  const session = await start();
+  ref.app = session.app;
+  await dashboard(session.app);
+  await expect.poll(() => host.releasesRequests().length, { message: "the check request" }).toBe(1);
+  expect(shown, "the dashboard was visible when the request arrived").toBe(true);
+  const [request] = host.releasesRequests();
+  expect([request!.method, request!.query]).toEqual(["GET", "per_page=100"]);
+  await updatesWindow(session.app);
+  expect(host.requests.filter((item) => !item.path.endsWith("/SHA256SUMS")), "one check, nothing else yet").toHaveLength(1);
+  expect(readSettings(session.userData).lastAttempt, "the attempt is recorded").toBeGreaterThan(Date.now() - 5 * 60_000);
+});
+
+test("AC2: a release host that answers late does not delay the dashboard", async () => {
+  newRelease();
+  host.hold("releases");
+  const session = await start();
+  await dashboard(session.app, 60_000);
+  await expect.poll(() => host.held("releases"), { message: "the check request is waiting at the host" }).toBe(1);
+  expect(await updatesWindows(session.app), "nothing shown while the host is silent").toBe(0);
+  host.open("releases");
+  await expectHeading(await updatesWindow(session.app), "Update available");
+});
+
+test("AC3: an attempt less than 24 hours ago, successful or not, makes no request at start", async () => {
+  newRelease();
+  const attempt = Date.now() - 23 * HOUR;
+  writeSettings(join(scratch, "user-data"), { lastAttempt: attempt });
+  const session = await start();
+  await dashboard(session.app);
+  await expectQuiet(session);
+  expect(host.requests, "no request at all").toEqual([]);
+  expect(readSettings(session.userData).lastAttempt, "the start did not count as an attempt").toBe(attempt);
+  // The host is reachable: a manual check (AC6) reaches it.
+  await manualCheck(session.app);
+  await expect.poll(() => host.releasesRequests().length).toBe(1);
+});
+
+test("AC5: with automatic check off nothing is requested at start, and the choice survives a restart", async () => {
+  host.releases = [{ tag: "v" + INSTALLED }];
+  writeSettings(join(scratch, "user-data"), recently());
+  const first = await start();
+  await dashboard(first.app);
+  const win = await manualCheck(first.app);
+  await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
+  const box = win.getByLabel("Check for updates automatically");
+  await expect(box).toBeChecked();
+  await box.uncheck();
+  await expect.poll(() => readSettings(first.userData).autoCheck, { message: "the switch is saved" }).toBe(false);
+
+  host.requests.length = 0;
+  const second = await restart(first, {}, () => patchSettings(first.userData, { lastAttempt: longAgo() }));
+  await dashboard(second.app);
+  await expectQuiet(second);
+  expect(host.requests, "no request with the switch off, even after 24 hours").toEqual([]);
+  const again = await manualCheck(second.app);
+  await expect(again.getByLabel("Check for updates automatically")).not.toBeChecked();
+  expect(readSettings(second.userData).autoCheck).toBe(false);
+});
+
+test("AC6: a manual check from the menu runs now, whatever the 24 hours", async () => {
+  host.releases = [{ tag: "v" + INSTALLED }];
+  writeSettings(join(scratch, "user-data"), recently({ lastAttempt: Date.now() - 60_000 }));
+  const session = await start();
+  await dashboard(session.app);
+  expect(await menuLabel(session.app)).toMatch(/^Check for Updates/);
+  const win = await manualCheck(session.app);
+  await expect.poll(() => host.releasesRequests().length).toBe(1);
+  await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
+  // From the open window too (any state).
+  await button(win, "Check for updates").click();
+  await expect.poll(() => host.releasesRequests().length).toBe(2);
+});
+
+test("AC7: a shell with no release source makes no automatic or manual request", async () => {
+  newRelease();
+  const session = await start({ source: null });
+  await dashboard(session.app);
+  await expectQuiet(session);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Updates are not set up in this build");
+  expect(host.requests, "no request to any host").toEqual([]);
+  expect(other.requests).toEqual([]);
+});
+
+// =====================================================================================================================
+// What the check finds
+// =====================================================================================================================
+
+test("AC8: a manual check on the newest installed version says it is up to date; an automatic one shows nothing", async () => {
+  host.releases = [{ tag: "v" + INSTALLED }];
+  writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo() });
+  const session = await start();
+  await dashboard(session.app);
+  await expect.poll(() => host.releasesRequests()[0]?.done, { message: "the automatic check was answered" }).toBe(true);
+  await expectQuiet(session);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
+});
+
+test("AC9: an automatic check that finds a newer version opens the Updates window once, with the notes and the three choices", async () => {
+  needInstaller();
+  newRelease({ notes: "Release notes: faster runs." });
+  const { session, win } = await toAvailable();
+  await expect(win.getByText(INSTALLED, { exact: true }).first()).toBeVisible();
+  await expect(win.getByText(NEW, { exact: true }).first()).toBeVisible();
+  await expect(win.locator("#notes")).toHaveText("Release notes: faster runs.");
+  for (const name of ["Download", "Later", "Skip this version"]) await expect(button(win, name)).toBeVisible();
+  expect(await updatesWindows(session.app), "one window").toBe(1);
+});
+
+test("AC10: while a run is active a found update opens no window; the menu says Update available until the tester opens it", async () => {
+  needInstaller();
+  newRelease();
+  host.hold("releases");
+  const session = await start();
+  const page = await dashboard(session.app);
+  await expect.poll(() => host.held("releases"), { message: "the check waits at the host" }).toBe(1);
+  const seed = await seedActiveRun(page, scratch, "Update run");
+  await activeTree(seed);
+  expect((await api(page, "GET", "/runs/" + seed.runId)).body.status).toBe("running");
+  host.open("releases");
+  await expect.poll(() => menuLabel(session.app), { message: "the menu names the version" }).toBe(`Update available: ${NEW}`);
+  await expectQuiet(session, new RegExp(`^Update available: ${NEW.replaceAll(".", "\\.")}$`));
+  const requests = host.releasesRequests().length;
+  await clickUpdateItem(session.app);
+  await expectHeading(await updatesWindow(session.app), "Update available");
+  expect(host.releasesRequests().length, "opening it from the menu runs no new check").toBe(requests);
+});
+
+test("AC11 and AC13: versions compare as numbers per part, and the highest is chosen, not the latest published", async () => {
+  needInstaller();
+  host.releases = [{ tag: "v0.9.0" }, { tag: "v0.10.0" }, { tag: "v0.3.0" }, { tag: "v" + INSTALLED }];
+  const { win } = await toAvailable();
+  await expect(win.getByText("0.10.0", { exact: true })).toBeVisible();
+  expect(host.sumsRequests().map((request) => request.path), "only the chosen release's checksums were read").toEqual(
+    [expect.stringContaining("/test-bench-desktop/0.10.0/SHA256SUMS")],
+  );
+});
+
+test("AC12: a published version lower than or equal to the installed one is up to date and never offered", async () => {
+  needInstaller();
+  host.releases = [{ tag: "v" + INSTALLED }];
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
+  await recheck(win, [{ tag: "v0.0.1" }]);
+  await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
+  await recheck(win, [{ tag: "v0.0.1" }, { tag: "v" + NEW }]);
+  await expectHeading(win, "Update available");
+  expect(host.installerRequests(), "no installer file was requested").toEqual([]);
+  expect(host.sumsRequests().every((request) => request.path.includes(`/${NEW}/`)), "the older release was not looked at").toBe(true);
+});
+
+test("AC14: a pre-release is not offered unless the option is on", async () => {
+  needInstaller();
+  host.releases = [{ tag: `v${NEWER}-rc.1` }, { tag: "v" + INSTALLED }];
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expect(win.getByLabel("Include pre-release versions")).not.toBeChecked();
+  await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
+  expect(host.sumsRequests(), "the rc was not even looked at").toEqual([]);
+});
+
+test("AC15: with the option on, an rc of a higher X.Y.Z is offered as a pre-release; an rc of the same X.Y.Z is not; a final beats its rc", async () => {
+  needInstaller();
+  host.releases = [{ tag: `v${NEWER}-rc.1` }];
+  writeSettings(join(scratch, "user-data"), recently({ includePrerelease: true }));
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expect(win.getByLabel("Include pre-release versions")).toBeChecked();
+  await expectHeading(win, "Update available");
+  await expect(win.getByText("Pre-release", { exact: true })).toBeVisible();
+  await expect(win.getByText(`${NEWER}-rc.1`)).toBeVisible();
+
+  await recheck(win, [{ tag: `v${INSTALLED}-rc.2` }]);
+  await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
+
+  await recheck(win, [{ tag: `v${NEWER}-rc.9` }, { tag: `v${NEWER}-rc.10` }]);
+  await expectHeading(win, "Update available");
+  await expect(win.getByText(`${NEWER}-rc.10`)).toBeVisible();
+
+  await recheck(win, [{ tag: `v${NEWER}-rc.10` }, { tag: `v${NEWER}` }, { tag: `v${NEWER}-rc.9` }]);
+  await expectHeading(win, "Update available");
+  await expect(win.getByText("Pre-release", { exact: true })).toBeHidden();
+  await expect(win.getByText(NEWER, { exact: true })).toBeVisible();
+
+  // Untagged, upcoming and odd tags are ignored.
+  await recheck(win, [{ tag: `v${NEWER}`, upcoming: true }, { tag: NEWER }, { tag: "v9.9" }, { tag: "v9.9.9-beta.1" }, { tag: "v" + NEW }]);
+  await expectHeading(win, "Update available");
+  await expect(win.getByText(NEW, { exact: true })).toBeVisible();
+});
+
+test("AC15: the pre-release switch is saved, and a tester who turns it on sees the rc at the next check", async () => {
+  needInstaller();
+  host.releases = [{ tag: `v${NEWER}-rc.1` }];
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
+  await win.getByLabel("Include pre-release versions").check();
+  await expect.poll(() => readSettings(session.userData).includePrerelease).toBe(true);
+  await recheck(win, host.releases);
+  await expectHeading(win, "Update available");
+});
+
+test("AC16: a release without the installer link, or without its line in SHA256SUMS, is not offered; a manual check says so", async () => {
+  needInstaller();
+  // Automatic: nothing shown.
+  newRelease({ links: [`test-bench-${NEW}-other.bin`] });
+  writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo() });
+  const session = await start();
+  await dashboard(session.app);
+  await expect.poll(() => host.releasesRequests()[0]?.done).toBe(true);
+  await expectQuiet(session);
+  // Manual: the version exists, no installer yet.
+  const win = await manualCheck(session.app);
+  const no = `Test Bench ${NEW} has no installer for this computer yet`;
+  await expectHeading(win, no);
+  await expect(button(win, "Download")).toHaveCount(0);
+
+  await recheck(win, [{ tag: "v" + NEW }]);
+  await expectHeading(win, "Update available");
+
+  host.cfg.sumsMode = "missing-line";
+  await recheck(win, host.releases);
+  await expectHeading(win, no);
+
+  host.cfg.sumsMode = "ok";
+  host.cfg.sumsStatus = 404;
+  await recheck(win, host.releases);
+  await expectHeading(win, no);
+  expect(host.installerRequests(), "nothing was downloaded").toEqual([]);
+});
+
+test("AC17: where no installer is built, the window offers no Download", async () => {
+  test.skip(HAS_INSTALLER, "this computer has an installer; the suffix map is in src/acceptance.test.ts");
+  newRelease();
+  const { win } = await toAvailable();
+  await expect(button(win, "Download")).toBeHidden();
+  expect(host.sumsRequests(), "no file name was built for this computer").toEqual([]);
+});
+
+test("AC18: release notes are shown as plain text; markup and script in them do not run; notes are cut at 4000 characters", async () => {
+  needInstaller();
+  const markup = `<script>window.__pwned = 1</script><img src=x onerror="window.__pwned = 2"><b>bold</b> [link](http://127.0.0.1:1/)`;
+  newRelease({ notes: markup + "\n" + "\u03a9".repeat(5000), self: "http://127.0.0.1:1/release" });
+  const { win } = await toAvailable();
+  const text = await win.locator("#notes").innerText();
+  expect(text).toContain("<script>window.__pwned = 1</script>");
+  expect(text).toContain('<img src=x onerror="window.__pwned = 2">');
+  expect(text).toContain("<b>bold</b>");
+  expect((await win.locator("#notes").textContent())!.length, "cut at 4000").toBe(4000);
+  await expect(win.getByText("(shortened)")).toBeVisible();
+  expect(await win.evaluate(() => (window as any).__pwned), "no script ran").toBeUndefined();
+  expect(await win.locator("#notes img, #notes b, #notes a, #notes script").count(), "no element made from the notes").toBe(0);
+  // Only an https page on the release host is offered; this host is http.
+  await expect(button(win, "Open release page")).toBeHidden();
+});
+
+// =====================================================================================================================
+// Dismiss and skip
+// =====================================================================================================================
+
+test("AC19: Later closes the window and it does not open again; the menu names the version; closing with the window button keeps the app", async () => {
+  needInstaller();
+  newRelease();
+  writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo() });
+  const { session, win } = await toAvailable();
+  await button(win, "Later").click();
+  await expect.poll(() => updatesWindows(session.app), { message: "the window closes" }).toBe(0);
+  await expectQuiet(session, new RegExp(`^Update available: ${NEW.replaceAll(".", "\\.")}$`));
+  expect(session.app.process().exitCode, "the app stays open").toBeNull();
+  // From the menu it opens again; closing it with the window's own close keeps the app and the label.
+  await clickUpdateItem(session.app);
+  const again = await updatesWindow(session.app);
+  await expectHeading(again, "Update available");
+  await session.app.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) if (/updates\.html/.test(window.webContents.getURL())) window.close();
+  });
+  await expect.poll(() => updatesWindows(session.app)).toBe(0);
+  expect(session.app.process().exitCode).toBeNull();
+  expect((await windowUrls(session.app)).some((url) => url.startsWith("http://127.0.0.1:")), "the dashboard is still there").toBe(true);
+  expect(await menuLabel(session.app)).toBe(`Update available: ${NEW}`);
+  // The next start (24 hours later) announces it again.
+  const next = await restart(session, {}, () => patchSettings(session.userData, { lastAttempt: longAgo() }));
+  await dashboard(next.app);
+  await expectHeading(await updatesWindow(next.app), "Update available");
+});
+
+test("AC20 and AC21: a skipped version is not announced after a restart; a higher one is", async () => {
+  needInstaller();
+  newRelease();
+  writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo() });
+  const first = (await toAvailable()).session;
+  await button(await updatesWindow(first.app), "Skip this version").click();
+  await expect.poll(() => readSettings(first.userData).skipped).toBe(NEW);
+  await expect.poll(() => updatesWindows(first.app)).toBe(0);
+
+  host.requests.length = 0;
+  const second = await restart(first, {}, () => patchSettings(first.userData, { lastAttempt: longAgo() }));
+  await dashboard(second.app);
+  await expect.poll(() => host.releasesRequests()[0]?.done, { message: "the check ran" }).toBe(true);
+  await expectQuiet(second);
+  expect(readSettings(second.userData).skipped, "the choice survived the restart").toBe(NEW);
+
+  host.releases = [{ tag: "v" + NEW }, { tag: "v" + NEWER }];
+  const third = await restart(second, {}, () => patchSettings(second.userData, { lastAttempt: longAgo() }));
+  await dashboard(third.app);
+  const win = await updatesWindow(third.app);
+  await expectHeading(win, "Update available");
+  await expect(win.getByText(NEWER, { exact: true })).toBeVisible();
+});
+
+test("AC22: a manual check shows a skipped version as available again and clears the skip", async () => {
+  needInstaller();
+  newRelease();
+  writeSettings(join(scratch, "user-data"), recently({ skipped: NEW }));
+  const session = await start();
+  await dashboard(session.app);
+  await expectQuiet(session);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Update available");
+  await expect(win.getByText(NEW, { exact: true })).toBeVisible();
+  await expect.poll(() => readSettings(session.userData).skipped, { message: "the skip is cleared" }).toBeUndefined();
+});
+
+// =====================================================================================================================
+// Offline and failures of the check
+// =====================================================================================================================
+
+type Failure = { name: string; arrange: () => Promise<string | void>; ended: () => boolean | undefined; text: RegExp };
+const failures: Failure[] = [
+  { name: "no network", arrange: async () => `http://127.0.0.1:${await freePort()}/api/v4/projects/1`, ended: () => true, text: /cannot reach the release page/i },
+  { name: "HTTP 500", arrange: async () => void (host.cfg.releasesStatus = 500), ended: () => host.releasesRequests()[0]?.done, text: /unexpected answer/i },
+  { name: "HTTP 401", arrange: async () => void (host.cfg.releasesStatus = 401), ended: () => host.releasesRequests()[0]?.done, text: /needs sign-in/i },
+  { name: "HTTP 403", arrange: async () => void (host.cfg.releasesStatus = 403), ended: () => host.releasesRequests()[0]?.done, text: /needs sign-in/i },
+  { name: "HTTP 404", arrange: async () => void (host.cfg.releasesStatus = 404), ended: () => host.releasesRequests()[0]?.done, text: /unexpected answer/i },
+  { name: "an answer over 1 MB", arrange: async () => void (host.cfg.releasesOversize = true), ended: () => host.releasesRequests()[0]?.done || host.releasesRequests()[0]?.aborted, text: /unexpected answer/i },
+  { name: "text that is not JSON", arrange: async () => void (host.cfg.releasesBody = "<html>not json"), ended: () => host.releasesRequests()[0]?.done, text: /unexpected answer/i },
+  { name: "JSON that is not a list", arrange: async () => void (host.cfg.releasesBody = '{"message":"oops"}'), ended: () => host.releasesRequests()[0]?.done, text: /unexpected answer/i },
+  { name: "no answer in 10 seconds", arrange: async () => void host.hold("releases"), ended: () => host.releasesRequests()[0]?.aborted, text: /did not answer within 10 seconds|cannot reach/i },
+];
+
+for (const failure of failures) {
+  test(`AC23: an automatic check that meets ${failure.name} shows nothing and is not repeated`, async () => {
+    newRelease();
+    const source = await failure.arrange();
+    writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo() });
+    const session = await start({ source: typeof source === "string" ? source : undefined });
+    await dashboard(session.app);
+    await expect.poll(() => readSettings(session.userData).lastAttempt, { message: "the attempt is recorded, success or not", timeout: 60_000 }).toBeGreaterThan(Date.now() - 10 * 60_000);
+    await expect.poll(() => failure.ended(), { message: "the attempt ended", timeout: 60_000 }).toBeTruthy();
+    await expectQuiet(session);
+    expect(host.releasesRequests().length, "no second attempt").toBeLessThanOrEqual(1);
+    // The same start counts: a restart within 24 hours makes no request.
+    host.releases = [{ tag: "v" + NEW }];
+    host.cfg = { ...host.cfg, releasesStatus: 200, releasesBody: undefined, releasesOversize: false };
+    host.open("releases");
+    host.requests.length = 0;
+    const next = await restart(session);
+    await dashboard(next.app);
+    await expectQuiet(next);
+    expect(host.requests, "no automatic attempt before 24 hours").toEqual([]);
+  });
+
+  test(`AC24: a manual check that meets ${failure.name} says what failed and offers Try again`, async () => {
+    newRelease();
+    const source = await failure.arrange();
+    writeSettings(join(scratch, "user-data"), recently());
+    const session = await start({ source: typeof source === "string" ? source : undefined });
+    await dashboard(session.app);
+    const win = await manualCheck(session.app);
+    await expectHeading(win, "Could not check for updates", 60_000);
+    await expect(win.locator("#failed-text")).toHaveText(failure.text);
+    await expect(button(win, "Try again")).toBeVisible();
+    await expect(button(win, "Download")).toBeHidden();
+  });
+}
+
+test("AC24: Try again checks again and shows the result", async () => {
+  needInstaller();
+  newRelease();
+  host.cfg.releasesStatus = 500;
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Could not check for updates");
+  host.cfg.releasesStatus = 200;
+  await button(win, "Try again").click();
+  await expectHeading(win, "Update available");
+  expect(host.releasesRequests()).toHaveLength(2);
+});
+
+// =====================================================================================================================
+// Download and progress
+// =====================================================================================================================
+
+test("AC25: Download marks the Download step and shows percent, size, speed, time left, refreshed at least once a second", async () => {
+  needInstaller();
+  host.cfg.installerSize = 3 * MB;
+  host.cfg.installerChunk = 64 * 1024;
+  host.cfg.installerEveryMs = 100;
+  const { win } = await toAvailable();
+  await win.evaluate(() => {
+    const seen: Array<{ at: number; text: string }> = [];
+    (window as any).__progress = seen;
+    new MutationObserver(() => {
+      const text = document.getElementById("progress-size")!.textContent ?? "";
+      if (text && text !== seen.at(-1)?.text) seen.push({ at: Date.now(), text });
+    }).observe(document.getElementById("progress-size")!, { childList: true, characterData: true, subtree: true });
+  });
+  await button(win, "Download").click();
+  await expectHeading(win, "Downloading");
+  await expect(heading(win)).toBeFocused();
+  await expect(win.locator('[aria-current="step"]')).toHaveText("Download");
+  await expect(win.getByRole("progressbar")).toBeVisible();
+  await expect(win.getByText(/^\d+\.\d of \d+\.\d MB$/)).toBeVisible();
+  await expect(win.getByText(/^\d+%$/)).toBeVisible();
+  await expect(win.getByText(/^Speed: /)).toBeVisible();
+  await expect(win.getByText(/^Time left: /)).toBeVisible();
+  await expect(button(win, "Cancel")).toBeVisible();
+  await expectHeading(win, "Ready to install", 60_000);
+  const seen = (await win.evaluate(() => (window as any).__progress)) as Array<{ at: number; text: string }>;
+  expect(seen.length, "the size text changed several times").toBeGreaterThanOrEqual(3);
+  const gaps = seen.slice(1).map((item, index) => item.at - seen[index]!.at);
+  expect(Math.max(...gaps), `gaps between updates in ms: ${gaps.join(",")}`).toBeLessThanOrEqual(1500);
+  const span = seen.at(-1)!.at - seen[0]!.at;
+  expect(seen.length, "at most about four updates a second").toBeLessThanOrEqual(Math.ceil(span / 250) + 2);
+});
+
+test("AC56: the progress bar is a progressbar whose value moves in steps of 10 percent", async () => {
+  needInstaller();
+  host.cfg.installerSize = 4 * MB;
+  host.cfg.installerChunk = 256 * 1024;
+  host.cfg.installerEveryMs = 150;
+  host.cfg.installerHoldAt = 2 * MB;
+  host.hold("installer");
+  const { win } = await toAvailable();
+  await button(win, "Download").click();
+  const bar = win.getByRole("progressbar");
+  await expect(bar).toBeVisible();
+  await expect.poll(() => host.held("installer")).toBe(1);
+  const values = new Set<number>();
+  await expect
+    .poll(async () => {
+      const value = await bar.getAttribute("aria-valuenow");
+      if (value !== null) values.add(Number(value));
+      return value !== null && Number(value) >= 10;
+    })
+    .toBe(true);
+  for (const value of values) expect(value % 10, `aria-valuenow ${value}`).toBe(0);
+  expect(await bar.getAttribute("aria-valuemin")).toBe("0");
+  expect(await bar.getAttribute("aria-valuemax")).toBe("100");
+  host.open("installer");
+  await expectHeading(win, "Ready to install", 60_000);
+});
+
+test("AC26: a download with no announced size shows bytes and speed with an unfilled bar and no percent", async () => {
+  needInstaller();
+  host.cfg.installerNoLength = true;
+  host.cfg.installerHoldAt = MB;
+  host.hold("installer");
+  const { win } = await toAvailable();
+  await button(win, "Download").click();
+  await expect.poll(() => host.held("installer")).toBe(1);
+  const bar = win.getByRole("progressbar");
+  await expect(bar).toBeVisible();
+  await expect(win.getByText(/^\d+\.\d MB downloaded$/)).toBeVisible();
+  await expect(win.getByText(/^Speed: /)).toBeVisible();
+  await expect(bar).not.toHaveAttribute("aria-valuenow");
+  await expect(win.getByText(/^\d+%$/)).toBeHidden();
+  expect(await win.locator("#bar-fill").evaluate((element) => element.getBoundingClientRect().width), "unfilled").toBe(0);
+  host.open("installer");
+  await expectHeading(win, "Ready to install", 60_000);
+});
+
+test("AC27: Cancel stops the download within 2 seconds, deletes the partial file and shows Update available with `Download cancelled`", async () => {
+  needInstaller();
+  host.cfg.installerSize = 4 * MB;
+  host.cfg.installerHoldAt = MB;
+  host.hold("installer");
+  const { session, win } = await toAvailable();
+  await button(win, "Download").click();
+  await expect.poll(() => host.held("installer")).toBe(1);
+  await expect.poll(async () => (await names(session)).join(), { message: "a partial file exists" }).toBe(NAME + ".part");
+  await button(win, "Cancel").click();
+  await expectHeading(win, "Update available", 2_500);
+  await expect(win.getByText("Download cancelled")).toBeVisible();
+  await expect(win.getByRole("alert").filter({ hasText: /interrupted|could not/i })).toHaveCount(0);
+  expect(await names(session), "the partial file is deleted").toEqual([]);
+  await expect.poll(() => host.installerRequests()[0]?.aborted, { message: "the connection was closed" }).toBe(true);
+  await expect(button(win, "Download")).toBeVisible();
+});
+
+test("AC28: a connection that drops ends in `Download interrupted`, nothing is left, and Try again starts from zero", async () => {
+  needInstaller();
+  host.cfg.installerSize = 4 * MB;
+  host.cfg.installerDropAt = MB;
+  const { session, win } = await toAvailable();
+  await button(win, "Download").click();
+  await expectHeading(win, "Download interrupted");
+  await expect(win.locator("#failed-text")).toContainText("Nothing was installed");
+  await expect(button(win, "Try again")).toBeVisible();
+  await expect(button(win, "Install")).toHaveCount(0);
+  expect(await names(session), "the partial file is deleted").toEqual([]);
+
+  host.cfg.installerDropAt = undefined;
+  await button(win, "Try again").click();
+  await expectHeading(win, "Ready to install", 60_000);
+  const requests = host.installerRequests();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]!.headers.range, "from zero: no range request").toBeUndefined();
+  expect(await names(session)).toEqual([NAME]);
+});
+
+test("AC28: 30 seconds without data ends in `Download interrupted` and deletes the partial file", async () => {
+  needInstaller();
+  test.setTimeout(150_000);
+  host.cfg.installerSize = 4 * MB;
+  host.cfg.installerStallAt = MB;
+  const { session, win } = await toAvailable();
+  await button(win, "Download").click();
+  await expect.poll(async () => (await names(session)).join(), { message: "a partial file exists" }).toBe(NAME + ".part");
+  await expectHeading(win, "Download interrupted", 60_000);
+  await expect(win.locator("#failed-text")).toContainText(/30 seconds/);
+  await expect(win.locator("#failed-text")).toContainText("Nothing was installed");
+  expect(await names(session)).toEqual([]);
+  await expect(button(win, "Try again")).toBeVisible();
+});
+
+test("AC29: an unwritable updates folder ends in `Download interrupted` with the cause named", async () => {
+  needInstaller();
+  test.skip(!WINDOWS && process.getuid?.() === 0, "root can write to any folder");
+  const { session, win } = await toAvailable();
+  const folder = updatesDir(session);
+  const lock = () => (WINDOWS ? execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"), [folder, "/deny", "*S-1-1-0:(OI)(CI)(WD,AD)"], { stdio: "ignore" }) : chmodSync(folder, 0o500));
+  const unlock = () => (WINDOWS ? execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"), [folder, "/remove:d", "*S-1-1-0"], { stdio: "ignore" }) : chmodSync(folder, 0o700));
+  lock();
+  try {
+    await button(win, "Download").click();
+    await expectHeading(win, "Download interrupted");
+    await expect(win.locator("#failed-text")).toContainText(/cannot write/i);
+    await expect(win.locator("#failed-text")).toContainText("Nothing was installed");
+    await expect(button(win, "Try again")).toBeVisible();
+  } finally {
+    unlock();
+  }
+  // Writable again: Try again works.
+  await button(win, "Try again").click();
+  await expectHeading(win, "Ready to install", 60_000);
+});
+
+test("AC30: Download picked again while it runs starts no second download", async () => {
+  needInstaller();
+  host.cfg.installerSize = 4 * MB;
+  host.cfg.installerHoldAt = MB;
+  host.hold("installer");
+  const { win } = await toAvailable();
+  await win.evaluate(() => {
+    const bridge = (window as any).testBenchUpdates;
+    bridge.download();
+    bridge.download();
+  });
+  await expectHeading(win, "Downloading");
+  await expect.poll(() => host.held("installer")).toBe(1);
+  await win.evaluate(() => (window as any).testBenchUpdates.download());
+  host.open("installer");
+  await expectHeading(win, "Ready to install", 60_000);
+  expect(host.installerRequests(), "one download").toHaveLength(1);
+});
+
+test("AC31: closing the Updates window during a download keeps downloading; the menu reads `Downloading <n>%`", async () => {
+  needInstaller();
+  host.cfg.installerSize = 4 * MB;
+  host.cfg.installerHoldAt = MB;
+  host.hold("installer");
+  const { session, win } = await toAvailable();
+  await button(win, "Download").click();
+  await expect.poll(() => host.held("installer")).toBe(1);
+  await session.app.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) if (/updates\.html/.test(window.webContents.getURL())) window.close();
+  });
+  await expect.poll(() => updatesWindows(session.app)).toBe(0);
+  expect(session.app.process().exitCode, "the app stays open").toBeNull();
+  expect((await windowUrls(session.app)).some((url) => url.startsWith("http://127.0.0.1:"))).toBe(true);
+  await expect.poll(() => menuLabel(session.app)).toMatch(/^Downloading( \d+%|…)$/);
+  host.open("installer");
+  await expect.poll(async () => (await names(session)).join(), { message: "the download finished by itself", timeout: 60_000 }).toBe(NAME);
+});
+
+test("AC32: quitting during a download deletes the partial file and asks nothing", async () => {
+  needInstaller();
+  host.cfg.installerSize = 4 * MB;
+  host.cfg.installerHoldAt = MB;
+  host.hold("installer");
+  const { session, win } = await toAvailable();
+  await button(win, "Download").click();
+  await expect.poll(() => host.held("installer")).toBe(1);
+  await expect.poll(async () => (await names(session)).join()).toBe(NAME + ".part");
+  // The message boxes answer "keep running": a confirmation would keep the app open.
+  await quit(session);
+  expect(await names(session), "the partial file is gone").toEqual([]);
+});
+
+test("AC33: the file is in the app's updates folder under the expected name, never a name the host sent; old files are deleted at start", async () => {
+  needInstaller();
+  newRelease();
+  const folder = join(scratch, "user-data", "updates");
+  mkdirSync(folder, { recursive: true });
+  for (const stale of ["old-installer.exe", "x.part", "test-bench-0.0.1-linux-x64.deb"]) writeFileSync(join(folder, stale), "stale");
+  host.cfg.installerSuggests = "../../evil-name.exe";
+  const session = await start();
+  await dashboard(session.app);
+  const downloads = await session.app.evaluate(({ app }) => app.getPath("downloads"));
+  const before = existsSync(downloads) ? readdirSync(downloads).sort() : [];
+  const win = await updatesWindow(session.app);
+  await expectHeading(win, "Update available");
+  expect(await names(session), "files of an earlier start are deleted").toEqual([]);
+  await button(win, "Download").click();
+  await expectHeading(win, "Ready to install");
+  expect(await names(session), "only the expected name").toEqual([NAME]);
+  const bytes = await readFile(installerPath(session));
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(checksumOf(NEW, host.cfg.installerSize));
+  const after = existsSync(downloads) ? readdirSync(downloads).sort() : [];
+  expect(after, "the downloads folder is untouched").toEqual(before);
+  expect(existsSync(join(scratch, "evil-name.exe"))).toBe(false);
+});
+
+// =====================================================================================================================
+// Checking the file
+// =====================================================================================================================
+
+test("AC34: after the download the window shows the step Check, then Ready to install when the SHA-256 matches", async () => {
+  needInstaller();
+  const { win } = await toAvailable();
+  host.hold("sums");
+  await button(win, "Download").click();
+  await expectHeading(win, "Checking the file");
+  await expect(win.locator('[aria-current="step"]')).toHaveText("Check");
+  await expect(heading(win)).toBeFocused();
+  await expect.poll(() => host.held("sums")).toBe(1);
+  host.open("sums");
+  await expectHeading(win, "Ready to install");
+  await expect(win.locator('[aria-current="step"]')).toHaveText("Install");
+  const sums = host.sumsRequests().map((request) => request.path);
+  expect(sums, "checksums read at check time and again at verify time, from the same tag").toEqual(Array(2).fill(expect.stringContaining(`/test-bench-desktop/${NEW}/SHA256SUMS`)));
+});
+
+test("AC35 and AC36: a wrong hash, a missing line, a missing or unreadable SHA256SUMS delete the file, open nothing and offer no Install; `hash *name` is accepted", async () => {
+  needInstaller();
+  const { session, win } = await toAvailable();
+  const opener = await stubOpenPath(session);
+  const download = async () => {
+    await button(win, "Try again").or(button(win, "Download")).click();
+  };
+
+  const refused = async (title: string | RegExp, text: RegExp) => {
+    await expectHeading(win, title, 60_000);
+    await expect(win.locator("#failed-text")).toContainText(text);
+    await expect(button(win, "Try again")).toBeVisible();
+    await expect(button(win, "Install")).toHaveCount(0);
+    expect(await names(session), "the file is deleted").toEqual([]);
+    expect(opener.opened(), "nothing was opened").toEqual([]);
+  };
+
+  host.cfg.sumsMode = "wrong-hash";
+  await download();
+  await refused("The file does not match the published checksum", /deleted/);
+
+  // The release page's SHA256SUMS had the line when the check ran; now it has none, then it is gone, then unreadable.
+  for (const change of [{ sumsMode: "missing-line" as const }, { sumsMode: "empty" as const }, { sumsMode: "ok" as const, sumsStatus: 404 }, { sumsMode: "ok" as const, sumsStatus: 500 }]) {
+    Object.assign(host.cfg, { sumsStatus: 200 }, change);
+    await download();
+    await refused("The file could not be checked", /deleted/);
+  }
+  expect(host.installerRequests().length, "each Try again downloads again").toBe(5);
+
+  // The other published form, `hash *name`, is accepted.
+  Object.assign(host.cfg, { sumsStatus: 200, sumsMode: "star" });
+  await download();
+  await expectHeading(win, "Ready to install", 60_000);
+  expect(await names(session)).toEqual([NAME]);
+});
+
+test("AC34: the hash is compared without regard to the case of the hex", async () => {
+  needInstaller();
+  const { win } = await toAvailable();
+  host.cfg.sumsMode = "upper";
+  await button(win, "Download").click();
+  await expectHeading(win, "Ready to install", 60_000);
+});
+
+test("AC37: a file changed after `Ready to install` is hashed again at Install, deleted and never opened", async () => {
+  needInstaller();
+  const { session, win } = await toReady();
+  const opener = await stubOpenPath(session);
+  appendFileSync(installerPath(session), "x");
+  await button(win, "Install").click();
+  await expectHeading(win, "The file does not match the published checksum");
+  await expect(win.locator("#failed-text")).toContainText("deleted");
+  await expect(button(win, "Install")).toHaveCount(0);
+  await expect(button(win, "Try again")).toBeVisible();
+  expect(await names(session)).toEqual([]);
+  expect(opener.opened()).toEqual([]);
+  expect(await dialogs(session.app), "no confirmation for a refused file").toEqual([]);
+});
+
+// =====================================================================================================================
+// Starting the install
+// =====================================================================================================================
+
+const READY_TEXT: Record<string, RegExp[]> = {
+  macos: [/drag Test Bench to Applications/i, /choose Replace/i, /open it again/i],
+  windows: [/starts the setup/i, /Test Bench closes/i],
+  linux: [/system's installer/i, /Test Bench stays open/i],
+};
+
+test("AC38: `Ready to install` says what happens on this OS and that the app is unsigned, and never suggests turning off protection", async () => {
+  needInstaller();
+  const { win } = await toReady();
+  const text = await win.locator("main").innerText();
+  for (const pattern of READY_TEXT[OS_NAME]!) expect(text).toMatch(pattern);
+  expect(text).toMatch(/not signed/i);
+  expect(text).toMatch(/warning/i);
+  expect(text).toMatch(/install guide/i);
+  expect(text, "no advice to switch protection off").not.toMatch(/turn(ing)? off|switch(ing)? off|disabl|bypass|allow anyway|ignore the warning/i);
+});
+
+test("AC43-AC46: Install with nothing active opens the installer file with the system, asks nothing, and then exits (Windows, macOS) or shows the command (Linux)", async () => {
+  needInstaller();
+  const { session, win } = await toReady();
+  const opener = await stubOpenPath(session);
+  const exited = OS_NAME === "linux" ? undefined : exitWithin(session.app, 60_000);
+  await button(win, "Install").click();
+  if (OS_NAME === "linux") {
+    await expectHeading(win, "Finish the install in a terminal");
+    expect(opener.opened()).toHaveLength(1);
+    const command = `sudo apt install '${installerPath(session)}'`;
+    await expect(win.locator("#command")).toHaveText(command);
+    await expect(win.locator("main")).toContainText("Quit Test Bench first");
+    await button(win, "Copy").click();
+    await expect.poll(() => session.app.evaluate(({ clipboard }) => clipboard.readText())).toBe(command);
+    expect(session.app.process().exitCode, "Test Bench stays open on Linux").toBeNull();
+    expect((await dialogs(session.app)).length, "no confirmation").toBe(0);
+    await quit(session);
+  } else {
+    expect(await exited, "the app exits").toBe(0);
+  }
+  const calls = opener.opened();
+  expect(calls, "the installer file only, once").toHaveLength(1);
+  expect(calls[0]!.toLowerCase().endsWith(join("updates", NAME).toLowerCase()), calls[0]).toBe(true);
+});
+
+test("AC39-AC41: with a run active, Install asks first; Keep running leaves everything; Stop and install cancels the run, stops the server, then opens the installer", async () => {
+  needInstaller();
+  test.setTimeout(240_000);
+  const { session, dash, win } = await toReady();
+  const opener = await stubOpenPath(session, true);
+  const seed = await seedActiveRun(dash, scratch, "Install run");
+  await activeTree(seed);
+
+  // AC39 and AC40: asked, kept running.
+  await button(win, "Install").click();
+  await expect.poll(async () => (await dialogs(session.app)).length, { message: "the confirmation" }).toBe(1);
+  const [asked] = await dialogs(session.app);
+  expect(asked).toMatchObject({ type: "warning", title: "Install the update?", message: "Test Bench is still working.", buttons: ["Stop and install", "Keep running"], defaultId: 1, cancelId: 1 });
+  expect(asked.detail).toContain(seed.suiteName);
+  expect(asked.detail).toContain("If you install now, this work is stopped and recorded as cancelled.");
+  await expectHeading(win, "Ready to install");
+  expect((await api(dash, "GET", "/runs/" + seed.runId)).body.status, "the run continues").toBe("running");
+  expect(opener.opened()).toEqual([]);
+
+  // AC41: confirmed.
+  await stubDialogs(session.app, "confirm");
+  await button(win, "Install").click();
+  await expect.poll(() => opener.opened().length, { message: "the installer is about to start", timeout: 90_000 }).toBe(1);
+  expect(query<{ status: string }>(session.dataDir, "SELECT status FROM runs WHERE id = ?", seed.runId)[0]?.status, "recorded cancelled before the installer starts").toBe("cancelled");
+  expect(await serverProcesses(session.dataDir), "the server stopped before the installer starts").toEqual([]);
+  expect(opener.opened()[0]!.toLowerCase().endsWith(NAME.toLowerCase())).toBe(true);
+  const exited = OS_NAME === "linux" ? undefined : exitWithin(session.app, 60_000);
+  await opener.release();
+  if (OS_NAME === "linux") await expectHeading(win, "Finish the install in a terminal");
+  else expect(await exited).toBe(0);
+});
+
+test("AC42: when the server's status cannot be read, Install still asks, naming that work could not be checked", async () => {
+  needInstaller();
+  test.skip(WINDOWS, "a stopped server needs SIGSTOP, which Windows has no equivalent of in a test");
+  test.setTimeout(240_000);
+  const { session, win } = await toReady();
+  const opener = await stubOpenPath(session);
+  const [server] = await serverProcesses(session.dataDir);
+  expect(server, "the server process").toBeDefined();
+  process.kill(server!.pid, "SIGSTOP");
+  try {
+    await button(win, "Install").click();
+    await expect.poll(async () => (await dialogs(session.app)).length, { message: "the confirmation (status times out after 5 s)", timeout: 60_000 }).toBe(1);
+    const [asked] = await dialogs(session.app);
+    expect(asked).toMatchObject({ type: "warning", title: "Install the update?", message: "Test Bench could not check for active work.", buttons: ["Stop and install", "Keep running"], defaultId: 1, cancelId: 1 });
+    expect(asked.detail).toContain("Test Bench could not check whether a test run or AI job is active.");
+    await expectHeading(win, "Ready to install");
+    expect(opener.opened(), "kept running: nothing opened").toEqual([]);
+  } finally {
+    process.kill(server!.pid, "SIGCONT");
+  }
+  // Readable again and nothing active: no question.
+  await button(win, "Install").click();
+  await expect.poll(() => opener.opened().length, { timeout: 60_000 }).toBe(1);
+  expect((await dialogs(session.app)).length).toBe(1);
+});
+
+test("AC43: when the system cannot open the installer, an error box says the app will close, and the app exits (Linux: the apt command is shown)", async () => {
+  needInstaller();
+  const { session, win } = await toReady();
+  const opener = await stubOpenPath(session, false, "No application is associated with the file");
+  const boxes = await stubMessageBoxes(session);
+  const exited = OS_NAME === "linux" ? undefined : exitWithin(session.app, 60_000);
+  await button(win, "Install").click();
+  if (OS_NAME === "linux") {
+    await expectHeading(win, "Finish the install in a terminal");
+    expect(boxes.shown(), "no error box on Linux: the command is the install").toEqual([]);
+    expect(session.app.process().exitCode).toBeNull();
+    await quit(session);
+  } else {
+    expect(await exited, "the app exits instead of staying without a dashboard").toBe(0);
+    expect(boxes.shown()).toEqual([
+      expect.objectContaining({ type: "error", message: "The installer could not be opened.", detail: "Test Bench will close. Open it again to go on.", buttons: ["OK"] }),
+    ]);
+  }
+  expect(opener.opened(), "the system was asked once").toHaveLength(1);
+});
+
+test("AC37: a file changed while the stop-and-install confirmation is open is deleted, never opened, and the app exits", async () => {
+  needInstaller();
+  test.setTimeout(240_000);
+  const { session, dash, win } = await toReady();
+  const opener = await stubOpenPath(session);
+  const boxes = await stubMessageBoxes(session, true);
+  const seed = await seedActiveRun(dash, scratch, "Changed run");
+  await activeTree(seed);
+  await button(win, "Install").click();
+  await expect.poll(() => boxes.shown().length, { message: "the confirmation is open" }).toBe(1);
+  // The first hash already passed; the file changes while the question waits.
+  appendFileSync(installerPath(session), "x");
+  const exited = exitWithin(session.app, 90_000);
+  await boxes.answer();
+  expect(await exited, "the app exits").toBe(0);
+  const [, error] = boxes.shown();
+  expect(error, "an error box follows the confirmation").toMatchObject({ type: "error", message: "The update file changed after it was checked and was deleted.", detail: "Test Bench will close. Open it again to go on.", buttons: ["OK"] });
+  expect(existsSync(installerPath(session)), "the changed file is deleted").toBe(false);
+  expect(opener.opened(), "nothing was opened").toEqual([]);
+});
+
+// =====================================================================================================================
+// Data kept, no tracking, safe transport
+// =====================================================================================================================
+
+const relativeFiles = async (root: string) => (await allFiles(root)).map((file) => relative(root, file).replaceAll("\\", "/")).sort();
+const BROWSER_OWN = /^(Network|Local Storage|Session Storage|Cache|Code Cache|GPUCache|Dawn[A-Za-z]*Cache|Shared ?Dictionary|SharedStorage|blob_storage|Partitions|IndexedDB|Service Worker|WebStorage|DIPS|Trust Tokens|Preferences|Local State|Cookies|Crashpad|VideoDecodeStats|Sessions|Dictionaries|Crash Reports|component_crx_cache|extensions_crx_cache|ShaderCache|GrShaderCache|segmentation_platform|optimization_guide|first_party_sets|Local Extension Settings|databases|Safe Browsing|TransportSecurity|Reporting and NEL|lockfile|SingletonLock|SingletonCookie|SingletonSocket)(\/|$|-)/;
+
+test("AC47: the flow writes only the updates folder and the settings file: the data directory is unchanged, the profile gains nothing else", async () => {
+  needInstaller();
+  newRelease();
+  host.hold("releases");
+  const session = await start();
+  const dash = await dashboard(session.app);
+  await api(dash, "GET", "/projects");
+  const dataBefore = await relativeFiles(session.dataDir);
+  const profileBefore = await relativeFiles(session.userData);
+  host.open("releases");
+  const win = await updatesWindow(session.app);
+  await expectHeading(win, "Update available");
+  await button(win, "Download").click();
+  await expectHeading(win, "Ready to install");
+  await win.getByLabel("Include pre-release versions").check();
+  await expect.poll(() => readSettings(session.userData).includePrerelease).toBe(true);
+
+  expect(await relativeFiles(session.dataDir), "the data directory has the same files").toEqual(dataBefore);
+  const added = (await relativeFiles(session.userData)).filter((file) => !profileBefore.includes(file));
+  const foreign = added.filter((file) => file !== "settings.json" && !file.startsWith("updates/") && !BROWSER_OWN.test(file));
+  expect(foreign, "no other file in the profile").toEqual([]);
+  expect(added.filter((file) => /\.tmp$/.test(file)), "no temporary settings file is left").toEqual([]);
+  expect((await relativeFiles(updatesDir(session))).join()).toBe(NAME);
+  expect(Object.keys(readSettings(session.userData)).sort().every((key) => ["autoCheck", "includePrerelease", "skipped", "lastAttempt", "token"].includes(key))).toBe(true);
+});
+
+test("AC49: the requests are plain GETs to the three paths, with no cookie, body, identifying query or header", async () => {
+  needInstaller();
+  const { session, win } = await toAvailable();
+  await button(win, "Download").click();
+  await expectHeading(win, "Ready to install");
+  const label = `/test-bench-desktop/${NEW}/`;
+  const allowedPath = new RegExp(`^/api/v4/projects/1(/releases|/packages/generic${label.replace(/[.]/g, "\\.")}(SHA256SUMS|${NAME.replace(/[.]/g, "\\.")}))$`);
+  expect(host.requests.length).toBeGreaterThanOrEqual(4);
+  const identifying = [scratch, hostname(), userInfo().username, session.userData, session.dataDir, "Electron", "TestBench", "Test Bench", INSTALLED].filter((value) => value.length >= 4);
+  for (const request of host.requests) {
+    const text = `${request.path}?${request.query} ${JSON.stringify(request.headers)}`;
+    expect(request.method, text).toBe("GET");
+    expect(request.path, "only the three paths").toMatch(allowedPath);
+    expect(request.bodyLength, "no body").toBe(0);
+    expect(request.query, "only per_page on the check").toBe(request.path.endsWith("/releases") ? "per_page=100" : "");
+    const names = request.rawHeaders.map((name) => name.toLowerCase());
+    for (const forbidden of ["cookie", "authorization", "referer", "origin", "private-token", "x-forwarded-for", "range"]) expect(names, `header ${forbidden}`).not.toContain(forbidden);
+    expect(names.filter((name) => name.startsWith("x-") || name.startsWith("sec-ch")), "no custom headers").toEqual([]);
+    for (const value of identifying) expect(text.toLowerCase(), `${value} must not be sent`).not.toContain(value.toLowerCase());
+    expect(request.headers["user-agent"] ?? "", "no user agent with a version").not.toMatch(/\d+\.\d+|Electron|Chrome/i);
+  }
+  expect(other.requests).toEqual([]);
+});
+
+test("AC50: a redirect to another host or port fails and nothing is sent there; same-origin redirects are followed up to three", async () => {
+  needInstaller();
+  newRelease();
+  // Three same-origin redirects are followed.
+  host.cfg.releasesRedirects = 3;
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Update available");
+  const bridge = () => win.evaluate(() => (window as any).testBenchUpdates.check());
+
+  // A fourth fails; so does one to another port.
+  for (const change of [{ releasesRedirects: 4, releasesRedirectTo: undefined }, { releasesRedirects: 0, releasesRedirectTo: `${other.source}/releases` }]) {
+    Object.assign(host.cfg, change);
+    // The refused redirect fails before the host's answer, so no gate holds "Checking": wait on the request instead.
+    const before = host.seen(/\/releases$/).length;
+    await bridge();
+    await expect.poll(() => host.seen(/\/releases$/).length, { message: "the check reached the host" }).toBe(before + 1);
+    await expectHeading(win, "Could not check for updates");
+    await expect(win.locator("#failed-text")).toContainText(/unexpected answer/i);
+  }
+  expect(other.requests, "nothing was sent to the other port").toEqual([]);
+
+  // The download: the installer's address redirects elsewhere.
+  Object.assign(host.cfg, { releasesRedirects: 0, releasesRedirectTo: undefined, installerRedirectTo: `${other.origin}/api/v4/projects/1/packages/generic/test-bench-desktop/${NEW}/${NAME}` });
+  host.hold("releases");
+  await bridge();
+  await expectHeading(win, "Checking for updates…");
+  host.open("releases");
+  await expectHeading(win, "Update available");
+  await button(win, "Download").click();
+  await expectHeading(win, "Download interrupted");
+  expect(other.requests, "the download sent nothing to the other port").toEqual([]);
+});
+
+test("AC51: an asset whose name is not the expected one is refused, and no address from the answer is ever requested", async () => {
+  needInstaller();
+  host.trap = other.origin;
+  writeSettings(join(scratch, "user-data"), recently());
+  host.releases = [{ tag: "v" + NEW, links: ["evil.exe", `test-bench-${NEW}-windows-x64.zip`, `../test-bench-${NEW}-${installerName(NEW).split("-").pop()}`] }];
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, `Test Bench ${NEW} has no installer for this computer yet`);
+  expect(host.installerRequests(), "no download").toEqual([]);
+  // The right name listed, with an address on another host: the app builds its own address.
+  await recheck(win, [{ tag: "v" + NEW, links: [NAME] }]);
+  await expectHeading(win, "Update available");
+  await button(win, "Download").click();
+  await expectHeading(win, "Ready to install", 60_000);
+  expect(other.requests, "no address of the answer was requested").toEqual([]);
+  expect(host.installerRequests()).toHaveLength(1);
+  expect((await names(session)).join()).toBe(NAME);
+});
+
+test("AC52: an environment variable does not change the release source of the shell", async () => {
+  newRelease();
+  const env = Object.fromEntries(["TEST_BENCH_RELEASE_SOURCE", "TB_RELEASE_SOURCE", "RELEASE_SOURCE", "TEST_BENCH_UPDATE_URL", "CI_API_V4_URL"].map((name) => [name, other.source]));
+  writeSettings(join(scratch, "user-data"), recently());
+  const first = await start({ source: null, env });
+  await dashboard(first.app);
+  const win = await manualCheck(first.app);
+  await expectHeading(win, "Updates are not set up in this build");
+  const second = await restart(first, { env });
+  await dashboard(second.app);
+  await manualCheck(second.app);
+  await expect.poll(() => host.releasesRequests().length, { message: "the argument's host is the one asked" }).toBe(1);
+  expect(other.requests, "the variables' address was never used").toEqual([]);
+});
+
+test("AC53: the dashboard page has no require, process or bridge; the Updates window has only its fixed bridge", async () => {
+  needInstaller();
+  const { session, dash, win } = await toAvailable();
+  const seen = await dash.evaluate(() => {
+    const w = window as any;
+    return { require: typeof w.require, process: typeof w.process, testBench: typeof w.testBench, testBenchUpdates: typeof w.testBenchUpdates, ipc: typeof w.ipcRenderer, electron: typeof w.electron };
+  });
+  expect(seen).toEqual({ require: "undefined", process: "undefined", testBench: "undefined", testBenchUpdates: "undefined", ipc: "undefined", electron: "undefined" });
+  const inUpdates = await win.evaluate(() => {
+    const w = window as any;
+    return { require: typeof w.require, process: typeof w.process, testBench: typeof w.testBench, ipc: typeof w.ipcRenderer, methods: Object.keys(w.testBenchUpdates).sort() };
+  });
+  expect(inUpdates).toEqual({
+    require: "undefined",
+    process: "undefined",
+    testBench: "undefined",
+    ipc: "undefined",
+    methods: ["cancel", "check", "copyCommand", "download", "install", "later", "onState", "openReleasePage", "removeToken", "setOptions", "skip", "storeToken"],
+  });
+  expect(session.app.windows().length).toBeGreaterThanOrEqual(2);
+});
+
+// =====================================================================================================================
+// Token
+// =====================================================================================================================
+
+test("AC54 and AC55: a stored token is kept encrypted, shown only as `stored`, sent only to the release host, and appears in no log or window text", async () => {
+  needInstaller();
+  const token = "glpat-" + createHash("sha256").update(String(Math.random())).digest("hex").slice(0, 26);
+  newRelease();
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Update available");
+  const unavailable = await win.getByText("Token: unavailable").count();
+  if (unavailable > 0) {
+    // A computer with no OS keystore (a Linux runner): the token cannot be stored, and nothing leaks.
+    await expect(win.getByLabel("GitLab access token")).toBeDisabled();
+    await expect(win.getByText(/no system keystore/i)).toBeVisible();
+    expect(readSettings(session.userData).token).toBeUndefined();
+    for (const request of host.requests) expect(request.headers["private-token"]).toBeUndefined();
+    return;
+  }
+  await win.getByLabel("GitLab access token").fill(token);
+  await button(win, "Save token").click();
+  await expect(win.getByText("Token: stored")).toBeVisible();
+  await expect(button(win, "Remove token")).toBeVisible();
+  await expect.poll(() => readSettings(session.userData).token, { message: "the encrypted token is in settings.json" }).toBeTruthy();
+
+  // Not in the settings file as text, nor as plain base64.
+  const file = readFileSync(settingsFile(session.userData), "utf8");
+  expect(file).not.toContain(token);
+  expect(file).not.toContain(Buffer.from(token).toString("base64"));
+  expect(Buffer.from(readSettings(session.userData).token, "base64").toString("latin1"), "the stored value is not the token").not.toContain(token);
+  // Not in the window, not in the field.
+  expect(await win.locator("html").evaluate((html) => html.outerHTML + html.innerText)).not.toContain(token);
+  expect(await win.getByLabel("GitLab access token").inputValue(), "the field is cleared").toBe("");
+
+  // Sent with every request to the release host (check, SHA256SUMS, installer), to no one else.
+  host.requests.length = 0;
+  await win.evaluate(() => (window as any).testBenchUpdates.check());
+  await expect.poll(() => host.sumsRequests().length).toBeGreaterThan(0);
+  await expectHeading(win, "Update available");
+  await button(win, "Download").click();
+  await expectHeading(win, "Ready to install", 60_000);
+  expect(host.requests.length).toBeGreaterThanOrEqual(4);
+  for (const request of host.requests) expect(request.headers["private-token"], `${request.path}`).toBe(token);
+
+  // Not in the output or any log of the app or the data directory.
+  await quit(session);
+  const texts = [session.output.text];
+  for (const log of await logFiles(session.userData, session.dataDir)) texts.push(await readFile(log, "latin1"));
+  for (const text of texts) expect(text).not.toContain(token);
+});
+
+test("AC54: a token that is not valid is refused, and Remove token deletes a stored one so that no later request carries it", async () => {
+  needInstaller();
+  newRelease();
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Update available");
+  test.skip((await win.getByText("Token: unavailable").count()) > 0, "this computer has no OS keystore (see the previous test)");
+  await win.getByLabel("GitLab access token").fill("has a space");
+  await button(win, "Save token").click();
+  await expect(win.getByRole("alert")).toContainText(/not valid/i);
+  await expect(win.getByText("Token: stored")).toHaveCount(0);
+  expect(readSettings(session.userData).token).toBeUndefined();
+
+  await win.getByLabel("GitLab access token").fill("glpat-abc123");
+  await button(win, "Save token").click();
+  await expect(win.getByText("Token: stored")).toBeVisible();
+  await button(win, "Remove token").click();
+  await expect(win.getByText("Token: stored")).toHaveCount(0);
+  await expect.poll(() => readSettings(session.userData).token).toBeUndefined();
+  host.requests.length = 0;
+  await win.evaluate(() => (window as any).testBenchUpdates.check());
+  await expect.poll(() => host.releasesRequests().length).toBe(1);
+  expect(host.releasesRequests()[0]!.headers["private-token"]).toBeUndefined();
+});
+
+// =====================================================================================================================
+// Accessibility
+// =====================================================================================================================
+
+test("AC56: every control is reachable by keyboard in a sensible order and focus moves to the heading on each screen change", async () => {
+  needInstaller();
+  const { win } = await toAvailable();
+  await expect(heading(win)).toBeFocused();
+  const reachable = await win.evaluate(
+    () => [...document.querySelectorAll<HTMLElement>("button, input, [tabindex='0']")].filter((element) => element.checkVisibility() && !(element as HTMLInputElement).disabled).length,
+  );
+  const order: string[] = [];
+  for (let i = 0; i < reachable; i++) {
+    await win.keyboard.press("Tab");
+    order.push(
+      await win.evaluate(() => {
+        const element = document.activeElement as HTMLElement;
+        const label = element.labels?.[0]?.textContent ?? element.getAttribute("aria-label") ?? element.textContent ?? element.id;
+        return (label ?? "").trim();
+      }),
+    );
+  }
+  expect(new Set(order).size, `every control was reached: ${order.join(" | ")}`).toBe(reachable);
+  const at = (name: string) => order.indexOf(name);
+  expect(at("Download")).toBeGreaterThanOrEqual(0);
+  expect(at("Download"), "Download before Later").toBeLessThan(at("Later"));
+  expect(at("Later"), "Later before Skip this version").toBeLessThan(at("Skip this version"));
+  expect(at("Skip this version"), "the actions come before the settings").toBeLessThan(at("Check for updates automatically"));
+  // Focus follows each state change.
+  await button(win, "Download").click();
+  await expectHeading(win, "Ready to install", 60_000);
+  await expect(heading(win)).toBeFocused();
+});
+
+test("TB-030 F5: quitting while the server's status cannot be read still asks before stopping", async () => {
+  test.skip(WINDOWS, "a stopped server needs SIGSTOP, which Windows has no equivalent of in a test");
+  const session = await start({ source: null });
+  await dashboard(session.app);
+  const [server] = await serverProcesses(session.dataDir);
+  expect(server, "the server process").toBeDefined();
+  process.kill(server!.pid, "SIGSTOP");
+  try {
+    await requestQuit(session.app);
+    await expect.poll(async () => (await dialogs(session.app)).length, { message: "the confirmation (status times out after 5 s)", timeout: 60_000 }).toBe(1);
+    const [asked] = await dialogs(session.app);
+    expect(asked).toMatchObject({ type: "warning", title: "Quit Test Bench?", buttons: ["Stop and quit", "Keep running"], defaultId: 1, cancelId: 1 });
+    expect(JSON.stringify(asked)).toMatch(/could not check/i);
+    expect(session.app.process().exitCode, "kept running: the app stays").toBeNull();
+  } finally {
+    process.kill(server!.pid, "SIGCONT");
+  }
+});

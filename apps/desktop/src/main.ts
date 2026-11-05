@@ -1,17 +1,22 @@
 // Main process of the desktop app (ADR 0016): starts the server, shows the launcher page and then the dashboard,
 // and stops the server on quit. It imports no @test-bench package; the server runs in its own process.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, session, shell, type MenuItemConstructorOptions } from "electron";
 import {
-  activeWork, devArgs, EXIT, externalUrl, FIRST_PORT, LAST_PORT, type LauncherState, LOGIN_PATH_SCRIPT, MIN_PASSPHRASE,
-  parseLoginPath, sameOrigin, serverEnvironment, startFailure,
+  devArgs, EXIT, externalUrl, FIRST_PORT, LAST_PORT, type LauncherState, LOGIN_PATH_SCRIPT, MIN_PASSPHRASE,
+  parseLoginPath, sameOrigin, serverEnvironment, startFailure, stopConfirmation,
 } from "./logic.ts";
 import { Server, type Ready } from "./server.ts";
+import {
+  check, type CheckReason, type CheckResult, clearFolder, download, encryptToken, fetchSums, loadSettings, saveSettings, type Settings, sha256,
+  storedToken, UpdateError, verify,
+} from "./updater.ts";
+import { aptCommand, due, installerSuffix, percent, type UpdatesState, validateReleaseSource, validToken, type View } from "./updates.ts";
 
 const dev = devArgs(process.argv, app.isPackaged);
 const root = app.getAppPath();
@@ -25,13 +30,15 @@ let ready: Ready | undefined;
 let starting = false;
 let asking = false;
 let quitting = false;
+/** Install confirmed: the server is being stopped on purpose, its end is no failure. */
+let replacing = false;
 
 if (!app.requestSingleInstanceLock()) {
   // Another copy owns this profile: it brings its window forward (second-instance below).
   app.exit(0);
 } else {
   app.on("second-instance", () => {
-    const window = [dashboard, launcher].find((candidate) => candidate && !candidate.isDestroyed());
+    const window = [dashboard, launcher, updatesWindow].find((candidate) => candidate && !candidate.isDestroyed());
     if (!window) return;
     if (window.isMinimized()) window.restore();
     window.show();
@@ -53,6 +60,7 @@ function open() {
   defaults.setPermissionCheckHandler((contents, permission) => allowed(permission, contents?.getURL() ?? ""));
   defaults.on("will-download", (_event, item) => item.setSavePath(downloadPath(item.getFilename())));
   app.on("web-contents-created", (_event, contents) => contents.on("will-attach-webview", (attach) => attach.preventDefault()));
+  setupUpdates();
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu()));
 
   ipcMain.on("launcher:ready", (event) => fromLauncher(event.sender) && launcher?.webContents.send("state", state));
@@ -131,19 +139,22 @@ function showDashboard(info: Ready) {
     // The launcher goes only now, so the app never has no window. destroy: its close would quit the app.
     launcher?.destroy();
     launcher = undefined;
+    scheduleUpdates();
   });
   void window.loadURL(info.origin + "/");
 }
 
 function menu(): MenuItemConstructorOptions[] {
   const about: MenuItemConstructorOptions = { label: "About Test Bench", click: () => void showAbout() };
+  menuLabel = updatesLabel();
+  const updates: MenuItemConstructorOptions = { label: menuLabel, click: openUpdates };
   const mac = process.platform === "darwin";
   return [
-    mac ? { label: app.name, submenu: [about, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" }] } : { label: "File", submenu: [{ role: "quit" }] },
+    mac ? { label: app.name, submenu: [about, updates, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" }] } : { label: "File", submenu: [{ role: "quit" }] },
     { role: "editMenu" },
     { label: "View", submenu: [{ role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }] },
     { role: "windowMenu" },
-    ...(mac ? [] : [{ label: "Help", submenu: [about] }]),
+    ...(mac ? [] : [{ label: "Help", submenu: [about, updates] }]),
   ];
 }
 
@@ -232,7 +243,7 @@ function opened(started: Server, info: Ready) {
     .set({ url: info.origin, name: "test_bench_session", value: info.token, path: "/", httpOnly: true, sameSite: "strict" })
     .then(() => showDashboard(info));
   started.onExit((code, stderr) => {
-    if (quitting) return;
+    if (quitting || replacing) return;
     dashboard?.destroy();
     dashboard = undefined;
     ready = undefined;
@@ -248,20 +259,11 @@ function beforeQuit(event: Electron.Event) {
   asking = true;
   void (async () => {
     try {
-      const work = activeWork((await server?.status()) ?? { runs: [], jobs: [] });
-      if (work) {
-        const parent = [dashboard, launcher].find((window) => window && !window.isDestroyed());
-        const options = {
-          type: "warning" as const,
-          title: "Quit Test Bench?",
-          message: "Test Bench is still working.",
-          detail: work + "\n\nIf you quit, this work is stopped and recorded as cancelled.",
-          buttons: ["Stop and quit", "Keep running"],
-          defaultId: 1,
-          cancelId: 1,
-        };
-        const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
-        if (response !== 0) return;
+      if (!(await confirmStop("quit"))) return;
+      // A running download ends with the app and its partial file is deleted; nothing asks for it (AC32).
+      if (view.screen === "downloading") {
+        downloading?.controller.abort();
+        await downloading?.done;
       }
       // The pages go first: their open connections would keep the server from closing. `asking` holds the quit meanwhile.
       for (const window of BrowserWindow.getAllWindows()) window.destroy();
@@ -272,4 +274,355 @@ function beforeQuit(event: Electron.Event) {
     }
     if (quitting) app.quit();
   })();
+}
+
+/** Asks before a quit or an install stops the server: when work is active or the status cannot be read. */
+async function confirmStop(action: "quit" | "install"): Promise<boolean> {
+  const ask = stopConfirmation(server ? await server.status() : { runs: [], jobs: [] }, action);
+  if (!ask) return true;
+  const parent = (action === "install" ? [updatesWindow, dashboard] : [dashboard, launcher, updatesWindow]).find((window) => window && !window.isDestroyed());
+  const { response } = parent ? await dialog.showMessageBox(parent, ask) : await dialog.showMessageBox(ask);
+  return response === 0;
+}
+
+// Update check (TB-033, ADR 0020): one Updates window with its own preload; requests and files in updater.ts.
+
+const HOUR_MS = 60 * 60 * 1000;
+const OS: UpdatesState["os"] = process.platform === "darwin" ? "macos" : WINDOWS ? "windows" : "linux";
+const CHECK_LABEL = "Check for Updates…";
+
+let source: string | undefined;
+let suffix: string | null = null;
+let settingsFile = "";
+let updatesDir = "";
+let settings: Settings = { autoCheck: true, includePrerelease: false };
+let view: View = { screen: "idle" };
+let tokenError = false;
+/** The release on offer; its page address and installer name stay in this process. */
+let offer: Extract<CheckResult, { kind: "found" }> | undefined;
+let releasePage: string | undefined;
+let downloading: { controller: AbortController; done: Promise<void> } | undefined;
+let verified: { file: string; hash: string } | undefined;
+let installing = false;
+/** The version the menu names after an automatic find during work, or after Later (AC10, 19). */
+let held: string | undefined;
+/** Versions whose window opened, or was dismissed, in this start: never opened again automatically (AC9, 19). */
+const announced = new Set<string>();
+let checks = 0;
+let scheduled = false;
+let menuLabel = CHECK_LABEL;
+let updatesWindow: BrowserWindow | undefined;
+
+/** Only a packaged app's build file names the release host; an unpackaged shell takes its dev argument (AC52). */
+function releaseSource(): string | undefined {
+  if (!app.isPackaged) return validateReleaseSource(dev.releaseSource, false);
+  try {
+    return validateReleaseSource((JSON.parse(readFileSync(join(root, "dist", "main", "release.json"), "utf8")) as { source?: unknown }).source, true);
+  } catch {
+    return undefined;
+  }
+}
+
+function setupUpdates() {
+  source = releaseSource();
+  suffix = installerSuffix(process.platform, process.arch, app.runningUnderARM64Translation);
+  const userData = app.getPath("userData");
+  settingsFile = join(userData, "settings.json");
+  updatesDir = join(userData, "updates");
+  try {
+    clearFolder(updatesDir);
+  } catch {
+    // A file held open by another program: the next start empties the folder; a download then fails with its cause.
+  }
+  settings = loadSettings(settingsFile);
+  view = source ? { screen: "idle" } : { screen: "not-configured" };
+
+  const on = (name: string, handle: (value: unknown) => unknown) =>
+    ipcMain.on(name, (event, value: unknown) => void (fromUpdates(event.sender) && handle(value)));
+  on("updates:ready", sendState);
+  on("updates:check", () => void manualCheck());
+  on("updates:download", startDownload);
+  on("updates:cancel", () => view.screen === "downloading" && downloading?.controller.abort());
+  on("updates:later", () => updatesWindow?.close());
+  on("updates:skip", skip);
+  on("updates:install", () => void install());
+  on("updates:options", (value) => {
+    if (typeof value !== "object" || value === null) return;
+    const { autoCheck, includePrerelease } = value as Record<string, unknown>;
+    if (typeof autoCheck === "boolean") settings.autoCheck = autoCheck;
+    if (typeof includePrerelease === "boolean") settings.includePrerelease = includePrerelease;
+    save();
+    sendState();
+  });
+  on("updates:token", (value) => {
+    if (tokenState() !== "unavailable") {
+      tokenError = !validToken(value);
+      if (validToken(value)) {
+        settings.token = encryptToken(value, (plain) => safeStorage.encryptString(plain));
+        save();
+      }
+    }
+    sendState();
+  });
+  on("updates:token-remove", () => {
+    delete settings.token;
+    tokenError = false;
+    save();
+    sendState();
+  });
+  on("updates:release-page", () => {
+    const target = releasePage && externalUrl(releasePage);
+    if (target) void shell.openExternal(target);
+  });
+  on("updates:copy-command", () => view.screen === "installer-opened" && clipboard.writeText(view.command));
+}
+
+const fromUpdates = (sender: Electron.WebContents) => updatesWindow !== undefined && !updatesWindow.isDestroyed() && sender === updatesWindow.webContents;
+
+function save() {
+  try {
+    saveSettings(settingsFile, settings);
+  } catch {
+    // An unwritable profile: the choice holds until quit.
+  }
+}
+
+/** The OS keystore protects the token; Linux `basic_text` is no keystore (AC54). */
+const keystore = () => safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text");
+const tokenState = (): UpdatesState["token"] => (!keystore() ? "unavailable" : settings.token ? "stored" : "none");
+const token = () => (keystore() ? storedToken(settings, (cipher) => safeStorage.decryptString(cipher)) : undefined);
+const host = () => ({ source: source!, token: token() });
+
+function sendState() {
+  if (!updatesWindow || updatesWindow.isDestroyed()) return;
+  const state: UpdatesState = {
+    installed: app.getVersion(),
+    configured: source !== undefined,
+    os: OS,
+    options: { autoCheck: settings.autoCheck, includePrerelease: settings.includePrerelease },
+    token: tokenState(),
+    ...(tokenError ? { tokenError: "invalid" as const } : {}),
+    view,
+  };
+  updatesWindow.webContents.send("updates:state", state);
+}
+
+function setView(next: View) {
+  view = next;
+  sendState();
+  const label = updatesLabel();
+  if (label !== menuLabel) Menu.setApplicationMenu(Menu.buildFromTemplate(menu()));
+}
+
+function updatesLabel() {
+  if (view.screen === "downloading") {
+    const done = percent(view.received, view.total);
+    return done === null ? "Downloading…" : `Downloading ${done}%`;
+  }
+  return held ? `Update available: ${held}` : CHECK_LABEL;
+}
+
+/** The menu item: opens the window; with the plain label it also checks now (AC6). */
+function openUpdates() {
+  const plain = updatesLabel() === CHECK_LABEL;
+  showUpdates();
+  if (plain) void manualCheck();
+}
+
+function showUpdates() {
+  if (updatesWindow && !updatesWindow.isDestroyed()) {
+    if (updatesWindow.isMinimized()) updatesWindow.restore();
+    updatesWindow.show();
+    updatesWindow.focus();
+    return;
+  }
+  const window = new BrowserWindow({
+    width: 560,
+    height: 620,
+    useContentSize: true,
+    show: false,
+    title: "Test Bench updates",
+    webPreferences: { ...webPreferences, preload: join(root, "updates-preload.cjs") },
+  });
+  updatesWindow = window;
+  // Not closeQuits: closing this window leaves the app and a download running (AC31).
+  lock(window, () => false);
+  window.setMenuBarVisibility(false);
+  window.on("closed", () => {
+    if (updatesWindow === window) updatesWindow = undefined;
+    // Later or close: the menu names the version and the window does not open again in this start (AC19).
+    if (view.screen === "available") {
+      held = view.version;
+      announced.add(view.version);
+      setView(view);
+    }
+  });
+  void window.loadFile(join(root, "static", "updates.html"));
+  window.once("ready-to-show", () => window.show());
+}
+
+/** The first automatic check once the dashboard shows, then a test every hour while the app is open (AC1-5). */
+function scheduleUpdates() {
+  if (scheduled) return;
+  scheduled = true;
+  void automaticCheck();
+  setInterval(() => void automaticCheck(), HOUR_MS);
+}
+
+/** The download, check and install steps own the window; no check interrupts them. */
+const busy = () => installing || downloading !== undefined || view.screen === "ready" || view.screen === "installer-opened";
+
+/** Records the attempt (success or failure counts, AC3, 23) and asks the release host. */
+async function runCheck(): Promise<CheckResult> {
+  settings.lastAttempt = Date.now();
+  save();
+  checks++;
+  try {
+    return await check(host(), app.getVersion(), { includePrerelease: settings.includePrerelease, suffix });
+  } finally {
+    checks--;
+  }
+}
+
+function availableView(found: Extract<CheckResult, { kind: "found" }>): Extract<View, { screen: "available" }> {
+  return {
+    screen: "available", version: found.label, prerelease: found.prerelease, notes: found.notes, notesCut: found.notesCut,
+    releasePage: found.releasePage !== undefined, installable: found.name !== undefined,
+  };
+}
+
+/** Shows nothing unless a newer version that is not skipped was found (AC8, 16, 20, 23). */
+async function automaticCheck() {
+  if (!source || !settings.autoCheck || checks > 0 || busy() || !due(settings.lastAttempt, Date.now())) return;
+  try {
+    const found = await runCheck();
+    if (found.kind !== "found" || found.label === settings.skipped || announced.has(found.label) || busy()) return;
+    offer = found;
+    releasePage = found.releasePage;
+    const status = server ? await server.status() : { runs: [], jobs: [] };
+    if (busy() || offer !== found) return;
+    if (!status || status.runs.length > 0 || status.jobs.length > 0) {
+      // Work is active or unknown: the menu names the version, no window (AC10).
+      held = found.label;
+      setView(availableView(found));
+      return;
+    }
+    announced.add(found.label);
+    setView(availableView(found));
+    showUpdates();
+  } catch {
+    // An automatic check fails quietly (AC23).
+  }
+}
+
+/** Runs now whatever the 24 hours (AC6); shows every result, a skipped version included (AC22, 24). */
+async function manualCheck() {
+  if (busy() || view.screen === "checking") return;
+  if (!source) return setView({ screen: "not-configured" });
+  setView({ screen: "checking" });
+  try {
+    const found = await runCheck();
+    if (busy()) return;
+    releasePage = found.kind === "up-to-date" ? undefined : found.releasePage;
+    if (found.kind === "found") {
+      offer = found;
+      if (settings.skipped === found.label) {
+        delete settings.skipped;
+        save();
+      }
+      return setView(availableView(found));
+    }
+    offer = undefined;
+    held = undefined;
+    setView(found.kind === "up-to-date" ? { screen: "up-to-date" } : { screen: "no-installer", version: found.label, releasePage: releasePage !== undefined });
+  } catch (error) {
+    if (busy()) return;
+    const reason: CheckReason = error instanceof UpdateError && ["offline", "timeout", "sign-in"].includes(error.reason) ? (error.reason as CheckReason) : "unexpected";
+    setView({ screen: "failed", step: "check", reason });
+  }
+}
+
+function skip() {
+  if (view.screen !== "available") return;
+  settings.skipped = view.version;
+  save();
+  announced.add(view.version);
+  held = undefined;
+  // Not `available` any more, so closing the window does not name the version in the menu.
+  setView({ screen: "idle" });
+  updatesWindow?.close();
+}
+
+/** One download at a time (AC30), then the check of the file against a fresh SHA256SUMS (AC34-36). */
+function startDownload() {
+  const current = offer;
+  if (!current?.name || downloading || installing) return;
+  if (view.screen !== "available" && !(view.screen === "failed" && view.step !== "check")) return;
+  const { label: version, name } = current;
+  const controller = new AbortController();
+  held = undefined;
+  verified = undefined;
+  setView({ screen: "downloading", version, received: 0, total: null, bytesPerSecond: 0, secondsLeft: null });
+  const done = (async () => {
+    try {
+      const file = await download(host(), {
+        label: version, name, folder: updatesDir, signal: controller.signal,
+        onProgress: (progress) => setView({ screen: "downloading", version, ...progress }),
+      });
+      setView({ screen: "verifying", version });
+      const sums = await fetchSums(host(), version).catch(() => undefined);
+      const result = await verify(file, name, sums);
+      if (result.ok) verified = { file, hash: result.hash };
+      setView(result.ok ? { screen: "ready", version } : { screen: "failed", step: "verify", version, reason: result.reason });
+    } catch (error) {
+      const reason = error instanceof UpdateError ? error.reason : "interrupted";
+      if (reason === "cancelled") setView({ ...availableView(current), notice: "cancelled" });
+      else setView({ screen: "failed", step: "download", version, reason: reason as Extract<View, { screen: "failed" }>["reason"] });
+    } finally {
+      downloading = undefined;
+    }
+  })();
+  downloading = { controller, done };
+}
+
+/**
+ * Contract G: the file is hashed again, active or unknown work is confirmed, the pages and the server end as on
+ * quit, and only then the OS opens the installer. macOS and Windows quit; Linux stays to show the apt command.
+ * Nothing else is run, no mark is removed and no elevation is asked (AC43, 46).
+ */
+async function install() {
+  if (view.screen !== "ready" || !verified || installing) return;
+  const version = view.version;
+  const { file, hash } = verified;
+  installing = true;
+  try {
+    if ((await sha256(file)) !== hash) {
+      rmSync(file, { force: true });
+      verified = undefined;
+      return setView({ screen: "failed", step: "verify", version, reason: "mismatch" });
+    }
+    if (!(await confirmStop("install"))) return;
+    replacing = true;
+    for (const window of [dashboard, launcher]) window?.destroy();
+    dashboard = launcher = undefined;
+    await server?.stop();
+    // Hashed again: the confirmation can stay open for any length of time. The pages and server are gone now,
+    // so a failure from here on ends the app instead of leaving it without a dashboard.
+    const changed = (await sha256(file)) !== hash;
+    if (changed) rmSync(file, { force: true });
+    // Through the module object, so that a test can replace it.
+    const failed = changed || Boolean(await shell.openPath(file));
+    // On Linux the apt command is the install, whether or not the desktop could open the package.
+    if (!changed && OS === "linux") return setView({ screen: "installer-opened", version, command: aptCommand(file) });
+    if (failed) {
+      const message = changed ? "The update file changed after it was checked and was deleted." : "The installer could not be opened.";
+      const options = { type: "error" as const, title: "Install the update", message, detail: "Test Bench will close. Open it again to go on.", buttons: ["OK"] };
+      if (updatesWindow && !updatesWindow.isDestroyed()) await dialog.showMessageBox(updatesWindow, options);
+      else await dialog.showMessageBox(options);
+    }
+    quitting = true;
+    app.quit();
+  } finally {
+    installing = false;
+  }
 }

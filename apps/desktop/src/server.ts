@@ -83,12 +83,14 @@ export class Server {
     this.child.once("close", (code) => callback(code, this.stderr));
   }
 
-  /** What a shutdown would cancel. Empty until the server is ready, and when it does not answer in time. */
-  status(): Promise<Status> {
-    const none: Status = { runs: [], jobs: [] };
-    if (!this.isReady || this.ended || !this.child.connected) return Promise.resolve(none);
+  /**
+   * What a shutdown would cancel. Empty before the server is ready and after it ended; undefined when the ready
+   * server does not answer in time or the message cannot be sent (the caller then asks, TB-030 F5).
+   */
+  status(timeoutMs = STATUS_TIMEOUT_MS): Promise<Status | undefined> {
+    if (!this.isReady || this.ended || !this.child.connected) return Promise.resolve({ runs: [], jobs: [] });
     return new Promise((done) => {
-      const finish = (status: Status) => {
+      const finish = (status: Status | undefined) => {
         clearTimeout(timer);
         this.child.off("message", listen);
         done(status);
@@ -99,9 +101,9 @@ export class Server {
         const names = (value: unknown) => (Array.isArray(value) ? value.filter((name): name is string => typeof name === "string") : []);
         finish({ runs: names(m.runs), jobs: names(m.jobs) });
       };
-      const timer = setTimeout(() => finish(none), STATUS_TIMEOUT_MS);
+      const timer = setTimeout(() => finish(undefined), timeoutMs);
       this.child.on("message", listen);
-      this.child.send({ type: "status" }, (error) => error && finish(none));
+      this.child.send({ type: "status" }, (error) => error && finish(undefined));
     });
   }
 

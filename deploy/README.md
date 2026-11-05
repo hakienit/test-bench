@@ -1108,6 +1108,10 @@ built by CI, the macOS dmg on the PM's Mac; files go to the project's generic pa
 (`<label>` is the tag without `v`), and the releaser creates the GitLab release page only after the checklist. The
 tester's side is [docs/install.md](../docs/install.md).
 
+The build bakes the release address of this project into the app (`--release-source`, from `CI_API_V4_URL` and
+`CI_PROJECT_ID` in CI, from the `origin` remote on the Mac; never from tracked source). A build made without it, such
+as a local `pnpm --filter @test-bench/desktop package`, never checks for updates (ADR 0020).
+
 **Not verified.** No tag pipeline, upload or release has run yet: the CI jobs, the Wine image, the GitLab API calls
 and the Mac step are proven only by unit tests with a fake GitLab. Record the first run in the ticket log.
 

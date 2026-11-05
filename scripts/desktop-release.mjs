@@ -213,7 +213,8 @@ async function mac({ tag }, { env, token, fetch, git, build, root, platform, log
   if (platform !== "darwin-arm64") throw new Error("mac runs only on an Apple silicon Mac.");
   cleanCheckout(git, tag);
   readVersions(root, tag);
-  const api = gitlab({ ...originApi(env, git), header: "PRIVATE-TOKEN", token, fetch });
+  const origin = originApi(env, git);
+  const api = gitlab({ ...origin, header: "PRIVATE-TOKEN", token, fetch });
   const sums = async () => {
     const text = (await api.get(label, CI_SUMS))?.toString("utf8");
     if (text === undefined) throw new Error(`The CI upload for ${label} is not finished; wait for desktop-upload.`);
@@ -221,7 +222,8 @@ async function mac({ tag }, { env, token, fetch, git, build, root, platform, log
     return text;
   };
   await sums(); // before a long build
-  await build(["--installer", "--target", "darwin-arm64", "--label", label]);
+  // The app checks this project for updates (ADR 0020); the address is never in tracked source.
+  await build(["--installer", "--target", "darwin-arm64", "--label", label, "--release-source", `${origin.api}/projects/${origin.project}`]);
   const name = installerFileName("darwin-arm64", label);
   const bytes = readFileSync(join(root, "apps", "desktop", "dist", "app", name));
   const merged = mergeSums(await sums(), [{ sha256: sha256(bytes), name }]);

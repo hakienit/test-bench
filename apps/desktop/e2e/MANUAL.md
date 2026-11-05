@@ -108,6 +108,69 @@ On the computer with the repository install and Node 24.15+. The app must be clo
 2. `test-bench ingest` with a JUnit file, `test-bench mcp` (an MCP client lists runs) and `test-bench secrets import` work while the app is open on the same data directory.
 3. With the app open, `pnpm start` refuses with "Another Test Bench is using this data directory"; with `pnpm start` running, the app shows the same message in its window and offers Quit.
 
+## Updates (TB-033, ADR 0020)
+
+The check, the download, the checksum, the confirmations and the window are automated in `e2e/updates.spec.ts` (criteria 1-3, 5-10,
+12-34, 35-42, 47, 49-56; pure rules, including 4, 11, 15, 17, 45, 51 and 52, in `src/acceptance.test.ts`). They run on the unpackaged shell against a
+loopback release host, with `shell.openPath` stubbed. What no automated test can show, because it needs a packaged build, a real
+installer, a real release host over https, or the OS itself, is below. Run it on each platform with a packaged, unsigned build that carries a
+release source (`desktop-package --release-source`), a published newer release for this OS (installer and `SHA256SUMS` in the generic
+package, linked from the release; `docs/install.md` and `deploy/README.md` section 9 say how), and a clean user.
+
+Build and file under test: record the installed build and the offered file (name and SHA-256) in the results table with each step.
+
+### U1. Packaged build checks by itself (criteria 1, 7, 52)
+1. Install the older packaged build. Open it: the dashboard shows at once; within a few seconds the Updates window opens with `Update available`, the installed and the new version, notes, Download, Later, Skip this version.
+2. Quit and open again within 24 hours: no window, no request (watch the release host's access log, or the Updates menu item: it still reads `Update available: <version>` only after Later).
+3. Open the app with `TEST_BENCH_RELEASE_SOURCE=http://127.0.0.1:1/api/v4/projects/1` and the argument `--release-source http://127.0.0.1:1/api/v4/projects/1` set: the packaged app ignores both (the release host's log still shows only the address built into the app).
+
+### U2. The release page and its link over https (criteria 17, 18)
+1. In the window, `Open release page` is shown only when the release answers a page on the same https host; the click opens the system browser at that page, not a window of the app.
+2. Release notes that contain markup, a script tag or a link show as text; nothing runs, no link in the notes is clickable.
+3. On an Intel Mac, Windows on ARM or Linux arm64 (any one that is at hand) the window offers no Download, only the release page.
+
+### U3. Windows: Install starts the setup, no administrator prompt from the app (criterion 43)
+1. Windows 11 x64, a standard user. `Ready to install` says the setup starts and Test Bench closes, that the app is unsigned and that Windows may warn.
+2. Click Install. Test Bench closes and the NSIS setup of the new version starts. Record the warning Windows shows (SmartScreen, "Unknown publisher") and whether it differs from the first install (finding F6).
+3. The elevation prompt, if any, comes from the setup (a per-machine install); Test Bench itself asked for no administrator rights before that.
+4. Finish the setup, open Test Bench: About shows the new version.
+
+### U4. macOS: Install opens the disk image (criteria 44, 46)
+1. Apple Silicon. `Ready to install` says: drag Test Bench to Applications, choose Replace, open it again.
+2. Click Install. Test Bench closes and the `.dmg` opens in Finder. Drag Test Bench to Applications and choose Replace. Open it again.
+3. Record what Gatekeeper says on this first open of the replaced app, and whether the file downloaded by the update carries a quarantine mark: `xattr -l <userData>/updates/<name>.dmg` before Install (the folder is `~/Library/Application Support/Test Bench/updates`). The app must not have removed or added a mark (criterion 46); a file saved by the app itself has none (F6).
+4. If the Mac has a running Test Bench from the earlier version open while the image is dragged in, the Replace prompt names a running app: this is why the app exits first.
+
+### U5. Ubuntu: Install opens the package, the command works (criterion 45)
+1. Ubuntu LTS x64, desktop session. `Ready to install` says the package opens in the system's installer and Test Bench stays open.
+2. Click Install. The default handler (Software / App Center) opens the `.deb`; Test Bench stays open and shows `Finish the install in a terminal`, `sudo apt install '<path>'`, Copy and "Quit Test Bench first".
+3. Click Copy. Quit Test Bench. Paste the command in a terminal and run it: the install finishes and asks for your own password (the app never ran `sudo`). If the default handler opens a different program or none, record it.
+4. Open Test Bench: About shows the new version.
+
+### U6. No marks removed, no other program run (criterion 46)
+1. On each OS, watch process creation during Install with the OS tool (Windows: Process Monitor or `Get-WinEvent` process creation; macOS: `sudo eslogger exec` or Activity Monitor; Linux: `ps` or `auditd`).
+2. The app starts no process other than what `shell.openPath` hands to the OS (the installer file or its default handler): no shell script, no `xattr`, no `sudo`, no PowerShell, no `Unblock-File`.
+3. Record what each OS warns for the unsigned file the app saved, and whether the install guide's steps are still the right ones (F6).
+
+### U7. Data kept across the update (criterion 48)
+1. With the older packaged build (0.1.0 or the earlier release) create a project, one case, one run (the sample suite) and one secret.
+2. Update with the steps of U3, U4 or U5 for the OS.
+3. Open the new build: the project, the case, the run and the secret are all present (the secret value is usable: run a suite that lists it, as step 12), and Settings and About show the new version.
+4. `backups/` in the data directory holds a file written before a migration if the new version migrated the database.
+
+### U8. Token in the real keystore (criteria 54, 55)
+1. In the Updates window store a read-only GitLab token. The window shows `Token: stored` and never the value; `settings.json` in the Electron profile (`%APPDATA%\Test Bench`, `~/Library/Application Support/Test Bench`, `~/.config/Test Bench`) holds no readable token.
+2. macOS: the keychain may ask once (record its wording and whether the choice sticks). A refusal must leave the app working with no token. Linux with no Secret Service: the window says there is no system keystore and the field is disabled.
+3. On a private project the check now succeeds; Remove token deletes it and the next check sends no `PRIVATE-TOKEN` header.
+4. A redirect from the release host to object storage on another host makes the download fail by design (ADR 0020): record whether this GitLab does it. If it does, this is a finding for the ticket log, not a pass.
+
+### U9. Failures that need the real machine (criteria 29, 42)
+1. A full disk: with a small test volume as the Electron profile (or a quota) the download ends in `Download interrupted` naming the disk, nothing is left in `updates/`, and Try again works after space is freed.
+2. Windows only (the e2e test needs SIGSTOP): suspend the server process in Process Explorer (Suspend), pick Install on `Ready to install`: after 5 s the confirmation `Test Bench could not check for active work.` shows with "Stop and install" and "Keep running".
+
+### U10. Proxy-only network (ADR 0020)
+The check and the download use Node's `fetch`, which ignores the system proxy and its certificates. On a network where the release host is reachable only through a proxy, the automatic check fails quietly (criterion 23) and a manual check says it cannot reach the release page. Record this once per site; the tester then installs the new version by hand from the release page (`docs/install.md`).
+
 ## Platform notes
 
 ### Linux: Electron sandbox

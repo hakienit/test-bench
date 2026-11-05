@@ -34,6 +34,16 @@ export function devArgs(argv: string[], packaged: boolean): DevArgs {
   return result;
 }
 
+/**
+ * Node reads NODE_TLS_REJECT_UNAUTHORIZED at every TLS connection: "0" would let anyone on the network answer the
+ * update check and take the token (TB-034). NODE_EXTRA_CA_CERTS stays: it only adds trust anchors (company proxies).
+ */
+export const keepTlsChecks = (env: NodeJS.ProcessEnv) => void delete env.NODE_TLS_REJECT_UNAUTHORIZED;
+
+/** A DevTools endpoint lets any program on the computer drive the pages; a packaged app refuses to start with one. */
+export const debugRequested = (argv: string[], hasSwitch: (name: string) => boolean) =>
+  hasSwitch("remote-debugging-port") || hasSwitch("remote-debugging-pipe") || argv.some((arg) => /^(--?|\/)remote-debugging-(port|pipe)(=|$)/i.test(arg));
+
 // The variables packages/core/src/environment.ts lets through (the shell imports no workspace package).
 const BASE_KEYS = ["PATH", "HOME", "TMPDIR"];
 const WINDOWS_KEYS = [

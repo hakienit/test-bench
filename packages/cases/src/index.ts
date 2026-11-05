@@ -45,7 +45,8 @@ function csvSafe(value: unknown) {
 async function table(format: "csv" | "xlsx", sheet: string, rows: unknown[][]): Promise<Buffer> {
   if (format === "csv") {
     const { stringify } = await import("csv/sync");
-    return Buffer.from(stringify(rows.map((row) => row.map(csvSafe))), "utf8");
+    // Every cell quoted: with a `;` list separator an unquoted `x;=HYPERLINK(...)` splits into a formula cell.
+    return Buffer.from(stringify(rows.map((row) => row.map(csvSafe)), { quoted: true }), "utf8");
   }
   const writeExcelFile = (await import("write-excel-file/node")).default;
   return writeExcelFile([{ sheet, data: rows.map((row) => row.map((value) => String(value ?? ""))) }] as never).toBuffer();

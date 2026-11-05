@@ -17,6 +17,7 @@ import {
   getSuite,
   InputError,
   listCases,
+  listJobEvents,
   listRequirements,
   listResults,
   type Scenario,
@@ -105,15 +106,31 @@ export class AgentManager {
   async verifyProvider(id: string, model?: string) {
     const provider = (await this.providers(true)).find((item) => item.id === id);
     if (!provider?.available) throw new InputError("provider", "provider-unavailable");
-    const result = await runEscapeProbe(provider, { model });
+    const result = await runEscapeProbe(provider, { model, dataDir: this.dataDir });
     recordVerification(this.db, provider, result.passed);
-    audit(this.db, "isolation.verify", id, { passed: result.passed ? "yes" : "no", version: provider.version });
+    audit(this.db, "isolation.verify", id, { passed: result.passed ? "yes" : result.inconclusive ? "inconclusive" : "no", version: provider.version });
     await this.providers(true);
     return result;
   }
 
   private worktreePath(job: AgentJob) {
     return join(this.dataDir, "worktrees", job.id.slice(0, 8));
+  }
+
+  private repository(job: AgentJob) {
+    return getRepository(this.db, job.repositoryId!).location;
+  }
+
+  /** A worktree whose .git file the agent changed is never used again: the job fails, and only reject is left. */
+  private async untampered<T>(job: AgentJob, work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (!(error instanceof GitError) || error.message !== "worktree-tampered") throw error;
+      updateJob(this.db, job.id, { status: "failed", errorCode: "worktree-tampered", verifyRunId: null });
+      addJobEvent(this.db, job.id, "failed", { code: "worktree-tampered" });
+      throw new InputError("job", "worktree-tampered");
+    }
   }
 
   async start(projectId: string, input: Record<string, unknown>): Promise<AgentJob> {
@@ -138,6 +155,8 @@ export class AgentManager {
       suiteId = suite.id;
       repositoryId = suite.repositoryId;
       baseBranch = typeof input.baseBranch === "string" && input.baseBranch ? text(input.baseBranch, "baseBranch", 200) : getRepository(this.db, repositoryId).defaultBranch;
+      // git would read a leading dash as an option.
+      if (baseBranch.startsWith("-")) throw new InputError("baseBranch", "invalid");
     }
     // Checked again after the await above: no await from here to active.set, so parallel starts cannot all pass.
     if (this.active.size >= MAX_ACTIVE) throw new InputError("ai", "agent-busy");
@@ -272,23 +291,27 @@ export class AgentManager {
       } else {
         // A verification run left output written with the suite's secrets and a node_modules link to the
         // main checkout; the agent sees neither on a rerun.
-        await keepStagedOnly(path);
+        await keepStagedOnly(this.repository(job), path);
       }
       // The job's budget covers every pass, not each one.
       const budgetUsd = Number(job.input.budgetUsd) - (feedback ? job.costUsd : 0);
       const result = await runAgent({ provider, prompt, cwd: path, model: job.model || undefined, budgetUsd, signal, timeoutMs: 30 * 60_000 });
-      const diff = await worktreeDiff(path, job.baseBranch!);
+      // Staged: a rework's keepStagedOnly keeps exactly this change.
+      const diff = await worktreeDiff(this.repository(job), path, job.baseBranch!, true);
       updateJob(this.db, job.id, {
         status: diff.files.length ? "review" : "failed",
         errorCode: diff.files.length ? null : "no-changes",
         output: { summary: result.summary, files: diff.files, truncated: diff.truncated },
         costUsd: job.costUsd + result.costUsd,
       });
-      addJobEvent(this.db, job.id, diff.files.length ? "diff-ready" : "no-changes", { files: diff.files.length, costUsd: result.costUsd });
+      // The tree a person is about to review: verification refuses any other.
+      addJobEvent(this.db, job.id, diff.files.length ? "diff-ready" : "no-changes", { files: diff.files.length, costUsd: result.costUsd, tree: diff.tree ?? null });
     } catch (error) {
       const code = error instanceof AgentError || error instanceof GitError ? error.message : error instanceof InputError ? error.code : "agent-failed";
-      if (feedback) {
-        // A rework that fails or is cancelled keeps the reviewed change: the job goes back to review.
+      if (feedback && code !== "worktree-tampered") {
+        // A rework that fails or is cancelled keeps the reviewed change: the job goes back to review, and
+        // its half-done edits go (the index still holds the reviewed change).
+        await keepStagedOnly(this.repository(job), job.worktree!).catch(() => undefined);
         updateJob(this.db, job.id, { status: "review", errorCode: signal.aborted ? "cancelled" : code });
         addJobEvent(this.db, job.id, "changes-failed", { code: signal.aborted ? "cancelled" : code });
         return;
@@ -309,7 +332,7 @@ export class AgentManager {
     const job = getJob(this.db, id);
     if (!job.worktree || !job.baseBranch) throw new InputError("job", "not-a-write-job");
     if (!["review", "accepted", "committed"].includes(job.status)) throw new InputError("job", "wrong-state");
-    return worktreeDiff(job.worktree, job.baseBranch);
+    return this.untampered(job, () => worktreeDiff(this.repository(job), job.worktree!, job.baseBranch!));
   }
 
   /** Text jobs: creates the chosen proposed cases (marked AI) and closes the job. */
@@ -372,7 +395,7 @@ export class AgentManager {
 
   private async revert(job: AgentJob, chosen: Array<{ file: string; hunk: number }>) {
     try {
-      return await revertHunks(job.worktree!, job.baseBranch!, chosen, join(this.dataDir, "tmp", "revert-" + job.id + ".patch"));
+      return await this.untampered(job, () => revertHunks(this.repository(job), job.worktree!, job.baseBranch!, chosen, join(this.dataDir, "tmp", "revert-" + job.id + ".patch")));
     } catch (error) {
       // A stale hunk number or a patch that no longer applies: the person reloads the diff and decides again.
       if (error instanceof GitError) throw new InputError("hunks", error.message === "no-such-hunk" ? "no-such-hunk" : "revert-failed");
@@ -389,7 +412,7 @@ export class AgentManager {
     try {
       const diff = await this.revert(job, chosen);
       updateJob(this.db, id, { verifyRunId: null, output: { ...job.output, files: diff.files, truncated: diff.truncated } });
-      addJobEvent(this.db, id, "hunks-rejected", { hunks: chosen.length, files: diff.files.length });
+      addJobEvent(this.db, id, "hunks-rejected", { hunks: chosen.length, files: diff.files.length, tree: diff.tree ?? null });
       return diff;
     } finally {
       this.busy.delete(id);
@@ -421,7 +444,7 @@ export class AgentManager {
       if (chosen.length) {
         const diff = await this.revert(job, chosen);
         updateJob(this.db, id, { output: { ...job.output, files: diff.files, truncated: diff.truncated } });
-        addJobEvent(this.db, id, "hunks-rejected", { hunks: chosen.length, files: diff.files.length });
+        addJobEvent(this.db, id, "hunks-rejected", { hunks: chosen.length, files: diff.files.length, tree: diff.tree ?? null });
       }
     } catch (error) {
       this.active.delete(id);
@@ -448,11 +471,20 @@ export class AgentManager {
     this.assertWorktreeIdle(job);
     this.busy.add(id);
     try {
+      // A run verified this change before: its output goes, back to the change as staged then.
+      if (job.verifyRunId) await this.untampered(job, () => keepStagedOnly(this.repository(job), job.worktree!));
+      // Jobs reviewed before trees were recorded have none, and are checked as before.
+      const reviewed = listJobEvents(this.db, id).findLast((event) => ["diff-ready", "hunks-rejected"].includes(event.code) && typeof event.detail.tree === "string")?.detail.tree;
       // The agent has finished, so the main checkout's packages can be linked in for the run.
-      await linkModules(getRepository(this.db, job.repositoryId!).location, job.worktree!);
+      const tree = await this.untampered(job, () =>
+        linkModules(this.repository(job), job.worktree!, reviewed).catch((error) => {
+          throw error instanceof GitError && error.message === "changed-since-review" ? new InputError("job", "changed-since-review") : error;
+        }),
+      );
       const run = this.runs.enqueue({ suiteId: suite.id, worktree: job.worktree!, caseFilter: filter?.length ? filter : undefined, label: "AI check · " + job.title.slice(0, 60) });
       updateJob(this.db, id, { verifyRunId: run.id });
-      addJobEvent(this.db, id, "verify-started", { runId: run.id });
+      // The tree this run checks; commit takes exactly it, not what the run leaves in the worktree.
+      addJobEvent(this.db, id, "verify-started", { runId: run.id, tree });
       return run;
     } finally {
       this.busy.delete(id);
@@ -463,6 +495,9 @@ export class AgentManager {
   async commit(id: string, message: unknown) {
     const job = this.writeJob(id, ["review"]);
     if (!job.verifyRunId || getRun(this.db, job.verifyRunId).status !== "passed") throw new InputError("job", "verify-first");
+    // Runs verified before trees were recorded have none: they are verified again.
+    const tree = listJobEvents(this.db, id).findLast((event) => event.code === "verify-started" && event.detail.runId === job.verifyRunId)?.detail.tree;
+    if (typeof tree !== "string") throw new InputError("job", "verify-first");
     const remote = getRemote(this.db, job.repositoryId!);
     if (!remote) throw new InputError("remote", "remote-not-configured");
     const body = multilineText(message, "message", 5000);
@@ -473,7 +508,7 @@ export class AgentManager {
     this.busy.add(id);
     let sha: string;
     try {
-      sha = await commitWorktree(job.worktree!, body, remote.commitAuthor);
+      sha = await this.untampered(job, () => commitWorktree(this.repository(job), job.worktree!, tree, body, remote.commitAuthor));
       updateJob(this.db, id, { status: "committed", commitSha: sha });
     } finally {
       this.busy.delete(id);
@@ -493,7 +528,7 @@ export class AgentManager {
     this.assertWorktreeIdle(job);
     this.busy.add(id);
     try {
-      await pushBranch(job.worktree!, remote.remoteName, job.branch!);
+      await pushBranch(repository.location, remote.remoteName, job.branch!);
       updateJob(this.db, id, { status: "pushed" });
     } finally {
       this.busy.delete(id);

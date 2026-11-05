@@ -39,3 +39,13 @@ test("refuses DTDs and unknown formats; detects CTRF", () => {
   assert.equal(ctrf.format, "ctrf");
   assert.equal(ctrf.results[0]!.status, "passed");
 });
+
+test("an unclosed <testcase> is read in linear time and later self-closing cases still count", () => {
+  const started = Date.now();
+  assert.deepEqual(parseJunit("<testsuite>" + '<testcase name="open">'.repeat(40_000)), []);
+  assert.ok(Date.now() - started < 1000, "no regex retried from every unclosed tag");
+  assert.deepEqual(
+    parseJunit('<testcase name="A01 open"><testcase name="A02 done"/><testcases/>').map((r) => r.caseId),
+    ["A02"],
+  );
+});

@@ -2,17 +2,20 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createTlsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
+import { gzipSync } from "node:zlib";
+import { keepTlsChecks } from "./logic.ts";
 import {
-  check, clearFolder, download, encryptToken, loadSettings, request, saveSettings, storedToken, UpdateError, verify, type Host,
+  check, clearFolder, download, encryptToken, loadSettings, markDownloaded, request, saveSettings, sha256, storedToken, UpdateError, verify, type Host,
 } from "./updater.ts";
 
 type Handler = (request: IncomingMessage, response: ServerResponse) => void;
 
-const servers: Server[] = [];
+const servers: Pick<Server, "close" | "closeAllConnections">[] = [];
 after(() => servers.forEach((server) => (server.closeAllConnections(), server.close())));
 
 /** A local host; every request is recorded with its headers. */
@@ -114,6 +117,45 @@ test("failures map to the contract's reasons and never carry the token or the ad
   assert.equal(await reason(check({ source: "http://127.0.0.1:1/api/v4/projects/7" }, "0.1.0", linux)), "offline");
 });
 
+// A throwaway self-signed certificate for 127.0.0.1, made for this test only (openssl req -x509, P-256, 100 years).
+const TLS_KEY = `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg+YbgeWp1rJM5OuWW
+wjsamJCA+tjTnvw/WpXObtCtQ22hRANCAASbAvO5Sp/A68viQHWbdDeTbLnglRKu
+f4s+PgrfGzGpQSprYfRRSE7pOF0szhSZTSVtPpcwWIBC+ZzN2EDsqyTy
+-----END PRIVATE KEY-----
+`;
+const TLS_CERT = `-----BEGIN CERTIFICATE-----
+MIIBkDCCATagAwIBAgIUCOPgdUm4iMB7BmTNSJDtKxCkiZ8wCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJMTI3LjAuMC4xMCAXDTI2MTEwNTEzNTkyNloYDzIxMjYxMDEy
+MTM1OTI2WjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAASbAvO5Sp/A68viQHWbdDeTbLnglRKuf4s+PgrfGzGpQSprYfRRSE7p
+OF0szhSZTSVtPpcwWIBC+ZzN2EDsqyTyo2QwYjAdBgNVHQ4EFgQUXuSQFYDfdAnD
+Of/y0IMPYxgf+kswHwYDVR0jBBgwFoAUXuSQFYDfdAnDOf/y0IMPYxgf+kswDwYD
+VR0TAQH/BAUwAwEB/zAPBgNVHREECDAGhwR/AAABMAoGCCqGSM49BAMCA0gAMEUC
+IQDGIBOm+GBASGBDJkeJ54dXT3DfBM/Gp29PQg2vYwlrCgIgHybKZGLDLY5/iK5J
+k90lWpYqP+DoE4PQG+nmXoIZs0Q=
+-----END CERTIFICATE-----
+`;
+
+test("NODE_TLS_REJECT_UNAUTHORIZED=0 from the user's environment does not turn off the check of the host's certificate", async () => {
+  const seen: IncomingMessage[] = [];
+  const server = createTlsServer({ key: TLS_KEY, cert: TLS_CERT }, (request, response) => (seen.push(request), gitlab()(request, response)));
+  servers.push(server);
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const source = `https://127.0.0.1:${(server.address() as AddressInfo).port}/api/v4/projects/7`;
+  const saved = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  try {
+    keepTlsChecks(process.env);
+    assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, undefined);
+    assert.equal(await reason(check({ source, token: "glpat-secret" }, "0.1.0", linux)), "offline");
+    assert.equal(seen.length, 0, "no request, so no token, reached the host");
+  } finally {
+    if (saved === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = saved;
+  }
+});
+
 const options = (dir: string, signal = new AbortController().signal) => ({ label: "0.2.0", name: NAME, folder: dir, onProgress: () => undefined, signal });
 
 test("a download is written as .part and renamed after the last byte", async () => {
@@ -159,6 +201,39 @@ test("no data for the stall time, a dropped connection or a refused redirect fai
   assert.equal(await reason(download({ source: away.source, token: "glpat-secret" }, options(dir))), "interrupted");
   assert.equal(other.seen.length, 0);
   assert.deepEqual(readdirSync(dir), []);
+});
+
+test("more bytes than the cap or the stated length fail the download and leave no file", async () => {
+  const dir = folder();
+  const { source } = await host(gitlab());
+  assert.equal(await reason(download({ source }, { ...options(dir), maxBytes: 100 })), "interrupted");
+  const chunked = await host((_request, response) => response.end(BODY));
+  assert.equal(await reason(download({ source: chunked.source }, { ...options(dir), maxBytes: BODY.length - 1 })), "interrupted");
+  assert.ok(await download({ source: chunked.source }, { ...options(dir), maxBytes: BODY.length }), "exactly the cap is accepted");
+  // The stated length counts the compressed bytes; the decoded body is longer than the host said.
+  const packed = gzipSync(BODY);
+  const longer = await host((_request, response) => response.writeHead(200, { "content-encoding": "gzip", "content-length": packed.length }).end(packed));
+  const other = folder();
+  assert.equal(await reason(download({ source: longer.source }, options(other))), "interrupted");
+  assert.deepEqual(readdirSync(dir), [NAME], "only the download at the cap");
+  assert.deepEqual(readdirSync(other), []);
+});
+
+test("the installer is marked as downloaded from the internet without changing its content", async () => {
+  const dir = folder();
+  const file = join(dir, NAME);
+  writeFileSync(file, BODY);
+  const calls: string[][] = [];
+  const exec = async (command: string, args: string[]) => void calls.push([command, ...args]);
+  await markDownloaded(file, "https://gitlab.example.test/api/v4/projects/7?private_token=x", "win32", exec);
+  assert.equal(readFileSync(`${file}:Zone.Identifier`, "utf8"), "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://gitlab.example.test\r\n");
+  if (process.platform === "win32") assert.deepEqual(readdirSync(dir), [NAME], "an NTFS stream, not another file");
+  assert.equal(await sha256(file), HASH, "the stream is not part of the content the hash reads");
+  await markDownloaded(file, "https://gitlab.example.test/api/v4/projects/7", "darwin", exec, () => 0x6a000000 * 1000 + 999);
+  await markDownloaded(file, "https://gitlab.example.test/api/v4/projects/7", "linux", exec);
+  assert.deepEqual(calls, [["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;6a000000;Test Bench;", file]], "macOS only; Linux gets no mark");
+  await assert.rejects(markDownloaded(join(dir, "missing", NAME), "https://gitlab.example.test", "win32", exec));
+  await assert.rejects(markDownloaded(file, "https://gitlab.example.test", "darwin", () => Promise.reject(new Error("xattr failed"))));
 });
 
 test("a file that does not match, or has no SUMS line, is deleted", async () => {

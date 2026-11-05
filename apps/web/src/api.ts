@@ -144,6 +144,7 @@ export const MESSAGES: Record<string, string> = {
   taken: "This name is already used.",
   "too-long": "Too long.",
   invalid: "Not valid.",
+  "date-in-future": "Dated more than a day ahead. Check the teammate's clock, then sync again.",
   "invalid-url": "Enter a full http or https URL.",
   "credentials-in-url": "Remove the user name and password from the URL and store them as secrets.",
   "origin-only": "Enter origins only, like https://api.example.com.",

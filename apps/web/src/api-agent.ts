@@ -78,7 +78,7 @@ export interface Remote {
 export const agentApi = {
   providers: () => request<Provider[]>("GET", "/agent/providers"),
   verify: (id: string, model?: string) =>
-    request<{ passed: boolean; checks: Array<{ name: string; passed: boolean }>; costUsd: number }>("POST", `/agent/providers/${id}/verify`, { model }),
+    request<{ passed: boolean; inconclusive?: boolean; checks: Array<{ name: string; passed: boolean; informational?: boolean }>; costUsd: number }>("POST", `/agent/providers/${id}/verify`, { model }),
   settings: () => request<{ enabled: boolean; allowToolIsolation: boolean }>("GET", "/agent/settings"),
   setSettings: (input: { enabled?: boolean; allowToolIsolation?: boolean }) =>
     request<{ enabled: boolean; allowToolIsolation: boolean }>("PUT", "/agent/settings", input),
@@ -127,6 +127,9 @@ Object.assign(MESSAGES, {
   "wrong-state": "The job is not at that step.",
   "not-a-write-job": "Only code-changing jobs have a worktree.",
   "verify-first": "Run the verification first; commit is allowed only after it passes.",
+  "worktree-tampered": "This job's files contain git settings, links or repositories Test Bench will not use. Discard the job.",
+  "changed-since-review": "Files changed after you reviewed them. Reload the diff, then reject hunks or request changes before verifying.",
+  "invalid-project-path": "Set the repository's project path as owner/name.",
   "remote-not-configured": "Set the repository's delivery settings on the project page first.",
   "invalid-author": "Use the form Name <email@example.com>.",
   "branch-not-allowed": "Agents only push their own branches under the repository's agent prefix.",

@@ -16,6 +16,7 @@ const ATTENTION = {
   "conflicted-copy": "A conflicted copy made by your sync tool. Keep one file and delete the other.",
   "unknown-file": "Not a Test Bench file.",
   "too-large": "Larger than 8 MiB.",
+  "folder-too-large": "More than 20,000 files or 256 MiB in all: the folder was not synced. Remove files, then choose Sync now.",
 } as const;
 
 /** The project's share status; hosted instances have no sharing, so nothing is requested there. */

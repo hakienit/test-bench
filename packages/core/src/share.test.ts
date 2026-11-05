@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, symlinkSync } from "node:fs";
-import fsp, { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import fsp, { copyFile, link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,6 +33,7 @@ import {
   setQuarantine,
   setTesterName,
   setTracker,
+  SHARE_LIMITS,
   shareStatus,
   suggestTesterName,
   syncCase,
@@ -662,5 +663,181 @@ test("TB-032 AC25: a case saved again while its file is written stays pending; t
     assert.equal((await syncProject(a.db, a.project)).written, 1);
     assert.equal((await readCase(env.folder, item.id)).title, "Three");
     assert.deepEqual(shareStatus(a.db, a.project).items, []);
+  });
+});
+
+// TB-034: limits on what a teammate's folder can make a sync read, keep or add.
+
+const teammateCase = (id: string, change: Record<string, unknown> = {}) =>
+  JSON.stringify({ format: "test-bench.case.v1", id, key: "TC50", title: "Fine", updatedBy: "Zoe", updatedAt: new Date().toISOString(), history: [], ...change });
+
+test("TB-034: a folder above the file or byte limit is refused whole with a note and changes nothing locally", async () => {
+  await withFolder(async (env) => {
+    const a = await env.install("a", "Alice");
+    createCase(a.db, a.project, { key: "TC01", title: "One" });
+    await connectShareFolder(a.db, a.dataDir, a.project, env.folder);
+    for (const key of ["TC51", "TC52", "TC53"]) {
+      const id = randomUUID();
+      await writeFile(caseFile(env.folder, id), teammateCase(id, { key }));
+    }
+    await writeFile(join(env.folder, "cases", "bad.json"), "{");
+    const limits = { ...SHARE_LIMITS };
+    const attention = [{ file: "cases", reason: "folder-too-large" }];
+    try {
+      SHARE_LIMITS.files = 4; // five entries in cases/
+      const files = await syncProject(a.db, a.project);
+      assert.deepEqual([files.ok, files.error, files.written, files.applied, files.skipped, files.attention], [false, "share-folder-invalid", 0, 0, [], attention]);
+      Object.assign(SHARE_LIMITS, limits, { bytes: 100 }); // smaller than any case file
+      const bytes = await syncProject(a.db, a.project);
+      assert.deepEqual([bytes.ok, bytes.error, bytes.applied, bytes.attention], [false, "share-folder-invalid", 0, attention]);
+      assert.deepEqual(shareStatus(a.db, a.project).lastSync, bytes);
+      assert.deepEqual(listCases(a.db, a.project).map((item) => item.key), ["TC01"]);
+    } finally {
+      Object.assign(SHARE_LIMITS, limits);
+    }
+    const fine = await syncProject(a.db, a.project);
+    assert.deepEqual([fine.ok, fine.applied, fine.attention], [true, 3, [{ file: "cases/bad.json", reason: "unknown-file" }]]);
+  });
+});
+
+test("TB-034: a case file changed between listing and applying is left to the next sync", async () => {
+  await withFolder(async (env) => {
+    const a = await env.install("a", "Alice");
+    await connectShareFolder(a.db, a.dataDir, a.project, env.folder);
+    await mkdir(join(env.folder, "cases"));
+    const id = randomUUID();
+    await writeFile(caseFile(env.folder, id), teammateCase(id, { title: "First" }));
+    let reads = 0;
+    let result: Awaited<ReturnType<typeof syncProject>> | undefined;
+    // The second look at the file is the read for its history: the teammate's tool rewrites it just before.
+    await patched(
+      "lstat",
+      (original) =>
+        ((path: string, ...rest: []) => {
+          if (String(path).endsWith(`${id}.json`) && ++reads === 2) writeFileSync(caseFile(env.folder, id), teammateCase(id, { title: "Second" }));
+          return original(path, ...rest);
+        }) as typeof original,
+      async () => {
+        result = await syncProject(a.db, a.project);
+      },
+    );
+    assert.ok(reads >= 2);
+    assert.deepEqual([result!.ok, result!.applied], [true, 0]);
+    assert.deepEqual(listCases(a.db, a.project), []);
+    assert.equal((await syncProject(a.db, a.project)).applied, 1);
+    assert.equal(byKey(a.db, a.project, "TC50")?.title, "Second");
+  });
+});
+
+test("TB-034: rewriting the times of a teammate's history adds no versions; only new content does", async () => {
+  await withFolder(async (env) => {
+    const a = await env.install("a", "Alice");
+    await connectShareFolder(a.db, a.dataDir, a.project, env.folder);
+    await mkdir(join(env.folder, "cases"));
+    const id = randomUUID();
+    const stamp = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+    const file = (titles: string[], shift: number) =>
+      teammateCase(id, {
+        title: titles.at(-1),
+        updatedAt: stamp(titles.length - 1 + shift),
+        history: titles.map((title, index) => ({ at: stamp(index + shift), author: "Zoe", data: { key: "TC50", title } })),
+      });
+    await writeFile(caseFile(env.folder, id), file(["v1", "v2", "v3"], 0));
+    assert.equal((await syncProject(a.db, a.project)).applied, 1);
+    const local = byKey(a.db, a.project, "TC50")!;
+    assert.equal(caseVersions(a.db, local.id).length, 3);
+    await writeFile(caseFile(env.folder, id), file(["v1", "v2", "v3", "v4"], 100));
+    assert.equal((await syncProject(a.db, a.project)).applied, 1);
+    assert.deepEqual(
+      caseVersions(a.db, local.id).map((version) => [version.version, version.title]),
+      [
+        [4, "v4"],
+        [3, "v3"],
+        [2, "v2"],
+        [1, "v1"],
+      ],
+    );
+  });
+});
+
+test("TB-034: a case dated more than a day ahead is skipped with a note; a clock a little ahead is fine", async () => {
+  await withFolder(async (env) => {
+    const a = await env.install("a", "Alice");
+    await connectShareFolder(a.db, a.dataDir, a.project, env.folder);
+    await mkdir(join(env.folder, "cases"));
+    const ahead = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString();
+    const [late, lateHistory, fine] = [randomUUID(), randomUUID(), randomUUID()].sort() as [string, string, string];
+    await writeFile(caseFile(env.folder, late), teammateCase(late, { key: "TC81", updatedAt: ahead(48) }));
+    await writeFile(caseFile(env.folder, lateHistory), teammateCase(lateHistory, { key: "TC82", history: [{ at: ahead(48), author: "Zoe", data: { key: "TC82", title: "Fine" } }] }));
+    await writeFile(caseFile(env.folder, fine), teammateCase(fine, { key: "TC83", updatedAt: ahead(1) }));
+    const result = await syncProject(a.db, a.project);
+    assert.deepEqual(result.skipped, [
+      { file: `cases/${late}.json`, field: "updatedAt", error: "date-in-future" },
+      { file: `cases/${lateHistory}.json`, field: "history", error: "date-in-future" },
+    ]);
+    assert.deepEqual(listCases(a.db, a.project).map((item) => item.key), ["TC83"]);
+  });
+});
+
+test("TB-034: a case file swapped for a large one after its check is not read past the limit", async () => {
+  await withFolder(async (env) => {
+    const a = await env.install("a", "Alice");
+    await connectShareFolder(a.db, a.dataDir, a.project, env.folder);
+    await mkdir(join(env.folder, "cases"));
+    const id = randomUUID();
+    await writeFile(caseFile(env.folder, id), teammateCase(id));
+    // A hard link needs no privilege on any platform; its bytes are a valid case, so only a bounded read refuses them.
+    const outside = join(env.base, "outside.json");
+    await writeFile(outside, teammateCase(id, { title: "Outside" }).padEnd(9 * 1024 * 1024, " "));
+    let swapped = false;
+    let result: Awaited<ReturnType<typeof syncProject>> | undefined;
+    await patched(
+      "lstat",
+      (original) =>
+        (async (path: string, ...rest: []) => {
+          const info = await original(path, ...rest);
+          if (!swapped && String(path).endsWith(`${id}.json`)) {
+            swapped = true;
+            await rm(caseFile(env.folder, id));
+            await link(outside, caseFile(env.folder, id));
+          }
+          return info;
+        }) as typeof original,
+      async () => {
+        result = await syncProject(a.db, a.project);
+      },
+    );
+    assert.equal(swapped, true);
+    assert.deepEqual(result!.attention, [{ file: `cases/${id}.json`, reason: "too-large" }]);
+    assert.deepEqual(listCases(a.db, a.project), []);
+  });
+});
+
+test("TB-034: a share folder replaced by a link after its check gets no write; the save stays pending", async () => {
+  await withFolder(async (env) => {
+    const a = await env.install("a", "Alice");
+    const item = createCase(a.db, a.project, { key: "TC01", title: "One" });
+    await connectShareFolder(a.db, a.dataDir, a.project, env.folder);
+    const outside = join(env.base, "elsewhere");
+    updateCase(a.db, item.id, { title: "Two" });
+    let swapped = false;
+    // The swap happens when the hook reads the case file, after unreachable() passed.
+    await patched(
+      "lstat",
+      (original) =>
+        ((path: string, ...rest: []) => {
+          if (!swapped && String(path).endsWith(`${item.id}.json`)) {
+            swapped = true;
+            renameSync(env.folder, env.folder + "-moved");
+            mkdirSync(outside);
+            symlinkSync(outside, env.folder, "junction");
+          }
+          return original(path, ...rest);
+        }) as typeof original,
+      () => syncCase(a.db, item.id),
+    );
+    assert.equal(swapped, true);
+    assert.deepEqual(await readdir(outside), [], "nothing written through the link");
+    assert.deepEqual(shareStatus(a.db, a.project).items.map((entry) => [entry.key, entry.state]), [["TC01", "pending"]]);
   });
 });

@@ -30,6 +30,10 @@ history. The app may not run git or hold GitLab or SharePoint credentials (TB-03
 - Test Bench reads and writes these files only: atomic writes (temporary dot-file, then rename), regular files only,
   size limits, every field through the same validation as the cases API. Sync runs at server start, after each
   case save (that case only) and on "Sync now"; one sync per project at a time. Local mode only.
+- Limits: 20,000 entries per subfolder and 256 MiB read per sync. Above either the sync is refused whole
+  (`share-folder-invalid`, note `folder-too-large`) and the sync at start skips that project until "Sync now". Files
+  are read through one checked handle, every write first checks that the folder's real path is unchanged, and dates
+  more than a day ahead are refused.
 
 ## Consequences
 - Easier: testers share cases through git or a synced folder at no cost; history and authorship travel with the case;
@@ -42,6 +46,8 @@ history. The app may not run git or hold GitLab or SharePoint credentials (TB-03
 - Security: the folder is untrusted input from teammates and readable by everyone who can open it. Only whitelisted
   case and requirement fields are written, never secrets, tokens, runs, results or the audit log; the folder may not be,
   contain or lie inside the data directory. Case text typed with passwords would be shared: the UI warns once.
+  Author names and times in a case file come from teammates and are not verified: they are bounded (length, at most a
+  day ahead, history entries identified by content so rewriting them adds no versions) but can be forged.
 - Local mode: new sync behaviour only for projects with a folder set; without one nothing is read or written. Hosted
   mode: unchanged; every sync route answers 404 and no sync runs (it already has one database).
 

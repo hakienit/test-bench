@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import fsp, { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
@@ -105,6 +106,79 @@ test("playwright run: CTRF results, artifacts in the run folder and grep reruns"
 
   const rerun = await executeRun(spec("pw-rerun", { kind: "playwright", grep: "\\bUI01\\b" }));
   assert.deepEqual(rerun.results.map((item) => item.caseId), ["UI01"]);
+});
+
+/** A stand-in vitest that prints progress lines and writes a CTRF report holding the secrets it was given; returns its project. */
+async function fakeVitest(): Promise<string> {
+  const project = join(base, "fake-tool");
+  await mkdir(join(project, "node_modules", "vitest"), { recursive: true });
+  await writeFile(
+    join(project, "node_modules", "vitest", "vitest.mjs"),
+    `import { writeFileSync } from "node:fs";
+const [quote, slash, tab] = [process.env.S_QUOTE, process.env.S_SLASH, process.env.S_TAB];
+console.log("TEST_BENCH_PROGRESS:" + JSON.stringify({ code: "test-finished", caseId: "SUM01", status: "failed", title: "x".repeat(236) + quote }));
+console.log("TEST_BENCH_PROGRESS:" + JSON.stringify({ code: "test-started", title: slash + " " + tab }));
+const test = { name: "x".repeat(236) + slash, filePath: "src/" + quote + "/" + tab + ".test.ts", status: "failed", message: "m".repeat(496) + tab + quote, extra: { caseId: "SUM01" } };
+writeFileSync(process.env.TEST_BENCH_CTRF, JSON.stringify({ reportFormat: "CTRF", results: { tests: [test] } }));
+process.exit(1);
+`,
+  );
+  return project;
+}
+
+test("secrets JSON escapes or a cut would hide are redacted from events and every result field", async () => {
+  const project = await fakeVitest();
+  const values =['hunter2"pw', "back\\slash-pw", "tab\there-pw"];
+  const run = spec("escaped-secrets", {
+    cwd: project,
+    secrets: [
+      { name: "S_QUOTE", kind: "env", value: values[0]! },
+      { name: "S_SLASH", kind: "env", value: values[1]! },
+      { name: "S_TAB", kind: "env", value: values[2]! },
+    ],
+  });
+  const outcome = await executeRun(run);
+  assert.equal(outcome.errorCode, "suite-failed", JSON.stringify(outcome));
+  const [result] = outcome.results;
+  assert.ok(result!.file?.includes("[secret]") && result!.title.startsWith("x".repeat(236) + "[sec"));
+  assert.equal(run.events.length, 2);
+  // Stored strings as they are (not JSON text, where the secrets would be escaped too); control characters become spaces.
+  const stored = [result!.title, result!.file, result!.message, ...run.events.map((event) => event.title)].join("\n");
+  // No secret, and not the start a cut at 240 or 500 characters would have kept.
+  for (const value of values.map((value) => value.replace(/\t/g, " "))) assert.ok(!stored.includes(value.slice(0, 4)), value);
+});
+
+test("a scratch folder that cannot be removed is retried, then kept with a log line naming no secret; the run still reports", async () => {
+  const project = await fakeVitest();
+  const run = spec("scratch-stuck", { cwd: project, secrets: [{ name: "STUCK_KEY", kind: "file", value: "stuck-secret-value" }] });
+  const calls: Array<Parameters<typeof fsp.rm>[1]> = [];
+  const original = fsp.rm;
+  // As on Windows when a process left behind holds the secret file open.
+  fsp.rm = (async (path: string, options?: Parameters<typeof fsp.rm>[1]) => {
+    if (path === run.scratchDir) {
+      calls.push(options);
+      throw Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${join(path, "secret-STUCK_KEY")}'`), { code: "EBUSY" });
+    }
+    return original(path, options);
+  }) as typeof fsp.rm;
+  syncBuiltinESMExports();
+  const lines: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+  let outcome: Awaited<ReturnType<typeof executeRun>>;
+  try {
+    outcome = await executeRun(run);
+  } finally {
+    process.stderr.write = write;
+    fsp.rm = original;
+    syncBuiltinESMExports();
+  }
+  assert.equal(outcome.errorCode, "suite-failed");
+  assert.equal(calls[0]?.maxRetries, 3);
+  const log = lines.join("");
+  assert.match(log, /runner: scratch-kept scratch\n/);
+  assert.ok(!log.includes("STUCK_KEY") && !log.includes("stuck-secret-value"), log);
+  await rm(run.scratchDir, { recursive: true, force: true });
 });
 
 test("a missing tool or working directory is an error before anything runs", async () => {

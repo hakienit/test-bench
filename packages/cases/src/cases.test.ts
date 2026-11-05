@@ -137,4 +137,9 @@ test("run reports exist in every format and neutralise spreadsheet formulas", as
   }
   const csv = (await runReport("csv", "Demo", [run])).buffer.toString("utf8");
   assert.match(csv, /'=HYPERLINK\(1\)/);
+  // A `;`-separator locale splits unquoted cells at `;`: every cell must be quoted.
+  run.results[0]!.message = "x;=HYPERLINK(2)";
+  const semicolon = (await runReport("csv", "Demo", [run])).buffer.toString("utf8");
+  assert.match(semicolon, /"x;=HYPERLINK\(2\)"/);
+  assert.ok(semicolon.split(/\r?\n/).filter(Boolean).every((line) => line.startsWith('"')));
 });

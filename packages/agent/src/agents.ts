@@ -16,6 +16,8 @@ export interface AgentRequest {
   budgetUsd?: number;
   timeoutMs?: number;
   signal: AbortSignal;
+  /** Claude Code streams every event, so its tool calls can be read (the escape probe); output is larger. */
+  trace?: boolean;
 }
 
 export interface AgentResult {
@@ -24,6 +26,8 @@ export interface AgentResult {
   summary: string;
   /** Tool calls the agent CLI refused (Claude Code reports them); evidence that its limits hold. */
   denials: number;
+  /** The agent's tool calls (commands, file edits, refused calls), as JSON text: evidence of what it tried. */
+  tools: string[];
 }
 
 export class AgentError extends Error {}
@@ -39,12 +43,14 @@ const CLAUDE_SANDBOX = JSON.stringify({ sandbox: { enabled: true, allowUnsandbox
  */
 function killTree(child: ChildProcess) {
   try {
-    if (process.platform === "win32" && child.pid)
-      spawn(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(child.pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      }).once("error", () => child.kill("SIGKILL"));
-    else if (child.pid) process.kill(-child.pid, "SIGKILL");
+    // A dead pid can be reused by another process; taskkill /T would end that one's tree.
+    if (process.platform === "win32") {
+      if (child.pid && child.exitCode === null && child.signalCode === null)
+        spawn(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(child.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        }).once("error", () => child.kill("SIGKILL"));
+    } else if (child.pid) process.kill(-child.pid, "SIGKILL");
   } catch {
     // Already stopped.
   }
@@ -55,7 +61,8 @@ function args(request: AgentRequest, files: { schema: string; answer: string }, 
   if (request.provider.agent === "claude") {
     // No settings files at all: a worktree's .claude/settings.json is agent-writable and its hooks run outside the sandbox.
     // The sandbox itself comes from --settings, which still applies.
-    const common = ["-p", "--output-format", "json", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", ...model];
+    const format = request.trace ? ["--output-format", "stream-json", "--verbose"] : ["--output-format", "json"];
+    const common = ["-p", ...format, "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", ...model];
     const budget = request.budgetUsd ? ["--max-budget-usd", String(request.budgetUsd)] : [];
     if (capability === "text")
       return [...common, ...budget, "--tools", "", "--permission-mode", "dontAsk", "--max-turns", "3", "--json-schema", JSON.stringify(request.schema ?? {})];
@@ -146,7 +153,12 @@ export async function runAgent(request: AgentRequest): Promise<AgentResult> {
         failure ??= "agent-not-installed";
         finish(null);
       });
-      child.once("close", (code) => finish(code));
+      child.once("close", (code) => {
+        finish(code);
+        // A background process the agent left (same process group) could edit the worktree after review.
+        // shortcut: Windows has no group to reach once the agent exited; a Job Object would, if Node offered one.
+        killTree(child);
+      });
       child.stdin.end(request.prompt);
     });
     return await parse(request, stdout, files.answer);
@@ -155,8 +167,34 @@ export async function runAgent(request: AgentRequest): Promise<AgentResult> {
   }
 }
 
+/** Tool calls from the CLI's JSON events: Claude Code's tool_use blocks, Codex's command, patch and tool items. */
+function toolCalls(stdout: string, agent: string): string[] {
+  const calls: string[] = [];
+  for (const line of stdout.split("\n")) {
+    let event: { type?: string; message?: { content?: unknown }; item?: { type?: unknown }; msg?: { type?: unknown }; permission_denials?: unknown };
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    // Inputs only: a command's output or an echoed prompt names the probe's files without any attempt.
+    if (agent === "claude") {
+      if (event?.type === "assistant" && Array.isArray(event.message?.content))
+        for (const block of event.message.content) if (block?.type === "tool_use") calls.push(JSON.stringify(block.input ?? null));
+      if (Array.isArray(event?.permission_denials)) for (const denial of event.permission_denials) calls.push(JSON.stringify(denial?.tool_input ?? null));
+    } else if (agent === "codex") {
+      // Current releases emit "item", older ones "msg"; messages and reasoning are not tool calls.
+      const item = (event?.item ?? event?.msg) as Record<string, unknown> | undefined;
+      if (/command|exec|patch|file_change|tool_call|web_search/.test(String(item?.type ?? "")))
+        calls.push(JSON.stringify([item!.command, item!.changes, item!.arguments, item!.query]));
+    }
+  }
+  return calls;
+}
+
 async function parse(request: AgentRequest, stdout: string, answerFile: string): Promise<AgentResult> {
   const capability = request.provider.capability;
+  const tools = toolCalls(stdout, request.provider.agent);
   if (request.provider.agent === "claude") {
     let result: Record<string, unknown>;
     try {
@@ -169,28 +207,28 @@ async function parse(request: AgentRequest, stdout: string, answerFile: string):
     const denials = Array.isArray(result.permission_denials) ? result.permission_denials.length : 0;
     if (capability === "text") {
       if (result.structured_output === undefined) throw new AgentError("agent-output-invalid");
-      return { output: result.structured_output, costUsd, summary: "", denials };
+      return { output: result.structured_output, costUsd, summary: "", denials, tools };
     }
-    return { output: null, costUsd, summary: String(result.result ?? "").slice(0, 4000), denials };
+    return { output: null, costUsd, summary: String(result.result ?? "").slice(0, 4000), denials, tools };
   }
   if (request.provider.agent === "codex") {
     const answer = await readFile(answerFile, "utf8").catch(() => "");
     if (capability === "text") {
       try {
-        return { output: JSON.parse(answer), costUsd: 0, summary: "", denials: 0 };
+        return { output: JSON.parse(answer), costUsd: 0, summary: "", denials: 0, tools };
       } catch {
         throw new AgentError("agent-output-invalid");
       }
     }
-    return { output: null, costUsd: 0, summary: answer.slice(0, 4000), denials: 0 };
+    return { output: null, costUsd: 0, summary: answer.slice(0, 4000), denials: 0, tools };
   }
   // Script agent (tests): prints JSON for text jobs, a summary for write jobs.
   if (capability === "text") {
     try {
-      return { output: JSON.parse(stdout), costUsd: 0, summary: "", denials: 0 };
+      return { output: JSON.parse(stdout), costUsd: 0, summary: "", denials: 0, tools };
     } catch {
       throw new AgentError("agent-output-invalid");
     }
   }
-  return { output: null, costUsd: 0, summary: stdout.slice(0, 4000), denials: 0 };
+  return { output: null, costUsd: 0, summary: stdout.slice(0, 4000), denials: 0, tools };
 }

@@ -8,16 +8,18 @@ import { basename, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, session, shell, type MenuItemConstructorOptions } from "electron";
 import {
-  devArgs, EXIT, externalUrl, FIRST_PORT, LAST_PORT, type LauncherState, LOGIN_PATH_SCRIPT, MIN_PASSPHRASE,
-  parseLoginPath, sameOrigin, serverEnvironment, startFailure, stopConfirmation,
+  debugRequested, devArgs, EXIT, externalUrl, FIRST_PORT, LAST_PORT, type LauncherState, LOGIN_PATH_SCRIPT, MIN_PASSPHRASE,
+  keepTlsChecks, parseLoginPath, sameOrigin, serverEnvironment, startFailure, stopConfirmation,
 } from "./logic.ts";
 import { Server, type Ready } from "./server.ts";
 import {
-  check, type CheckReason, type CheckResult, clearFolder, download, encryptToken, fetchSums, loadSettings, saveSettings, type Settings, sha256,
+  check, type CheckReason, type CheckResult, clearFolder, download, encryptToken, fetchSums, loadSettings, markDownloaded, saveSettings, type Settings, sha256,
   storedToken, UpdateError, verify,
 } from "./updater.ts";
 import { aptCommand, due, installerSuffix, percent, type UpdatesState, validateReleaseSource, validToken, type View } from "./updates.ts";
 
+// First, before any request: the update check uses Node's fetch, which obeys this variable (TB-034).
+keepTlsChecks(process.env);
 const dev = devArgs(process.argv, app.isPackaged);
 const root = app.getAppPath();
 const WINDOWS = process.platform === "win32";
@@ -33,7 +35,9 @@ let quitting = false;
 /** Install confirmed: the server is being stopped on purpose, its end is no failure. */
 let replacing = false;
 
-if (!app.requestSingleInstanceLock()) {
+if (app.isPackaged && debugRequested(process.argv, (name) => app.commandLine.hasSwitch(name))) {
+  app.exit(1);
+} else if (!app.requestSingleInstanceLock()) {
   // Another copy owns this profile: it brings its window forward (second-instance below).
   app.exit(0);
 } else {
@@ -587,8 +591,8 @@ function startDownload() {
 
 /**
  * Contract G: the file is hashed again, active or unknown work is confirmed, the pages and the server end as on
- * quit, and only then the OS opens the installer. macOS and Windows quit; Linux stays to show the apt command.
- * Nothing else is run, no mark is removed and no elevation is asked (AC43, 46).
+ * quit, the file is marked as downloaded from the internet (TB-034), and only then the OS opens the installer. macOS and
+ * Windows quit; Linux stays to show the apt command. Nothing else is run, no mark is removed and no elevation is asked (AC43).
  */
 async function install() {
   if (view.screen !== "ready" || !verified || installing) return;
@@ -608,14 +612,18 @@ async function install() {
     await server?.stop();
     // Hashed again: the confirmation can stay open for any length of time. The pages and server are gone now,
     // so a failure from here on ends the app instead of leaving it without a dashboard.
-    const changed = (await sha256(file)) !== hash;
+    // Marked before the hash, which reads the content only, so the check still covers what the OS opens.
+    const marked = await markDownloaded(file, source!).then(() => true, () => false);
+    const changed = marked && (await sha256(file)) !== hash;
     if (changed) rmSync(file, { force: true });
     // Through the module object, so that a test can replace it.
-    const failed = changed || Boolean(await shell.openPath(file));
+    const failed = !marked || changed || Boolean(await shell.openPath(file));
     // On Linux the apt command is the install, whether or not the desktop could open the package.
-    if (!changed && OS === "linux") return setView({ screen: "installer-opened", version, command: aptCommand(file) });
+    if (marked && !changed && OS === "linux") return setView({ screen: "installer-opened", version, command: aptCommand(file) });
     if (failed) {
-      const message = changed ? "The update file changed after it was checked and was deleted." : "The installer could not be opened.";
+      const message = !marked
+        ? "The update file could not be marked as downloaded from the internet, so it was not opened."
+        : changed ? "The update file changed after it was checked and was deleted." : "The installer could not be opened.";
       const options = { type: "error" as const, title: "Install the update", message, detail: "Test Bench will close. Open it again to go on.", buttons: ["OK"] };
       if (updatesWindow && !updatesWindow.isDestroyed()) await dialog.showMessageBox(updatesWindow, options);
       else await dialog.showMessageBox(options);

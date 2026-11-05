@@ -1113,7 +1113,8 @@ The build bakes the release address of this project into the app (`--release-sou
 as a local `pnpm --filter @test-bench/desktop package`, never checks for updates (ADR 0020).
 
 **Not verified.** No tag pipeline, upload or release has run yet: the CI jobs, the Wine image, the GitLab API calls
-and the Mac step are proven only by unit tests with a fake GitLab. Record the first run in the ticket log.
+and the Mac step are proven only by unit tests with a fake GitLab, including the `pipelines` that the package files
+API is expected to list for a file uploaded with a job token. Record the first run in the ticket log.
 
 ### Once per project
 
@@ -1123,7 +1124,13 @@ and the Mac step are proven only by unit tests with a fake GitLab. Record the fi
 - **Packages and registries** stay enabled, with duplicates **not** allowed for generic packages (Settings, Packages
   and registries, Duplicate packages, Generic: allow duplicates off, no exception). Every file of a label is written
   once (CI writes the installers and `SHA256SUMS.ci`, the Mac step the dmg and `SHA256SUMS`), so nobody, a branch
-  job or a Developer included, can replace an installer or `SHA256SUMS` after it is published.
+  job or a Developer included, can replace an installer or `SHA256SUMS` after it is published. A Developer can
+  still upload a file first (with a personal token or from a branch job); the Mac and release steps refuse unless
+  GitLab lists each CI file as uploaded only by a pipeline of the tag's commit in this project.
+- **Protected packages**, if this GitLab offers package protection rules for generic packages (Settings, Packages
+  and registries, Protected packages): add the pattern `test-bench-desktop`, minimum access to push: Maintainer.
+  `desktop-upload` still works (the job acts for whoever pushed the protected tag, a Maintainer), and the token of
+  the Mac step must be a Maintainer's. Without such rules the provenance check above is the only guard.
 - **Testers** need at least Reporter access to the project to download from the release page.
 
 ### Versions
@@ -1150,17 +1157,22 @@ node scripts/desktop-release.mjs check --tag vX.Y.Z-rc.N
    git fetch --tags origin
    git checkout vX.Y.Z-rc.N
    git status                                  # nothing to commit, no untracked file
-   pnpm install --frozen-lockfile
+   corepack enable                             # once, if pnpm is missing
    read -rs GITLAB_TOKEN && export GITLAB_TOKEN  # paste the token; it is not echoed or kept in history
    node scripts/desktop-release.mjs mac --tag vX.Y.Z-rc.N
    ```
 
-   The token is a personal access token with the `api` scope and an expiry of 7 days or less. It lives in that
-   shell only: never in a file, a command line or the shell history. The script takes it out of its environment
-   before it starts git or the build, so no child process sees it. The command refuses a dirty tree (untracked
-   files count), a HEAD that is not the tag, a missing tag, a package without `SHA256SUMS.ci` yet and a package that
-   already has `SHA256SUMS`; then it builds `test-bench-<label>-macos-arm64.dmg` (ad-hoc signed, not notarized),
-   uploads it, and writes `SHA256SUMS` once: the two lines of `SHA256SUMS.ci` byte for byte, then the macOS line.
+   Do not run `pnpm install` yourself: the command runs `pnpm install --frozen-lockfile --ignore-scripts`, so no
+   dependency script runs on the machine that holds the token (the build fetches the Electron binary itself and
+   checks it). The token is a personal access token with the `api` scope and an expiry of 7 days or less. It lives in
+   that shell only: never in a file, a command line or the shell history. The script takes it out of its environment
+   before it starts git, the install or the build, so no child process sees it. The command refuses a dirty tree
+   (untracked files count), a HEAD that is not the tag, a missing tag, a package without `SHA256SUMS.ci` yet, a
+   package that already has `SHA256SUMS`, a package that holds any file besides the two installers and
+   `SHA256SUMS.ci`, and a CI file that GitLab does not list as uploaded only by a pipeline of the tag's commit in
+   this project (package files API); then it installs, builds `test-bench-<label>-macos-arm64.dmg` (ad-hoc signed,
+   not notarized), uploads it, and writes `SHA256SUMS` once: the two lines of `SHA256SUMS.ci` byte for byte, then
+   the macOS line.
 4. **Checklist**: download the three files and `SHA256SUMS` fresh from the package `test-bench-desktop/<label>`
    (Deploy, Package registry; not from the build folders), into a folder outside the checkout, and run
    `apps/desktop/e2e/RELEASE-CHECKLIST.md` on each OS. Record every result in the ticket log.
@@ -1174,8 +1186,10 @@ node scripts/desktop-release.mjs check --tag vX.Y.Z-rc.N
    node scripts/desktop-release.mjs release --tag vX.Y.Z-rc.N --notes ~/tb-notes.md
    ```
 
-   It downloads `SHA256SUMS` and the three installers, refuses unless `SHA256SUMS` lists exactly those three and each
-   file matches, refuses when a release for the tag exists, then creates the release: name `Test Bench <label>`
+   It downloads `SHA256SUMS`, `SHA256SUMS.ci` and the three installers; refuses unless the package holds exactly
+   those five files, each CI file was uploaded only by a pipeline of the tag's commit in this project, `SHA256SUMS`
+   starts with the lines of `SHA256SUMS.ci` byte for byte, lists exactly the three installers and each file
+   matches; refuses when a release for the tag exists; then creates the release: name `Test Bench <label>`
    (` (pre-release)` for an rc), the CHANGELOG section, a `Not verified` part with the notes, and four links (the
    three installers and `SHA256SUMS`).
 7. **Revoke the token** (User settings, Access tokens), then `unset GITLAB_TOKEN` or close the shell.
@@ -1203,4 +1217,7 @@ The final release repeats steps 1 to 7 with `vX.Y.Z` on the commit the accepted 
 | `The CI upload for <label> is not finished; wait for desktop-upload.` | Run the Mac step after `desktop-upload` has passed |
 | `Uncommitted changes in the working tree; ...`, `HEAD is ..., not the commit of ...`, `Tag ... does not exist here; ...` | The Mac or release checkout is not a clean checkout of the tag (downloads and notes belong outside it). Fix it as the message says; nothing was built, uploaded or released |
 | `<file>: SHA-256 does not match SHA256SUMS; not released.` | A package file changed after its checksum was written. Do not release; find out why, then tag a new rc |
+| `<file> in test-bench-desktop/<label> was not uploaded by a pipeline of <tag> (<commit>) in this project; not trusted.` | Someone uploaded that file with a personal token or from another pipeline, or the local tag is not the tag GitLab built (`git fetch --tags origin`). Do not delete it to retry; find out who, then tag `-rc.N+1`. A GitLab that does not list `pipelines` on package files refuses every release this way |
+| `The package test-bench-desktop/<label> holds <file>, which no release step writes; not trusted.`, `<file> is not in the package ...`, `... is in the package ... 2 times` | The package does not hold exactly the files the release steps write (a file uploaded early, duplicates allowed, or `desktop-upload` not finished). Find out why; tag `-rc.N+1` |
+| `SHA256SUMS for <label> does not start with the lines of SHA256SUMS.ci; not released.` | `SHA256SUMS` was not written by the Mac step. Do not release; find out who wrote it, then tag `-rc.N+1` |
 | `... failed with HTTP 401` or `403` | Token expired, revoked, without the `api` scope, or without the role needed (Maintainer for a release on a protected tag) |

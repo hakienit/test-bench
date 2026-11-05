@@ -9,11 +9,26 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { after, before, test } from "node:test";
-import { bootstrapAdmin, createCase, createProject, MIGRATIONS, openDb, prepareDataDir, updateCase, type Db } from "@test-bench/core";
+import {
+  bootstrapAdmin,
+  connectShareFolder,
+  createCase,
+  createProject,
+  MIGRATIONS,
+  openDb,
+  prepareDataDir,
+  setTesterName,
+  SHARE_LIMITS,
+  shareStatus,
+  syncProject,
+  updateCase,
+  type Db,
+} from "@test-bench/core";
 import { MemoryProvider, Vault } from "@test-bench/vault";
 import { AgentManager } from "./agent.ts";
 import { RunManager } from "./runs.ts";
 import { createBenchServer } from "./server.ts";
+import { syncAllShared } from "./share.ts";
 
 // TB-032: sharing cases and requirements between installs through a folder. One test per acceptance criterion (AC1..AC32),
 // named with its number. Two installs (Alice, Bob) have their own data directory; a teammate's file can also be written by hand.
@@ -1404,4 +1419,33 @@ test("AC32: after the tester name changes new versions use the new name and old 
   assert.equal(edited.updatedBy, "Jonathan");
   assert.deepEqual((await versionsOf(fresh, created.id)).map((v) => [v.version, v.author]), [[3, "Jonathan"], [2, "Jon"], [1, "Jon"]]);
   assert.equal(ok(await fresh.api("GET", "/api/v1/tester")).name, "Jonathan");
+});
+
+test("TB-034: the start-up sync skips a folder refused for its size; other shared projects still sync", async () => {
+  const dataDir = await prepareDataDir(join(base, "startup-limit-" + counter++, "data"));
+  const db = openDb(dataDir);
+  try {
+    setTesterName(db, "Ivy");
+    const [big, small] = [createProject(db, { name: "Big" }).id, createProject(db, { name: "Small" }).id];
+    const [bigFolder, smallFolder] = [await newFolder("limit-big"), await newFolder("limit-small")];
+    await connectShareFolder(db, dataDir, big!, bigFolder);
+    await connectShareFolder(db, dataDir, small!, smallFolder);
+    await putTeammate(bigFolder, teammateCase({ id: randomUUID(), key: "BIG-01" }));
+    await putTeammate(smallFolder, teammateCase({ id: randomUUID(), key: "SMALL-01" }));
+    const limits = { ...SHARE_LIMITS };
+    let refused;
+    try {
+      SHARE_LIMITS.bytes = 1;
+      refused = await syncProject(db, big!);
+    } finally {
+      Object.assign(SHARE_LIMITS, limits);
+    }
+    assert.deepEqual(refused.attention, [{ file: "cases", reason: "folder-too-large" }]);
+    await syncAllShared(db);
+    assert.deepEqual(shareStatus(db, big!).lastSync, refused, "not read again");
+    assert.equal(shareStatus(db, small!).lastSync?.applied, 1);
+    assert.equal((await syncProject(db, big!)).applied, 1, "Sync now still tries it");
+  } finally {
+    db.close();
+  }
 });

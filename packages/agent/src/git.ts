@@ -1,20 +1,38 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readdir, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
-import { devNull } from "node:os";
-import { dirname, join } from "node:path";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { devNull, tmpdir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
 import { safeEnvironment } from "@test-bench/core";
+import { findCommand } from "./command.ts";
 
 export class GitError extends Error {}
 
 const MAX_DIFF = 2 * 1024 * 1024;
 // node_modules is linked from the main checkout so suites can run; it is never part of a diff or commit.
 const EXCLUDE = [":(exclude)node_modules", ":(exclude)**/node_modules"];
+// On every call: hooks and fsmonitor run commands, and an agent could have written them (pre-commit, a planted config).
+const HARDENED = ["-c", "core.longpaths=true", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + devNull];
 
-export function git(args: string[], cwd: string, extra: Record<string, string> = {}): Promise<string> {
+let binary: Promise<string> | undefined;
+
+/** git's absolute path, found once on PATH: Windows would also look up a bare "git" in the working folder. */
+function gitBinary(): Promise<string> {
+  binary ??= findCommand("git").then((command) => {
+    if (command?.length !== 1) {
+      binary = undefined;
+      throw new GitError("git-not-installed");
+    }
+    return command[0]!;
+  });
+  return binary;
+}
+
+export async function git(args: string[], cwd: string, extra: Record<string, string> = {}): Promise<string> {
+  const file = await gitBinary();
   return new Promise((resolve, reject) =>
     execFile(
-      "git",
-      ["-c", "core.longpaths=true", "-c", "core.quotepath=off", ...args],
+      file,
+      [...HARDENED, ...args],
       {
         cwd,
         env: { ...safeEnvironment(process.env), GIT_TERMINAL_PROMPT: "0", ...extra },
@@ -35,6 +53,62 @@ export function git(args: string[], cwd: string, extra: Record<string, string> =
   );
 }
 
+type WorktreeGit = ((args: string[], extra?: Record<string, string>) => Promise<string>) & { dir: string };
+
+/**
+ * Git for a job's worktree, located through the main repository. The worktree's .git file is
+ * agent-writable (a planted "gitdir: evil" brings its own config and fsmonitor), so git never reads
+ * it; one that no longer points at the worktree's git directory means the agent tampered with it.
+ */
+async function worktreeGit(repository: string, path: string): Promise<WorktreeGit> {
+  const common = (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repository)).trim();
+  const real = (target: string) => realpath(target).catch(() => "");
+  const self = await real(path);
+  for (const name of await readdir(join(common, "worktrees")).catch(() => [] as string[])) {
+    const dir = join(common, "worktrees", name);
+    // git's own record, written into the main repository at creation: <worktree>/.git.
+    const back = (await readFile(join(dir, "gitdir"), "utf8").catch(() => "")).trim();
+    if (!back || !self || (await real(dirname(resolve(dir, back)))) !== self) continue;
+    const pointer = join(path, ".git");
+    // lstat first: a FIFO or a link in its place would block or redirect the read.
+    const recorded = (await lstat(pointer).catch(() => null))?.isFile() ? /^gitdir: (.+?)\r?\n?$/.exec(await readFile(pointer, "utf8"))?.[1] : undefined;
+    if (!recorded || (await real(resolve(path, recorded))) !== (await real(dir))) throw new GitError("worktree-tampered");
+    await assertPlainWorktree(repository, path, self);
+    // Started in the git directory, which the agent cannot write; git itself then moves into the worktree.
+    const run = (args: string[], extra?: Record<string, string>) => git(["-C", path, "--git-dir=" + dir, "--work-tree=" + path, ...args], dir, extra);
+    return Object.assign(run, { dir });
+  }
+  throw new GitError("worktree-missing");
+}
+
+/**
+ * Refuses links that lead out of the worktree or to a folder (git follows Windows junctions, so a
+ * tests/fixtures junction to ~/.ssh would be staged), and nested repositories (their files show only
+ * as "Subproject commit" in the diff, yet a verification run would execute them). Only the root .git
+ * file and the node_modules link to the main checkout are expected.
+ */
+async function assertPlainWorktree(repository: string, path: string, root: string) {
+  const modules = await realpath(join(repository, "node_modules")).catch(() => "");
+  const pending = [path];
+  while (pending.length) {
+    const folder = pending.pop()!;
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+      const full = join(folder, entry.name);
+      if (entry.name.toLowerCase() === ".git") {
+        if (folder === path) continue;
+        throw new GitError("worktree-tampered");
+      }
+      if (entry.isSymbolicLink()) {
+        const target = await realpath(full).catch(() => null);
+        // A dangling link is stored as its text and reads nothing.
+        if (target === null) continue;
+        if (folder === path && entry.name === "node_modules" && modules && target === modules) continue;
+        if ((await stat(full)).isDirectory() || !target.startsWith(root + sep)) throw new GitError("worktree-tampered");
+      } else if (entry.isDirectory()) pending.push(full);
+    }
+  }
+}
+
 /** Agent branches start with the repository's prefix and never touch the default or a protected branch. */
 export function agentBranch(prefix: string, slug: string, jobId: string): string {
   const clean = slug
@@ -52,30 +126,34 @@ export function assertSafeBranch(branch: string, prefix: string, protectedBranch
 
 export async function createWorktree(options: { repository: string; path: string; branch: string; base: string }) {
   if (!(await stat(join(options.repository, ".git")).then(() => true, () => false))) throw new GitError("not-a-git-repository");
-  await git(["rev-parse", "--verify", "--quiet", options.base + "^{commit}"], options.repository).catch(() => {
+  if (options.base.startsWith("-")) throw new GitError("base-branch-missing");
+  await git(["rev-parse", "--verify", "--quiet", "--end-of-options", options.base + "^{commit}"], options.repository).catch(() => {
     throw new GitError("base-branch-missing");
   });
   // checkout.workers=1 avoids a Windows race when creating worktrees.
-  await git(["-c", "checkout.workers=1", "worktree", "add", "-b", options.branch, options.path, options.base], options.repository);
+  await git(["-c", "checkout.workers=1", "worktree", "add", "-b", options.branch, "--end-of-options", options.path, options.base], options.repository);
 }
-
-// Hooks run from the worktree, so they would run agent-edited scripts (pre-commit, pre-push, post-commit).
-const NO_HOOKS = ["-c", "core.hooksPath=" + devNull];
 
 /**
  * Links the main checkout's node_modules into the worktree so suites can run. Called only after
  * the agent has finished: while it works, a link would let it write into the main checkout.
  * Ignored files never show in the diff, so they are removed first: an agent could plant its own
  * node_modules or a .env.local that the suite would then load with its secrets.
+ * `reviewed` is the tree a person read; any other (a process the agent left behind kept writing) is
+ * refused. Returns the tree about to be verified: commitWorktree commits exactly that tree.
  */
-export async function linkModules(repository: string, path: string) {
+export async function linkModules(repository: string, path: string, reviewed?: string): Promise<string> {
+  const run = await worktreeGit(repository, path);
   const modules = join(repository, "node_modules");
   const target = join(path, "node_modules");
   await unlinkModules(path);
-  await stageAll(path);
-  await git(["clean", "-fdx", "-q"], path);
+  await stageAll(run);
+  const tree = (await run(["write-tree"])).trim();
+  if (reviewed && tree !== reviewed) throw new GitError("changed-since-review");
+  await run(["clean", "-ffdx", "-q"]);
   if (await stat(modules).then((s) => s.isDirectory(), () => false))
     await symlink(modules, target, process.platform === "win32" ? "junction" : "dir");
+  return tree;
 }
 
 /** Removes the node_modules link before an agent works in the worktree again. */
@@ -89,10 +167,11 @@ export async function unlinkModules(path: string) {
  * traces, auth state a verification run wrote with the suite's secrets) removed. node_modules is
  * unlinked first, so cleaning can never reach the main checkout through the link.
  */
-export async function keepStagedOnly(path: string) {
+export async function keepStagedOnly(repository: string, path: string) {
+  const run = await worktreeGit(repository, path);
   await unlinkModules(path);
-  await git(["restore", "--worktree", "--", "."], path);
-  await git(["clean", "-fdx", "-q"], path);
+  await run(["restore", "--worktree", "--", "."]);
+  await run(["clean", "-ffdx", "-q"]);
 }
 
 /** Unlinks node_modules first (removing through a link would delete the main checkout's packages). */
@@ -111,39 +190,69 @@ export interface Diff {
   files: Array<{ path: string; added: number; removed: number }>;
   patch: string;
   truncated: boolean;
+  /** Staged diffs only: the tree shown, which verification later requires unchanged. */
+  tree?: string;
 }
 
-/** Everything the agent changed since the base, new files included. */
 /** Stages everything except the linked node_modules (projects that do not ignore it would commit the link). */
-async function stageAll(path: string) {
-  await git(["add", "-A"], path);
-  await git(["rm", "-r", "--cached", "--ignore-unmatch", "-q", "node_modules"], path);
+async function stageAll(run: WorktreeGit, extra?: Record<string, string>) {
+  await run(["add", "-A"], extra);
+  await run(["rm", "-r", "--cached", "--ignore-unmatch", "-q", "--", "node_modules"], extra);
+  // A submodule entry the branch did not have points at code nobody can review.
+  const links = (await run(["ls-files", "-s"], extra)).split("\n").filter((line) => line.startsWith("160000 "));
+  if (!links.length) return;
+  const known = new Set((await run(["ls-tree", "-r", "HEAD"])).split("\n").filter((line) => line.startsWith("160000 ")).map((line) => line.split("\t")[1]));
+  if (links.some((line) => !known.has(line.split("\t")[1]))) throw new GitError("worktree-tampered");
 }
 
-export async function worktreeDiff(path: string, base: string): Promise<Diff> {
-  await stageAll(path);
-  const numstat = await git(["diff", "--cached", "--numstat", base, "--", ".", ...EXCLUDE], path);
-  const patch = await git(["diff", "--cached", "--no-color", "--no-ext-diff", base, "--", ".", ...EXCLUDE], path);
-  return {
-    files: numstat
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        const [added, removed, ...file] = line.split("\t");
-        return { path: file.join("\t"), added: Number(added) || 0, removed: Number(removed) || 0 };
-      }),
-    patch: patch.slice(0, MAX_DIFF),
-    truncated: patch.length > MAX_DIFF,
-  };
+/**
+ * Everything the agent changed since the base, new files included. Without `stage` the worktree's
+ * index stays as it is (a page load must not change what keepStagedOnly keeps): new files are
+ * added to a copy of it instead.
+ */
+export async function worktreeDiff(repository: string, path: string, base: string, stage = false): Promise<Diff> {
+  const run = await worktreeGit(repository, path);
+  const scratch = stage ? null : await mkdtemp(join(tmpdir(), "tb-diff-"));
+  try {
+    const extra = scratch ? { GIT_INDEX_FILE: join(scratch, "index") } : undefined;
+    // Without the copy an empty index works too; it only costs hashing every file again.
+    if (scratch) await copyFile(join(run.dir, "index"), join(scratch, "index")).catch(() => undefined);
+    await stageAll(run, extra);
+    // No textconv: the converters are configured, but the agent's .gitattributes picks the files they read.
+    const numstat = await run(["diff", "--cached", "--numstat", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE], extra);
+    const patch = await run(["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE], extra);
+    const tree = stage ? (await run(["write-tree"])).trim() : undefined;
+    return {
+      files: numstat
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => {
+          const [added, removed, ...file] = line.split("\t");
+          return { path: file.join("\t"), added: Number(added) || 0, removed: Number(removed) || 0 };
+        }),
+      patch: patch.slice(0, MAX_DIFF),
+      truncated: patch.length > MAX_DIFF,
+      ...(tree ? { tree } : {}),
+    };
+  } finally {
+    if (scratch) await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 /**
  * Takes chosen hunks back out of the agent's change (Draft 1 "Reject hunk"): hunks are counted per
  * file from 0, in the order of the staged diff. The rest of the change stays.
  */
-export async function revertHunks(path: string, base: string, chosen: Array<{ file: string; hunk: number }>, scratchFile: string): Promise<Diff> {
-  await stageAll(path);
-  const patch = await git(["diff", "--cached", "--no-color", "--no-ext-diff", base, "--", ".", ...EXCLUDE], path);
+export async function revertHunks(
+  repository: string,
+  path: string,
+  base: string,
+  chosen: Array<{ file: string; hunk: number }>,
+  scratchFile: string,
+): Promise<Diff> {
+  const run = await worktreeGit(repository, path);
+  await stageAll(run);
+  const patch = await run(["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE]);
   const parts: string[] = [];
   for (const file of patch.split(/^(?=diff --git )/m).filter((part) => part.startsWith("diff --git "))) {
     // "diff --git a/X b/X" names X twice unless renamed, so split at the midpoint: X may itself contain " b/".
@@ -160,30 +269,42 @@ export async function revertHunks(path: string, base: string, chosen: Array<{ fi
   await mkdir(dirname(scratchFile), { recursive: true });
   await writeFile(scratchFile, parts.join(""));
   try {
-    await git(["apply", "-R", "--index", "--whitespace=nowarn", scratchFile], path);
+    await run(["apply", "-R", "--index", "--whitespace=nowarn", scratchFile]);
   } finally {
     await rm(scratchFile, { force: true });
   }
-  return worktreeDiff(path, base);
+  return worktreeDiff(repository, path, base, true);
 }
 
-export async function commitWorktree(path: string, message: string, author: string): Promise<string> {
+/**
+ * Commits exactly the tree that was verified (from linkModules), never the worktree as it is now:
+ * the verification run may have written storage state, reports or a .env there that nobody reviewed.
+ */
+export async function commitWorktree(repository: string, path: string, tree: string, message: string, author: string): Promise<string> {
   const match = /^(.+) <(.+)>$/.exec(author);
   if (!match) throw new GitError("invalid-author");
-  await stageAll(path);
-  if (!(await git(["diff", "--cached", "--name-only"], path)).trim()) throw new GitError("nothing-to-commit");
-  await git([...NO_HOOKS, "-c", "user.name=" + match[1], "-c", "user.email=" + match[2], "commit", "--no-gpg-sign", "-m", message], path);
-  return (await git(["rev-parse", "HEAD"], path)).trim();
+  if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(tree)) throw new GitError("invalid-tree");
+  const run = await worktreeGit(repository, path);
+  const head = (await run(["rev-parse", "--verify", "HEAD^{commit}"])).trim();
+  if ((await run(["rev-parse", "--verify", head + "^{tree}"])).trim() === tree) throw new GitError("nothing-to-commit");
+  const sha = (await run(["-c", "user.name=" + match[1], "-c", "user.email=" + match[2], "commit-tree", "--no-gpg-sign", "-p", head, "-m", message, tree])).trim();
+  // Moves the job's branch only if nothing else moved it meanwhile.
+  await run(["update-ref", "-m", "commit: " + message.split("\n")[0], "HEAD", sha, head]);
+  return sha;
 }
 
-/** Pushes only this branch, never with force, through the repository's own git credentials. */
-export async function pushBranch(path: string, remote: string, branch: string) {
+/**
+ * Pushes only this branch, never with force, through the repository's own git credentials. Runs in
+ * the main checkout: the branch is shared with the worktree, and nothing in the worktree is read.
+ */
+export async function pushBranch(repository: string, remote: string, branch: string) {
+  if (remote.startsWith("-") || branch.startsWith("-")) throw new GitError("invalid-remote");
   // The SSH agent and proxy settings reach only the push: safeEnvironment drops them because it also feeds the AI agent.
   const network = Object.entries(process.env).filter(([name, value]) => value && ["SSH_AUTH_SOCK", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"].includes(name.toUpperCase()));
   const env = Object.fromEntries(network) as Record<string, string>;
   // Hooks are off, so git-lfs's pre-push hook is too: upload LFS objects first, as that hook would (afterwards lfs push sees nothing new).
-  if ((await git(["lfs", "ls-files", "--name-only"], path, env).catch(() => "")).trim()) await git(["lfs", "push", remote, branch], path, env);
-  await git([...NO_HOOKS, "push", remote, `refs/heads/${branch}:refs/heads/${branch}`], path, env);
+  if ((await git(["lfs", "ls-files", "--name-only", branch], repository, env).catch(() => "")).trim()) await git(["lfs", "push", remote, branch], repository, env);
+  await git(["push", "--end-of-options", remote, `refs/heads/${branch}:refs/heads/${branch}`], repository, env);
 }
 
 export async function openMergeRequest(
@@ -191,6 +312,9 @@ export async function openMergeRequest(
   token: string,
   request: { source: string; target: string; title: string; description: string },
 ): Promise<string | null> {
+  // GitHub's path goes into the URL as is: only "owner/repo", so a stored value cannot reach another API endpoint.
+  if (remote.provider === "github" && (!/^[\w.-]+\/[\w.-]+$/.test(remote.projectPath) || remote.projectPath.split("/").some((part) => /^\.+$/.test(part))))
+    throw new GitError("invalid-project-path");
   const init: RequestInit = { method: "POST", redirect: "error", signal: AbortSignal.timeout(20_000) };
   let response: Response;
   try {

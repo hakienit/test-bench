@@ -27,8 +27,11 @@ TB-030 and TB-031 chose "no update check"; the PM superseded that choice for thi
   encrypted with Electron `safeStorage` (key in the OS keystore). Where `safeStorage` has no OS keystore (Linux
   `basic_text`) the token cannot be stored. The token is write-only across the window bridge.
 - Downloads go to `<userData>/updates` as `<name>.part`, renamed after the last byte, hashed before `Ready to install` and
-  again before Install. The installer is started with `shell.openPath` (the OS default handler); the app runs no other
-  command, removes no quarantine mark, and asks before stopping active work (an unreadable status counts as active).
+  again before Install. Before it is opened the installer gets the OS download mark (Windows `Zone.Identifier` with
+  the release origin, macOS `com.apple.quarantine` through `/usr/bin/xattr`), so SmartScreen and Gatekeeper check it
+  like any download; a file that cannot be marked is not opened. The installer is started with `shell.openPath` (the
+  OS default handler); the app runs no other command and asks before stopping active work (an unreadable status
+  counts as active).
 - The Updates window is a sandboxed page with its own preload and a fixed set of message names; the dashboard keeps no
   preload.
 

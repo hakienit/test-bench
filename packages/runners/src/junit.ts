@@ -31,10 +31,25 @@ const CASE_ID = /^([A-Z]{1,8}\d{2}[a-z]?|[A-Z][A-Z0-9]{0,9}(?:-[A-Z0-9]{1,12}){1
 export function parseJunit(xml: string): CaseResult[] {
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error("junit-dtd-not-allowed");
   const results: CaseResult[] = [];
-  const pattern = /<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g;
-  for (const match of xml.matchAll(pattern)) {
-    const attrs = attributes(match[1]!);
-    const body = match[3] ?? "";
+  // Scanned with indexOf, each position read once: a regex retried from every unclosed <testcase> is quadratic.
+  let at = 0;
+  let closing = -2;
+  while ((at = xml.indexOf("<testcase", at)) !== -1) {
+    const start = at + "<testcase".length;
+    at = start;
+    if (/\w/.test(xml[start] ?? "")) continue; // <testcases> and the like are other tags
+    const end = xml.indexOf(">", start);
+    if (end === -1) break;
+    const selfClosing = xml[end - 1] === "/";
+    let body = "";
+    if (!selfClosing) {
+      // Once no </testcase> follows, none follows any later tag either.
+      if (closing !== -1 && closing < end) closing = xml.indexOf("</testcase>", end);
+      if (closing === -1) continue;
+      body = xml.slice(end + 1, closing);
+      at = closing + "</testcase>".length;
+    } else at = end + 1;
+    const attrs = attributes(xml.slice(start, selfClosing ? end - 1 : end));
     const failure = /<(failure|error)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/.exec(body);
     const skipped = /<skipped\b/.test(body);
     const name = (attrs.name ?? "unknown").replace(/\s+/g, " ").trim().slice(0, 240);

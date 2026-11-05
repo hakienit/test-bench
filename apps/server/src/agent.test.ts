@@ -84,7 +84,10 @@ process.stdin.on("end", () => {
   if (prompt.includes("Reviewer feedback")) console.log("seen test-results=" + present("test-results") + " node_modules=" + present("node_modules") + " package-changed=" + (readFileSync("package.json", "utf8") === "{}"));
   writeFileSync("tests/ai.test.mjs", 'import { it, expect } from "vitest";\\nit("AI01 added by the agent", () => expect(2 + 2).toBe(4));\\n');
   if (prompt.includes("TWO-FILES")) writeFileSync("tests/extra.test.mjs", 'import { it } from "vitest";\\nit("extra", () => {});\\n');
-  if (prompt.includes("FAIL-RERUN")) process.exit(3);
+  if (prompt.includes("FAIL-RERUN")) {
+    writeFileSync("tests/half-done.test.mjs", "half");
+    process.exit(3);
+  }
   if (prompt.includes("Reviewer feedback")) writeFileSync("tests/fixed.test.mjs", 'import { it } from "vitest";\\nit("fixed", () => {});\\n');
   console.log("Added tests for AI01");
 });`,
@@ -183,8 +186,14 @@ test("a write job works in its worktree and moves on only through verify, commit
     ).run(repositoryId, `http://127.0.0.1:${(server.address() as { port: number }).port}`);
     await assert.rejects(agent.push(job.id), (e: unknown) => e instanceof InputError && e.code === "wrong-state");
     await assert.rejects(agent.commit(job.id, "test: automate AI01\n\nCo-Authored-By: Claude <noreply@anthropic.com>"), (e: unknown) => e instanceof InputError && e.code === "commit-message-policy");
+    // Files the verification run wrote, and a change after it, were never reviewed or verified.
+    await writeFile(join(done.worktree!, ".env"), "TOKEN=secret\n");
+    await writeFile(join(done.worktree!, "tests", "ai.test.mjs"), "changed after the run\n");
     const committed = await agent.commit(job.id, "test: automate AI01");
     assert.match(committed.commitSha!, /^[0-9a-f]{40}$/);
+    const show = (...args: string[]) => execFileSync("git", args, { cwd: join(base, "repo"), encoding: "utf8" });
+    assert.deepEqual(show("diff-tree", "--no-commit-id", "--name-only", "-r", committed.commitSha!).trim().split("\n"), ["tests/ai.test.mjs"]);
+    assert.match(show("show", committed.commitSha! + ":tests/ai.test.mjs"), /AI01 added by the agent/);
     // TB-029: a second push while the first runs is refused (assertWorktreeIdle + busy are set before push's first await), so one git push runs.
     const first = agent.push(job.id);
     await assert.rejects(agent.push(job.id), (e: unknown) => e instanceof InputError && e.code === "wrong-state");
@@ -269,13 +278,52 @@ test("a reviewer rejects one hunk and asks for changes; the agent works on in th
   assert.equal(await stat(join(done.worktree!, "node_modules")).then(() => true, () => false), false);
   assert.ok(await stat(join(SAMPLE, "node_modules", "vitest")).then(() => true, () => false));
 
-  // A failed rework keeps the reviewed change and returns to review.
+  // A failed rework keeps the reviewed change, drops its half-done edits and returns to review: it can be verified.
   await agent.requestChanges(job.id, "FAIL-RERUN please");
   const kept = await settled(job.id);
   assert.equal(kept.status, "review");
   assert.ok(kept.errorCode);
   assert.deepEqual((await agent.diff(job.id)).files.map((file) => file.path).sort(), ["tests/ai.test.mjs", "tests/extra.test.mjs", "tests/fixed.test.mjs"]);
+  await agent.verify(job.id);
+  await runs.whenIdle();
   await agent.reject(job.id);
+});
+
+test("a job whose worktree .git pointer was changed fails; a base branch git would read as an option is refused", async () => {
+  const [aiCase] = listCases(db, projectId);
+  await assert.rejects(
+    agent.start(projectId, { scenario: "automate-cases", title: "Dash", suiteId, caseIds: [aiCase!.id], baseBranch: "--orphan" }),
+    (e: unknown) => e instanceof InputError && e.field === "baseBranch" && e.code === "invalid",
+  );
+  const job = await settled((await agent.start(projectId, { scenario: "automate-cases", title: "Tampered", suiteId, caseIds: [aiCase!.id] })).id);
+  // An edit after the review (a process the agent left behind) is never verified.
+  const reviewed = await readFile(join(job.worktree!, "tests", "ai.test.mjs"), "utf8");
+  await writeFile(join(job.worktree!, "tests", "ai.test.mjs"), reviewed + "// added after the review\n");
+  await assert.rejects(agent.verify(job.id), (e: unknown) => e instanceof InputError && e.code === "changed-since-review");
+  await writeFile(join(job.worktree!, "tests", "ai.test.mjs"), reviewed);
+  const first = await agent.verify(job.id);
+  await runs.whenIdle();
+  // Verifying again: what the first run left behind goes, the reviewed change stays.
+  await writeFile(join(job.worktree!, "run-output.json"), "{}");
+  const run = await agent.verify(job.id);
+  assert.notEqual(run.id, first.id);
+  assert.equal(await stat(join(job.worktree!, "run-output.json")).then(() => true, () => false), false);
+  await runs.whenIdle();
+  assert.equal(getRun(db, run.id).status, "passed");
+  // A run verified before trees were recorded is verified again.
+  db.prepare("UPDATE agent_events SET detail = ? WHERE job_id = ? AND code = 'verify-started'").run(JSON.stringify({ runId: run.id }), job.id);
+  db.prepare(
+    "INSERT OR REPLACE INTO repo_remotes (repository_id, provider, base_url, project_path, remote_name, token_secret, commit_author, branch_prefix) VALUES (?, 'gitlab', 'https://gitlab.example.test', 'g/p', 'origin', 'GITLAB_TOKEN', 'Test Bench <bench@example.test>', 'test/ai-')",
+  ).run(repositoryId);
+  await assert.rejects(agent.commit(job.id, "test: x"), (e: unknown) => e instanceof InputError && e.code === "verify-first");
+
+  await rm(join(job.worktree!, ".git"));
+  await writeFile(join(job.worktree!, ".git"), "gitdir: evil\n");
+  await assert.rejects(agent.diff(job.id), (e: unknown) => e instanceof InputError && e.code === "worktree-tampered");
+  const failed = getJob(db, job.id);
+  assert.deepEqual([failed.status, failed.errorCode, failed.verifyRunId], ["failed", "worktree-tampered", null]);
+  await agent.reject(job.id);
+  assert.equal(await stat(job.worktree!).then(() => true, () => false), false);
 });
 
 test("parallel starts cannot exceed the active limit", async () => {

@@ -1,12 +1,14 @@
 // Requests to the release host and the files of the update (TB-033, ADR 0020). No Electron: fetch, the clock and
 // the folders are passed in, so that tests run it against a local host and temporary folders.
 // Errors carry a reason code only: never the token, an address or a text the host sent (AC55).
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { rename, rm } from "node:fs/promises";
+import { rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
 import { Meter, pickRelease, sumsLine, type Progress } from "./updates.ts";
 
 export type CheckReason = "offline" | "timeout" | "sign-in" | "unexpected";
@@ -36,6 +38,8 @@ export interface Host {
 export const CHECK_TIMEOUT_MS = 10_000;
 export const CAP_BYTES = 1024 * 1024;
 export const STALL_MS = 30_000;
+/** No installer is near this size; a host that sends more is not trusted with the disk (TB-034). */
+export const MAX_DOWNLOAD_BYTES = 1024 ** 3;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 3;
 
@@ -141,6 +145,7 @@ export interface DownloadOptions {
   onProgress: (progress: Progress) => void;
   signal: AbortSignal;
   stallMs?: number;
+  maxBytes?: number;
   now?: () => number;
 }
 
@@ -149,10 +154,10 @@ const PROGRESS_MS = 250;
 /**
  * Streams the installer to `<folder>/<name>.part` and renames it to `<name>` after the last byte. Any failure or
  * cancel deletes the partial file and throws UpdateError: `cancelled` (signal), `stalled` (no byte for 30 s),
- * `disk-full`, `not-writable`, else `interrupted`.
+ * `disk-full`, `not-writable`, else `interrupted` (also for more bytes than the stated length or `maxBytes`).
  */
 export async function download(host: Host, options: DownloadOptions): Promise<string> {
-  const { folder, name, signal, onProgress, stallMs = STALL_MS, now = Date.now } = options;
+  const { folder, name, signal, onProgress, stallMs = STALL_MS, maxBytes = MAX_DOWNLOAD_BYTES, now = Date.now } = options;
   const part = join(folder, name + ".part");
   const controller = new AbortController();
   const cancel = () => controller.abort();
@@ -176,6 +181,7 @@ export async function download(host: Host, options: DownloadOptions): Promise<st
       transform(chunk: Buffer, _encoding, done) {
         watch();
         received += chunk.byteLength;
+        if (received > Math.min(maxBytes, total ?? Infinity)) return done(new Error("too-large"));
         const at = now();
         const progress = meter.update(at, received, total);
         if (at - shown >= PROGRESS_MS) {
@@ -208,6 +214,19 @@ export async function download(host: Host, options: DownloadOptions): Promise<st
     clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
   }
+}
+
+type Run = (command: string, args: string[]) => Promise<unknown>;
+const run: Run = (command, args) => promisify(execFile)(command, args);
+
+/**
+ * Marks the installer as downloaded from the internet, as a browser would (TB-034): the Windows Zone.Identifier
+ * stream with the release origin only, the macOS quarantine attribute, nothing on Linux. The content and its hash
+ * do not change. Rejects when the mark cannot be written.
+ */
+export async function markDownloaded(file: string, source: string, platform: NodeJS.Platform = process.platform, exec: Run = run, now = Date.now) {
+  if (platform === "win32") await writeFile(`${file}:Zone.Identifier`, `[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=${new URL(source).origin}\r\n`);
+  else if (platform === "darwin") await exec("/usr/bin/xattr", ["-w", "com.apple.quarantine", `0081;${Math.floor(now() / 1000).toString(16)};Test Bench;`, file]);
 }
 
 /** The lower-case SHA-256 of a file, read as a stream; undefined when it cannot be read. */

@@ -50,8 +50,10 @@ previous release" in the ticket log.
 11. The `Ready to install` text names this OS's steps and says the app is unsigned; Install starts the installer (Windows:
     setup starts, app closes, no prompt from the app; macOS: image opens, app closes; Ubuntu: the package opens, app stays,
     `sudo apt install '<path>'` works after Quit) (U3 to U5).
-12. Nothing was removed or run beyond the installer: no quarantine or Mark of the Web change, no script, no `sudo` by the
-    app; record what the OS warned for the app-saved file (finding F6) (U4, U6).
+12. The app added the download mark and nothing else: Windows `Get-Content -Stream Zone.Identifier <file>` shows `ZoneId=3` and
+    only the release origin as `HostUrl`; macOS `xattr -p com.apple.quarantine <file>` shows `0081;<hex epoch>;Test Bench;` before
+    Install; Linux has none. No mark was removed, and no script or `sudo` ran. Record what SmartScreen and Gatekeeper showed for
+    the marked installer (finding F6) (U3, U4, U6).
 13. After the install: About and Settings show the new version, and the project, the case, the run and the secret from
     before are present (criterion 48, U7).
 14. Release-host redirects and tokens: the download is not redirected to another host by this GitLab (if it is, the

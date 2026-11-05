@@ -1,12 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeWork, devArgs, externalUrl, parseLoginPath, sameOrigin, serverEnvironment, startFailure, stopConfirmation } from "./logic.ts";
+import { activeWork, debugRequested, devArgs, externalUrl, keepTlsChecks, parseLoginPath, sameOrigin, serverEnvironment, startFailure, stopConfirmation } from "./logic.ts";
 
 test("dev switches are read after the first --, and never from a packaged app", () => {
   const argv = ["electron", "app", "--user-data-dir=x", "--", "--data-dir", "d", "--insecure-memory-key", "--insecure-agent-scripts", "a", "--passphrase", "--release-source", "http://127.0.0.1:9/api/v4/projects/1"];
   assert.deepEqual(devArgs(argv, false), { dataDir: "d", memoryKey: true, agentScripts: "a", passphrase: true, releaseSource: "http://127.0.0.1:9/api/v4/projects/1" });
   assert.deepEqual(devArgs(argv, true), { memoryKey: false, passphrase: false });
   assert.deepEqual(devArgs(["electron", "app"], false), { memoryKey: false, passphrase: false });
+});
+
+test("a DevTools endpoint is asked for by a Chromium switch or an argument, in any of its spellings", () => {
+  const none = () => false;
+  assert.equal(debugRequested(["app"], (name) => name === "remote-debugging-port"), true);
+  assert.equal(debugRequested(["app"], (name) => name === "remote-debugging-pipe"), true);
+  for (const arg of ["--remote-debugging-port=9222", "--remote-debugging-port", "-remote-debugging-port=0", "/Remote-Debugging-Port=1", "--remote-debugging-pipe"]) {
+    assert.equal(debugRequested(["app", arg], none), true, arg);
+  }
+  for (const arg of ["--remote-debugging-address=127.0.0.1", "--remote-debugging-portal", "--inspect"]) assert.equal(debugRequested(["app", arg], none), false, arg);
+});
+
+test("NODE_TLS_REJECT_UNAUTHORIZED is removed; extra trust anchors stay", () => {
+  const env: NodeJS.ProcessEnv = { NODE_TLS_REJECT_UNAUTHORIZED: "0", NODE_EXTRA_CA_CERTS: "/etc/company.pem", PATH: "/usr/bin" };
+  keepTlsChecks(env);
+  assert.deepEqual(env, { NODE_EXTRA_CA_CERTS: "/etc/company.pem", PATH: "/usr/bin" });
 });
 
 test("the server gets the safe variables only, and the login shell's PATH when there is one", () => {

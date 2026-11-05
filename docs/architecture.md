@@ -349,15 +349,22 @@ tester resolves. Version numbers stay per install and history is listed by time.
 cases API; broken files, git conflict markers and synced-folder conflicted copies are listed as needing attention.
 Only whitelisted case and requirement fields are written: never secrets, tokens, runs, results, cycles, defects,
 quarantine or the audit log. The folder may not be, contain or lie inside the data directory. Authorship is the
-tester name stored per install. Hosted instances have no shared folder: the routes answer 404.
+tester name stored per install; names and times read from teammates' files are not verified. A sync reads at most
+20,000 entries per subfolder and 256 MiB, and refuses dates more than a day ahead. Hosted instances have no shared
+folder: the routes answer 404.
 
 ### AI jobs
 
 Text jobs (cases from a requirement, coverage gaps, failure triage) return proposals that a person
 accepts. Code jobs work in a git worktree on an agent branch and move on only by hand: diff review,
 verification run, commit, push, merge request. Agents run with a credential-free environment and only
-after the escape probe passed for the installed CLI version. Ignored files are removed before a
-verification run, and commit and push run without repository hooks. Details: README, "AI workbench".
+after the escape probe passed for the installed CLI version; a probe in which the agent did not try every
+step is inconclusive and does not pass. Ignored files are removed before a verification run, and commit and
+push run without repository hooks. Every git call in a worktree passes `--git-dir` and `--work-tree` found
+from the main repository and turns off `core.fsmonitor` and hooks, so a `.git` file the agent rewrote is
+never followed: the job fails as `worktree-tampered`. Commit records exactly the tree that the verification
+run checked; files written later, including by the run itself, are not committed. Details: README, "AI
+workbench".
 
 ### Reports
 
@@ -668,7 +675,8 @@ flowchart LR
   `desktop-linux` and `desktop-windows` build after `check`, `desktop-upload` (protected tags only) puts both files and
   `SHA256SUMS.ci` into the generic package `test-bench-desktop/<tag without v>` with the job token. They declare no
   environment and get no secret. The macOS file, `SHA256SUMS` (written once from `SHA256SUMS.ci` plus the dmg line;
-  generic duplicates are denied) and the release page come from the releaser (`scripts/desktop-release.mjs`).
+  generic duplicates are denied) and the release page come from the releaser (`scripts/desktop-release.mjs`), which
+  first checks that every CI file came from a pipeline of the tag's commit.
 
 CI/CD variables (masked where GitLab allows it; all protected except `TEST_BENCH_DENYLIST`, which merge request pipelines need):
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  checkVersions, formatSums, gitlabFromRemote, mergeSums, parseSums, parseTag, preflight, releaseBody, run,
+  checkPackageFiles, checkVersions, formatSums, gitlabFromRemote, mergeSums, parseSums, parseTag, preflight, releaseBody, run,
 } from "./desktop-release.mjs";
 
 const hex = (c) => c.repeat(64);
@@ -88,10 +88,16 @@ test("AC29: releaseBody is the CHANGELOG section, then the not-verified notes; a
   assert.throws(() => releaseBody({ changelog, version: "0.2.0", prerelease: false, notes: "x" }), /no "## 0\.2\.0" heading/);
 });
 
+// The tag pipeline of v0.1.0 at the commit cleanGit gives, in project 42 (the fake's id for every project path).
+const TAG_PIPELINE = { id: 7, iid: 3, project_id: 42, sha: "c".repeat(40), ref: "v0.1.0", status: "success", source: "push" };
+const isCiFile = (key) => /(\.deb|\.exe|\/SHA256SUMS\.ci)$/.test(key);
+
 // A fake GitLab: generic package files in a map (duplicates denied, as the project is set), releases in a set,
-// every request recorded.
-function fakeGitlab({ files = {}, releases = [] } = {}) {
+// every request recorded. A PUT with the job token records TAG_PIPELINE as its uploader, a personal token none.
+// A seeded file has TAG_PIPELINE when it is a CI file, else none; `pipelines` overrides that per key.
+function fakeGitlab({ files = {}, releases = [], pipelines = {} } = {}) {
   const store = new Map(Object.entries(files).map(([k, v]) => [k, Buffer.from(v)]));
+  const uploaders = new Map(Object.keys(files).map((k) => [k, pipelines[k] ?? (isCiFile(k) ? [TAG_PIPELINE] : [])]));
   const calls = [];
   const fetch = async (url, { method, headers, body }) => {
     calls.push({ url, method, headers, body });
@@ -102,10 +108,25 @@ function fakeGitlab({ files = {}, releases = [] } = {}) {
       return bytes ? new Response(bytes, { status: 200 }) : reply(404, { message: "404 Not Found" });
     }
     if (file && method === "PUT") {
-      if (store.has(`${decodeURIComponent(file[1])}/${decodeURIComponent(file[2])}`)) return reply(403, { message: "Duplicate package is not allowed" });
-      store.set(`${decodeURIComponent(file[1])}/${decodeURIComponent(file[2])}`, Buffer.from(body));
+      const key = `${decodeURIComponent(file[1])}/${decodeURIComponent(file[2])}`;
+      if (store.has(key)) return reply(403, { message: "Duplicate package is not allowed" });
+      store.set(key, Buffer.from(body));
+      uploaders.set(key, headers["JOB-TOKEN"] ? [TAG_PIPELINE] : []);
       return reply(201, { message: "201 Created" });
     }
+    // One package per label (id = position + 1); the list ignores the query, as an older GitLab may.
+    const labels = [...new Set([...store.keys()].map((key) => key.split("/")[0]))];
+    if (method === "GET" && /\/projects\/[^/]+\/packages\?/.test(url)) {
+      return reply(200, labels.map((version, i) => ({ id: i + 1, name: "test-bench-desktop", version, package_type: "generic" })));
+    }
+    const listing = /\/packages\/(\d+)\/package_files\?/.exec(url);
+    if (listing && method === "GET") {
+      const label = labels[Number(listing[1]) - 1];
+      return reply(200, [...store.entries()].filter(([key]) => key.split("/")[0] === label).map(([key, bytes], i) => ({
+        id: i + 1, file_name: key.split("/")[1], file_sha256: sha(bytes), pipelines: uploaders.get(key),
+      })));
+    }
+    if (method === "GET" && /\/projects\/[^/]+$/.test(url)) return reply(200, { id: 42 });
     const one = /\/releases\/([^/]+)$/.exec(url);
     if (one && method === "GET") return releases.includes(decodeURIComponent(one[1])) ? reply(200, {}) : reply(404, { message: "404 Not Found" });
     if (url.endsWith("/releases") && method === "POST") return reply(201, { _links: { self: "https://gitlab.example.test/r" } });
@@ -184,14 +205,19 @@ test("AC3, AC7: mac builds the dmg, uploads it and a SHA256SUMS that keeps the C
   const root = repo();
   try {
     const ciSums = `${hex("1")}  ${names.deb}\n${hex("2")}  ${names.exe}\n`;
-    const gitlab = fakeGitlab({ files: { "0.1.0/SHA256SUMS.ci": ciSums } });
+    const gitlab = fakeGitlab({ files: ciPackage(ciSums) });
+    const steps = [];
     const builds = [];
     const build = async (args) => {
+      steps.push("build");
       builds.push(args);
       writeFileSync(join(root, "apps", "desktop", "dist", "app", names.dmg), "dmg bytes");
     };
+    const pnpm = (args, cwd) => steps.push(["pnpm", ...args, cwd]);
     const env = { GITLAB_TOKEN: "glpat-secret-value" };
-    await run(["mac", "--tag", "v0.1.0"], { env, fetch: gitlab.fetch, git: cleanGit, build, root, platform: "darwin-arm64", log: noLog });
+    await run(["mac", "--tag", "v0.1.0"], { env, fetch: gitlab.fetch, git: cleanGit, build, pnpm, root, platform: "darwin-arm64", log: noLog });
+    // The install runs itself, without dependency scripts, in the checkout, before the build.
+    assert.deepEqual(steps, [["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", root], "build"]);
     assert.deepEqual(builds, [[
       "--installer", "--target", "darwin-arm64", "--label", "0.1.0",
       "--release-source", "https://gitlab.example.test/api/v4/projects/group%2Ftest-bench",
@@ -200,14 +226,14 @@ test("AC3, AC7: mac builds the dmg, uploads it and a SHA256SUMS that keeps the C
     assert.equal(gitlab.store.get("0.1.0/SHA256SUMS.ci").toString(), ciSums);
     assert.deepEqual(gitlab.calls.filter((c) => c.method === "PUT").map((c) => c.url.split("/").at(-1)), [names.dmg, "SHA256SUMS"]);
     for (const call of gitlab.calls) {
-      assert.ok(call.url.startsWith("https://gitlab.example.test/api/v4/projects/group%2Ftest-bench/"), call.url);
+      assert.match(call.url, /^https:\/\/gitlab\.example\.test\/api\/v4\/projects\/group%2Ftest-bench(\/|$)/);
       assert.deepEqual(call.headers, { "PRIVATE-TOKEN": "glpat-secret-value" });
     }
-    // Once SHA256SUMS is there, a second run refuses before building.
-    await assert.rejects(run(["mac", "--tag", "v0.1.0"], { env, fetch: gitlab.fetch, git: cleanGit, build, root, platform: "darwin-arm64", log: noLog }), {
+    // Once SHA256SUMS is there, a second run refuses before installing or building.
+    await assert.rejects(run(["mac", "--tag", "v0.1.0"], { env, fetch: gitlab.fetch, git: cleanGit, build, pnpm, root, platform: "darwin-arm64", log: noLog }), {
       message: "SHA256SUMS already published for 0.1.0; tag a new rc instead.",
     });
-    assert.equal(builds.length, 1);
+    assert.equal(steps.length, 2);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -219,7 +245,8 @@ test("AC3: mac builds and uploads nothing on a dirty tree, another HEAD, before 
     const env = { GITLAB_TOKEN: "glpat-secret-value" };
     let built = 0;
     const build = async () => { built += 1; };
-    const go = (git, gitlab, platform = "darwin-arm64") => run(["mac", "--tag", "v0.1.0"], { env, fetch: gitlab.fetch, git, build, root, platform, log: noLog });
+    const pnpm = () => { built += 1; };
+    const go = (git, gitlab, platform = "darwin-arm64") => run(["mac", "--tag", "v0.1.0"], { env, fetch: gitlab.fetch, git, build, pnpm, root, platform, log: noLog });
     const dirty = (args) => (args[0] === "status" ? "?? stray.txt\n" : cleanGit(args));
     const moved = (args) => (args.join(" ") === "rev-parse HEAD" ? "d".repeat(40) : cleanGit(args));
     const empty = fakeGitlab();
@@ -246,7 +273,8 @@ test("every package file is written once: upload, mac and release succeed with g
     const env = { GITLAB_TOKEN: "glpat-secret-value" };
     await run(["upload", "--tag", "v0.1.0", "--dir", "apps/desktop/dist/app"], { env: ci, fetch: gitlab.fetch, root, log: noLog });
     const build = async () => writeFileSync(join(out, names.dmg), "dmg bytes");
-    await run(["mac", "--tag", "v0.1.0"], { env, fetch: gitlab.fetch, git: cleanGit, build, root, platform: "darwin-arm64", log: noLog });
+    const pnpm = () => {};
+    await run(["mac", "--tag", "v0.1.0"], { env, fetch: gitlab.fetch, git: cleanGit, build, pnpm, root, platform: "darwin-arm64", log: noLog });
     await run(["release", "--tag", "v0.1.0", "--notes", "notes.md"], { env, fetch: gitlab.fetch, git: cleanGit, root, log: noLog });
     const puts = gitlab.calls.filter((c) => c.method === "PUT").map((c) => c.url.split("/").at(-1));
     assert.deepEqual(puts, [names.deb, names.exe, "SHA256SUMS.ci", names.dmg, "SHA256SUMS"]);
@@ -254,7 +282,7 @@ test("every package file is written once: upload, mac and release succeed with g
     assert.equal(gitlab.calls.filter((c) => c.method === "POST").length, 1);
     // A SHA256SUMS written by someone else before the Mac step: mac refuses, nothing is replaced.
     const early = fakeGitlab({ files: { "0.1.0/SHA256SUMS.ci": formatSums([{ sha256: sha("deb bytes"), name: names.deb }]), "0.1.0/SHA256SUMS": "x" } });
-    await assert.rejects(run(["mac", "--tag", "v0.1.0"], { env, fetch: early.fetch, git: cleanGit, build, root, platform: "darwin-arm64", log: noLog }), /SHA256SUMS already published/);
+    await assert.rejects(run(["mac", "--tag", "v0.1.0"], { env, fetch: early.fetch, git: cleanGit, build, pnpm, root, platform: "darwin-arm64", log: noLog }), /SHA256SUMS already published/);
     assert.equal(early.calls.filter((c) => c.method === "PUT").length, 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -273,9 +301,12 @@ test("GITLAB_TOKEN leaves process.env before git or the desktop build starts; re
       seen.push(process.env.GITLAB_TOKEN);
       writeFileSync(join(root, "apps", "desktop", "dist", "app", names.dmg), "dmg bytes");
     };
-    const gitlab = fakeGitlab({ files: { "0.1.0/SHA256SUMS.ci": `${hex("1")}  ${names.deb}\n${hex("2")}  ${names.exe}\n` } });
-    await run(["mac", "--tag", "v0.1.0"], { fetch: gitlab.fetch, git, build, root, platform: "darwin-arm64", log: noLog });
-    assert.ok(seen.length > 1);
+    let installs = 0;
+    const pnpm = () => { installs += 1; seen.push(process.env.GITLAB_TOKEN); };
+    const gitlab = fakeGitlab({ files: ciPackage(`${hex("1")}  ${names.deb}\n${hex("2")}  ${names.exe}\n`) });
+    await run(["mac", "--tag", "v0.1.0"], { fetch: gitlab.fetch, git, build, pnpm, root, platform: "darwin-arm64", log: noLog });
+    assert.equal(installs, 1);
+    assert.ok(seen.length > 2);
     assert.deepEqual(new Set(seen), new Set([undefined]));
     assert.equal("GITLAB_TOKEN" in process.env, false);
     for (const call of gitlab.calls) assert.equal(call.headers["PRIVATE-TOKEN"], token);
@@ -284,6 +315,92 @@ test("GITLAB_TOKEN leaves process.env before git or the desktop build starts; re
     else process.env.GITLAB_TOKEN = saved;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// A Developer can upload generic package files with a personal token (no pipeline) or from a branch job.
+const untrusted = {
+  "a personal token": [],
+  "a branch pipeline": [{ ...TAG_PIPELINE, ref: "main" }],
+  "a pipeline of another commit": [{ ...TAG_PIPELINE, sha: "d".repeat(40) }],
+  "a pipeline of another project": [{ ...TAG_PIPELINE, project_id: 43 }],
+  "the tag pipeline and a branch pipeline": [TAG_PIPELINE, { ...TAG_PIPELINE, ref: "main" }],
+  "an entry without pipelines": undefined,
+};
+
+test("mac installs, builds and uploads nothing unless every CI file came from a pipeline of the tag's commit", async () => {
+  const root = repo();
+  try {
+    const env = { GITLAB_TOKEN: "glpat-secret-value" };
+    let ran = 0;
+    const deps = { env, git: cleanGit, build: async () => { ran += 1; }, pnpm: () => { ran += 1; }, root, platform: "darwin-arm64", log: noLog };
+    for (const key of ["0.1.0/SHA256SUMS.ci", `0.1.0/${names.deb}`, `0.1.0/${names.exe}`]) {
+      for (const [who, pipelines] of Object.entries(untrusted)) {
+        const gitlab = fakeGitlab({ files: ciPackage(), pipelines: { [key]: pipelines } });
+        const fetch = pipelines === undefined ? withoutPipelines(gitlab.fetch, key.slice(6)) : gitlab.fetch;
+        await assert.rejects(run(["mac", "--tag", "v0.1.0"], { ...deps, fetch }), {
+          message: `${key.slice(6)} in test-bench-desktop/0.1.0 was not uploaded by a pipeline of v0.1.0 (ccccccc) in this project; not trusted.`,
+        }, `${key} by ${who}`);
+        assert.equal(gitlab.calls.some((c) => c.method !== "GET"), false);
+      }
+    }
+    // A dmg uploaded before the Mac step, a missing installer: refused before the build.
+    const early = fakeGitlab({ files: { ...ciPackage(), [`0.1.0/${names.dmg}`]: "planted" } });
+    await assert.rejects(run(["mac", "--tag", "v0.1.0"], { ...deps, fetch: early.fetch }), {
+      message: `The package test-bench-desktop/0.1.0 holds ${names.dmg}, which no release step writes; not trusted.`,
+    });
+    const partial = ciPackage();
+    delete partial[`0.1.0/${names.exe}`];
+    await assert.rejects(run(["mac", "--tag", "v0.1.0"], { ...deps, fetch: fakeGitlab({ files: partial }).fetch }), {
+      message: `${names.exe} is not in the package test-bench-desktop/0.1.0; not trusted.`,
+    });
+    assert.equal(ran, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The package files list without the pipelines field of one file, as a GitLab that does not report it.
+function withoutPipelines(fetch, name) {
+  return async (url, init) => {
+    const response = await fetch(url, init);
+    if (!url.includes("/package_files?")) return response;
+    const files = (await response.json()).map(({ pipelines, ...rest }) => (rest.file_name === name ? rest : { ...rest, pipelines }));
+    return new Response(JSON.stringify(files), { status: response.status });
+  };
+}
+
+test("release posts nothing unless the CI files came from the tag pipeline and SHA256SUMS starts with SHA256SUMS.ci", async () => {
+  const root = repo();
+  try {
+    writeFileSync(join(root, "notes.md"), "All checklist steps passed.\n");
+    const go = (gitlab) => run(["release", "--tag", "v0.1.0", "--notes", "notes.md"], {
+      env: { GITLAB_TOKEN: "glpat-secret-value" }, fetch: gitlab.fetch, git: cleanGit, root, log: noLog,
+    });
+    const branch = fakeGitlab({ files: published(), pipelines: { [`0.1.0/${names.exe}`]: untrusted["a branch pipeline"] } });
+    await assert.rejects(go(branch), { message: `${names.exe} in test-bench-desktop/0.1.0 was not uploaded by a pipeline of v0.1.0 (ccccccc) in this project; not trusted.` });
+    // Installers and a SHA256SUMS of a Developer's choice next to the CI's SHA256SUMS.ci: the hashes are not CI's.
+    const swapped = published();
+    swapped["0.1.0/SHA256SUMS"] = formatSums([{ sha256: sha("deb bytes"), name: names.deb }, { sha256: sha("dmg bytes"), name: names.dmg }, { sha256: sha("exe bytes"), name: names.exe }]);
+    const reordered = fakeGitlab({ files: swapped });
+    await assert.rejects(go(reordered), { message: "SHA256SUMS for 0.1.0 does not start with the lines of SHA256SUMS.ci; not released." });
+    const extra = fakeGitlab({ files: { ...published(), "0.1.0/notes.txt": "x" } });
+    await assert.rejects(go(extra), /holds notes\.txt, which no release step writes/);
+    for (const gitlab of [branch, reordered, extra]) assert.equal(gitlab.calls.some((c) => c.method !== "GET"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("checkPackageFiles: each expected name once, nothing else; returns GitLab's SHA-256 per name", () => {
+  const file = (file_name, pipelines = [TAG_PIPELINE]) => ({ file_name, file_sha256: sha(file_name), pipelines });
+  const ci = [file(names.deb), file(names.exe), file("SHA256SUMS.ci")];
+  const opts = { label: "0.1.0", tag: "v0.1.0", commit: "c".repeat(40), projectId: 42 };
+  assert.deepEqual(checkPackageFiles(ci, opts), { [names.deb]: sha(names.deb), [names.exe]: sha(names.exe), "SHA256SUMS.ci": sha("SHA256SUMS.ci") });
+  const all = [...ci, file(names.dmg, []), file("SHA256SUMS", [])];
+  assert.equal(Object.keys(checkPackageFiles(all, { ...opts, others: [names.dmg, "SHA256SUMS"] })).length, 5);
+  assert.throws(() => checkPackageFiles(all, opts), /holds test-bench-0\.1\.0-macos-arm64\.dmg, SHA256SUMS, which no release step writes/);
+  assert.throws(() => checkPackageFiles([...ci, file(names.exe)], opts), { message: `${names.exe} is in the package test-bench-desktop/0.1.0 2 times; not trusted.` });
+  assert.throws(() => checkPackageFiles(ci, { ...opts, projectId: undefined }), /not uploaded by a pipeline of v0\.1\.0/);
 });
 
 test("release refuses a dirty tree, another HEAD and a missing tag before any request", async () => {
@@ -301,10 +418,17 @@ test("release refuses a dirty tree, another HEAD and a missing tag before any re
   }
 });
 
+// The package after desktop-upload: both installers and SHA256SUMS.ci (by default the hashes of these bytes).
+function ciPackage(ciSums) {
+  const sums = ciSums ?? formatSums([{ sha256: sha("deb bytes"), name: names.deb }, { sha256: sha("exe bytes"), name: names.exe }]);
+  return { [`0.1.0/${names.deb}`]: "deb bytes", [`0.1.0/${names.exe}`]: "exe bytes", "0.1.0/SHA256SUMS.ci": sums };
+}
+
+// The package after the Mac step: SHA256SUMS is the CI lines, then the dmg line.
 function published() {
-  const files = { [names.deb]: "deb bytes", [names.exe]: "exe bytes", [names.dmg]: "dmg bytes" };
-  const sums = formatSums(Object.entries(files).map(([name, body]) => ({ sha256: sha(body), name })));
-  return Object.fromEntries([...Object.entries(files), ["SHA256SUMS", sums]].map(([name, body]) => [`0.1.0/${name}`, body]));
+  const files = ciPackage();
+  const sums = mergeSums(files["0.1.0/SHA256SUMS.ci"], [{ sha256: sha("dmg bytes"), name: names.dmg }]);
+  return { ...files, [`0.1.0/${names.dmg}`]: "dmg bytes", "0.1.0/SHA256SUMS": sums };
 }
 
 test("AC1, AC29: release checks every file and posts the release with the four links, the CHANGELOG and the notes", async () => {
@@ -412,7 +536,7 @@ test("a download redirect goes to https storage with no token; http, PUT and POS
     const inner = fakeGitlab({ files: published() });
     const ok = redirector(inner, { on: download });
     await go(ok.fetch);
-    assert.equal(ok.storage().length, 4); // SHA256SUMS and the three installers
+    assert.equal(ok.storage().length, 5); // SHA256SUMS, SHA256SUMS.ci and the three installers
     for (const call of ok.storage()) {
       assert.equal(call.headers, undefined);
       assert.ok(!call.url.includes(token));

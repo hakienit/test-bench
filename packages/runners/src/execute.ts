@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { safeEnvironment } from "@test-bench/core";
 import { runConfined, unlockTree, writeRunEnv } from "./confined.ts";
@@ -82,6 +82,17 @@ function argv(spec: RunSpec, tool: string): string[] {
   return [process.execPath, tool, "autorun", ...spec.args];
 }
 
+/**
+ * Every string of a parsed report or event, redacted before anything cuts it: in the raw JSON a secret with `"`, `\` or a
+ * control character is escaped and the raw pass misses it, and a cut first would keep the secret's start.
+ */
+function redactStrings(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === "string") return redact(value);
+  if (Array.isArray(value)) return value.map((item) => redactStrings(item, redact));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactStrings(item, redact)]));
+  return value;
+}
+
 export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
   const tool = resolveTool(spec.kind, spec.cwd);
   if (!tool) return { status: "error", errorCode: "tool-not-installed", exitCode: null, results: [] };
@@ -117,7 +128,7 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
       const at = line.indexOf(PREFIX);
       if (at === -1) return;
       try {
-        const event = sanitizeEvent(JSON.parse(redact(line.slice(at + PREFIX.length))));
+        const event = sanitizeEvent(redactStrings(JSON.parse(redact(line.slice(at + PREFIX.length))), redact));
         if (event) spec.onEvent(event);
       } catch {
         // Not a complete progress line.
@@ -158,13 +169,8 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
       if (raw) results = parseLighthouseManifest(JSON.parse(raw), result.exitCode === 0);
     } else {
       const raw = await read(ctrfPath, spec.scratchDir);
-      if (raw) results = parseCtrf(JSON.parse(redact(raw)));
+      if (raw) results = parseCtrf(redactStrings(JSON.parse(redact(raw)), redact));
     }
-    results = results.map((item) => ({
-      ...item,
-      title: redact(item.title),
-      message: item.message && redact(item.message),
-    }));
 
     if (result.cancelled) return { status: "cancelled", errorCode: "cancelled", exitCode: result.exitCode, results };
     if (result.timedOut) return { status: "error", errorCode: "timeout", exitCode: result.exitCode, results };
@@ -178,7 +184,8 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
   } finally {
     if (!keepScratch) {
       if (spec.confinement) await unlockTree(spec.scratchDir);
-      await rm(spec.scratchDir, { recursive: true, force: true });
+      // A process left behind can hold a file open (Windows): the run still reports; the folder name is logged, never its files.
+      await rm(spec.scratchDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => process.stderr.write(`runner: scratch-kept ${basename(spec.scratchDir)}\n`));
     }
   }
 }

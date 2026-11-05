@@ -1,13 +1,15 @@
 // Desktop release steps (ADR 0019, deploy/README.md section 9). One plain stderr line and exit 1 on refusal.
 //   check   --tag <tag>                 versions of the desktop app, the server and CHANGELOG.md match the tag
 //   upload  --tag <tag> --dir <dir>     CI only, protected tag: the Linux and Windows installers and SHA256SUMS.ci
-//   mac     --tag <tag>                 the PM's Mac: build the dmg from a clean checkout of the tag, then SHA256SUMS
-//                                       (the CI lines byte for byte plus the dmg line)
+//   mac     --tag <tag>                 the PM's Mac: install without dependency scripts and build the dmg from a clean
+//                                       checkout of the tag, then SHA256SUMS (the CI lines byte for byte plus the dmg line)
 //   release --tag <tag> --notes <file>  clean checkout of the tag; every file matches SHA256SUMS, then the GitLab
 //                                       release with four links
 // Files go to the generic package test-bench-desktop/<label>, each name written once (the project denies generic
-// duplicates). The token comes only from the environment (CI_JOB_TOKEN in CI, GITLAB_TOKEN elsewhere) and goes only
-// into a request header to an https API; GITLAB_TOKEN is removed from process.env first, so no child process sees it.
+// duplicates). mac and release trust the CI files (installers, SHA256SUMS.ci) only when GitLab lists them as uploaded
+// by a pipeline of the tag's commit in this project: a Developer can upload package files too.
+// The token comes only from the environment (CI_JOB_TOKEN in CI, GITLAB_TOKEN elsewhere) and goes only into a
+// request header to an https API; GITLAB_TOKEN is removed from process.env first, so no child process sees it.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -15,7 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { installerFileName, main as buildDesktop, PLATFORMS } from "./desktop-package.mjs";
+import { installerFileName, main as buildDesktop, pnpm as runPnpm, PLATFORMS } from "./desktop-package.mjs";
 
 const PACKAGE = "test-bench-desktop";
 const SUMS = "SHA256SUMS";
@@ -113,6 +115,31 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 // Upload order: the .deb, then the .exe (SHA256SUMS.ci last).
 const ciFiles = (label) => ["linux-x64", "win32-x64"].map((target) => installerFileName(target, label));
 
+// `files` is GitLab's package files list of test-bench-desktop/<label>. The package holds each expected name once and
+// nothing else; each CI file was uploaded only by pipelines of `tag` at `commit` in project `projectId` (a personal
+// token records no pipeline, a branch job records its branch). Returns the SHA-256 GitLab computed per name.
+export function checkPackageFiles(files, { label, tag, commit, projectId, others = [] }) {
+  const ci = [...ciFiles(label), CI_SUMS];
+  const expected = [...ci, ...others];
+  const names = files.map((file) => file.file_name);
+  const unexpected = names.filter((name) => !expected.includes(name));
+  if (unexpected.length > 0) {
+    throw new Error(`The package ${PACKAGE}/${label} holds ${[...new Set(unexpected)].join(", ")}, which no release step writes; not trusted.`);
+  }
+  for (const name of expected) {
+    const count = names.filter((other) => other === name).length;
+    if (count === 0) throw new Error(`${name} is not in the package ${PACKAGE}/${label}; not trusted.`);
+    if (count > 1) throw new Error(`${name} is in the package ${PACKAGE}/${label} ${count} times; not trusted.`);
+  }
+  const fromTag = (pipeline) => pipeline?.ref === tag && pipeline.sha === commit && pipeline.project_id === projectId;
+  for (const file of files.filter((entry) => ci.includes(entry.file_name))) {
+    if (!Array.isArray(file.pipelines) || file.pipelines.length === 0 || !file.pipelines.every(fromTag)) {
+      throw new Error(`${file.file_name} in ${PACKAGE}/${label} was not uploaded by a pipeline of ${tag} (${commit.slice(0, 7)}) in this project; not trusted.`);
+    }
+  }
+  return Object.fromEntries(files.map((file) => [file.file_name, file.file_sha256]));
+}
+
 function readVersions(root, tag) {
   const main = readFileSync(join(root, "apps", "server", "src", "main.ts"), "utf8");
   return checkVersions({
@@ -159,8 +186,27 @@ function gitlab({ api, project, header, token, fetch }) {
     return response;
   };
   const filePath = (label, file) => `/packages/generic/${PACKAGE}/${encodeURIComponent(label)}/${encodeURIComponent(file)}`;
+  // shortcut: one page of 100 only, refused when GitLab says there is more; page through if that ever happens.
+  const list = async (path) => {
+    const response = await request("GET", path);
+    if (response.headers.get("x-next-page")) throw new Error(`GET /projects/${project}${path} has more than one page; not trusted.`);
+    return response.json();
+  };
   return {
     fileUrl: (label, file) => `${base}${filePath(label, file)}`,
+    projectId: async () => {
+      const { id } = await (await request("GET", "")).json();
+      if (!Number.isInteger(id)) throw new Error(`GET /projects/${project} gave no project id.`);
+      return id;
+    },
+    // The package files of test-bench-desktop/<label>, each with the pipelines that uploaded it.
+    files: async (label) => {
+      const query = `package_type=generic&package_name=${PACKAGE}&package_version=${encodeURIComponent(label)}&per_page=100`;
+      // package_name matches by substring, and older GitLab versions ignore package_version.
+      const packages = (await list(`/packages?${query}`)).filter((entry) => entry.name === PACKAGE && entry.version === label);
+      if (packages.length !== 1) throw new Error(`Found ${packages.length} packages ${PACKAGE}/${label}, expected one; not trusted.`);
+      return list(`/packages/${encodeURIComponent(packages[0].id)}/package_files?per_page=100`);
+    },
     get: async (label, file) => {
       const response = await request("GET", filePath(label, file), { missing: true });
       return response && Buffer.from(await response.arrayBuffer());
@@ -199,29 +245,38 @@ async function upload({ tag, dir }, { env, fetch, root, log }) {
   log(`Uploaded ${CI_SUMS} for ${label}`);
 }
 
+// Returns the commit of the tag.
 function cleanCheckout(git, tag) {
+  const tagCommit = git(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`]);
   preflight({
     porcelain: git(["status", "--porcelain", "--untracked-files=all"]) ?? "",
     head: git(["rev-parse", "HEAD"]) ?? "",
-    tagCommit: git(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`]),
+    tagCommit,
     tag,
   });
+  return tagCommit;
 }
 
-async function mac({ tag }, { env, token, fetch, git, build, root, platform, log }) {
+async function mac({ tag }, { env, token, fetch, git, build, pnpm, root, platform, log }) {
   const { label } = parseTag(tag);
   if (platform !== "darwin-arm64") throw new Error("mac runs only on an Apple silicon Mac.");
-  cleanCheckout(git, tag);
+  const commit = cleanCheckout(git, tag);
   readVersions(root, tag);
   const origin = originApi(env, git);
   const api = gitlab({ ...origin, header: "PRIVATE-TOKEN", token, fetch });
+  const projectId = await api.projectId();
   const sums = async () => {
-    const text = (await api.get(label, CI_SUMS))?.toString("utf8");
-    if (text === undefined) throw new Error(`The CI upload for ${label} is not finished; wait for desktop-upload.`);
+    const bytes = await api.get(label, CI_SUMS);
+    if (!bytes) throw new Error(`The CI upload for ${label} is not finished; wait for desktop-upload.`);
     if (await api.get(label, SUMS)) throw new Error(`${SUMS} already published for ${label}; tag a new rc instead.`);
-    return text;
+    const digests = checkPackageFiles(await api.files(label), { label, tag, commit, projectId });
+    if (sha256(bytes) !== digests[CI_SUMS]) throw new Error(`${CI_SUMS} for ${label} is not the file GitLab lists; not trusted.`);
+    return bytes.toString("utf8");
   };
   await sums(); // before a long build
+  // Dependency scripts would run as this user on the machine that holds the token; the build needs none
+  // (desktop-package.mjs fetches and checks the Electron binary itself). GITLAB_TOKEN is already out of process.env.
+  pnpm(["install", "--frozen-lockfile", "--ignore-scripts"], root);
   // The app checks this project for updates (ADR 0020); the address is never in tracked source.
   await build(["--installer", "--target", "darwin-arm64", "--label", label, "--release-source", `${origin.api}/projects/${origin.project}`]);
   const name = installerFileName("darwin-arm64", label);
@@ -238,7 +293,7 @@ async function release({ tag, notes }, { env, token, fetch, git, root, log }) {
   if (!notes) throw new Error("release needs --notes <file> (the not-verified list, or that every checklist step passed).");
   const notesText = readFileSync(resolve(root, notes), "utf8");
   if (!notesText.trim()) throw new Error(`${notes} is empty; list what was not verified, or say every checklist step passed.`);
-  cleanCheckout(git, tag);
+  const commit = cleanCheckout(git, tag);
   readVersions(root, tag);
   const api = gitlab({ ...originApi(env, git), header: "PRIVATE-TOKEN", token, fetch });
   if (await api.request("GET", `/releases/${encodeURIComponent(tag)}`, { missing: true })) {
@@ -247,6 +302,14 @@ async function release({ tag, notes }, { env, token, fetch, git, root, log }) {
   const sumsBytes = await api.get(label, SUMS);
   if (!sumsBytes) throw new Error(`No ${SUMS} for ${label} yet; wait for desktop-upload and run the mac step.`);
   const names = PLATFORMS.map((target) => installerFileName(target, label));
+  const dmg = installerFileName("darwin-arm64", label);
+  const ciSums = await api.get(label, CI_SUMS);
+  const digests = checkPackageFiles(await api.files(label), { label, tag, commit, projectId: await api.projectId(), others: [dmg, SUMS] });
+  if (!ciSums || sha256(ciSums) !== digests[CI_SUMS]) throw new Error(`${CI_SUMS} for ${label} is not the file GitLab lists; not released.`);
+  // The installer lines of the CI pipeline, byte for byte, as the mac step writes them: the .deb and .exe hashes are CI's.
+  if (!sumsBytes.toString("utf8").startsWith(ciSums.toString("utf8"))) {
+    throw new Error(`${SUMS} for ${label} does not start with the lines of ${CI_SUMS}; not released.`);
+  }
   const entries = parseSums(sumsBytes.toString("utf8"));
   if (entries.length !== 3 || !names.every((name) => entries.some((entry) => entry.name === name))) {
     throw new Error(`${SUMS} for ${label} must list exactly ${names.join(", ")}; not released.`);
@@ -290,7 +353,7 @@ function runGit(args) {
 // The seam for tests: every input from outside (environment, network, git, the build) is injected.
 export async function run(argv, deps = {}) {
   const ctx = {
-    env: process.env, fetch: globalThis.fetch, git: runGit, build: buildDesktop, root: ROOT,
+    env: process.env, fetch: globalThis.fetch, git: runGit, build: buildDesktop, pnpm: runPnpm, root: ROOT,
     platform: `${process.platform}-${process.arch}`, log: console.log, ...deps,
   };
   // The api-scope token stays in this process: git and the desktop build start children with process.env.

@@ -107,6 +107,8 @@ export async function afterCaseDelete(c: ApiContext, projectId: string, shareId:
 export async function syncAllShared(db: Db) {
   for (const projectId of sharedProjectIds(db)) {
     if (running.has(projectId)) continue;
+    // A folder refused for its size is not read again at every start; "Sync now" tries it again.
+    if (shareStatus(db, projectId).lastSync?.attention.some((entry) => entry.reason === "folder-too-large")) continue;
     running.add(projectId);
     try {
       await syncProject(db, projectId);

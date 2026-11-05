@@ -118,16 +118,17 @@ with its progress (percent, size, speed, time left) and a **Cancel** button, the
 published `SHA256SUMS`; a file that does not match is deleted. **Install** asks first when a run or AI job is
 active, stops them as Quit does, and opens the installer:
 
-- macOS and Windows: Test Bench closes and the installer opens. The first-open warning may show again; follow the
-  steps above.
+- macOS and Windows: Test Bench marks the file as downloaded from the internet, closes, and the installer opens.
+  The system checks it as it does any download, so the first-open warning shows again; follow the steps above.
 - Linux: the window shows the `sudo apt install` command for the downloaded file; run it in a terminal.
 
 **Later** hides the notice until the next start, **Skip this version** until a newer one comes out. In the
 Updates window you can turn off **Check for updates automatically**, or turn on **Include pre-release versions**
 (off by default).
 
-If the release page asks you to sign in, create a GitLab personal access token with only the `read_api` scope and
-save it under **GitLab access token** in the Updates window. It is kept in the system keystore and never shown
+If the release page asks you to sign in, ask the release owner for a project access token of the Test Bench project
+(role Reporter, scope `read_api` only, with an expiry date) and save it under **GitLab access token** in the Updates
+window. Avoid a personal token: it can read every project you can see. It is kept in the system keystore and never shown
 again. On a Linux computer without a system keystore a token cannot be stored, and the check cannot reach a
 release page that needs one. The check does not use a system proxy.
 

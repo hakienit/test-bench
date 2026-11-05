@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants, readFileSync } from "node:fs";
+import { lstat, mkdir, open, opendir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { audit } from "./audit.ts";
@@ -20,7 +20,7 @@ export interface SyncResult {
   applied: number;
   conflicts: number;
   skipped: Array<{ file: string; field: string; error: string }>;
-  attention: Array<{ file: string; reason: "invalid-json" | "conflict-markers" | "conflicted-copy" | "unknown-file" | "too-large" }>;
+  attention: Array<{ file: string; reason: "invalid-json" | "conflict-markers" | "conflicted-copy" | "unknown-file" | "too-large" | "folder-too-large" }>;
 }
 
 export interface ShareItem {
@@ -44,6 +44,12 @@ const CASE_FORMAT = "test-bench.case.v1";
 const REQUIREMENT_FORMAT = "test-bench.requirement.v1";
 const MANIFEST = "test-bench.json";
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
+/**
+ * A sync holds the folder's content in memory: above these (entries per subfolder, bytes read per sync) a teammate's
+ * folder is refused instead of exhausting it. Tests lower them.
+ */
+export const SHARE_LIMITS = { files: 20_000, bytes: 256 * 1024 * 1024 };
+const MAX_AHEAD_MS = 24 * 60 * 60 * 1000;
 // shortcut: a case file carries its newest 1000 versions only; older ones stay in the local history. Raise it when a case needs more.
 const MAX_HISTORY = 1000;
 const MAX_LIST = 200;
@@ -57,7 +63,10 @@ type Requirement = { key: string; title: string; url: string | null };
 type Detail = { reason?: string; by?: string; at?: string; key?: string };
 type State = { base: string | null; state: string; detail: Detail };
 type Live = { deleted: false; data: Content; by: string; at: string; history: Array<{ at: string; author: string; data: Content }> };
-type RemoteCase = Live | { deleted: true; key: string; by: string; at: string };
+type Gone = { deleted: true; key: string; by: string; at: string };
+type RemoteCase = Live | Gone;
+/** A case as a sync keeps it in memory: its history is read again when the case is applied. */
+type Listed = Omit<Live, "history"> | Gone;
 type RemoteRequirement = { deleted: false; data: Requirement; by: string; at: string } | { deleted: true; key: string; by: string; at: string };
 type Read =
   | { item: RemoteCase | RemoteRequirement }
@@ -167,6 +176,8 @@ function note<T>(list: T[], item: T) {
 function iso(value: unknown, field: string): string {
   if (typeof value !== "string" || value.length > 40 || !/^\d{4}-\d{2}-\d{2}T/.test(value) || Number.isNaN(Date.parse(value)))
     throw new InputError(field, "invalid");
+  // A date far ahead would stay on top of every history and list; a day covers clocks set wrong.
+  if (Date.parse(value) > Date.now() + MAX_AHEAD_MS) throw new InputError(field, "date-in-future");
   return value;
 }
 
@@ -195,22 +206,63 @@ function parseRequirement(file: Record<string, unknown>): RemoteRequirement {
   return { deleted: false, data: requirementFields({ key: file.key, title: file.title, url: file.url ?? undefined }), by, at };
 }
 
+/** Stops a sync whose folder is above SHARE_LIMITS; `dir` is the subfolder being read. */
+class FolderTooLarge extends Error {
+  readonly dir: string;
+  constructor(dir: string) {
+    super("share-folder-too-large");
+    this.dir = dir;
+  }
+}
+
+// O_NOFOLLOW where the platform has it (not Windows); O_NONBLOCK so a FIFO swapped in never blocks the open.
+const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+/**
+ * A regular file's text, at most `max` bytes, read through one handle: the handle is checked, so a link or device swapped
+ * in after the lstat is never read past `max`. `charge` gets the size before the read (and may throw to stop).
+ */
+async function readRegular(path: string, max: number, charge?: (size: number) => void): Promise<{ text: string } | "missing" | "not-file" | "too-large"> {
+  const info = await entry(path);
+  if (!info) return "missing";
+  if (!info.isFile()) return "not-file";
+  if (info.size > max) return "too-large";
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(path, READ_FLAGS);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "ENOENT") return "missing";
+    if (code === "ELOOP") return "not-file";
+    throw error;
+  }
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile()) return "not-file";
+    if (opened.size > max) return "too-large";
+    charge?.(opened.size);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    // `end` is inclusive: at most max + 1 bytes, so a file grown since the stat shows as too large.
+    for await (const chunk of handle.createReadStream({ start: 0, end: max, autoClose: false }) as AsyncIterable<Buffer>) {
+      chunks.push(chunk);
+      total += chunk.length;
+    }
+    return total > max ? "too-large" : { text: Buffer.concat(chunks).toString("utf8") };
+  } finally {
+    await handle.close();
+  }
+}
+
 /** One file of the folder (`cases/x.json`); null when it is missing or not a regular file. I/O errors propagate. */
-async function readItem(folder: string, file: string): Promise<Read> {
+async function readItem(folder: string, file: string, charge?: (size: number) => void): Promise<Read> {
   const [dir, name] = file.split("/") as [string, string];
   const isCase = dir === "cases";
   if (!(isCase ? CASE_NAME : REQUIREMENT_NAME).test(name)) return { reason: isCase && UUID_START.test(name) ? "conflicted-copy" : "unknown-file" };
-  let size: number;
-  try {
-    const info = await lstat(join(folder, dir, name));
-    if (!info.isFile()) return null;
-    size = info.size;
-  } catch (error) {
-    if ((error as { code?: string }).code === "ENOENT") return null;
-    throw error;
-  }
-  if (size > MAX_FILE_BYTES) return { reason: "too-large" };
-  const raw = await readFile(join(folder, dir, name), "utf8");
+  const read = await readRegular(join(folder, dir, name), MAX_FILE_BYTES, charge);
+  if (read === "missing" || read === "not-file") return null;
+  if (read === "too-large") return { reason: "too-large" };
+  const raw = read.text;
   if (/^(<<<<<<<|>>>>>>>)/m.test(raw)) return { reason: "conflict-markers" };
   let value: Record<string, unknown>;
   try {
@@ -232,20 +284,34 @@ async function readItem(folder: string, file: string): Promise<Read> {
 
 /** Every case (by share id) and requirement (by file) of the folder; null marks a file present but not usable this sync. */
 async function readFolder(folder: string, result: SyncResult) {
-  const cases = new Map<string, RemoteCase | null>();
+  const cases = new Map<string, Listed | null>();
   const requirements = new Map<string, RemoteRequirement | null>();
+  let left = SHARE_LIMITS.bytes;
   for (const dir of ["requirements", "cases"]) {
-    let names: string[];
+    const names: string[] = [];
     try {
-      names = await readdir(join(folder, dir));
+      // Listed one entry at a time: a folder of millions of names is refused without holding them.
+      let count = 0;
+      for await (const item of await opendir(join(folder, dir))) {
+        if (++count > SHARE_LIMITS.files) throw new FolderTooLarge(dir);
+        names.push(item.name);
+      }
     } catch (error) {
       if ((error as { code?: string }).code === "ENOENT") continue;
       throw error;
     }
     const wanted = names.filter((name) => !name.startsWith(".") && name.endsWith(".json")).sort();
-    const reads: Read[] = [];
+    const reads: Array<Read | { item: Listed }> = [];
+    const charge = (size: number) => {
+      if ((left -= size) < 0) throw new FolderTooLarge(dir);
+    };
     await pool(wanted, async (name, index) => {
-      reads[index] = await readItem(folder, `${dir}/${name}`);
+      const read = await readItem(folder, `${dir}/${name}`, charge);
+      // Only the content stays in memory; syncOneCase reads the history again.
+      if (read && "item" in read && dir === "cases" && !read.item.deleted) {
+        const { history: _, ...listed } = read.item as Live;
+        reads[index] = { item: listed };
+      } else reads[index] = read;
     });
     for (const [index, name] of wanted.entries()) {
       const file = `${dir}/${name}`;
@@ -254,7 +320,7 @@ async function readFolder(folder: string, result: SyncResult) {
       if ("reason" in read) note(result.attention, { file, reason: read.reason });
       if ("field" in read) note(result.skipped, { file, field: read.field, error: read.error });
       const item = "item" in read ? read.item : null;
-      if (dir === "cases" && CASE_NAME.test(name)) cases.set(name.slice(0, -5), item as RemoteCase | null);
+      if (dir === "cases" && CASE_NAME.test(name)) cases.set(name.slice(0, -5), item as Listed | null);
       if (dir === "requirements" && REQUIREMENT_NAME.test(name)) requirements.set(file, item as RemoteRequirement | null);
     }
   }
@@ -273,9 +339,11 @@ async function notDirectory(path: string): Promise<boolean> {
 /** Writes atomically (dot-file in the same folder, then rename) and only when the bytes differ; true when written. */
 async function writeItem(folder: string, file: string, body: string): Promise<boolean> {
   const target = join(folder, ...file.split("/"));
-  // Only a regular file of the body's size is read: a teammate's link to a device or FIFO would hang; the rename replaces it.
-  const info = await entry(target);
-  if (info?.isFile() && info.size === Buffer.byteLength(body) && (await readFile(target, "utf8")) === body) return false;
+  // Only a regular file of at most the body's size is read: a teammate's link to a device or FIFO would hang; the rename replaces it.
+  const current = await readRegular(target, Buffer.byteLength(body));
+  if (typeof current === "object" && current.text === body) return false;
+  // The folder itself may have been moved and replaced by a link since it was checked: no write lands elsewhere.
+  if (!samePath(await realpath(folder), folder)) throw Object.assign(new Error("Share folder moved"), { code: "ENOTDIR" });
   await mkdir(dirname(target), { recursive: true });
   // Checked again right before writing: the subfolder may have become a link since unreachable() ran.
   if (await notDirectory(dirname(target))) throw Object.assign(new Error("Not a directory"), { code: "ENOTDIR" });
@@ -374,15 +442,17 @@ function hasResults(db: Db, caseId: string): boolean {
 }
 
 /**
- * Inserts the history entries this install does not have (same time, author and content), numbered after its highest
- * version in time order (Q7). Existing numbers never change: results keep their case_version.
+ * Inserts the history entries whose content this install does not have, numbered after its highest version in time order
+ * (Q7). Existing numbers never change: results keep their case_version. Content alone identifies an entry: a teammate
+ * rewriting times or authors must not add up to MAX_HISTORY versions at every sync; a return to older content is not
+ * imported again (ensureVersion keeps the current content on top).
  */
 function importHistory(db: Db, caseId: string, history: Live["history"]) {
-  const rows = db.prepare("SELECT created_at, author, data FROM case_versions WHERE case_id = ?").all(caseId) as Array<{ created_at: string; author: string; data: string }>;
-  const known = new Set(rows.map((row) => [row.created_at, row.author, caseHash(JSON.parse(row.data))].join("\n")));
+  const rows = db.prepare("SELECT data FROM case_versions WHERE case_id = ?").all(caseId) as Array<{ data: string }>;
+  const known = new Set(rows.map((row) => caseHash(JSON.parse(row.data))));
   let version = (db.prepare("SELECT MAX(version) AS v FROM case_versions WHERE case_id = ?").get(caseId) as { v: number | null }).v ?? 0;
   for (const entry of [...history].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) {
-    const id = [entry.at, entry.author, caseHash(entry.data)].join("\n");
+    const id = caseHash(entry.data);
     if (known.has(id)) continue;
     known.add(id);
     version += 1;
@@ -462,18 +532,12 @@ const unavailable = () => new InputError("path", "share-folder-unavailable");
 
 /** The folder's test-bench.json; null when there is none, InputError share-folder-invalid when it is not ours. */
 async function readManifest(folder: string): Promise<{ projectId: string; name: string } | null> {
-  let raw: string;
-  try {
-    const info = await lstat(join(folder, MANIFEST));
-    if (!info.isFile() || info.size > 64 * 1024) throw invalid();
-    raw = await readFile(join(folder, MANIFEST), "utf8");
-  } catch (error) {
-    if ((error as { code?: string }).code === "ENOENT") return null;
-    throw error;
-  }
+  const read = await readRegular(join(folder, MANIFEST), 64 * 1024);
+  if (read === "missing") return null;
+  if (typeof read !== "object") throw invalid();
   let value: Record<string, unknown>;
   try {
-    value = JSON.parse(raw);
+    value = JSON.parse(read.text);
   } catch {
     throw invalid();
   }
@@ -594,7 +658,7 @@ async function syncRequirement(db: Db, projectId: string, folder: string, key: s
 }
 
 /** AC30: a folder case whose key belongs to a case never synced here becomes that case (same share id). */
-function linkByKey(db: Db, projectId: string, cases: Map<string, RemoteCase | null>) {
+function linkByKey(db: Db, projectId: string, cases: Map<string, Listed | null>) {
   for (const [shareId, remote] of cases) {
     if (!remote || remote.deleted || localCase(db, projectId, shareId) || getState(db, projectId, "case", shareId)?.state === "deleted") continue;
     const other = db
@@ -611,7 +675,17 @@ function linkByKey(db: Db, projectId: string, cases: Map<string, RemoteCase | nu
   }
 }
 
-async function syncOneCase(db: Db, projectId: string, folder: string, shareId: string, remote: RemoteCase | null | undefined, result: SyncResult) {
+/** The case file read again for its history; null when it no longer holds the listed content (the next sync takes it). */
+async function withHistory(folder: string, shareId: string, listed: Omit<Live, "history">): Promise<Live | null> {
+  const read = await readItem(folder, caseFile(shareId));
+  const item = read && "item" in read ? (read.item as RemoteCase) : null;
+  return item && !item.deleted && caseHash(item.data) === caseHash(listed.data) ? item : null;
+}
+
+async function syncOneCase(db: Db, projectId: string, folder: string, shareId: string, listed: Listed | null | undefined, result: SyncResult) {
+  if (listed === null) return;
+  // Before any decision: no await may split one (a save could land in between).
+  const remote = listed && !listed.deleted ? await withHistory(folder, shareId, listed) : listed;
   if (remote === null) return;
   // Read right before deciding: a save may have happened during the previous item's awaits.
   const local = localCase(db, projectId, shareId);
@@ -758,8 +832,11 @@ export async function syncProject(db: Db, projectId: string, options: { link?: b
     try {
       await syncFolder(db, projectId, folder.path, result, options.link === true);
     } catch (error) {
-      if (!ioError(error)) throw error;
-      result.error = "share-folder-unavailable";
+      if (error instanceof FolderTooLarge) {
+        // Refused whole; the notes of the files read before the stop would only mislead.
+        Object.assign(result, { error: "share-folder-invalid", skipped: [], attention: [{ file: error.dir, reason: "folder-too-large" }] });
+      } else if (ioError(error)) result.error = "share-folder-unavailable";
+      else throw error;
     }
   if (!result.error) delete result.error;
   return finish(db, projectId, result);

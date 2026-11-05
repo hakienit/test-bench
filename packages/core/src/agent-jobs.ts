@@ -238,7 +238,8 @@ export function setRemote(db: Db, repositoryId: string, input: Record<string, un
   const remoteName = text(input.remoteName ?? "origin", "remoteName", 60);
   const branchPrefix = text(input.branchPrefix || DEFAULT_BRANCH_PREFIX, "branchPrefix", 40);
   if (!/^[a-z0-9]+\/([a-z0-9]+-)*$/.test(branchPrefix)) throw new InputError("branchPrefix", "invalid-branch-prefix");
-  if (!/^[A-Za-z0-9._-]+$/.test(remoteName)) throw new InputError("remoteName", "invalid");
+  // No leading dash: git would read the name as an option.
+  if (!/^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(remoteName)) throw new InputError("remoteName", "invalid");
   db.prepare(
     "INSERT INTO repo_remotes (repository_id, provider, base_url, project_path, remote_name, token_secret, commit_author, branch_prefix) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (repository_id) DO UPDATE SET provider = excluded.provider, base_url = excluded.base_url, project_path = excluded.project_path, remote_name = excluded.remote_name, token_secret = excluded.token_secret, commit_author = excluded.commit_author, branch_prefix = excluded.branch_prefix",
   ).run(

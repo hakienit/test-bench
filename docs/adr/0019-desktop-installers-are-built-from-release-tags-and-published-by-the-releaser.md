@@ -26,8 +26,11 @@ the commit that `vX.Y.Z-rc.N` rehearsed ([architecture 9.7](../architecture.md#9
   two-line `SHA256SUMS.ci` into the project's generic package `test-bench-desktop/<label>` with the job token, only on
   a protected tag. Each file name is written once: the package refuses duplicates, so no file can be replaced after
   upload.
-- The PM's Mac (`desktop-release.mjs mac`): refuses a dirty tree or a HEAD that is not the tag, builds the dmg,
-  uploads it, then writes `SHA256SUMS` once: the `SHA256SUMS.ci` lines byte for byte plus the macOS line.
+- The PM's Mac (`desktop-release.mjs mac`): refuses a dirty tree or a HEAD that is not the tag, refuses unless every
+  CI file in the package was uploaded by a pipeline of the tag's commit in this project and no other file is there,
+  installs dependencies with `--ignore-scripts`, builds the dmg, uploads it, then writes `SHA256SUMS` once: the
+  `SHA256SUMS.ci` lines byte for byte plus the macOS line. `release` repeats the provenance check. The dmg and
+  `SHA256SUMS` are uploaded with the releaser's token, so GitLab records no pipeline for them.
 - The releaser runs the checklist on clean downloads of the three files, then `desktop-release.mjs release --notes
   <file>` checks every file against `SHA256SUMS` and creates the GitLab release (rc: marked pre-release) with the four
   links, the CHANGELOG section and the notes (the "not verified" list). The Mac commands use a short-lived personal

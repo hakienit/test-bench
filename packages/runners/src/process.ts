@@ -70,12 +70,14 @@ export function runProcess(options: {
 
     const killTree = () => {
       try {
-        if (process.platform === "win32" && child.pid)
-          spawn(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(child.pid), "/T", "/F"], {
-            stdio: "ignore",
-            windowsHide: true,
-          }).once("error", () => child.kill("SIGKILL"));
-        else if (child.pid) {
+        // A dead pid can be reused by another process; taskkill /T would end that one's tree.
+        if (process.platform === "win32") {
+          if (child.pid && child.exitCode === null && child.signalCode === null)
+            spawn(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(child.pid), "/T", "/F"], {
+              stdio: "ignore",
+              windowsHide: true,
+            }).once("error", () => child.kill("SIGKILL"));
+        } else if (child.pid) {
           const group = -child.pid;
           process.kill(group, "SIGTERM");
           // A child that ignores SIGTERM would keep its pipes, and this run, open forever.
@@ -112,14 +114,29 @@ export function runProcess(options: {
       child[stream].on("end", () => output.end(stream));
     }
 
+    let grace: NodeJS.Timeout | undefined;
     const finish = (exitCode: number | null) => {
       if (state.settled) return;
       state.settled = true;
       clearTimeout(timer);
+      clearTimeout(grace);
       options.signal.removeEventListener("abort", onAbort);
       resolve({ exitCode, timedOut: state.timedOut, cancelled: state.cancelled, outputLimited: state.outputLimited });
     };
     child.once("error", () => finish(null));
     child.once("close", (code) => finish(code));
+    // A descendant that outlives the process can hold its pipes open, so "close" may never come: settle
+    // shortly after "exit", ending its process group first (it holds the suite's secrets).
+    // shortcut: on Windows the dead pid no longer leads to the descendant, so it lives on; a Job Object would reach it.
+    child.once("exit", (code) => {
+      grace = setTimeout(() => {
+        killTree();
+        for (const stream of ["stdout", "stderr"] as const) {
+          child[stream].destroy();
+          output.end(stream);
+        }
+        finish(code);
+      }, 3000);
+    });
   });
 }

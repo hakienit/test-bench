@@ -170,7 +170,7 @@ function run(command, args, options = {}) {
 }
 
 // pnpm through the script that started this one when there is one (no shell), else from PATH.
-function pnpm(args, cwd, env = {}) {
+export function pnpm(args, cwd, env = {}) {
   const exec = process.env.npm_execpath;
   const options = { cwd, env: { ...process.env, ...env } };
   if (exec && /\.[cm]?js$/.test(exec) && /pnpm/i.test(exec)) run(process.execPath, [exec, ...args], options);

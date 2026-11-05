@@ -344,7 +344,14 @@ function FeedIdea({ projectId }: { projectId: string }) {
                       agentApi
                         .verify(provider.id)
                         .then(
-                          (result) => setNotice(result.passed ? undefined : "The probe failed: " + result.checks.filter((c) => !c.passed).map((c) => c.name).join(", ")),
+                          (result) =>
+                            setNotice(
+                              result.passed
+                                ? undefined
+                                : result.inconclusive
+                                  ? "The agent did not try every escape step, so the sandbox was not proven. Try again or use another model."
+                                  : "The probe failed: " + result.checks.filter((c) => !c.passed && !c.informational).map((c) => c.name).join(", "),
+                            ),
                           (error) => setNotice(errorMessage(error)),
                         )
                         .finally(() => (setVerifying(null), providers.reload()));

@@ -131,14 +131,15 @@ Build and file under test: record the installed build and the offered file (name
 
 ### U3. Windows: Install starts the setup, no administrator prompt from the app (criterion 43)
 1. Windows 11 x64, a standard user. `Ready to install` says the setup starts and Test Bench closes, that the app is unsigned and that Windows may warn.
-2. Click Install. Test Bench closes and the NSIS setup of the new version starts. Record the warning Windows shows (SmartScreen, "Unknown publisher") and whether it differs from the first install (finding F6).
-3. The elevation prompt, if any, comes from the setup (a per-machine install); Test Bench itself asked for no administrator rights before that.
-4. Finish the setup, open Test Bench: About shows the new version.
+2. Before Install, run `Get-Content -Stream Zone.Identifier "<userData>\updates\<name>.exe"` (the folder is `%APPDATA%\Test Bench\updates`). It must show `ZoneId=3` and `HostUrl=` with only the release origin (scheme and host, no path or query, no token). Record the output.
+3. Click Install. Test Bench closes and the NSIS setup of the new version starts. SmartScreen must show its unknown-publisher warning on the update installer: record its wording and whether it differs from the first install (finding F6).
+4. The elevation prompt, if any, comes from the setup (a per-machine install); Test Bench itself asked for no administrator rights before that.
+5. Finish the setup, open Test Bench: About shows the new version.
 
 ### U4. macOS: Install opens the disk image (criteria 44, 46)
 1. Apple Silicon. `Ready to install` says: drag Test Bench to Applications, choose Replace, open it again.
 2. Click Install. Test Bench closes and the `.dmg` opens in Finder. Drag Test Bench to Applications and choose Replace. Open it again.
-3. Record what Gatekeeper says on this first open of the replaced app, and whether the file downloaded by the update carries a quarantine mark: `xattr -l <userData>/updates/<name>.dmg` before Install (the folder is `~/Library/Application Support/Test Bench/updates`). The app must not have removed or added a mark (criterion 46); a file saved by the app itself has none (F6).
+3. Before Install, run `xattr -p com.apple.quarantine <userData>/updates/<name>.dmg` (the folder is `~/Library/Application Support/Test Bench/updates`). It must print `0081;<hex epoch>;Test Bench;`: the app added the mark. Record the value. Gatekeeper must show its first-open warning on the update installer and on the replaced app: record the wording of each (F6). The app must neither remove the mark nor add a second one (criterion 46).
 4. If the Mac has a running Test Bench from the earlier version open while the image is dragged in, the Replace prompt names a running app: this is why the app exits first.
 
 ### U5. Ubuntu: Install opens the package, the command works (criterion 45)
@@ -149,8 +150,8 @@ Build and file under test: record the installed build and the offered file (name
 
 ### U6. No marks removed, no other program run (criterion 46)
 1. On each OS, watch process creation during Install with the OS tool (Windows: Process Monitor or `Get-WinEvent` process creation; macOS: `sudo eslogger exec` or Activity Monitor; Linux: `ps` or `auditd`).
-2. The app starts no process other than what `shell.openPath` hands to the OS (the installer file or its default handler): no shell script, no `xattr`, no `sudo`, no PowerShell, no `Unblock-File`.
-3. Record what each OS warns for the unsigned file the app saved, and whether the install guide's steps are still the right ones (F6).
+2. The app starts no process other than the mark and what `shell.openPath` hands to the OS (the installer file or its default handler). The mark: macOS only, one `/usr/bin/xattr -w com.apple.quarantine "0081;...;Test Bench;" <file>` before Install; Windows writes the `Zone.Identifier` stream as a file write, so no process; Linux none. Nothing else: no shell script, no other `xattr` call, no `sudo`, no PowerShell, no `Unblock-File`.
+3. Record what each OS warns for the unsigned file the app marked, and whether the install guide's steps are still the right ones (F6).
 
 ### U7. Data kept across the update (criterion 48)
 1. With the older packaged build (0.1.0 or the earlier release) create a project, one case, one run (the sample suite) and one secret.

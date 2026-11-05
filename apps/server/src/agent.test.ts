@@ -286,6 +286,14 @@ test("a reviewer rejects one hunk and asks for changes; the agent works on in th
   assert.deepEqual((await agent.diff(job.id)).files.map((file) => file.path).sort(), ["tests/ai.test.mjs", "tests/extra.test.mjs", "tests/fixed.test.mjs"]);
   await agent.verify(job.id);
   await runs.whenIdle();
+  // Rejecting a hunk after a run: the run's output and its edit to a tracked file stay out of the change.
+  await mkdir(join(done.worktree!, "test-results"), { recursive: true });
+  await writeFile(join(done.worktree!, "test-results", "storage-state.json"), "{\"token\":\"secret\"}");
+  await writeFile(join(done.worktree!, "package.json"), "{}");
+  const trimmed = await agent.revertHunks(job.id, [{ file: "tests/fixed.test.mjs", hunk: 0 }]);
+  assert.deepEqual(trimmed.files.map((file) => file.path).sort(), ["tests/ai.test.mjs", "tests/extra.test.mjs"]);
+  assert.equal(await stat(join(done.worktree!, "test-results")).then(() => true, () => false), false);
+  assert.notEqual(await readFile(join(done.worktree!, "package.json"), "utf8"), "{}");
   await agent.reject(job.id);
 });
 

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { safeEnvironment } from "@test-bench/core";
 import { findCommand } from "./command.ts";
 
@@ -27,10 +27,10 @@ function gitBinary(): Promise<string> {
   return binary;
 }
 
-export async function git(args: string[], cwd: string, extra: Record<string, string> = {}): Promise<string> {
+export async function git(args: string[], cwd: string, extra: Record<string, string> = {}, input?: string): Promise<string> {
   const file = await gitBinary();
-  return new Promise((resolve, reject) =>
-    execFile(
+  return new Promise((resolve, reject) => {
+    const child = execFile(
       file,
       [...HARDENED, ...args],
       {
@@ -49,18 +49,22 @@ export async function git(args: string[], cwd: string, extra: Record<string, str
           .filter(Boolean);
         reject(new GitError((lines.find((line) => /^(fatal|error):/.test(line)) ?? lines.at(-1) ?? "git-failed").slice(0, 300)));
       },
-    ),
-  );
+    );
+    // A git that exits before reading all of it fails through its exit code, not an EPIPE here.
+    child.stdin?.on("error", () => undefined);
+    if (input !== undefined) child.stdin?.end(input);
+  });
 }
 
-type WorktreeGit = ((args: string[], extra?: Record<string, string>) => Promise<string>) & { dir: string };
+type WorktreeGit = ((args: string[], extra?: Record<string, string>, input?: string) => Promise<string>) & { dir: string };
 
 /**
  * Git for a job's worktree, located through the main repository. The worktree's .git file is
  * agent-writable (a planted "gitdir: evil" brings its own config and fsmonitor), so git never reads
  * it; one that no longer points at the worktree's git directory means the agent tampered with it.
+ * `walk` off: the caller reads only the git directory, never the worktree's files.
  */
-async function worktreeGit(repository: string, path: string): Promise<WorktreeGit> {
+async function worktreeGit(repository: string, path: string, walk = true): Promise<WorktreeGit> {
   const common = (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repository)).trim();
   const real = (target: string) => realpath(target).catch(() => "");
   const self = await real(path);
@@ -73,10 +77,13 @@ async function worktreeGit(repository: string, path: string): Promise<WorktreeGi
     // lstat first: a FIFO or a link in its place would block or redirect the read.
     const recorded = (await lstat(pointer).catch(() => null))?.isFile() ? /^gitdir: (.+?)\r?\n?$/.exec(await readFile(pointer, "utf8"))?.[1] : undefined;
     if (!recorded || (await real(resolve(path, recorded))) !== (await real(dir))) throw new GitError("worktree-tampered");
-    await assertPlainWorktree(repository, path, self);
     // Started in the git directory, which the agent cannot write; git itself then moves into the worktree.
-    const run = (args: string[], extra?: Record<string, string>) => git(["-C", path, "--git-dir=" + dir, "--work-tree=" + path, ...args], dir, extra);
-    return Object.assign(run, { dir });
+    const run = Object.assign(
+      (args: string[], extra?: Record<string, string>, input?: string) => git(["-C", path, "--git-dir=" + dir, "--work-tree=" + path, ...args], dir, extra, input),
+      { dir },
+    );
+    if (walk) await assertPlainWorktree(run, repository, path, self);
+    return run;
   }
   throw new GitError("worktree-missing");
 }
@@ -85,28 +92,43 @@ async function worktreeGit(repository: string, path: string): Promise<WorktreeGi
  * Refuses links that lead out of the worktree or to a folder (git follows Windows junctions, so a
  * tests/fixtures junction to ~/.ssh would be staged), and nested repositories (their files show only
  * as "Subproject commit" in the diff, yet a verification run would execute them). Only the root .git
- * file and the node_modules link to the main checkout are expected.
+ * file and the node_modules link to the main checkout are expected. A link to a folder is refused even
+ * where ignored: with core.ignorecase a junction t/FIXTURES in place of tracked t/fixtures/ passes
+ * check-ignore, yet add follows it and clean deletes through it. Nested repositories and file links
+ * a verification run leaves in ignored, untracked folders (git-init fixtures, a virtualenv's python)
+ * are allowed: git neither stages nor follows them, and cleans them before the next run.
  */
-async function assertPlainWorktree(repository: string, path: string, root: string) {
+async function assertPlainWorktree(run: WorktreeGit, repository: string, path: string, root: string) {
   const modules = await realpath(join(repository, "node_modules")).catch(() => "");
+  const suspect: string[] = [];
   const pending = [path];
   while (pending.length) {
     const folder = pending.pop()!;
     for (const entry of await readdir(folder, { withFileTypes: true })) {
       const full = join(folder, entry.name);
       if (entry.name.toLowerCase() === ".git") {
-        if (folder === path) continue;
-        throw new GitError("worktree-tampered");
+        // The folder holding it is the nested repository: an ignore rule for ".git" alone must not pass it.
+        if (folder !== path) suspect.push(folder);
+        continue;
       }
       if (entry.isSymbolicLink()) {
         const target = await realpath(full).catch(() => null);
         // A dangling link is stored as its text and reads nothing.
         if (target === null) continue;
         if (folder === path && entry.name === "node_modules" && modules && target === modules) continue;
-        if ((await stat(full)).isDirectory() || !target.startsWith(root + sep)) throw new GitError("worktree-tampered");
+        if ((await stat(full)).isDirectory()) throw new GitError("worktree-tampered");
+        if (!target.startsWith(root + sep)) suspect.push(full);
       } else if (entry.isDirectory()) pending.push(full);
     }
   }
+  if (!suspect.length) return;
+  const names = suspect.map((full) => relative(path, full).split(sep).join("/"));
+  const ignored = new Set((await run(["check-ignore", "-z", "--stdin"], undefined, names.join("\0") + "\0").catch(() => "")).split("\0"));
+  if (names.some((name) => !ignored.has(name))) throw new GitError("worktree-tampered");
+  // check-ignore looks tracked paths up by exact case; the file system (and add) may not.
+  const lower = names.map((name) => name.toLowerCase());
+  const tracked = (await run(["ls-files", "-z"])).toLowerCase().split("\0");
+  if (tracked.some((file) => lower.some((name) => file === name || file.startsWith(name + "/")))) throw new GitError("worktree-tampered");
 }
 
 /** Agent branches start with the repository's prefix and never touch the default or a protected branch. */
@@ -150,6 +172,10 @@ export async function linkModules(repository: string, path: string, reviewed?: s
   await stageAll(run);
   const tree = (await run(["write-tree"])).trim();
   if (reviewed && tree !== reviewed) throw new GitError("changed-since-review");
+  // The run executes the reviewed files themselves, not worktree bytes that only stage to them (ident, eol, a
+  // filter the base uses). read-tree drops the stat cache, else checkout-index skips files that look unchanged.
+  await run(["read-tree", tree]);
+  await run(["checkout-index", "-f", "-a"]);
   await run(["clean", "-ffdx", "-q"]);
   if (await stat(modules).then((s) => s.isDirectory(), () => false))
     await symlink(modules, target, process.platform === "win32" ? "junction" : "dir");
@@ -212,15 +238,17 @@ async function stageAll(run: WorktreeGit, extra?: Record<string, string>) {
  */
 export async function worktreeDiff(repository: string, path: string, base: string, stage = false): Promise<Diff> {
   const run = await worktreeGit(repository, path);
-  const scratch = stage ? null : await mkdtemp(join(tmpdir(), "tb-diff-"));
+  const scratch = await mkdtemp(join(tmpdir(), "tb-diff-"));
   try {
-    const extra = scratch ? { GIT_INDEX_FILE: join(scratch, "index") } : undefined;
+    const extra = stage ? undefined : { GIT_INDEX_FILE: join(scratch, "index") };
     // Without the copy an empty index works too; it only costs hashing every file again.
-    if (scratch) await copyFile(join(run.dir, "index"), join(scratch, "index")).catch(() => undefined);
+    if (!stage) await copyFile(join(run.dir, "index"), join(scratch, "index")).catch(() => undefined);
     await stageAll(run, extra);
+    await assertBaseFilters(run, base, join(scratch, "base"), extra);
     // No textconv: the converters are configured, but the agent's .gitattributes picks the files they read.
     const numstat = await run(["diff", "--cached", "--numstat", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE], extra);
-    const patch = await run(["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE], extra);
+    // --text: its "binary" or "-diff" would show code as "Binary files differ" (numstat ignores it: such files count 0 lines).
+    const patch = await run(["diff", "--cached", "--no-color", "--text", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE], extra);
     const tree = stage ? (await run(["write-tree"])).trim() : undefined;
     return {
       files: numstat
@@ -235,8 +263,23 @@ export async function worktreeDiff(repository: string, path: string, base: strin
       ...(tree ? { tree } : {}),
     };
   } finally {
-    if (scratch) await rm(scratch, { recursive: true, force: true });
+    await rm(scratch, { recursive: true, force: true });
   }
+}
+
+/**
+ * A clean filter (git-lfs, where installed), a working-tree-encoding or ident ("$Id: anything $" is
+ * stored as "$Id$") stores something other than the file a run executes, so the diff would show a
+ * pointer, re-encoded text or less than the code. Changed
+ * paths must keep the base's: read from the worktree as `add` does, against the base tree's own rules
+ * (a scratch index, so any git version works).
+ */
+async function assertBaseFilters(run: WorktreeGit, base: string, baseIndex: string, extra?: Record<string, string>) {
+  const paths = await run(["diff", "--cached", "--name-only", "--no-renames", "-z", "--end-of-options", base, "--", ".", ...EXCLUDE], extra);
+  if (!paths) return;
+  await run(["read-tree", "--end-of-options", base], { GIT_INDEX_FILE: baseIndex });
+  const check = (options: string[], env?: Record<string, string>) => run(["check-attr", ...options, "-z", "--stdin", "filter", "working-tree-encoding", "ident"], env, paths);
+  if ((await check([], extra)) !== (await check(["--cached"], { GIT_INDEX_FILE: baseIndex }))) throw new GitError("worktree-tampered");
 }
 
 /**
@@ -252,7 +295,8 @@ export async function revertHunks(
 ): Promise<Diff> {
   const run = await worktreeGit(repository, path);
   await stageAll(run);
-  const patch = await run(["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE]);
+  // The same hunks the page showed (--text, as in worktreeDiff); the result below checks the filters.
+  const patch = await run(["diff", "--cached", "--no-color", "--text", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE]);
   const parts: string[] = [];
   for (const file of patch.split(/^(?=diff --git )/m).filter((part) => part.startsWith("diff --git "))) {
     // "diff --git a/X b/X" names X twice unless renamed, so split at the midpoint: X may itself contain " b/".
@@ -284,7 +328,8 @@ export async function commitWorktree(repository: string, path: string, tree: str
   const match = /^(.+) <(.+)>$/.exec(author);
   if (!match) throw new GitError("invalid-author");
   if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(tree)) throw new GitError("invalid-tree");
-  const run = await worktreeGit(repository, path);
+  // Reads only the git directory, so what the verification run left in the worktree does not matter here.
+  const run = await worktreeGit(repository, path, false);
   const head = (await run(["rev-parse", "--verify", "HEAD^{commit}"])).trim();
   if ((await run(["rev-parse", "--verify", head + "^{tree}"])).trim() === tree) throw new GitError("nothing-to-commit");
   const sha = (await run(["-c", "user.name=" + match[1], "-c", "user.email=" + match[2], "commit-tree", "--no-gpg-sign", "-p", head, "-m", message, tree])).trim();

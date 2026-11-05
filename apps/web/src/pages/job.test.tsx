@@ -1,5 +1,24 @@
-import { describe, expect, it } from "vitest";
-import { parseDiff } from "./job";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { DiffLine, parseDiff } from "./job";
+
+describe("DiffLine", () => {
+  afterEach(cleanup);
+
+  it("shows a lone CR and a bidi override as markers and drops the raw characters", () => {
+    const { container } = render(<div>{<DiffLine text={"+// note\revil();\u{202E} x"} />}</div>);
+    expect(screen.getByRole("img", { name: "carriage return (U+000D)" }).textContent).toBe("\\r");
+    expect(screen.getByRole("img", { name: "hidden character U+202E" }).textContent).toBe("<U+202E>");
+    expect(container.textContent).not.toMatch(/[\r\u{202E}]/u);
+    expect(container.textContent).toContain("evil();");
+  });
+
+  it("leaves tabs and plain text alone", () => {
+    const { container } = render(<div><DiffLine text={"+\tfoo"} /></div>);
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(container.textContent).toBe("+\tfoo");
+  });
+});
 
 describe("parseDiff", () => {
   it("splits files and hunks and drops the headers before the first hunk", () => {

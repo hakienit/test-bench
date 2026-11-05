@@ -38,6 +38,25 @@ export function parseDiff(patch: string): DiffFile[] {
     });
 }
 
+// Everything but tab that can hide code from a reader: C0/C1 controls (a lone CR looks like a space), bidi overrides and isolates, line separators.
+const HIDDEN = /([\x00-\x08\x0B-\x1F\x7F-\x9F\u{61C}\u{200E}\u{200F}\u{2028}\u{2029}\u{202A}-\u{202E}\u{2066}-\u{2069}])/u;
+
+/** One diff line with hidden characters shown as marker chips (`\r`, `<U+202E>`); the character itself is not rendered, so it cannot reorder or hide the text. */
+export function DiffLine({ text }: { text: string }) {
+  // A single CR at the end is a CRLF line ending: nothing follows it, so it hides nothing and is not marked.
+  if (text.endsWith("\r")) text = text.slice(0, -1);
+  if (!text) return " ";
+  return text.split(HIDDEN).map((part, at) => {
+    if (at % 2 === 0) return part;
+    const code = "U+" + part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
+    return (
+      <span key={at} role="img" aria-label={part === "\r" ? "carriage return (U+000D)" : `hidden character ${code}`} className="mx-px select-none rounded-sm bg-warning-subtle px-1 font-bold text-warning-fg">
+        {part === "\r" ? "\\r" : `<${code}>`}
+      </span>
+    );
+  });
+}
+
 type Stage = { label: string; note: string; state: "done" | "on" | "gate" | "todo" | "failed" };
 
 function stages(job: Job, verify: Run | null | undefined, reviewed: boolean): Stage[] {
@@ -538,7 +557,7 @@ function WriteJob({
                             line.startsWith("+") ? "bg-success-subtle text-success-fg" : line.startsWith("-") ? "bg-danger-subtle text-danger-fg" : "text-fg-muted",
                           )}
                         >
-                          {line || " "}
+                          <DiffLine text={line} />
                         </div>
                       ))}
                     </pre>

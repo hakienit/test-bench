@@ -362,7 +362,10 @@ after the escape probe passed for the installed CLI version; a probe in which th
 step is inconclusive and does not pass. Ignored files are removed before a verification run, and commit and
 push run without repository hooks. Every git call in a worktree passes `--git-dir` and `--work-tree` found
 from the main repository and turns off `core.fsmonitor` and hooks, so a `.git` file the agent rewrote is
-never followed: the job fails as `worktree-tampered`. Commit records exactly the tree that the verification
+never followed: the job fails as `worktree-tampered`, as it does for any link or junction to a folder, for nested
+repositories and file links outside ignored folders, and for a changed `filter`, `working-tree-encoding` or `ident`
+attribute. The verification run executes the reviewed files: the worktree is rewritten from the reviewed tree first. Diffs are shown with `--text`, so an
+agent's `.gitattributes` cannot hide code from review. Commit records exactly the tree that the verification
 run checked; files written later, including by the run itself, are not committed. Details: README, "AI
 workbench".
 

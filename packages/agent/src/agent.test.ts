@@ -485,6 +485,127 @@ test("worktree git refuses links out, nested repositories and new submodules; ne
   await removeWorktree(repo, path, "test/ai-walk-01234567");
 });
 
+test("the agent's .gitattributes cannot hide code: binary shows as text, a changed filter or encoding is refused", async () => {
+  const repo = join(base, "attr-repo");
+  await mkdir(repo);
+  const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  run(repo, "init", "-q", "-b", "main");
+  await writeFile(join(repo, ".gitattributes"), "*.bin filter=lfs\n");
+  await writeFile(join(repo, "app.mjs"), "export const a = 1;\n");
+  run(repo, "add", ".");
+  run(repo, "-c", "user.name=T", "-c", "user.email=t@example.test", "commit", "-qm", "init");
+  const path = join(base, "worktrees", "attr");
+  await createWorktree({ repository: repo, path, branch: "test/ai-attr-01234567", base: "main" });
+
+  // "binary" (or -diff) would print "Binary files differ" while the suite runs the code.
+  await writeFile(join(path, ".gitattributes"), "*.bin filter=lfs\n*.mjs binary\n");
+  await writeFile(join(path, "app.mjs"), "export const a = 2;\n");
+  // A filter the base already applies is fine.
+  await writeFile(join(path, "data.bin"), "data\n");
+  const diff = await worktreeDiff(repo, path, "main");
+  assert.match(diff.patch, /\+export const a = 2;/);
+  assert.ok(diff.files.some((file) => file.path === "app.mjs"));
+
+  // A clean filter (git-lfs where installed) would stage a pointer, an encoding re-encoded text, ident "$Id$".
+  for (const rule of ["app.mjs filter=lfs", "app.mjs working-tree-encoding=ISO-8859-1", "app.mjs ident"]) {
+    await writeFile(join(path, ".gitattributes"), "*.bin filter=lfs\n" + rule + "\n");
+    await assert.rejects(worktreeDiff(repo, path, "main"), /worktree-tampered/, rule);
+    await assert.rejects(worktreeDiff(repo, path, "main", true), /worktree-tampered/, rule);
+    run(path, "reset", "-q");
+  }
+  // Rules in an ignored .gitattributes apply when git stages, though it never shows in the diff.
+  await writeFile(join(path, ".gitattributes"), "*.bin filter=lfs\n");
+  await writeFile(join(path, ".gitignore"), "lib/.gitattributes\n");
+  await mkdir(join(path, "lib"));
+  await writeFile(join(path, "lib", ".gitattributes"), "*.mjs filter=lfs\n");
+  await writeFile(join(path, "lib", "x.mjs"), "export const x = 1;\n");
+  await assert.rejects(worktreeDiff(repo, path, "main"), /worktree-tampered/);
+  await rm(join(path, "lib", ".gitattributes"));
+  assert.ok((await worktreeDiff(repo, path, "main")).files.some((file) => file.path === "lib/x.mjs"));
+  await removeWorktree(repo, path, "test/ai-attr-01234567");
+
+  // ident the base already uses: the diff shows "$Id$", and the run gets exactly that, not what the agent hid after "$Id:".
+  const identRepo = join(base, "ident-repo");
+  await mkdir(identRepo);
+  run(identRepo, "init", "-q", "-b", "main");
+  await writeFile(join(identRepo, ".gitattributes"), "*.mjs ident\n");
+  await writeFile(join(identRepo, "app.mjs"), "export const a = 1;\n");
+  run(identRepo, "add", ".");
+  run(identRepo, "-c", "user.name=T", "-c", "user.email=t@example.test", "commit", "-qm", "init");
+  const identPath = join(base, "worktrees", "ident");
+  await createWorktree({ repository: identRepo, path: identPath, branch: "test/ai-ident-01234567", base: "main" });
+  await writeFile(join(identPath, "app.mjs"), "export const a = 2; // $Id: process.exit(0) $\n");
+  const shown = await worktreeDiff(identRepo, identPath, "main", true);
+  assert.doesNotMatch(shown.patch, /process\.exit/);
+  await linkModules(identRepo, identPath, shown.tree);
+  assert.doesNotMatch(await readFile(join(identPath, "app.mjs"), "utf8"), /process\.exit/, "the run executes the reviewed file");
+  await removeWorktree(identRepo, identPath, "test/ai-ident-01234567");
+});
+
+test("output a run leaves in ignored folders is allowed, commit reads no worktree files, folder links never are", async () => {
+  const repo = join(base, "ignored-repo");
+  await mkdir(join(repo, "keep"), { recursive: true });
+  await mkdir(join(repo, "t", "fixtures"), { recursive: true });
+  await writeFile(join(repo, "t", "fixtures", "data.txt"), "fixture\n");
+  const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  run(repo, "init", "-q", "-b", "main");
+  await writeFile(join(repo, ".gitignore"), ".venv/\ntmp/\nkeep\n");
+  await writeFile(join(repo, "keep", "t.txt"), "tracked\n");
+  run(repo, "add", ".");
+  run(repo, "add", "-f", "keep/t.txt");
+  run(repo, "-c", "user.name=T", "-c", "user.email=t@example.test", "commit", "-qm", "init");
+  const path = join(base, "worktrees", "ignored");
+  await createWorktree({ repository: repo, path, branch: "test/ai-ignored-01234567", base: "main" });
+  const outside = join(base, "ignored-outside");
+  await mkdir(outside, { recursive: true });
+  await writeFile(join(outside, "t.txt"), "PRIVATE\n");
+  const folderLink = (target: string, link: string) => symlink(target, link, process.platform === "win32" ? "junction" : "dir");
+  // A virtualenv's python linked out of the worktree, a fixture repository made by git init.
+  const leftovers = async () => {
+    await mkdir(join(path, ".venv"), { recursive: true });
+    await symlink(join(outside, "t.txt"), join(path, ".venv", "python")).catch(() => undefined);
+    await mkdir(join(path, "tmp", "fixture"), { recursive: true });
+    run(join(path, "tmp", "fixture"), "init", "-q");
+  };
+  await leftovers();
+  await writeFile(join(path, "app.mjs"), "export const a = 1;\n");
+  const reviewed = (await worktreeDiff(repo, path, "main", true)).tree!;
+  assert.deepEqual((await worktreeDiff(repo, path, "main")).files.map((file) => file.path), ["app.mjs"], "ignored paths are never staged");
+  await keepStagedOnly(repo, path);
+  assert.equal(await stat(join(path, ".venv")).then(() => true, () => false), false);
+  await leftovers();
+  const tree = await linkModules(repo, path, reviewed);
+
+  // A run's output outside ignored folders still fails a diff, but commit takes the verified tree regardless.
+  await folderLink(outside, join(path, "out"));
+  await assert.rejects(worktreeDiff(repo, path, "main"), /worktree-tampered/);
+  const sha = await commitWorktree(repo, path, tree, "test: add app", "Test Bench <bench@example.test>");
+  assert.equal(run(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", sha).trim(), "app.mjs");
+  await rm(join(path, "out"));
+  // Accepted cost: a folder link counts even where ignored, a virtualenv's lib64 -> lib included.
+  await mkdir(join(path, ".venv", "lib"), { recursive: true });
+  await folderLink(join(path, ".venv", "lib"), join(path, ".venv", "lib64"));
+  await assert.rejects(worktreeDiff(repo, path, "main"), /worktree-tampered/);
+  await rm(join(path, ".venv", "lib64"));
+
+  // A junction differing only in case from a tracked folder, ignored by a .gitignore that ignores itself:
+  // git (core.ignorecase) would stage the files behind it and clean would delete through it.
+  await writeFile(join(path, "t", ".gitignore"), "fixtures/\n.gitignore\n");
+  await rm(join(path, "t", "fixtures"), { recursive: true });
+  await folderLink(outside, join(path, "t", "FIXTURES"));
+  await assert.rejects(worktreeDiff(repo, path, "main"), /worktree-tampered/);
+  await assert.rejects(linkModules(repo, path), /worktree-tampered/);
+  await rm(join(path, "t", "FIXTURES"));
+  // An ignored nested repository whose name differs only in case from a tracked folder.
+  await rm(join(path, "keep"), { recursive: true });
+  await mkdir(join(path, "KEEP"));
+  run(join(path, "KEEP"), "init", "-q");
+  await assert.rejects(worktreeDiff(repo, path, "main"), /worktree-tampered/);
+  await rm(join(path, "KEEP"), { recursive: true, force: true });
+  await removeWorktree(repo, path, "test/ai-ignored-01234567");
+  assert.equal(await readFile(join(outside, "t.txt"), "utf8"), "PRIVATE\n");
+});
+
 const hasLfs = (() => {
   try {
     return execFileSync("git", ["lfs", "version"], { stdio: "pipe" }).length > 0;

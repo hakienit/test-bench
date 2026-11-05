@@ -83,6 +83,8 @@ export function runProcess(options: {
           // A child that ignores SIGTERM would keep its pipes, and this run, open forever.
           setTimeout(() => {
             try {
+              // Throws once the group is gone: its id may then belong to another process group.
+              process.kill(group, 0);
               process.kill(group, "SIGKILL");
             } catch {
               // Already stopped.
@@ -124,7 +126,12 @@ export function runProcess(options: {
       resolve({ exitCode, timedOut: state.timedOut, cancelled: state.cancelled, outputLimited: state.outputLimited });
     };
     child.once("error", () => finish(null));
-    child.once("close", (code) => finish(code));
+    // A descendant with its output ignored does not hold the pipes, so "close" comes while it still runs
+    // with the suite's secrets: its process group ends too (on Windows the exited pid makes this a no-op).
+    child.once("close", (code) => {
+      finish(code);
+      killTree();
+    });
     // A descendant that outlives the process can hold its pipes open, so "close" may never come: settle
     // shortly after "exit", ending its process group first (it holds the suite's secrets).
     // shortcut: on Windows the dead pid no longer leads to the descendant, so it lives on; a Job Object would reach it.

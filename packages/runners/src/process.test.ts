@@ -37,24 +37,43 @@ test("runProcess: settles soon after the process exits although a detached desce
 });
 
 // shortcut: POSIX only; on Windows the dead pid no longer leads to the descendant.
-test("runProcess: a descendant left holding the pipes is ended when the run settles", { skip: process.platform === "win32" }, async () => {
-  // Same process group as the run (not detached), so the group kill reaches it.
-  const script = 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit" }); c.unref(); console.log(c.pid);';
-  const lines: string[] = [];
-  await runProcess({ ...options, argv: [process.execPath, "-e", script], signal: new AbortController().signal, onLine: (line) => lines.push(line) });
-  const pid = Number(lines[0]);
-  const alive = () => {
+for (const [name, stdio] of [
+  ["a descendant left holding the pipes is ended when the run settles", "inherit"],
+  ["a background descendant with its output ignored is ended when the run closes normally", "ignore"],
+] as const) {
+  test("runProcess: " + name, { skip: process.platform === "win32" }, async () => {
+    // Same process group as the run (not detached), so the group kill reaches it.
+    const script = `const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "${stdio}" }); c.unref(); console.log(c.pid);`;
+    const lines: string[] = [];
+    await runProcess({ ...options, argv: [process.execPath, "-e", script], signal: new AbortController().signal, onLine: (line) => lines.push(line) });
+    const pid = Number(lines[0]);
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
+      for (let i = 0; i < 40 && alive(); i++) await new Promise((done) => setTimeout(done, 50));
+      assert.equal(alive(), false, "the descendant does not keep the suite's secrets alive");
+    } finally {
+      if (alive()) process.kill(pid, "SIGKILL");
     }
-  };
-  try {
-    for (let i = 0; i < 40 && alive(); i++) await new Promise((done) => setTimeout(done, 50));
-    assert.equal(alive(), false, "the descendant does not keep the suite's secrets alive");
-  } finally {
-    if (alive()) process.kill(pid, "SIGKILL");
-  }
+  });
+}
+
+test("runProcess: the delayed SIGKILL skips a process group that is already gone", { skip: process.platform === "win32" }, async (t) => {
+  const signals: Array<string | number | undefined> = [];
+  const kill = process.kill.bind(process);
+  t.mock.method(process, "kill", (pid: number, signal?: string | number) => {
+    if (pid < 0) signals.push(signal);
+    return kill(pid, signal);
+  });
+  // The descendant ends on SIGTERM, so its group no longer exists when the SIGKILL would follow.
+  const script = 'require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" }).unref();';
+  await runProcess({ ...options, argv: [process.execPath, "-e", script], signal: new AbortController().signal, onLine: () => {} });
+  await new Promise((done) => setTimeout(done, 5500));
+  assert.deepEqual(signals, ["SIGTERM", 0]);
 });

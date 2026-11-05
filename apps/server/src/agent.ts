@@ -395,7 +395,11 @@ export class AgentManager {
 
   private async revert(job: AgentJob, chosen: Array<{ file: string; hunk: number }>) {
     try {
-      return await this.untampered(job, () => revertHunks(this.repository(job), job.worktree!, job.baseBranch!, chosen, join(this.dataDir, "tmp", "revert-" + job.id + ".patch")));
+      return await this.untampered(job, async () => {
+        // A verification run's output (written with the suite's secrets) would be staged with the change and reach the rework agent.
+        if (job.verifyRunId) await keepStagedOnly(this.repository(job), job.worktree!);
+        return revertHunks(this.repository(job), job.worktree!, job.baseBranch!, chosen, join(this.dataDir, "tmp", "revert-" + job.id + ".patch"));
+      });
     } catch (error) {
       // A stale hunk number or a patch that no longer applies: the person reloads the diff and decides again.
       if (error instanceof GitError) throw new InputError("hunks", error.message === "no-such-hunk" ? "no-such-hunk" : "revert-failed");

@@ -76,6 +76,8 @@ test("removes node_modules/@test-bench at every depth and leaves the link target
   try {
     await link(dir, "node_modules/@test-bench/core", "target");
     await link(dir, "packages/core/node_modules/@test-bench/server", "target");
+    await mkdir(join(dir, "node_modules", ".bin"), { recursive: true });
+    await link(dir, "node_modules/.bin/nanoid", "target");
     await mkdir(join(dir, "node_modules", "react"));
     removeWorkspaceLinks(dir);
     assert.deepEqual(findLinks(dir), []);

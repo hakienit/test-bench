@@ -126,12 +126,13 @@ export function findLinks(dir) {
 }
 
 // Remove every node_modules/@test-bench folder: pnpm links the workspace packages there, and Node refuses to
-// strip types under node_modules; apps/server/src/workspace-resolve.mjs finds them instead.
+// strip types under node_modules; apps/server/src/workspace-resolve.mjs finds them instead. Also every
+// node_modules/.bin: command shims the server never runs, symbolic links on Linux and macOS.
 export function removeWorkspaceLinks(dir) {
   const walk = (current) => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const path = join(current, entry.name);
-      if (entry.name === "@test-bench" && current.endsWith("node_modules")) rmSync(path, { recursive: true, force: true });
+      if ((entry.name === "@test-bench" || entry.name === ".bin") && current.endsWith("node_modules")) rmSync(path, { recursive: true, force: true });
       else if (entry.isDirectory()) walk(path);
     }
   };

@@ -24,10 +24,9 @@ A step passes only when the stated result is seen. Stop and report a failure wit
 
 - Check that `node`, `pnpm` and `npm` are not found: a terminal answers "command not found" / "not recognized" to `node -v`.
   The same terminal must not be used to open the app (steps 1 and 23 start it from the desktop).
-- Install the build the way TB-031 describes; accept the "unknown publisher" / "unidentified developer" warning:
-  - macOS: open the app once from Finder with right-click, Open. Gatekeeper warns because the build is not notarized.
-  - Windows: SmartScreen "More info", then "Run anyway".
-  - Linux: make the AppImage executable, or install the package.
+- Install the build the way [docs/install.md](../../../docs/install.md) describes (download from the release page, check
+  the checksum, pass the unsigned-app warning of the OS; Linux installs the `.deb`). The per-OS install, upgrade and
+  uninstall proof for a release is in [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md).
 - Start from a state with no Test Bench data: move the data directory away (`defaultDataDir()`):
   macOS `~/Library/Application Support/TestBench`, Windows `%LOCALAPPDATA%\TestBench`, Linux `~/.local/share/test-bench`
   (or `$XDG_DATA_HOME/test-bench`). Step 11 needs it back.

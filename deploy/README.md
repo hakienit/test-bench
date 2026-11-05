@@ -565,6 +565,9 @@ Open a new PowerShell window later: define `$trial`, `Set-Location $trial` and t
 
 ## 8. Team instance on a Mac through a tunnel
 
+The team instance is not part of 0.1.0: testers of 0.1.0 use the desktop app (section 9), and this text and its
+files stay for a later release.
+
 For a small team that uses one always-on Mac in the office as the hosted instance, reached from the internet
 without opening a port on the office router. It runs the same image and `compose.yaml` as section 7, with an
 override file and a plain-HTTP Caddyfile; a tunnel program on the Mac carries the traffic. It is an interim
@@ -1097,3 +1100,103 @@ A host can stop answering after a sleep (the log shows `401` "Refreshed tunnel a
 for good was not checked: read `devtunnel show tb-hosted`. Limits that differ from step 10: a PDF or any
 request that takes more than 60 s fails at the tunnel, uploads must stay under 16 MB, and a month of use can
 pass 5 GB of bandwidth.
+
+## 9. Desktop release
+
+How the releaser (the PM or the EM) publishes the desktop installers of a tag (ADR 0019). Linux and Windows are
+built by CI, the macOS dmg on the PM's Mac; files go to the project's generic package `test-bench-desktop/<label>`
+(`<label>` is the tag without `v`), and the releaser creates the GitLab release page only after the checklist. The
+tester's side is [docs/install.md](../docs/install.md).
+
+**Not verified.** No tag pipeline, upload or release has run yet: the CI jobs, the Wine image, the GitLab API calls
+and the Mac step are proven only by unit tests with a fake GitLab. Record the first run in the ticket log.
+
+### Once per project
+
+- **Protect `v*` tags** (Settings, Repository, Protected tags: `v*`, allowed to create: Maintainers). Whoever can
+  push a release tag or upload a package can replace a build; a checksum proves the file is the one published, not
+  who built it. `desktop-upload` refuses a tag that is not protected (`CI_COMMIT_REF_PROTECTED`).
+- **Packages and registries** stay enabled, with duplicates **not** allowed for generic packages (Settings, Packages
+  and registries, Duplicate packages, Generic: allow duplicates off, no exception). Every file of a label is written
+  once (CI writes the installers and `SHA256SUMS.ci`, the Mac step the dmg and `SHA256SUMS`), so nobody, a branch
+  job or a Developer included, can replace an installer or `SHA256SUMS` after it is published.
+- **Testers** need at least Reporter access to the project to download from the release page.
+
+### Versions
+
+The tag `vX.Y.Z` or `vX.Y.Z-rc.N` must match `version` in `apps/desktop/package.json`, `VERSION` in
+`apps/server/src/main.ts` and a `## X.Y.Z` heading in `CHANGELOG.md` (an optional ` (date)` after it). An rc and its
+final release share `X.Y.Z`: bump nothing for an rc; only the file names carry `-rc.N`. Check before tagging:
+
+```sh
+node scripts/desktop-release.mjs check --tag vX.Y.Z-rc.N
+```
+
+### Steps
+
+1. **Tag** the commit on the default branch and push the tag (`git tag vX.Y.Z-rc.N <commit>`,
+   `git push origin vX.Y.Z-rc.N`). A tag that does not match `vX.Y.Z` or `vX.Y.Z-rc.N` runs no desktop job.
+2. **Watch CI**: `desktop-linux` and `desktop-windows` (stage `image`, after `check`) run the version check and build
+   `test-bench-<label>-linux-x64.deb` and `test-bench-<label>-windows-x64-setup.exe`; `desktop-upload` (stage `deploy`)
+   uploads both and a two-line `SHA256SUMS.ci` (the CI half; testers never need it). It refuses a tag that is not
+   protected. A failed job publishes nothing past what it uploaded; read its log.
+3. **On the Mac** (Apple silicon), in a clean checkout of the tag:
+
+   ```sh
+   git fetch --tags origin
+   git checkout vX.Y.Z-rc.N
+   git status                                  # nothing to commit, no untracked file
+   pnpm install --frozen-lockfile
+   read -rs GITLAB_TOKEN && export GITLAB_TOKEN  # paste the token; it is not echoed or kept in history
+   node scripts/desktop-release.mjs mac --tag vX.Y.Z-rc.N
+   ```
+
+   The token is a personal access token with the `api` scope and an expiry of 7 days or less. It lives in that
+   shell only: never in a file, a command line or the shell history. The script takes it out of its environment
+   before it starts git or the build, so no child process sees it. The command refuses a dirty tree (untracked
+   files count), a HEAD that is not the tag, a missing tag, a package without `SHA256SUMS.ci` yet and a package that
+   already has `SHA256SUMS`; then it builds `test-bench-<label>-macos-arm64.dmg` (ad-hoc signed, not notarized),
+   uploads it, and writes `SHA256SUMS` once: the two lines of `SHA256SUMS.ci` byte for byte, then the macOS line.
+4. **Checklist**: download the three files and `SHA256SUMS` fresh from the package `test-bench-desktop/<label>`
+   (Deploy, Package registry; not from the build folders), into a folder outside the checkout, and run
+   `apps/desktop/e2e/RELEASE-CHECKLIST.md` on each OS. Record every result in the ticket log.
+5. **Notes**: write the not-verified list to a file outside the repository, for example `~/tb-notes.md`. A step that
+   failed or did not run goes into the notes, or the release is not created. When every step passed, the file says
+   so; `--notes` is always required.
+6. **Release** (same shell, same token, still in the clean checkout of the tag; it refuses otherwise, as the Mac step
+   does):
+
+   ```sh
+   node scripts/desktop-release.mjs release --tag vX.Y.Z-rc.N --notes ~/tb-notes.md
+   ```
+
+   It downloads `SHA256SUMS` and the three installers, refuses unless `SHA256SUMS` lists exactly those three and each
+   file matches, refuses when a release for the tag exists, then creates the release: name `Test Bench <label>`
+   (` (pre-release)` for an rc), the CHANGELOG section, a `Not verified` part with the notes, and four links (the
+   three installers and `SHA256SUMS`).
+7. **Revoke the token** (User settings, Access tokens), then `unset GITLAB_TOKEN` or close the shell.
+
+The final release repeats steps 1 to 7 with `vX.Y.Z` on the commit the accepted rc was tagged on.
+
+### Reruns and rollback
+
+- `desktop-upload` refuses when the package already has `SHA256SUMS.ci`, and GitLab refuses a second file of any
+  name in the package. A rebuild for the same version, or a Mac step that failed after its dmg upload, needs a new rc
+  tag (`-rc.N+1`) on the fixed commit; the old package stays.
+- A wrong release page: delete the release in GitLab (Deploy, Releases); the package files stay and `release` can run
+  again. A wrong file in a package: delete the package version (Deploy, Package registry) and tag a new rc.
+- The CI artifacts of the build jobs are kept 30 days; the package is the published copy.
+
+### Troubleshooting
+
+| Message | Meaning and action |
+| ------- | ------------------ |
+| `Release check failed for vX.Y.Z: ...` | A version or the CHANGELOG heading differs from the tag. Fix them on the default branch and tag again (a new rc) |
+| `SHA256SUMS.ci already published for <label>; tag a new rc instead.` | `desktop-upload` ran before for this label. Tag `-rc.N+1` |
+| `SHA256SUMS already published for <label>; tag a new rc instead.` | The Mac step ran before for this label, or someone else wrote `SHA256SUMS`. Find out which; tag `-rc.N+1` |
+| `Tag <tag> is not protected; protect v* tags first.` | `desktop-upload` ran for an unprotected tag. Protect `v*` (Once per project), then tag `-rc.N+1` |
+| `PUT .../packages/generic/... failed with HTTP 4xx` naming a duplicate | That file name is already in the package (duplicates are denied). Do not delete it to retry; tag `-rc.N+1` |
+| `The CI upload for <label> is not finished; wait for desktop-upload.` | Run the Mac step after `desktop-upload` has passed |
+| `Uncommitted changes in the working tree; ...`, `HEAD is ..., not the commit of ...`, `Tag ... does not exist here; ...` | The Mac or release checkout is not a clean checkout of the tag (downloads and notes belong outside it). Fix it as the message says; nothing was built, uploaded or released |
+| `<file>: SHA-256 does not match SHA256SUMS; not released.` | A package file changed after its checksum was written. Do not release; find out why, then tag a new rc |
+| `... failed with HTTP 401` or `403` | Token expired, revoked, without the `api` scope, or without the role needed (Maintainer for a release on a protected tag) |

@@ -125,8 +125,17 @@ export async function cleanup(scratch: string) {
 }
 
 export function killTree(pid: number) {
+  kill(pid, true);
+}
+
+/** Ends one process and leaves what it started running (the crash of a server whose suite process lives on). */
+export function killProcess(pid: number) {
+  kill(pid, false);
+}
+
+function kill(pid: number, tree: boolean) {
   try {
-    if (WINDOWS) execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
+    if (WINDOWS) execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(pid), ...(tree ? ["/T"] : []), "/F"], { stdio: "ignore" });
     else process.kill(pid, "SIGKILL");
   } catch {
     // Already gone.
@@ -256,7 +265,9 @@ export async function processes(): Promise<ProcessInfo[]> {
     new Promise<string>((done, fail) => execFile(file, args, { maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (error, out) => (error ? fail(error) : done(out))));
   if (WINDOWS) {
     const shell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const out = await run(shell, ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"]);
+    // UTF-8 out: in the OEM code page (437) a "→" in some process's command line is printed as the raw byte 0x1A, which JSON.parse refuses.
+    const query = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; Get-CimInstance Win32_Process | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress";
+    const out = await run(shell, ["-NoProfile", "-NonInteractive", "-Command", query]);
     const rows = JSON.parse(out) as Array<{ ProcessId: number; CommandLine: string | null }> | { ProcessId: number; CommandLine: string | null };
     return (Array.isArray(rows) ? rows : [rows]).map((row) => ({ pid: row.ProcessId, command: row.CommandLine ?? "" }));
   }

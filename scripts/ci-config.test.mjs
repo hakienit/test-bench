@@ -495,3 +495,87 @@ test("TB-009 AC6: packageManager is pnpm@9.15.9 with a sha512 hash", () => {
   const { packageManager } = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
   assert.match(packageManager, /^pnpm@9\.15\.9\+sha512\.[0-9a-f]{128}$/);
 });
+
+// TB-031: the desktop installers are built and uploaded in tag pipelines only (ADR 0019). Read from the YAML only;
+// the commands run in scripts/desktop-release.test.mjs and scripts/desktop-package.test.mjs.
+const desktopJobs = ["desktop-linux", "desktop-windows", "desktop-upload"];
+const desktopBuilds = ["desktop-linux", "desktop-windows"];
+const desktopKeys = ["stage", "image", "needs", "script", "artifacts", "rules", "variables"];
+
+test("TB-031 AC2: the three desktop jobs run for v1.2.3, v0.1.0 and v1.2.3-rc.1, on success, and in no other pipeline", () => {
+  const contexts = [defaultBranchCtx, {}, ...["v1.2", "release-1", "v1.2.3-beta.1", "v1.2.3-rc", "v1.2.3-rc.", "1.2.3", "v1.2.3.4"].map(tagCtx)];
+  for (const job of desktopJobs) {
+    assert.deepEqual(bareRules(job), [String.raw`$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-rc\.\d+)?$/`], `${job}: the one rule`);
+    for (const tag of ["v1.2.3", "v0.1.0", "v1.2.3-rc.1"]) {
+      assert.equal(ruleFor(job, tagCtx(tag))?.when, "on_success", `${job} for ${tag}`);
+    }
+    for (const ctx of contexts) assert.equal(ruleFor(job, ctx), undefined, `${job} must not run for ${JSON.stringify(ctx)}`);
+  }
+});
+
+test("TB-031 AC2: desktop-upload needs exactly both builds, each build needs exactly check, stages as before", () => {
+  assert.deepEqual([...needsOf("desktop-upload")].sort(), desktopBuilds);
+  for (const job of desktopBuilds) assert.deepEqual(needsOf(job), ["check"], job);
+  assert.equal(text.match(/^stages: \[(.*)\]\s*$/m)?.[1], "test, image, deploy, smoke");
+  assert.match(body("desktop-upload"), /^  stage: deploy$/m);
+  for (const job of desktopBuilds) assert.match(body(job), /^  stage: image$/m, job);
+});
+
+test("TB-031 AC2: desktop jobs use only listed keys, no allow_failure, when, environment, anchor or alias", () => {
+  for (const job of desktopJobs) {
+    for (const key of keysOf(job)) assert.ok(desktopKeys.includes(key), `${job}: key not allowed: ${key}`);
+    assert.doesNotMatch(noComments(body(job)), /allow_failure|<<:|(^|[\s[{,])[&*]\w|^\s*when:|^  environment:/m, `${job}: allow_failure, when, environment, anchor or alias`);
+    for (const rule of rulesOf(job)) assert.equal(rule.when, "on_success", job);
+    assert.match(body(job), /^  image: \S+\s*$/m, `${job}: image`);
+  }
+});
+
+test("TB-031 AC2: desktop jobs hold no secret: no ACR_, _AZURE_, _VM_, GITLAB_TOKEN, no variable but non-secret ones", () => {
+  for (const job of desktopJobs) {
+    assert.doesNotMatch(configOf(job), /ACR_|_AZURE_|_VM_|GITLAB_TOKEN/, job);
+    assert.doesNotMatch(noComments(body(job)), /GITLAB_TOKEN|PRIVATE-TOKEN/, job);
+    // The predefined CI_JOB_TOKEN is the only token a job may name; the upload reads it from the environment.
+    for (const [name] of noComments(body(job)).matchAll(/\b\w*(TOKEN|SECRET|PASSWORD|PASSPHRASE)\w*/g)) assert.equal(name, "CI_JOB_TOKEN", `${job}: ${name}`);
+    assert.doesNotMatch(ownVariables(job), /TOKEN|SECRET|PASSWORD|KEY/i, `${job}: variables`);
+  }
+});
+
+test("TB-031 AC2: the images are exact: node:24.22.1 for linux and upload, a digest-pinned Wine image for windows", () => {
+  const imageOf = (job) => body(job).match(/^  image: (\S+)\s*$/m)?.[1];
+  assert.equal(imageOf("desktop-linux"), "node:24.22.1");
+  assert.equal(imageOf("desktop-upload"), "node:24.22.1");
+  assert.match(imageOf("desktop-windows"), /@sha256:[0-9a-f]{64}$/);
+  assert.match(imageOf("desktop-windows"), /wine/i);
+  assert.match(noComments(body("desktop-windows")), /24\.22\.1/, "Node 24.22.1 in the Windows job");
+});
+
+for (const [job, target, artifact] of [
+  ["desktop-linux", "linux-x64", "apps/desktop/dist/app/test-bench-*-linux-x64.deb"],
+  ["desktop-windows", "win32-x64", "apps/desktop/dist/app/test-bench-*-windows-x64-setup.exe"],
+]) {
+  test(`TB-031 AC5: ${job} installs without scripts, runs the release check, then builds the ${target} installer`, () => {
+    const items = itemsOf(job);
+    const install = indexOfItem(items, /^pnpm install --frozen-lockfile --ignore-scripts$/);
+    const check = indexOfItem(items, /^node scripts\/desktop-release\.mjs check --tag "\$CI_COMMIT_TAG"$/);
+    const pack = indexOfItem(items, /^node scripts\/desktop-package\.mjs .*--installer/);
+    assert.ok(indexOfItem(items, /^corepack enable$/) >= 0, "corepack enable");
+    assert.ok(install > 0 && check > install && pack > check, `order install, check, package: ${install}, ${check}, ${pack}`);
+    assert.match(items[pack], new RegExp(`--target ${target}(\\s|$)`), items[pack]);
+    assert.match(items[pack], /--label "\$\{CI_COMMIT_TAG#v\}"/, items[pack]);
+    for (const line of installLinesOf(job)) assert.match(line, /(^|\s)--ignore-scripts(\s|$)/, line);
+  });
+
+  test(`TB-031 AC1: ${job} keeps only ${artifact} for 30 days`, () => {
+    const section = noComments(body(job)).split(/^  artifacts:/m)[1]?.split(/\n(?=  \S)/)[0].replace(/\s+/g, " ");
+    assert.ok(section, `${job} has no artifacts`);
+    const escaped = artifact.replaceAll(".", "\\.").replaceAll("*", "\\*");
+    assert.match(section, new RegExp(`paths:\\s*\\[\\s*${escaped}\\s*\\]|- ${escaped}`));
+    assert.equal(artifactsOf(job).days, 30);
+  });
+}
+
+test("TB-031 AC1: desktop-upload publishes with the tag it runs for and the directory the builds wrote", () => {
+  const items = itemsOf("desktop-upload");
+  assert.deepEqual(items.filter((i) => i.includes("desktop-release.mjs")), ['node scripts/desktop-release.mjs upload --tag "$CI_COMMIT_TAG" --dir apps/desktop/dist/app']);
+  assert.doesNotMatch(noComments(body("desktop-upload")), /artifacts:\s*false/);
+});

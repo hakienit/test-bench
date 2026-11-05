@@ -1,4 +1,6 @@
-# Unpacked build only (scripts/desktop-package.mjs runs this with --dir). Installers and signing are TB-031.
+# Run by scripts/desktop-package.mjs: --dir for an unpacked build, or one installer per target (ADR 0019).
+# File names use the literal OS and CPU, never ${arch} (deb would turn x64 into amd64); TB_VERSION_LABEL is the
+# tag without "v", set by the script.
 appId: dev.testbench.desktop
 productName: Test Bench
 asar: true
@@ -17,9 +19,9 @@ extraResources:
     filter:
       - node/**
       - server/**
-# The Electron binary the package script already installed; no second download.
-electronDist: node_modules/electron/dist
-# No native rebuild: the shell has no native module, the server tree is built by pnpm on this platform.
+# electronDist comes from the script: the installed Electron for a build on its own platform, else electron-builder
+# downloads the target's Electron, checked against the hash in electron/checksums.json (a config that extends this one).
+# No native rebuild: the shell has no native module, the server tree is staged by pnpm for the target.
 npmRebuild: false
 # The packaged app is not a general Node: no ELECTRON_RUN_AS_NODE, NODE_OPTIONS or --inspect.
 electronFuses:
@@ -31,5 +33,38 @@ electronFuses:
   enableEmbeddedAsarIntegrityValidation: true
 # No auto-update, no publishing.
 publish: null
+# Ad-hoc signed, not notarized (no paid certificate): an unsigned modified arm64 app is reported "damaged" with
+# no Open Anyway, an ad-hoc one gets the normal first-open steps. Hardened runtime off: ad-hoc with it on needs an
+# extra entitlement.
 mac:
-  identity: null
+  target:
+    - target: dmg
+      arch: [arm64]
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+dmg:
+  artifactName: test-bench-${env.TB_VERSION_LABEL}-macos-arm64.${ext}
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+# Per user, no admin prompt. The data directory and the keystore entry stay on uninstall (TB-031 AC22).
+# Version info and the icon are written with rcedit: on a Linux runner that needs Wine (the CI image).
+nsis:
+  oneClick: true
+  perMachine: false
+  deleteAppDataOnUninstall: false
+  artifactName: test-bench-${env.TB_VERSION_LABEL}-windows-x64-setup.${ext}
+# electron-builder's default after-install script stays: chrome-sandbox permissions and the AppArmor profile
+# that Ubuntu 24.04 needs.
+linux:
+  target:
+    - target: deb
+      arch: [x64]
+  executableName: test-bench
+  maintainer: Test Bench maintainers
+  category: Development
+deb:
+  packageName: test-bench
+  artifactName: test-bench-${env.TB_VERSION_LABEL}-linux-x64.${ext}

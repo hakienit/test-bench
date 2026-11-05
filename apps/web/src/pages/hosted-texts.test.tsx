@@ -94,10 +94,10 @@ describe("TB-027 Live runs description", () => {
 });
 
 describe("TB-027 Settings first panel", () => {
-  const rows = async () => {
+  const rows = async (version: string) => {
     // Version, Data directory and Vault key stay in the first panel, with the values /health gave.
     for (const label of ["Version", "Data directory", "Vault key"]) expect(await screen.findByText(label)).toBeTruthy();
-    expect(screen.getByText("9.8.7")).toBeTruthy();
+    expect(screen.getByText(version)).toBeTruthy();
     expect(screen.getByText("/srv/tb-data")).toBeTruthy();
     expect(screen.getByText("OS keystore")).toBeTruthy();
   };
@@ -107,7 +107,8 @@ describe("TB-027 Settings first panel", () => {
     mount(<SettingsPage />);
     expect(await screen.findByRole("heading", { name: "This computer" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "This instance" })).toBeNull();
-    await rows();
+    // TB-031 AC18: the desktop app shows its name next to the version.
+    await rows("Test Bench 9.8.7");
   });
 
   it("AC10: hosted: the first panel is 'This instance' and lists Version, Data directory and Vault key", async () => {
@@ -116,6 +117,6 @@ describe("TB-027 Settings first panel", () => {
     const title = await screen.findByRole("heading", { name: "This instance" });
     expectHostedWords(title.textContent);
     expect(screen.queryByRole("heading", { name: "This computer" })).toBeNull();
-    await rows();
+    await rows("9.8.7");
   });
 });

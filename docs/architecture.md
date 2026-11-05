@@ -664,6 +664,11 @@ flowchart LR
   `+sha512` hash, so a changed download fails every install.
 - `build-image` reaches its Docker-in-Docker service over TLS on 2376 with client certificates; the runner
   must share `/certs/client` ([ADR 0006](adr/0006-image-build-reaches-dind-over-tls.md)).
+- Desktop installers, release tags only ([ADR 0019](adr/0019-desktop-installers-are-built-from-release-tags-and-published-by-the-releaser.md)):
+  `desktop-linux` and `desktop-windows` build after `check`, `desktop-upload` (protected tags only) puts both files and
+  `SHA256SUMS.ci` into the generic package `test-bench-desktop/<tag without v>` with the job token. They declare no
+  environment and get no secret. The macOS file, `SHA256SUMS` (written once from `SHA256SUMS.ci` plus the dmg line;
+  generic duplicates are denied) and the release page come from the releaser (`scripts/desktop-release.mjs`).
 
 CI/CD variables (masked where GitLab allows it; all protected except `TEST_BENCH_DENYLIST`, which merge request pipelines need):
 
@@ -682,6 +687,8 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 
 - Release: merge to the default branch (dev updates itself), tag `vX.Y.Z-rc.1` and deploy staging,
   accept, tag `vX.Y.Z` on the same commit, deploy staging again in that pipeline, then production.
+- Desktop release (0.1.0 and later): the same tags; CI uploads the Linux and Windows installers, the PM's Mac adds the
+  macOS one, the releaser runs the checklist and then creates the release page (`deploy/README.md` section 9).
 - Migrations run when the new container starts. The server first copies the database to
   `backups/bench.db.v<old>-<time>.bak`, then applies each step in its own transaction. A newer database
   than the code knows is refused.

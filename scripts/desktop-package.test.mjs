@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { NODE_VERSION, PLATFORMS, findLinks, includeInStage, nodeRuntime, removeWorkspaceLinks } from "./desktop-package.mjs";
+import {
+  NODE_VERSION, PLATFORMS, checkTarget, electronChecksums, findLinks, includeInStage, installerArgs, installerFileName,
+  nodeRuntime, removeWorkspaceLinks,
+} from "./desktop-package.mjs";
 
 const read = (name) => readFile(fileURLToPath(new URL(`../${name}`, import.meta.url)), "utf8");
 
@@ -81,4 +84,82 @@ test("removes node_modules/@test-bench at every depth and leaves the link target
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+// TB-031: one installer per target, named with the label, the OS and the CPU (ADR 0019).
+test("AC4: installer names hold the label, the OS and the CPU, one distinct name per target", () => {
+  const expected = {
+    "darwin-arm64": "test-bench-0.1.0-macos-arm64.dmg",
+    "win32-x64": "test-bench-0.1.0-windows-x64-setup.exe",
+    "linux-x64": "test-bench-0.1.0-linux-x64.deb",
+  };
+  for (const label of ["0.1.0", "0.1.0-rc.2"]) {
+    const names = PLATFORMS.map((target) => installerFileName(target, label));
+    assert.equal(new Set(names).size, 3, names.join(" "));
+    for (const [i, name] of names.entries()) {
+      assert.equal(name, expected[PLATFORMS[i]].replace("0.1.0", label));
+      assert.ok(name.includes(`-${label}-`), name);
+      assert.match(name, /-(macos-arm64|windows-x64|linux-x64)[.-]/, name);
+    }
+  }
+  for (const label of ["v0.1.0", "0.1", "0.1.0-beta.1", "0.1.0-rc", "../0.1.0"]) {
+    assert.throws(() => installerFileName("linux-x64", label), /Not a release label/, label);
+  }
+  assert.throws(() => installerFileName("linux-arm64", "0.1.0"), /No desktop build for linux-arm64/);
+});
+
+test("AC1: electron-builder gets the platform, the format and the CPU of each target", () => {
+  assert.deepEqual(installerArgs("darwin-arm64"), ["--mac", "dmg", "--arm64"]);
+  assert.deepEqual(installerArgs("win32-x64"), ["--win", "nsis", "--x64"]);
+  assert.deepEqual(installerArgs("linux-x64"), ["--linux", "deb", "--x64"]);
+  assert.throws(() => installerArgs("win32-arm64"), /No desktop build for win32-arm64/);
+});
+
+test("AC1: a target builds on itself, Windows also on Linux x64, macOS only on a Mac", () => {
+  for (const target of PLATFORMS) assert.doesNotThrow(() => checkTarget(target, target));
+  assert.doesNotThrow(() => checkTarget("win32-x64", "linux-x64"));
+  for (const [target, host] of [
+    ["darwin-arm64", "linux-x64"], ["darwin-arm64", "win32-x64"], ["darwin-arm64", "darwin-x64"],
+    ["linux-x64", "win32-x64"], ["linux-x64", "darwin-arm64"], ["win32-x64", "darwin-arm64"],
+    ["win32-x64", "linux-arm64"], ["linux-arm64", "linux-arm64"], ["darwin-x64", "darwin-x64"],
+  ]) {
+    assert.throws(() => checkTarget(target, host), { message: `No ${target} build on ${host}.` }, `${target} on ${host}`);
+  }
+});
+
+// The cross build hands electron-builder the hash from the installed electron package, never Electron's own SHASUMS.
+test("the cross-build Electron zip is pinned to the hash in the installed electron/checksums.json", async () => {
+  const desktop = fileURLToPath(new URL("../apps/desktop", import.meta.url));
+  const electron = JSON.parse(await read("apps/desktop/package.json")).devDependencies.electron;
+  const checksums = electronChecksums(desktop, "win32-x64");
+  const zip = `electron-v${electron}-win32-x64.zip`;
+  assert.deepEqual(Object.keys(checksums), [zip]);
+  assert.match(checksums[zip], /^[0-9a-f]{64}$/);
+  assert.equal(checksums[zip], JSON.parse(await read("apps/desktop/node_modules/electron/checksums.json"))[zip]);
+  assert.throws(() => electronChecksums(desktop, "win32-ia64"), { message: `electron/checksums.json has no SHA-256 for electron-v${electron}-win32-ia64.zip; not built.` });
+});
+
+test("AC4: the electron-builder file names use the literal OS and CPU, the fuses are unchanged", async () => {
+  const yml = await read("apps/desktop/electron-builder.yml");
+  const names = [...yml.matchAll(/^\s*artifactName: (.*)$/gm)].map((m) => m[1]);
+  assert.deepEqual(names, [
+    "test-bench-${env.TB_VERSION_LABEL}-macos-arm64.${ext}",
+    "test-bench-${env.TB_VERSION_LABEL}-windows-x64-setup.${ext}",
+    "test-bench-${env.TB_VERSION_LABEL}-linux-x64.${ext}",
+  ]);
+  assert.doesNotMatch(yml.replace(/^\s*#.*$/gm, ""), /\$\{arch\}/);
+  assert.ok(yml.includes([
+    "electronFuses:",
+    "  runAsNode: false",
+    "  enableNodeOptionsEnvironmentVariable: false",
+    "  enableNodeCliInspectArguments: false",
+    "  enableCookieEncryption: true",
+    "  onlyLoadAppFromAsar: true",
+    "  enableEmbeddedAsarIntegrityValidation: true",
+  ].join("\n")), "electronFuses block");
+  assert.match(yml, /^publish: null$/m);
+  assert.match(yml, /^asar: true$/m);
+  assert.match(yml, /^  deleteAppDataOnUninstall: false$/m);
+  // The script passes the installed Electron for a same-platform build; a fixed one would break the cross build.
+  assert.doesNotMatch(yml, /^electronDist:/m);
 });

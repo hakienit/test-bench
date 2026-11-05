@@ -1,5 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { basename, join } from "node:path";
@@ -23,6 +24,7 @@ import {
   FIXTURES,
   freePort,
   homeEnv,
+  killProcess,
   killTree,
   launch,
   launcher,
@@ -77,6 +79,20 @@ async function expectErrorScreen(session: Session, cause: RegExp, others = 0) {
   await done;
   expect(await serverProcesses(session.dataDir), "the app left no server of its own").toHaveLength(others);
 }
+
+test("fixture: processes() lists a process whose command line holds 0x1A and an arrow", async () => {
+  // Windows prints PowerShell's output in the OEM code page (437 here), where "→" becomes the raw byte 0x1A:
+  // JSON.parse refuses it ("Bad control character in string literal"). A real 0x1A in a command line is escaped by PowerShell.
+  const line = `tb-ctl-${process.pid}-${Date.now()}\x1Atail→end`;
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)", line], { stdio: "ignore", windowsHide: true });
+  track(child.pid!);
+  let command = "";
+  await expect
+    .poll(async () => (command = (await processes()).find((item) => item.pid === child.pid)?.command ?? ""), { message: "the process in the list", timeout: 60_000 })
+    .not.toBe("");
+  if (WINDOWS) expect(command).toContain(line);
+  else expect(command).toContain(line.slice(0, line.indexOf("\x1A")));
+});
 
 test("AC1: the window shows the dashboard of an empty instance, signed in", async () => {
   const { app } = await launch(scratch);
@@ -182,6 +198,34 @@ test("AC7: a database written by a newer Test Bench shows its line and a Quit bu
   const dir = join(scratch, "newer");
   prepareDir(dir, "PRAGMA user_version = 9999");
   await expectErrorScreen(await launch(scratch, { dataDir: dir }), /written by a newer Test Bench\. Install that version or newer to open it/);
+});
+
+// TB-031 AC20: data written by a newer Test Bench is refused as it is: the line names the directory, no dashboard opens,
+// and the database file is byte for byte what it was.
+test("TB-031 AC20: a newer database is refused with its line and bench.db keeps the same SHA-256", async () => {
+  const dir = join(scratch, "newer-data");
+  // The real app keeps its database in WAL mode, so the fixture does too; a rollback-journal file would be rewritten by the switch to WAL alone.
+  prepareDir(dir, "PRAGMA journal_mode = WAL; PRAGMA user_version = 9999");
+  const sha = () => createHash("sha256").update(readFileSync(join(dir, "bench.db"))).digest("hex");
+  const before = sha();
+  const session = await launch(scratch, { dataDir: dir });
+  await expectErrorScreen(session, /written by a newer Test Bench\. Install that version or newer to open it: .*newer-data/);
+  expect(session.app.windows().some((window) => window.url().startsWith("http")), "no dashboard window opened").toBe(false);
+  expect(sha(), "bench.db is unchanged").toBe(before);
+  expect(query<{ user_version: number }>(dir, "PRAGMA user_version")[0]!.user_version, "not migrated or downgraded").toBe(9999);
+  expect(existsSync(join(dir, "backups")), "no migration was attempted").toBe(false);
+});
+
+// TB-031 AC18: Settings, panel "This computer", shows the installed version as the guide says.
+test("TB-031 AC18: Settings shows `Test Bench <version of apps/desktop/package.json>`", async () => {
+  const version = JSON.parse(readFileSync(join(ROOT, "apps", "desktop", "package.json"), "utf8")).version as string;
+  expect(version).toMatch(/^\d+\.\d+\.\d+$/);
+  const { app } = await launch(scratch);
+  const page = await dashboard(app);
+  expect((await api(page, "GET", "/health")).body.version, "the server reports the version of the app").toBe(version);
+  await page.evaluate(() => (location.hash = "#/settings"));
+  await expect(page.getByText("This computer", { exact: true })).toBeVisible();
+  await expect(page.getByText(`Test Bench ${version}`, { exact: true })).toBeVisible();
 });
 
 test("AC8: with port 4319 in use, the app serves the dashboard on the next free port", async () => {
@@ -414,12 +458,11 @@ test("AC28: after the app and server were killed during a run, the next start wo
   const servers = await serverProcesses(first.dataDir);
   expect(servers).toHaveLength(1);
   const appPid = first.app.process().pid!;
-  // Both at once: killing the shell alone lets the server shut down gracefully, which is not what a crash does.
-  if (WINDOWS) killTree(appPid);
-  else {
-    killTree(servers[0]!.pid);
-    killTree(appPid);
-  }
+  // The server first and alone, and gone before anything else ends: the app then has no server to stop gracefully (it only shows
+  // its error screen), and the run's suite process, which the server would see end and record, is still alive.
+  killProcess(servers[0]!.pid);
+  await expect.poll(() => alive(servers[0]!.pid), { message: "the server to be gone" }).toBe(false);
+  killTree(appPid);
   await exitWithin(first.app);
   killTree(tree.worker);
   killTree(tree.child);

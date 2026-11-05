@@ -8,6 +8,17 @@ Decisions and milestones are in [docs/roadmap.md](docs/roadmap.md); the architec
 deployment (dev, staging, production) are in [docs/architecture.md](docs/architecture.md), with the
 operations runbook in [deploy/README.md](deploy/README.md).
 
+## Install
+
+Test Bench 0.1.0 is a desktop app for macOS (Apple silicon), Windows 11 (x64) and Ubuntu LTS (x64). Download the
+installer and `SHA256SUMS` from the GitLab release page, check the file, then follow the steps for your system
+in the [install guide](docs/install.md#download-and-check): the installers are unsigned, so macOS and Windows
+warn on first open ([macOS](docs/install.md#macos), [Windows](docs/install.md#windows),
+[Linux](docs/install.md#linux)). Upgrade and uninstall: [docs/install.md](docs/install.md#upgrade). Not covered:
+[Intel Macs, Windows on ARM, Linux arm64](docs/install.md#not-supported-in-010).
+
+The hosted team instance (`deploy/`) is not part of 0.1.0.
+
 ## Status
 
 - M0: repository skeleton, CI and the coupling guard.
@@ -48,7 +59,7 @@ operations runbook in [deploy/README.md](deploy/README.md).
 | `packages/cli`       | `test-bench` command                            |
 | `examples/`          | Sample project used by the runner and e2e tests |
 
-## Commands
+## Development
 
 Requires Node 24.15 or newer and pnpm 9 (`corepack enable`).
 
@@ -84,7 +95,7 @@ pnpm --filter @test-bench/desktop package   # apps/desktop/dist/app
   stops with "Another Test Bench is using this data directory" (ADR 0017).
 - When the server refuses to start, `pnpm start` exits with 3 (no OS keystore), 4 (the vault key does not
   match), 5 (port busy) or 6 (data directory in use); other failures exit with 1.
-- The app is not code-signed: macOS and Windows warn on first open. Installers are a separate release step.
+- The app is not code-signed: macOS and Windows warn on first open. Testers install from the release page, see [docs/install.md](docs/install.md).
 - On macOS the keychain may ask once to allow the app's bundled Node to read the key `pnpm start` stored.
 
 ### Sharing cases between installs

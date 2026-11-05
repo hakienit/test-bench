@@ -68,7 +68,8 @@ export function SettingsPage() {
         <LoadState loading={health.loading} error={health.error} onRetry={health.reload} empty={!health.data} emptyText="">
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
             <dt className="text-fg-muted">Version</dt>
-            <dd>{health.data?.version}</dd>
+            {/* TB-031 AC18: the desktop app names itself; the hosted instance keeps the bare version. */}
+            <dd>{hosted ? health.data?.version : `Test Bench ${health.data?.version}`}</dd>
             <dt className="text-fg-muted">Data directory</dt>
             <dd className="min-w-0 font-mono [overflow-wrap:anywhere]">{health.data?.dataDir}</dd>
             <dt className="text-fg-muted">Vault key</dt>

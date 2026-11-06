@@ -266,6 +266,9 @@ desktop-upload:
   stage: deploy
   image: node:24.22.1
   needs: [desktop-linux, desktop-windows]
+  # Full history: upload checks that the tag commit is on the default branch (git merge-base --is-ancestor).
+  variables:
+    GIT_DEPTH: 0
   script:
     - node scripts/desktop-release.mjs upload --tag "$CI_COMMIT_TAG" --dir apps/desktop/dist/app
   rules:

@@ -147,8 +147,10 @@ function repo({ version = "0.1.0" } = {}) {
 
 const ci = {
   CI_JOB_TOKEN: "job-token-value", CI_API_V4_URL: "https://gitlab.example.test/api/v4", CI_PROJECT_ID: "42", CI_COMMIT_TAG: "v0.1.0",
-  CI_COMMIT_REF_PROTECTED: "true",
+  CI_COMMIT_SHA: "c".repeat(40), CI_DEFAULT_BRANCH: "main",
 };
+// The tag commit is on main unless a test says otherwise.
+const onMain = () => "";
 const names = {
   deb: "test-bench-0.1.0-linux-x64.deb", exe: "test-bench-0.1.0-windows-x64-setup.exe", dmg: "test-bench-0.1.0-macos-arm64.dmg",
 };
@@ -161,7 +163,7 @@ test("AC1, AC6: upload sends the .deb, the .exe, then a two-line SHA256SUMS.ci w
     writeFileSync(join(out, names.deb), "deb bytes");
     writeFileSync(join(out, names.exe), "exe bytes");
     const gitlab = fakeGitlab();
-    await run(["upload", "--tag", "v0.1.0", "--dir", "apps/desktop/dist/app"], { env: ci, fetch: gitlab.fetch, root, log: noLog });
+    await run(["upload", "--tag", "v0.1.0", "--dir", "apps/desktop/dist/app"], { env: ci, fetch: gitlab.fetch, git: onMain, root, log: noLog });
     const puts = gitlab.calls.filter((c) => c.method === "PUT");
     assert.deepEqual(puts.map((c) => c.url.split("/").at(-1)), [names.deb, names.exe, "SHA256SUMS.ci"]);
     for (const call of gitlab.calls) {
@@ -173,7 +175,7 @@ test("AC1, AC6: upload sends the .deb, the .exe, then a two-line SHA256SUMS.ci w
     assert.equal(gitlab.store.has("0.1.0/SHA256SUMS"), false);
 
     // A second run never replaces the published SHA256SUMS.ci.
-    await assert.rejects(run(["upload", "--tag", "v0.1.0", "--dir", "apps/desktop/dist/app"], { env: ci, fetch: gitlab.fetch, root, log: noLog }), {
+    await assert.rejects(run(["upload", "--tag", "v0.1.0", "--dir", "apps/desktop/dist/app"], { env: ci, fetch: gitlab.fetch, git: onMain, root, log: noLog }), {
       message: "SHA256SUMS.ci already published for 0.1.0; tag a new rc instead.",
     });
     assert.equal(gitlab.calls.filter((c) => c.method === "PUT").length, 3);
@@ -182,15 +184,19 @@ test("AC1, AC6: upload sends the .deb, the .exe, then a two-line SHA256SUMS.ci w
   }
 });
 
-test("AC2: upload refuses outside CI, for a tag that is not the pipeline tag and for a tag that is not protected", async () => {
+test("AC2: upload refuses outside CI, for a tag that is not the pipeline tag and for a commit that is not on main", async () => {
   const gitlab = fakeGitlab();
-  const go = (env) => run(["upload", "--tag", "v0.1.0", "--dir", "x"], { env, fetch: gitlab.fetch, root: tmpdir(), log: noLog });
+  const seen = [];
+  const go = (env, git = onMain) => run(["upload", "--tag", "v0.1.0", "--dir", "x"], { env, fetch: gitlab.fetch, git: (args) => (seen.push(args.join(" ")), git(args)), root: tmpdir(), log: noLog });
   await assert.rejects(go({ ...ci, CI_JOB_TOKEN: undefined }), /only in GitLab CI/);
   await assert.rejects(go({ ...ci, CI_COMMIT_TAG: "v0.1.1" }), /not the tag of this pipeline/);
   await assert.rejects(go({ ...ci, CI_COMMIT_TAG: undefined }), /not the tag of this pipeline/);
-  for (const value of ["false", undefined, "1"]) {
-    await assert.rejects(go({ ...ci, CI_COMMIT_REF_PROTECTED: value }), { message: "Tag v0.1.0 is not protected; protect v* tags first." });
-  }
+  await assert.rejects(go({ ...ci, CI_COMMIT_SHA: undefined }), /needs CI_COMMIT_SHA/);
+  await assert.rejects(go(ci, (args) => (args[0] === "merge-base" ? null : "")), {
+    message: "Tag v0.1.0 points to a commit that is not on main; publish only what is on main.",
+  });
+  assert.ok(seen.includes(`merge-base --is-ancestor ${"c".repeat(40)} FETCH_HEAD`), seen.join(", "));
+  await assert.rejects(go(ci, (args) => (args[0] === "fetch" ? null : "")), /Cannot fetch main/);
   assert.equal(gitlab.calls.length, 0);
 });
 
@@ -271,7 +277,7 @@ test("every package file is written once: upload, mac and release succeed with g
     writeFileSync(join(root, "notes.md"), "All checklist steps passed.\n");
     const gitlab = fakeGitlab();
     const env = { GITLAB_TOKEN: "glpat-secret-value" };
-    await run(["upload", "--tag", "v0.1.0", "--dir", "apps/desktop/dist/app"], { env: ci, fetch: gitlab.fetch, root, log: noLog });
+    await run(["upload", "--tag", "v0.1.0", "--dir", "apps/desktop/dist/app"], { env: ci, fetch: gitlab.fetch, git: onMain, root, log: noLog });
     const build = async () => writeFileSync(join(out, names.dmg), "dmg bytes");
     const pnpm = () => {};
     await run(["mac", "--tag", "v0.1.0"], { env, fetch: gitlab.fetch, git: cleanGit, build, pnpm, root, platform: "darwin-arm64", log: noLog });
@@ -564,7 +570,7 @@ test("a download redirect goes to https storage with no token; http, PUT and POS
     writeFileSync(join(out, names.deb), "deb bytes");
     writeFileSync(join(out, names.exe), "exe bytes");
     const put = redirector(fakeGitlab(), { on: (url, { method }) => method === "PUT" });
-    await assert.rejects(run(["upload", "--tag", "v0.1.0", "--dir", "apps/desktop/dist/app"], { env: ci, fetch: put.fetch, root, log: noLog }), /refusing to follow a redirect for PUT/);
+    await assert.rejects(run(["upload", "--tag", "v0.1.0", "--dir", "apps/desktop/dist/app"], { env: ci, fetch: put.fetch, git: onMain, root, log: noLog }), /refusing to follow a redirect for PUT/);
     assert.equal(put.seen.filter((c) => c.method === "PUT").length, 1);
     assert.equal(put.storage().length, 0);
   } finally {

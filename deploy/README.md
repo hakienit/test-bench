@@ -1133,9 +1133,10 @@ API is expected to list for a file uploaded with a job token. Record the first r
 
 ### Once per project
 
-- **Protect `v*` tags** (Settings, Repository, Protected tags: `v*`, allowed to create: Maintainers). Whoever can
-  push a release tag or upload a package can replace a build; a checksum proves the file is the one published, not
-  who built it. `desktop-upload` refuses a tag that is not protected (`CI_COMMIT_REF_PROTECTED`).
+- **Release tags publish only what is on `main`**: `desktop-upload` refuses a tag whose commit is not on the default
+  branch (`git merge-base --is-ancestor`), so unmerged code never becomes an installer. Protected `v*` tags are not
+  required (they need a Maintainer); protect them later for a stronger guard. Whoever can push to `main` or upload a
+  package can still change what is built; a checksum proves the file is the one published, not who built it.
 - **Packages and registries** stay enabled, with duplicates **not** allowed for generic packages (Settings, Packages
   and registries, Duplicate packages, Generic: allow duplicates off, no exception). Every file of a label is written
   once (CI writes the installers and `SHA256SUMS.ci`, the Mac step the dmg and `SHA256SUMS`), so nobody, a branch
@@ -1144,8 +1145,8 @@ API is expected to list for a file uploaded with a job token. Record the first r
   GitLab lists each CI file as uploaded only by a pipeline of the tag's commit in this project.
 - **Protected packages**, if this GitLab offers package protection rules for generic packages (Settings, Packages
   and registries, Protected packages): add the pattern `test-bench-desktop`, minimum access to push: Maintainer.
-  `desktop-upload` still works (the job acts for whoever pushed the protected tag, a Maintainer), and the token of
-  the Mac step must be a Maintainer's. Without such rules the provenance check above is the only guard.
+  `desktop-upload` still works only if the tag was pushed by a Maintainer (the job acts for its pusher), and the
+  token of the Mac step must be a Maintainer's. Without such rules the provenance check above is the only guard.
 - **Testers** need at least Reporter access to the project to download from the release page.
 
 ### Versions
@@ -1183,8 +1184,7 @@ node scripts/desktop-release.mjs check --tag vX.Y.Z-rc.N
    `read -rs GITLAB_TOKEN && export GITLAB_TOKEN` before the command works too. The token goes only into the
    environment of the release child: never a command line, a file, the output or the shell history.
 
-   **Before `v*` tags are protected** (the CI upload refuses an unprotected tag, so there is nothing to publish
-   to), `pnpm release:mac X.Y.Z-rc.N --local` needs no token and uploads nothing: it builds the dmg in the same
+   **Without publishing** (for a quick local test), `pnpm release:mac X.Y.Z-rc.N --local` needs no token and uploads nothing: it builds the dmg in the same
    worktree (`pnpm install --frozen-lockfile --ignore-scripts`, then `desktop-package.mjs --installer --target
    darwin-arm64` with the origin project as release source), copies it to `~/Downloads` and prints its path and
    SHA-256. A local dmg has no `SHA256SUMS` and no release page.
@@ -1241,7 +1241,7 @@ The final release repeats steps 1 to 7 with `vX.Y.Z` on the commit the accepted 
 | `Release check failed for vX.Y.Z: ...` | A version or the CHANGELOG heading differs from the tag. Fix them on the default branch and tag again (a new rc) |
 | `SHA256SUMS.ci already published for <label>; tag a new rc instead.` | `desktop-upload` ran before for this label. Tag `-rc.N+1` |
 | `SHA256SUMS already published for <label>; tag a new rc instead.` | The Mac step ran before for this label, or someone else wrote `SHA256SUMS`. Find out which; tag `-rc.N+1` |
-| `Tag <tag> is not protected; protect v* tags first.` | `desktop-upload` ran for an unprotected tag. Protect `v*` (Once per project), then tag `-rc.N+1` |
+| `Tag <tag> points to a commit that is not on main; ...` | The tag is on a commit outside `main`. Merge to `main`, then tag `-rc.N+1` on `main` |
 | `PUT .../packages/generic/... failed with HTTP 4xx` naming a duplicate | That file name is already in the package (duplicates are denied). Do not delete it to retry; tag `-rc.N+1` |
 | `The CI upload for <label> is not finished; wait for desktop-upload.` | Run the Mac step after `desktop-upload` has passed |
 | `Uncommitted changes in the working tree; ...`, `HEAD is ..., not the commit of ...`, `Tag ... does not exist here; ...` | The Mac or release checkout is not a clean checkout of the tag (downloads and notes belong outside it). Fix it as the message says; nothing was built, uploaded or released |

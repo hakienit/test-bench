@@ -681,7 +681,7 @@ flowchart LR
 - `build-image` reaches its Docker-in-Docker service over TLS on 2376 with client certificates; the runner
   must share `/certs/client` ([ADR 0006](adr/0006-image-build-reaches-dind-over-tls.md)).
 - Desktop installers, release tags only ([ADR 0019](adr/0019-desktop-installers-are-built-from-release-tags-and-published-by-the-releaser.md)):
-  `desktop-linux` and `desktop-windows` build after `check`, `desktop-upload` (protected tags only) puts both files and
+  `desktop-linux` and `desktop-windows` build after `check`, `desktop-upload` (tags on `main` only) puts both files and
   `SHA256SUMS.ci` into the generic package `test-bench-desktop/<tag without v>` with the job token. They declare no
   environment and get no secret. The macOS file, `SHA256SUMS` (written once from `SHA256SUMS.ci` plus the dmg line;
   generic duplicates are denied) and the release page come from the releaser (`scripts/desktop-release.mjs`), which

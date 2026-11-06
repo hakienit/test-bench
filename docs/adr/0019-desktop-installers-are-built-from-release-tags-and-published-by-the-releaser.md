@@ -23,8 +23,8 @@ the commit that `vX.Y.Z-rc.N` rehearsed ([architecture 9.7](../architecture.md#9
   enforces it before any build.
 - CI, tag pipelines only: `desktop-linux` (node image) and `desktop-windows` (a pinned image with Wine, cross-building
   with the Windows Node, Electron and keyring binaries) build after `check`; `desktop-upload` puts both files and a
-  two-line `SHA256SUMS.ci` into the project's generic package `test-bench-desktop/<label>` with the job token, only on
-  a protected tag. Each file name is written once: the package refuses duplicates, so no file can be replaced after
+  two-line `SHA256SUMS.ci` into the project's generic package `test-bench-desktop/<label>` with the job token, only for
+  a tag whose commit is on the default branch. Each file name is written once: the package refuses duplicates, so no file can be replaced after
   upload.
 - The PM's Mac (`desktop-release.mjs mac`): refuses a dirty tree or a HEAD that is not the tag, refuses unless every
   CI file in the package was uploaded by a pipeline of the tag's commit in this project and no other file is there,
@@ -41,8 +41,8 @@ the commit that `vX.Y.Z-rc.N` rehearsed ([architecture 9.7](../architecture.md#9
   The rc build is the final commit's content, as for hosted releases.
 - Harder: three build environments (Linux runner, Wine image, the Mac); the macOS step depends on one person and one
   machine. Electron, Node and the Wine image are now release dependencies to update. A checksum proves the file is the
-  one published, not who built it; a GitLab account that can push tags or upload packages can replace a build, so `v*`
-  tags stay protected (maintainers only).
+  one published, not who built it; a GitLab account that can push to `main` or upload packages can change a build. Only
+  tags on `main` publish (PM 2026-11-06, in place of protected tags, which need a Maintainer).
 - Unsigned: Gatekeeper and SmartScreen warn on first open; the install guide walks past them without turning them off.
 - An rc and its final release show the same version in Settings; on Linux, apt treats them as the same version
   (reinstall needed for a later rc).

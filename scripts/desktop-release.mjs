@@ -223,12 +223,19 @@ function originApi(env, git) {
   return gitlabFromRemote(url);
 }
 
-async function upload({ tag, dir }, { env, fetch, root, log }) {
+async function upload({ tag, dir }, { env, fetch, git, root, log }) {
   const { label } = parseTag(tag);
   if (!env.CI_JOB_TOKEN) throw new Error("upload runs only in GitLab CI (no CI_JOB_TOKEN).");
   if (!env.CI_API_V4_URL || !env.CI_PROJECT_ID) throw new Error("upload needs CI_API_V4_URL and CI_PROJECT_ID.");
   if (env.CI_COMMIT_TAG !== tag) throw new Error(`Tag ${tag} is not the tag of this pipeline (${env.CI_COMMIT_TAG ?? "none"}).`);
-  if (env.CI_COMMIT_REF_PROTECTED !== "true") throw new Error(`Tag ${tag} is not protected; protect v* tags first.`);
+  // Only what is on the default branch is published: a tag on any other commit is refused (PM 2026-11-06, in place
+  // of protected tags, which need a Maintainer).
+  const branch = env.CI_DEFAULT_BRANCH || "main";
+  if (!/^[0-9a-f]{40}$/.test(env.CI_COMMIT_SHA ?? "")) throw new Error("upload needs CI_COMMIT_SHA.");
+  if (git(["fetch", "--quiet", "origin", `refs/heads/${branch}`]) === null) throw new Error(`Cannot fetch ${branch} to check ${tag}.`);
+  if (git(["merge-base", "--is-ancestor", env.CI_COMMIT_SHA, "FETCH_HEAD"]) === null) {
+    throw new Error(`Tag ${tag} points to a commit that is not on ${branch}; publish only what is on ${branch}.`);
+  }
   if (!dir) throw new Error("upload needs --dir <dir>.");
   const files = ciFiles(label).map((name) => ({ name, path: join(resolve(root, dir), name) }));
   for (const { name, path } of files) if (!existsSync(path)) throw new Error(`${name} is missing in ${dir}.`);

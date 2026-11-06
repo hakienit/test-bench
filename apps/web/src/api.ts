@@ -25,6 +25,30 @@ export interface Repository {
   /** Hosted instances only. */
   presence?: Presence;
   git?: Git | null;
+  /** Local instances only: a repository Test Bench cloned from GitLab (TB-042). */
+  clone?: CloneView;
+}
+
+/** Local instances: the state of a clone made with the user's own git and SSH key. */
+export interface CloneView {
+  url: string;
+  host: string;
+  branch: string | null;
+  state: "cloning" | "cloned" | "failed" | "cancelled";
+  reason: string | null;
+  /** While cloning: "Connecting", "Receiving objects 42%". */
+  progress: string | null;
+  checkedOutBranch: string | null;
+  commit: string | null;
+  updatedAt: string | null;
+}
+
+export interface GitSetup {
+  git: { found: boolean; version: string | null };
+  ssh: { found: boolean; version: string | null };
+  host: string | null;
+  /** True when the desktop app can open its native folder dialog. */
+  folderPicker: boolean;
 }
 
 /** Hosted: whether the folder is a real directory on the VM, as the runner service sees it. */
@@ -132,6 +156,12 @@ export const api = {
   setRepositoryGit: (id: string, input: Input) => request<Repository>("PUT", `/repositories/${id}/git`, input),
   disconnectRepository: (id: string) => request<void>("DELETE", `/repositories/${id}/git`),
   repositoryJob: (id: string, kind: "clone" | "install" | "update") => request<Repository>("POST", `/repositories/${id}/git/jobs`, { kind }),
+  // Local instances only; a hosted server answers 404.
+  gitSetup: (url?: string) => request<GitSetup>("GET", "/git-setup" + (url ? "?url=" + encodeURIComponent(url) : "")),
+  pickFolder: () => request<{ path: string | null }>("POST", "/folder-picker"),
+  cloneRepository: (projectId: string, input: { name: string; url: string; parent: string; branch?: string }) =>
+    request<Repository>("POST", `/projects/${projectId}/repositories/clone`, input),
+  cancelClone: (id: string) => request<Repository>("POST", `/repositories/${id}/clone/cancel`),
   repositoryStates: (projectId: string) => request<RepositoryState[]>("GET", `/projects/${projectId}/repository-states`),
   secrets: (id: string) => request<SecretInfo[]>("GET", `/projects/${id}/secrets`),
   setSecret: (id: string, input: Input) => request<SecretInfo>("PUT", `/projects/${id}/secrets`, input),
@@ -176,6 +206,21 @@ export const MESSAGES: Record<string, string> = {
   "repository-busy": "A job for this repository is already running or waiting.",
   "repository-not-ready": "The repository's code is not on the VM yet. Check its state on the project's Repositories tab.",
   "runner-unavailable": "The runner service is not available. Ask an admin to check it.",
+  // Local clone from GitLab over SSH (TB-042).
+  "git-not-found": "Git is not installed or not on your PATH. Install Git, then try again.",
+  "ssh-not-found": "SSH is not installed or not on your PATH. Install an SSH client, then try again.",
+  "use-ssh": "Use the SSH address from GitLab's Clone button.",
+  "invalid-ssh-address": "Enter the SSH address from GitLab's Clone button, like git@gitlab.example.com:group/project.git.",
+  "invalid-repository-name": "The address must end in the project's name, like group/project.git.",
+  "not-absolute": "Enter a full path to a folder.",
+  "parent-not-found": "This folder does not exist.",
+  "parent-not-folder": "This is a file, not a folder.",
+  "parent-not-writable": "Test Bench cannot create a folder here.",
+  "inside-data-dir": "Choose a folder outside Test Bench's data directory.",
+  "folder-not-empty": "This folder already exists and is not empty. Choose another parent folder.",
+  "unknown-field": "The request had a field Test Bench does not accept.",
+  "picker-busy": "A folder dialog is already open.",
+  "not-cloning": "This clone has already ended.",
   // The "Already on the VM" form: invalid-location reads differently where only /data/repos/<name> runs suites.
   "invalid-location-hosted": "On this instance use /data/repos/<name>.",
 };

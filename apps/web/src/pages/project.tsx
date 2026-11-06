@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Download, KeyRound, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import { Download, GitBranch, KeyRound, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import {
   Badge,
   Button,
@@ -28,6 +28,8 @@ import { agentApi } from "../api-agent";
 import { useMe } from "../me-context";
 import { Integrations } from "./integrations";
 import { readLocation } from "../router";
+import { usePolling } from "../run-ui";
+import { CloneDialog, CloneStatus } from "./local-clone";
 import { Members } from "./members";
 import { AddRepositoryDialog, ExternalRepositories, HostedRepositories } from "./repositories";
 import { OfflineBanner, SharePanel, useShareStatus } from "./share";
@@ -60,10 +62,12 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   const shown = ["environments", "repositories", showSecrets && "secrets", showIntegrations && "integrations", showMembers && "members", showShare && "share"];
   const requestedTab = readLocation().query.get("tab");
   const defaultTab = shown.find((key) => key && key === requestedTab) || undefined;
-  const [dialog, setDialog] = useState<"environment" | "repository" | "secret" | null>(null);
+  const [dialog, setDialog] = useState<"environment" | "repository" | "clone" | "secret" | null>(null);
   const [secretTarget, setSecretTarget] = useState<SecretInfo | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [delivery, setDelivery] = useState<Repository | null>(null);
+  // Local: a clone from GitLab runs on the server; read it again every 2 s until it ends.
+  usePolling(!hosted && Boolean(repositories.data?.some((repo) => repo.clone?.state === "cloning")), repositories.reload, 2000);
 
   if (project.error)
     return (
@@ -199,10 +203,14 @@ export function ProjectPage({ projectId }: { projectId: string }) {
           ) : (
             <>
               {manage && (
-                <div>
+                <div className="flex flex-wrap gap-2">
                   <Button size="sm" onPress={() => setDialog("repository")}>
                     <Plus aria-hidden="true" />
                     Add repository
+                  </Button>
+                  <Button size="sm" variant="secondary" onPress={() => setDialog("clone")}>
+                    <GitBranch aria-hidden="true" />
+                    Clone from GitLab
                   </Button>
                 </div>
               )}
@@ -226,7 +234,10 @@ export function ProjectPage({ projectId }: { projectId: string }) {
                     {(repo) => (
                       <Row id={repo.id}>
                         <Cell className="font-semibold">{repo.name}</Cell>
-                        <Cell className="[overflow-wrap:anywhere]">{repo.location}</Cell>
+                        <Cell className="[overflow-wrap:anywhere]">
+                          {repo.location}
+                          {repo.clone && <CloneStatus repository={repo} clone={repo.clone} onChange={repositories.reload} />}
+                        </Cell>
                         <Cell>
                           <div className="flex flex-wrap gap-1">
                             {repo.protectedBranches.map((branch) => (
@@ -387,6 +398,9 @@ export function ProjectPage({ projectId }: { projectId: string }) {
           onOpenChange={(open) => setDialog(open ? "repository" : null)}
           onAdded={repositories.reload}
         />
+      )}
+      {!hosted && dialog === "clone" && (
+        <CloneDialog projectId={projectId} onClose={() => setDialog(null)} onCloned={repositories.reload} />
       )}
       <FormDialog
         title="Add repository"

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   auditGit,
   branch as repositoryBranchName,
+  cloneView,
   createRepository,
   type Db,
   deleteRepositoryGit,
@@ -23,6 +24,7 @@ import {
   InputError,
   insertRepositoryGit,
   listRepositories,
+  listRepositoryClones,
   listRepositoryGit,
   memberRole,
   presenceOf,
@@ -107,7 +109,7 @@ function allowedUrl(c: ApiContext, value: unknown): string {
 }
 
 /** A git branch name that also holds the repository rule (`validate.branch`, stricter than git's); else null. */
-function repositoryBranch(name: string | null): string | null {
+export function repositoryBranch(name: string | null): string | null {
   try {
     return name === null ? null : repositoryBranchName(name, "defaultBranch");
   } catch {
@@ -567,11 +569,20 @@ export const repositoryJob: Handler = hosted(async (c, [id], request) => {
   return one(c, repository);
 });
 
-/** GET projects/:id/repositories: unchanged locally; hosted adds presence and the connection. */
+/** GET projects/:id/repositories: locally a cloned repository adds its clone (TB-042); hosted adds presence and the connection. */
 export const listProjectRepositories: Handler = (c, [projectId]) => {
   const repositories = listRepositories(c.db, projectId!);
-  return c.user ? hostedShape(c, projectId!, repositories) : repositories;
+  return c.user ? hostedShape(c, projectId!, repositories) : localShape(c, projectId!, repositories);
 };
+
+/** The local repository shape: a repository Test Bench cloned (TB-042) adds its clone; every other row is as before. */
+export function localShape(c: ApiContext, projectId: string, repositories: Repository[]) {
+  const clones = listRepositoryClones(c.db, projectId);
+  return repositories.map((repository) => {
+    const clone = clones.get(repository.id);
+    return clone ? { ...repository, clone: cloneView(clone, c.runs.cloneProgress(repository.id)) } : repository;
+  });
+}
 
 /** GET projects/:id/repository-states: five codes per repository, for every member (external accounts too). */
 export const listRepositoryStates: Handler = hosted(async (c, [projectId]) => {

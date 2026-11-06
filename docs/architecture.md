@@ -143,14 +143,14 @@ directories of repositories connected to GitLab, ADR 0007; never edited by hand)
 
 ### Schema
 
-The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 11 steps). Each step runs
+The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 12 steps). Each step runs
 under `BEGIN IMMEDIATE` and is skipped if another process already applied it. `projects`, `users` and
 `roles` carry a `workspace_id` (default `local`); every other table hangs off a project, so a later
 multi-workspace mode can partition data from there.
 
 | Area | Tables |
 | ---- | ------ |
-| Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9) |
+| Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine` |
 | Test management | `cases`, `case_versions`, `requirements`, `case_requirements`, `plans`, `cycles`, `cycle_items`, `defects` |
 | AI | `agent_jobs`, `agent_events` |
@@ -179,6 +179,13 @@ Migration 11 (TB-032, [ADR 0018](adr/0018-shared-cases-are-json-files-in-a-folde
 local-only tables `share_folders` (one shared folder per project, its shared project ID and the last sync result) and
 `share_state` (per shared case or requirement: the content hash at the last sync and a state such as `conflict`). No
 existing value is rewritten except the backfill.
+
+Migration 12 (TB-042, [ADR 0022](adr/0022-local-mode-clones-over-ssh-with-the-users-own-git-and-key.md)) creates the
+local-only table `repository_clones` (one row per repository Test Bench cloned: the address as typed, the branch
+asked for, `state`, `reason`, `cleanup` (what a failed clone must undo, set only once it starts writing),
+`folder_id` (the target folder's device and inode, so cleanup never touches a folder replaced since), the
+checked-out branch, the commit and `updated_at`). It holds no
+credential column, and `state` has no CHECK so later states need no migration. No existing row changes.
 
 Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
 latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run
@@ -315,6 +322,22 @@ the git config holds no key outside a fixed list. Members see `Cleaned up git da
   clone.
 - **Audit.** `repository.update` with `trigger` (`manual`, `run`, `branch-change`) and the outcome; a run's update and
   install name the `runId` instead of an account. `repository.branch-change` records the save itself; `repository.update` also records `pruned` and, when true, the sizes before and after in bytes.
+
+### Repository from GitLab (local)
+
+Local mode only (TB-042, [ADR 0022](adr/0022-local-mode-clones-over-ssh-with-the-users-own-git-and-key.md)); a
+hosted instance answers 404 on every route below. The tester enters a GitLab SSH address and a parent folder (the
+desktop app's **Choose folder** asks the shell for the native dialog through the server; `pnpm start` has a typed
+path only). The server checks the address, the parent and that `git` and `ssh` are on its PATH, creates the
+repository row with location `<parent>/<repository name>` and a `repository_clones` row in one transaction (a
+second clone of the same folder gets `409 folder-in-use`), and answers `cloning`. The job runs beside runs, not in the
+run slot: `git ls-remote` first (access, host key, branch; nothing on disk yet), then `git clone`, then `rev-parse` for
+the branch and commit; without a branch, the checked-out branch becomes the repository's default branch. Progress
+lives in memory and is shown while the row is `cloning`. A failure or cancel removes what the clone wrote; a server
+stopped mid-clone marks it `failed: interrupted` and cleans at the next start. git runs with the user's own
+configuration, hooks, fsmonitor, LFS filters, submodules and every transport but ssh turned off on the command line,
+and `BatchMode=yes`, so no call waits for input. Nothing is installed after a clone. Deleting the repository keeps the
+folder. Audit: `repository.clone` with the outcome.
 
 ### CI ingest
 
@@ -475,6 +498,7 @@ the account may do; the server checks every call regardless.
 | Test tools | Child processes get only the variables and secrets of their suite; output is redacted. Hosted: each run executes in its own container (ADR 0005): uid 1000, no capability, its own PID and network namespace, only its repository, its own scratch and artifact folders and its repository's own Playwright browsers mounted. It cannot read the vault passphrase, the admin password, the database, backups or other projects' folders, cannot see the server's processes, cannot reach the server's or Caddy's loopback ports, the `pdf` socket, the instance metadata endpoint or Azure's host endpoint (168.63.129.16). It reaches every other address the VM reaches (the VM itself and Caddy's published 80 and 443 included, as any client could), may write into its own repository checkout, and leaves nothing behind for the next run. Its short root start stage gets a constant environment and blocks the two addresses; the suite's variables and secrets reach the command only after the drop to uid 1000, from a 0600 file in the run's scratch folder; without the confinement check the run ends `confinement-failed`. The server reads files a run could have written only as regular files whose real path, checked on the open descriptor, is inside the run's folder or the repository |
 | Run launcher (hosted) | The `runner` service alone holds the Docker socket: uid 1000 with the socket's group, no capability, no network, read-only; accepts two request types from `app` over a Unix socket, `POST /run` and `POST /job` (closed operation set, exact keys per operation, commands built from fixed paths, never an argument list from `app`), plus the read-only `GET /repositories` and `GET /repositories/<name>` (an untrusted `.git/config` is read through `readContained` and parsed fail-closed) and `GET /idle[?run=<id>]`, which answers 200 only once the Engine confirmed that request's containers removed (ADR 0012); refuses new containers while a removal is unconfirmed; builds each container from a fixed template, mounts only subpaths of the data volume, and prepares repositories and browsers in the same kind of container (`docker compose exec runner`); no project code runs in `app` |
 | GitLab tokens (hosted) | ADR 0007: sent only to hosts in `--git-hosts`; decrypted only for a fetch and handed over in the job's 0600 `run.env`; only the network git calls of the fetch container get it, as a host-scoped header; that container mounts no checkout and runs no project code. `/data/git/<folder>` is never mounted into run, install or browser containers, and only read-only into the checkout container, so a `.git` a run plants is never read. Output is redacted before it is stored |
+| GitLab clone (local) | ADR 0022: the user's own git, `~/.ssh` and agent; Test Bench reads, passes on and stores no credential. Only the clone's git children get the agent socket (`--ssh-auth-sock`), never suites or agents; `BatchMode=yes` and `GIT_TERMINAL_PROMPT=0`, stdin closed; hooks, fsmonitor, LFS filters, submodules, credential helpers and every transport but ssh off on the command line; never `push`. Routes absent on hosted instances |
 | Uploaded files | Parsed in a permission-restricted worker with limits |
 | PDF printing (hosted) | Chromium sandbox on, in the separate `pdf` container: no network, data or secrets, no capability except `SYS_CHROOT` (unusable by uid 1000), read-only; `app` reaches its socket over a read-only mount; `app` keeps Docker's default seccomp |
 | AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates |
@@ -495,6 +519,7 @@ the account may do; the server checks every call regardless.
 | `--pdf-socket <path>` | unset | Hosted: print PDFs through the `pdf` container's socket instead of a local browser; `entrypoint.sh` passes `/run/pdf/print.sock` |
 | `--run-socket <path>` | unset | Run suites through the `runner` service's socket, one container per run (ADR 0005); `entrypoint.sh` passes `/run/runner/run.sock`. With `--public-origin` and without it, runs end `runner-unavailable` |
 | `--git-hosts <host[,host...]>` | empty | Hosted: hosts (`host` or `host:port`; a `:443` entry is accepted and its port dropped) a GitLab token may be sent to; empty refuses every connect with `host-not-allowed`; ignored without `--public-origin` |
+| `--ssh-auth-sock <path>` | unset | Local: the user's SSH agent socket, given only to the git children of a clone (ADR 0022); the desktop shell passes its login shell's `SSH_AUTH_SOCK`, `test-bench start` its own; ignored unless absolute, and with `--public-origin` |
 
 ### Container environment (`deploy/entrypoint.sh`)
 

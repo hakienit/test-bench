@@ -25,6 +25,7 @@ import { detectProviders, recordVerification, runEscapeProbe } from "@test-bench
 import { parseResultFile } from "@test-bench/runners";
 import { KeyringProvider, MAX_SECRET_BYTES, PassphraseProvider, passphraseSalt, Vault } from "@test-bench/vault";
 import { serveMcp } from "./mcp.ts";
+import { serverArgs } from "./server-args.ts";
 
 const [command = "help", ...args] = process.argv.slice(2);
 
@@ -55,8 +56,9 @@ function projectId(db: Db, name: string): string {
 }
 
 function start() {
-  // The server starts with only the safe variables, so no credential in this shell reaches it.
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.resolve("@test-bench/server/main")), ...args], {
+  // The server starts with only the safe variables, so no credential in this shell reaches it; the SSH agent socket
+  // goes as an argument, for clone git children only (ADR 0022).
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.resolve("@test-bench/server/main")), ...serverArgs(args, process.env)], {
     env: safeEnvironment(process.env),
     stdio: [args.includes("--passphrase-stdin") ? "pipe" : "ignore", "inherit", "inherit"],
     shell: false,
@@ -222,8 +224,9 @@ async function mcp() {
 
 const HELP = `test-bench <command>
 
-  start [--port 4319] [--data-dir <dir>] [--passphrase-stdin]
-        Start the dashboard on 127.0.0.1 and print the sign-in link.
+  start [--port 4319] [--data-dir <dir>] [--passphrase-stdin] [--ssh-auth-sock <path>]
+        Start the dashboard on 127.0.0.1 and print the sign-in link. The SSH agent socket for GitLab
+        clones defaults to SSH_AUTH_SOCK.
   doctor [--verify <provider>] [--model <model>]
         Check Node, SQLite, the data directory, the OS keystore and AI providers; --verify runs a
         provider's escape probe (one short agent call) and records the result.

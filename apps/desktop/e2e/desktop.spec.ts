@@ -463,6 +463,11 @@ test("AC28: after the app and server were killed during a run, the next start wo
   // its error screen), and the run's suite process, which the server would see end and record, is still alive.
   killProcess(servers[0]!.pid);
   await expect.poll(() => alive(servers[0]!.pid), { message: "the server to be gone" }).toBe(false);
+  // The app survives the server's death and says so: it shows its error screen instead of quitting by itself
+  // (destroying the last window before the launcher is shown would end the app).
+  const stopped = await launcher(first.app);
+  await expect(stopped.locator("#error-message")).toContainText("Test Bench stopped unexpectedly");
+  expect(alive(appPid), "the app is still running").toBe(true);
   killTree(appPid);
   await exitWithin(first.app);
   killTree(tree.worker);

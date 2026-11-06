@@ -75,6 +75,24 @@ export const REASONS: Record<string, string> = {
     "The job ran out of memory and was stopped. Ask whoever operates the VM to raise TB_JOB_MEMORY, or use a smaller repository or branch.",
 };
 
+/** Local clone from GitLab over SSH (TB-042): why a clone failed. `{host}` is the clone's GitLab host; TB-043 reuses these for updates. */
+export const CLONE_REASONS: Record<string, string> = {
+  "ssh-key-missing":
+    "{host} did not accept an SSH key from this computer. Add your SSH key to GitLab, load it with ssh-add, and check that ssh -T git@{host} works in a terminal.",
+  "host-key-unknown": "This computer does not trust {host} yet. Run ssh -T git@{host} once in a terminal, check the fingerprint, and accept it.",
+  "host-key-changed": "The key of {host} differs from the one this computer trusts. Do not continue until a GitLab admin confirms the change.",
+  "repository-not-found": "GitLab found no project at this address that your key can read. The project may not exist, or your key has no access to it.",
+  "branch-not-found": "The branch does not exist in GitLab.",
+  "network-failed": "{host} could not be reached from this computer.",
+  "folder-not-empty": "The folder was filled by something else before the clone could start. Choose an empty folder.",
+  timeout: "Cloning took longer than 30 minutes and was stopped.",
+  interrupted: "Test Bench stopped during the clone. Delete this repository and clone again.",
+  "clone-failed": "Cloning failed. Run the same clone in a terminal to see git's message.",
+};
+
+export const cloneReasonText = (reason: string | null, host: string) =>
+  ((reason && CLONE_REASONS[reason]) || CLONE_REASONS["clone-failed"]!).replaceAll("{host}", host);
+
 /** Wording of a failed update, used when the code is on the VM; the other reasons keep `REASONS`. */
 export const UPDATE_REASONS: Record<string, string> = {
   "update-failed": "Updating from GitLab failed.",

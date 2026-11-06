@@ -23,7 +23,7 @@ import { HttpError, readJson } from "./http.ts";
 
 const running = new Set<string>();
 
-const localOnly =
+export const localOnly =
   (handler: Handler): Handler =>
   (c, params, request) => {
     if (c.user) throw new HttpError(404, "not-found");

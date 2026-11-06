@@ -72,6 +72,11 @@ const EXPECTED: Record<string, string> = {
   "PUT projects/:id/share": "user",
   "POST projects/:id/share/sync": "user",
   "POST share/join": "user",
+  // TB-042: GitLab clone is local mode only; every account reaches the handler, which answers 404 on a hosted instance.
+  "GET git-setup": "user",
+  "POST folder-picker": "user",
+  "POST projects/:id/repositories/clone": "user",
+  "POST repositories/:id/clone/cancel": "user",
 };
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {

@@ -35,6 +35,11 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", /^share\/join$/, "user"],
   ["GET PUT DELETE", new RegExp(`^${P}/share$`), "user"],
   ["POST", new RegExp(`^${P}/share/(sync|resolve)$`), "user"],
+  // TB-042: GitLab clone is local mode only; every account reaches the handler, which answers 404.
+  ["GET", /^git-setup$/, "user"],
+  ["POST", /^folder-picker$/, "user"],
+  ["POST", new RegExp(`^${P}/repositories/clone$`), "user"],
+  ["POST", new RegExp(`^repositories/${ID}/clone/cancel$`), "user"],
   ["DELETE", new RegExp(`^${P}$`), "admin"],
 
   // Project settings, secrets and integrations

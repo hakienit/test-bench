@@ -1,11 +1,12 @@
 // Server entry. Start it through `test-bench start`, which spawns it with a credential-free environment.
 import { readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   bootstrapAdmin,
+  CONTROL,
   type Db,
   countUsers,
   DataDirError,
@@ -30,6 +31,7 @@ import {
 import { sweepScratch } from "@test-bench/runners";
 import { AgentManager } from "./agent.ts";
 import { RunManager } from "./runs.ts";
+import { recoverClones, shellFolderPicker } from "./local-clone.ts";
 import { createBenchServer, HOST } from "./server.ts";
 import { syncAllShared } from "./share.ts";
 
@@ -63,6 +65,9 @@ const { values } = parseArgs({
     "run-socket": { type: "string" },
     // Hosted: hosts a GitLab token may be sent to (TB-003, VM setting TB_GIT_HOSTS); "" refuses every connect.
     "git-hosts": { type: "string" },
+    // Local: the user's SSH agent socket, given only to the git children of a clone (TB-042, ADR 0022). Never put into
+    // process.env, so suites and agents never see it.
+    "ssh-auth-sock": { type: "string" },
     "insecure-memory-key": { type: "boolean", default: false },
     "insecure-token": { type: "string" },
     // Tests: text-agent.mjs and write-agent.mjs in this folder stand in for real agent CLIs.
@@ -79,6 +84,10 @@ if (publicOrigin === undefined && (values["bootstrap-admin"] !== undefined || va
   fail("--bootstrap-admin is for hosted instances: it needs --public-origin.");
 
 const gitHosts = gitHostList(values["git-hosts"] ?? "") ?? fail("--git-hosts must be host names such as gitlab.example.com.");
+// Ignored (no failure) unless an absolute path without control characters, and on hosted instances.
+const sshSocket = values["ssh-auth-sock"];
+const sshAuthSock =
+  publicOrigin === undefined && sshSocket && sshSocket.length <= 1024 && isAbsolute(sshSocket) && !CONTROL.test(sshSocket) ? sshSocket : undefined;
 
 let dataDir: string;
 try {
@@ -162,6 +171,10 @@ const runs = new RunManager(db, vault, dataDir, {
 });
 // Hosted: scratch folders kept by an earlier process (ADR 0012). Listed now, before any request can start a run or job.
 if (publicOrigin && values["run-socket"]) void sweepScratch(values["run-socket"], join(dataDir, "tmp"));
+// Local: clones cut off by a stop end failed/interrupted now; their folders are cleaned in the background (TB-042).
+if (publicOrigin === undefined) void recoverClones(db);
+// Local, started by the desktop shell: its native folder dialog over the IPC channel (TB-042).
+const picker = publicOrigin === undefined && process.send ? shellFolderPicker((message) => process.connected && (process.send!(message), true)) : null;
 const agent = new AgentManager(db, vault, runs, dataDir);
 if (values["insecure-agent-scripts"]) {
   const dir = resolve(values["insecure-agent-scripts"]);
@@ -193,6 +206,8 @@ const { server, token, origin } = createBenchServer({
   pdfSocket: values["pdf-socket"],
   // Connections exist only on hosted instances.
   gitHosts: publicOrigin ? gitHosts : [],
+  sshAuthSock,
+  pickFolder: picker ? () => picker.pick() : undefined,
 });
 
 server.on("error", () => fail(`Port ${port} is busy or unavailable.`, 5));
@@ -215,11 +230,15 @@ let stopping = false;
 if (process.send) {
   process.on("message", (message: { type?: unknown } | null) => {
     if (message?.type === "shutdown") shutdown();
+    else if (message?.type === "picked-folder") void picker?.answer(message as { id?: unknown; path?: unknown });
     else if (message?.type === "status" && !stopping && process.connected)
       process.send!({ type: "status", runs: names("runs", "label", runs.pending().slice(0, 20)), jobs: names("agent_jobs", "title", agent.running()) });
   });
   // The shell is gone (quit or crash): nothing may outlive it.
-  process.on("disconnect", shutdown);
+  process.on("disconnect", () => {
+    picker?.lost();
+    shutdown();
+  });
   // The channel may have closed during the start's awaits, before the listener existed; the event fires only once.
   if (!process.connected) shutdown();
 }

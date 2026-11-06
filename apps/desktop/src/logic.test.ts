@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeWork, debugRequested, devArgs, externalUrl, keepTlsChecks, parseLoginPath, sameOrigin, serverEnvironment, startFailure, stopConfirmation } from "./logic.ts";
+import { execFileSync } from "node:child_process";
+import { activeWork, debugRequested, devArgs, externalUrl, keepTlsChecks, LOGIN_ENV_SCRIPT, parseLoginEnv, pickedFolder, sameOrigin, serverEnvironment, sshAuthSockArgs, startFailure, stopConfirmation } from "./logic.ts";
 
 test("dev switches are read after the first --, and never from a packaged app", () => {
   const argv = ["electron", "app", "--user-data-dir=x", "--", "--data-dir", "d", "--insecure-memory-key", "--insecure-agent-scripts", "a", "--passphrase", "--release-source", "http://127.0.0.1:9/api/v4/projects/1"];
@@ -32,11 +33,38 @@ test("the server gets the safe variables only, and the login shell's PATH when t
   assert.equal(serverEnvironment(source, "darwin", "/opt/homebrew/bin:/usr/bin").PATH, "/opt/homebrew/bin:/usr/bin");
 });
 
-test("the login shell's PATH is the line after the marker, whatever the start-up files printed", () => {
-  assert.equal(parseLoginPath("Welcome back\n__TEST_BENCH_PATH__\n/a:/b\n"), "/a:/b");
-  assert.equal(parseLoginPath("__TEST_BENCH_PATH__\r\n/a:/b\r\n"), "/a:/b");
-  assert.equal(parseLoginPath("/a:/b\n"), undefined);
-  assert.equal(parseLoginPath("__TEST_BENCH_PATH__\n"), undefined);
+test("the login shell's PATH and agent socket are the lines after their markers, whatever the start-up files printed", () => {
+  assert.deepEqual(parseLoginEnv("Welcome back\n__TEST_BENCH_PATH__\n/a:/b\n__TEST_BENCH_SSH_AUTH_SOCK__\n/tmp/agent.sock\n"), { path: "/a:/b", sshAuthSock: "/tmp/agent.sock" });
+  assert.deepEqual(parseLoginEnv("__TEST_BENCH_PATH__\r\n/a:/b\r\n__TEST_BENCH_SSH_AUTH_SOCK__\r\n/s\r\n"), { path: "/a:/b", sshAuthSock: "/s" });
+  // An unset variable prints nothing: the next line is the other marker, or the end.
+  assert.deepEqual(parseLoginEnv("__TEST_BENCH_PATH__\n/a:/b\n__TEST_BENCH_SSH_AUTH_SOCK__\n"), { path: "/a:/b" });
+  assert.deepEqual(parseLoginEnv("__TEST_BENCH_PATH__\n__TEST_BENCH_SSH_AUTH_SOCK__\n/s\n"), { sshAuthSock: "/s" });
+  assert.deepEqual(parseLoginEnv("/a:/b\n"), {});
+  assert.deepEqual(parseLoginEnv(""), {});
+});
+
+test("the login script prints both values through a real shell, and succeeds when the agent socket is unset", { skip: process.platform === "win32" }, () => {
+  const run = (env: NodeJS.ProcessEnv) => parseLoginEnv(execFileSync("/bin/sh", ["-c", LOGIN_ENV_SCRIPT], { env, encoding: "utf8" }));
+  assert.deepEqual(run({ PATH: "/usr/bin:/bin", SSH_AUTH_SOCK: "/tmp/agent.sock" }), { path: "/usr/bin:/bin", sshAuthSock: "/tmp/agent.sock" });
+  assert.deepEqual(run({ PATH: "/usr/bin:/bin" }), { path: "/usr/bin:/bin" });
+});
+
+test("the agent socket goes to the server as one argument: the login shell's, else the app's own", () => {
+  assert.deepEqual(sshAuthSockArgs("/login.sock", "/own.sock"), ["--ssh-auth-sock=/login.sock"]);
+  assert.deepEqual(sshAuthSockArgs(undefined, "/own.sock"), ["--ssh-auth-sock=/own.sock"]);
+  assert.deepEqual(sshAuthSockArgs(undefined, "-x"), ["--ssh-auth-sock=-x"], "a value like an option stays a value");
+  assert.deepEqual(sshAuthSockArgs(undefined, undefined), []);
+  assert.deepEqual(sshAuthSockArgs("", " "), []);
+  // Never in the environment: the server's variables are the safe set only.
+  assert.equal("SSH_AUTH_SOCK" in serverEnvironment({ PATH: "/usr/bin", SSH_AUTH_SOCK: "/own.sock" }, "darwin", "/a"), false);
+});
+
+test("a folder dialog's answer is its first absolute path, and null when cancelled or empty", () => {
+  const absolute = process.platform === "win32" ? "C:\\work" : "/work";
+  assert.equal(pickedFolder({ canceled: false, filePaths: [absolute, "/other"] }), absolute);
+  assert.equal(pickedFolder({ canceled: true, filePaths: [absolute] }), null);
+  assert.equal(pickedFolder({ canceled: false, filePaths: [] }), null);
+  assert.equal(pickedFolder({ canceled: false, filePaths: ["relative/work"] }), null);
 });
 
 test("only http and https links go to the system browser", () => {

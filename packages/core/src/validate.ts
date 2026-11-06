@@ -11,8 +11,8 @@ export class InputError extends Error {
   }
 }
 
-// Disallows C0/C1 control characters, which break logs and exports.
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+/** C0/C1 control characters, which break logs and exports. */
+export const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 
 export function text(value: unknown, field: string, max: number, required = true): string {
   if (value === undefined && !required) return "";
@@ -132,6 +132,45 @@ export function gitBranch(value: unknown, field = "branch"): string | null {
   )
     throw new InputError(field, "invalid-branch");
   return value;
+}
+
+// Local clones over SSH (TB-042, ADR 0022). The address goes to git after `--`; still an allowlist, so no option, other
+// transport (`ext::`, `file://`) or credential can pass.
+const SSH_USER = "[A-Za-z0-9_][A-Za-z0-9._-]{0,63}";
+const SSH_HOST = "[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*";
+const SSH_FORMS = [
+  new RegExp(`^ssh://(?:(?<user>${SSH_USER})@)?(?<host>${SSH_HOST})(?::(?<port>[0-9]{1,5}))?/(?<path>[^?#]+)$`),
+  new RegExp(`^(?<user>${SSH_USER})@(?<host>${SSH_HOST}):(?<path>[^/][^?#]*)$`),
+];
+const SSH_SEGMENT = /^[A-Za-z0-9._~-]+$/;
+const REPOSITORY_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
+
+/**
+ * A GitLab SSH address, `ssh://[user@]host[:port]/group/repo.git` or `user@host:group/repo.git`, stored as typed
+ * (trimmed). `host` is lower case without user or port; `name` is the last part without `.git`, the clone's folder.
+ */
+export function sshAddress(value: unknown, field = "url"): { url: string; host: string; name: string } {
+  if (typeof value !== "string" || !value.trim()) throw new InputError(field, "required");
+  const url = value.trim();
+  if (/^https:\/\//i.test(url)) throw new InputError(field, "use-ssh");
+  const match = url.length <= 1024 && !BLANK_OR_CONTROL.test(url) ? SSH_FORMS.map((form) => form.exec(url)).find(Boolean) : null;
+  const { host, port, path } = match?.groups ?? {};
+  if (!host || !path || host.length > 253 || (port !== undefined && (Number(port) < 1 || Number(port) > 65535))) throw new InputError(field, "invalid-ssh-address");
+  const segments = path.split("/");
+  if (!segments.every((segment) => SSH_SEGMENT.test(segment)) || segments.slice(0, -1).some((segment) => segment === "." || segment === ".."))
+    throw new InputError(field, "invalid-ssh-address");
+  const name = segments.at(-1)!.replace(/\.git$/, "");
+  if (!REPOSITORY_NAME.test(name) || name.endsWith(".")) throw new InputError(field, "invalid-repository-name");
+  return { url, host: host.toLowerCase(), name };
+}
+
+/** The folder a clone goes under: an absolute path (the server checks it exists and can be written). */
+export function parentFolder(value: unknown, field = "parent"): string {
+  if (typeof value !== "string" || !value.trim()) throw new InputError(field, "required");
+  const folder = value.trim();
+  if (folder.length > 1024 || CONTROL.test(folder)) throw new InputError(field, "invalid");
+  if (!isAbsolute(folder)) throw new InputError(field, "not-absolute");
+  return folder;
 }
 
 export function secretName(value: unknown, field = "name"): string {

@@ -53,6 +53,7 @@ import {
   setRepositoryGit,
 } from "./repositories.ts";
 import type { RunManager } from "./runs.ts";
+import { cancelClone, cloneRepository, gitSetup, pickFolder } from "./local-clone.ts";
 
 export interface ApiContext {
   db: Db;
@@ -68,6 +69,10 @@ export interface ApiContext {
   pdfSocket?: string;
   /** Hosted: hosts a GitLab token may be sent to (`--git-hosts`); empty or unset refuses every connect. */
   gitHosts?: string[];
+  /** Local: the user's SSH agent socket (`--ssh-auth-sock`), only for clone git children (ADR 0022). */
+  sshAuthSock?: string;
+  /** Local, started by the desktop shell: opens the native folder dialog; null when cancelled. */
+  pickFolder?: () => Promise<string | null>;
 }
 
 /** A binary answer (run screenshots) instead of JSON. */
@@ -240,6 +245,11 @@ export const routes: Route[] = [
   ["DELETE", new RegExp(`^/api/v1/repositories/${ID}/git$`), disconnectRepository, 204],
   ["POST", new RegExp(`^/api/v1/repositories/${ID}/git/jobs$`), repositoryJob, 202],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/repository-states$`), listRepositoryStates],
+  // Local clones over SSH (TB-042); a hosted instance answers 404.
+  ["GET", /^\/api\/v1\/git-setup$/, gitSetup],
+  ["POST", /^\/api\/v1\/folder-picker$/, pickFolder],
+  ["POST", new RegExp(`^/api/v1/projects/${ID}/repositories/clone$`), cloneRepository, 201],
+  ["POST", new RegExp(`^/api/v1/repositories/${ID}/clone/cancel$`), cancelClone],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/secrets$`), (c, [id]) => c.vault.list(id!)],
   [
     "PUT",

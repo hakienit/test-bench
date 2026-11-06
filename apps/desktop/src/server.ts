@@ -84,6 +84,20 @@ export class Server {
   }
 
   /**
+   * Answers the server's `pick-folder` requests (ADR 0022) with `{ type: "picked-folder", id, path }`, the path from
+   * `pick` or null. The server validates the path again and accepts it only for its pending id.
+   */
+  onPickFolder(pick: () => Promise<string | null>) {
+    this.child.on("message", (message) => {
+      const m = message as { type?: unknown; id?: unknown };
+      if (m?.type !== "pick-folder" || !Number.isSafeInteger(m.id)) return;
+      void pick()
+        .catch(() => null)
+        .then((path) => this.child.connected && this.child.send({ type: "picked-folder", id: m.id, path }, () => undefined));
+    });
+  }
+
+  /**
    * What a shutdown would cancel. Empty before the server is ready and after it ended; undefined when the ready
    * server does not answer in time or the message cannot be sent (the caller then asks, TB-030 F5).
    */

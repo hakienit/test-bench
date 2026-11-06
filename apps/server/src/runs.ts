@@ -7,6 +7,7 @@ import {
   type Db,
   getEnvironment,
   getRepository,
+  getRepositoryClone,
   getRepositoryGit,
   gitReady,
   getRun,
@@ -61,10 +62,14 @@ interface RepositoryJob {
   dropped: () => void;
 }
 
-/** False when a connected repository's code is not on the VM yet; true for every other repository. */
+/**
+ * False when a connected repository's code is not on the VM yet, or a local clone (TB-042) has not ended `cloned`:
+ * while it clones, its cleanup may remove the folder under a run. True for every other repository.
+ */
 function repositoryReady(db: Db, repositoryId: string | null): boolean {
   const git = repositoryId ? getRepositoryGit(db, repositoryId) : null;
-  return !git || gitReady(git);
+  const clone = repositoryId ? getRepositoryClone(db, repositoryId) : null;
+  return (!git || gitReady(git)) && (!clone || clone.state === "cloned");
 }
 
 /**
@@ -90,6 +95,8 @@ export class RunManager {
   private activeJob: { repositoryId: string; controller: AbortController } | null = null;
   /** The repository whose code the active run is updating or installing (TB-004): busy like a lane job. */
   private updating: string | null = null;
+  /** Local clones (TB-042): beside runs, not in the slot; at most one per repository; progress in memory only. */
+  private clones = new Map<string, { controller: AbortController; progress: string | null; done: Promise<void> }>();
   private readonly confinement: { socket?: string; required?: boolean; gitHosts?: readonly string[] };
 
   /**
@@ -122,14 +129,44 @@ export class RunManager {
     return [...(this.active ? [this.active.runId] : []), ...this.queued()];
   }
 
-  /** Resolves when no run or repository job is active and both queues are empty (tests and shutdown). */
+  /** Resolves when no run, repository job or clone is active and both queues are empty (tests and shutdown). */
   async whenIdle(): Promise<void> {
-    while (this.active || this.queue.length || this.activeJob || this.jobs.length) await this.idle;
+    while (this.active || this.queue.length || this.activeJob || this.jobs.length || this.clones.size)
+      await Promise.all([this.idle, ...[...this.clones.values()].map((clone) => clone.done)]);
   }
 
-  /** True while a job of this repository waits or runs, or a run updates its code. */
+  /** True while a job of this repository waits or runs, a run updates its code, or it is being cloned. */
   repositoryBusy(repositoryId: string): boolean {
-    return this.updating === repositoryId || this.activeJob?.repositoryId === repositoryId || this.jobs.some((job) => job.repositoryId === repositoryId);
+    return (
+      this.updating === repositoryId ||
+      this.activeJob?.repositoryId === repositoryId ||
+      this.jobs.some((job) => job.repositoryId === repositoryId) ||
+      this.clones.has(repositoryId)
+    );
+  }
+
+  /**
+   * Starts a local clone (TB-042) at once, beside runs. `work` records its own outcome; it gets the abort reason
+   * "cancelled" (cancelClone) or "interrupted" (stop).
+   */
+  startClone(repositoryId: string, work: (signal: AbortSignal, progress: (text: string) => void) => Promise<void>): void {
+    if (this.repositoryBusy(repositoryId)) throw new HttpError(409, "repository-busy");
+    const clone = { controller: new AbortController(), progress: null as string | null, done: Promise.resolve() };
+    this.clones.set(repositoryId, clone);
+    clone.done = work(clone.controller.signal, (text) => (clone.progress = text))
+      .catch(() => {})
+      .finally(() => this.clones.delete(repositoryId));
+  }
+
+  /** False when no clone of the repository runs. */
+  cancelClone(repositoryId: string): boolean {
+    const clone = this.clones.get(repositoryId);
+    clone?.controller.abort("cancelled");
+    return Boolean(clone);
+  }
+
+  cloneProgress(repositoryId: string): string | null {
+    return this.clones.get(repositoryId)?.progress ?? null;
   }
 
   /**
@@ -236,6 +273,7 @@ export class RunManager {
     this.jobs = [];
     this.active?.controller.abort();
     this.activeJob?.controller.abort();
+    for (const clone of this.clones.values()) clone.controller.abort("interrupted");
     return this.whenIdle();
   }
 

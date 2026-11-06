@@ -111,16 +111,24 @@ Projects page to create a project from a folder a teammate set up.
 
 - Prefer a folder inside the project's git repository: commit and push the files as you do code. A
   OneDrive or SharePoint folder also works, but its client can leave conflicted copies.
-- Test Bench only reads and writes the files. It never runs git or the sync client and never shares
-  secrets, runs, results, plans, cycles or defects.
+- Test Bench only reads and writes the files in the shared folder. It never runs git or the sync client on
+  it and never shares secrets, runs, results, plans, cycles or defects.
 - Everyone with access to the folder can read the case text: never type passwords into cases.
 - Test Bench syncs at start, on each case save and with **Sync now**. A case changed by two testers is
   shown as a conflict to resolve with **Keep mine** or **Take theirs**; both versions stay in its history.
 
+### Cloning from GitLab (local mode)
+
+On the project's Repositories tab, **Clone from GitLab** clones a repository over SSH into a folder you choose
+(ADR 0022). Set up git, an SSH client and your GitLab SSH key first: `ssh -T git@<your GitLab host>` must work in a
+terminal without a question. Test Bench uses your own git and SSH configuration and SSH agent, never asks for,
+reads or stores a key, token or password, never pushes and never installs dependencies. Deleting the repository in
+Test Bench keeps the folder.
+
 ## Adding a project
 
 1. **Projects → New project**, then add its environments (base URL and allowed origins), the local
-   repository folder and its secrets.
+   repository folder (or **Clone from GitLab**, above) and its secrets.
 2. **Runs → Add suite** for each test command: tool (Vitest, Playwright, Lighthouse CI), working
    directory, targets (`id: arguments` per line), plain variables, the secrets the run receives and the
    URL keys that must stay inside the environment's allowed origins. Optionally pin a package script so a

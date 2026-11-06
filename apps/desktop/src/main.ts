@@ -8,8 +8,8 @@ import { basename, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, session, shell, type MenuItemConstructorOptions } from "electron";
 import {
-  debugRequested, devArgs, EXIT, externalUrl, FIRST_PORT, LAST_PORT, type LauncherState, LOGIN_PATH_SCRIPT, MIN_PASSPHRASE,
-  keepTlsChecks, parseLoginPath, sameOrigin, serverEnvironment, startFailure, stopConfirmation,
+  debugRequested, devArgs, EXIT, externalUrl, FIRST_PORT, LAST_PORT, type LauncherState, LOGIN_ENV_SCRIPT, MIN_PASSPHRASE,
+  keepTlsChecks, parseLoginEnv, pickedFolder, sameOrigin, serverEnvironment, sshAuthSockArgs, startFailure, stopConfirmation,
 } from "./logic.ts";
 import { Server, type Ready } from "./server.ts";
 import {
@@ -190,12 +190,28 @@ function freePort(from: number): Promise<number | undefined> {
   });
 }
 
-// A launch from the Dock or Start menu gets a smaller PATH than a terminal; the user's login shell knows the real one.
-function loginPath(): Promise<string | undefined> {
-  if (WINDOWS || !app.isPackaged) return Promise.resolve(undefined);
+// A launch from the Dock or Start menu gets a smaller PATH than a terminal, and may get no SSH agent socket; the user's
+// login shell knows the real ones.
+function loginEnv(): Promise<{ path?: string; sshAuthSock?: string }> {
+  if (WINDOWS || !app.isPackaged) return Promise.resolve({});
   return new Promise((done) =>
-    execFile(process.env.SHELL || "/bin/sh", ["-ilc", LOGIN_PATH_SCRIPT], { timeout: 5000, encoding: "utf8" }, (error, out) => done(error ? undefined : parseLoginPath(out))),
+    execFile(process.env.SHELL || "/bin/sh", ["-ilc", LOGIN_ENV_SCRIPT], { timeout: 5000, encoding: "utf8" }, (error, out) => done(error ? {} : parseLoginEnv(out))),
   );
+}
+
+let picking = false;
+
+/** The native folder dialog on the dashboard, for the clone form (ADR 0022); null when cancelled, busy or no dashboard. */
+async function pickFolder(): Promise<string | null> {
+  const window = dashboard;
+  if (!window || window.isDestroyed() || picking) return null;
+  picking = true;
+  try {
+    // Through the module object, so that a test can replace it.
+    return pickedFolder(await dialog.showOpenDialog(window, { title: "Choose the parent folder", buttonLabel: "Choose", properties: ["openDirectory", "createDirectory"] }));
+  } finally {
+    picking = false;
+  }
 }
 
 function runtime() {
@@ -214,7 +230,8 @@ async function begin(passphrase?: string) {
   starting = true;
   show({ screen: "starting" });
   try {
-    const env = serverEnvironment(process.env, process.platform, await loginPath());
+    const login = await loginEnv();
+    const env = serverEnvironment(process.env, process.platform, login.path);
     let port = await freePort(FIRST_PORT);
     for (;;) {
       if (quitting) return;
@@ -224,6 +241,7 @@ async function begin(passphrase?: string) {
       if (dev.memoryKey) args.push("--insecure-memory-key");
       if (dev.agentScripts) args.push("--insecure-agent-scripts", dev.agentScripts);
       if (passphrase !== undefined) args.push("--passphrase-stdin");
+      args.push(...sshAuthSockArgs(login.sshAuthSock, process.env.SSH_AUTH_SOCK));
       const started = new Server({ ...runtime(), args, env, cwd: homedir(), passphrase });
       server = started;
       const outcome = await started.outcome;
@@ -244,6 +262,7 @@ async function begin(passphrase?: string) {
 
 function opened(started: Server, info: Ready) {
   ready = info;
+  started.onPickFolder(pickFolder);
   // The token goes into the window's session directly: never into an address, a log or an argument (criteria 3, 4).
   void session.defaultSession.cookies
     .set({ url: info.origin, name: "test_bench_session", value: info.token, path: "/", httpOnly: true, sameSite: "strict" })

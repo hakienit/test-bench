@@ -11,12 +11,15 @@ export interface ProcessResult {
 /**
  * Splits output into lines per stream. Past `maxBytes` (both streams together) it drops the rest and
  * calls `onLimit` once. Shared by local runs and runs streamed back from the hosted launcher.
+ * `splitCarriageReturn`: a lone `\r` ends a line too (git's progress redraws one line with it).
  */
 export function lineReader(
   maxBytes: number,
   onLine: (line: string, stream: "stdout" | "stderr") => void,
   onLimit: () => void,
+  splitCarriageReturn = false,
 ) {
+  const breaks = splitCarriageReturn ? /\r\n?|\n/ : /\r?\n/;
   let bytes = 0;
   let limited = false;
   const buffers = { stdout: "", stderr: "" };
@@ -31,7 +34,7 @@ export function lineReader(
         return;
       }
       buffers[stream] += chunk;
-      const lines = buffers[stream].split(/\r?\n/);
+      const lines = buffers[stream].split(breaks);
       buffers[stream] = lines.pop() ?? "";
       for (const line of lines) onLine(line, stream);
     },
@@ -54,6 +57,10 @@ export function runProcess(options: {
   maxOutputBytes: number;
   signal: AbortSignal;
   onLine: (line: string, stream: "stdout" | "stderr") => void;
+  /** A lone `\r` ends a line too; off by default. */
+  splitCarriageReturn?: boolean;
+  /** Called with the child's pid, which is also its process group id outside Windows. */
+  onSpawn?: (pid: number) => void;
 }): Promise<ProcessResult> {
   return new Promise((resolve) => {
     if (options.signal.aborted) return resolve({ exitCode: null, timedOut: false, cancelled: true, outputLimited: false });
@@ -67,6 +74,7 @@ export function runProcess(options: {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const state = { timedOut: false, cancelled: false, outputLimited: false, settled: false };
+    if (child.pid) options.onSpawn?.(child.pid);
 
     const killTree = () => {
       try {
@@ -106,10 +114,15 @@ export function runProcess(options: {
     };
     options.signal.addEventListener("abort", onAbort, { once: true });
 
-    const output = lineReader(options.maxOutputBytes, options.onLine, () => {
-      state.outputLimited = true;
-      killTree();
-    });
+    const output = lineReader(
+      options.maxOutputBytes,
+      options.onLine,
+      () => {
+        state.outputLimited = true;
+        killTree();
+      },
+      options.splitCarriageReturn,
+    );
     for (const stream of ["stdout", "stderr"] as const) {
       child[stream].setEncoding("utf8");
       child[stream].on("data", (chunk: string) => output.push(stream, chunk));

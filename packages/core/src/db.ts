@@ -379,6 +379,24 @@ export const MIGRATIONS: readonly string[] = [
   CREATE TABLE share_folders (project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, path TEXT NOT NULL, shared_project_id TEXT NOT NULL, last_sync TEXT);
   CREATE TABLE share_state (project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, kind TEXT NOT NULL, share_id TEXT NOT NULL, base_hash TEXT, state TEXT NOT NULL DEFAULT 'synced', detail TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (project_id, kind, share_id));
   `,
+  // Local clones over SSH (TB-042, ADR 0022): the address as typed and the clone's state; no credential column. No CHECK
+  // on state, so the update states of TB-043 need no migration. `cleanup` is what a failed clone must undo, and only in
+  // the folder `folder_id` ("<dev>:<inode>") names, so a folder replaced meanwhile is never touched.
+  `
+  CREATE TABLE repository_clones (
+    repository_id TEXT PRIMARY KEY REFERENCES repositories(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    branch TEXT,
+    state TEXT NOT NULL,
+    reason TEXT,
+    cleanup TEXT,
+    folder_id TEXT,
+    checked_out_branch TEXT,
+    commit_id TEXT,
+    updated_at TEXT,
+    created_at TEXT NOT NULL
+  );
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

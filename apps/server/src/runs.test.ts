@@ -18,6 +18,7 @@ import {
   getRepositoryGit,
   getRun,
   gitReady,
+  insertRepositoryClone,
   insertRepositoryGit,
   type Db,
   listAudit,
@@ -27,6 +28,7 @@ import {
   prepareDataDir,
   recordFolderOwner,
   runCode,
+  updateRepositoryClone,
   updateRepositoryGit,
   updateRunStatus,
 } from "@test-bench/core";
@@ -392,6 +394,20 @@ test("TB-003 AC58: a connected repository whose code is not on the VM refuses a 
     assert.throws(() => runs.enqueue({ suiteId: suite.id }), (error: unknown) => error instanceof Error && error.message === "repository-not-ready", state);
   }
   db.prepare("UPDATE repository_git SET state = 'up-to-date', commit_id = '0123456789ab' WHERE repository_id = ?").run(repository);
+  const run = runs.enqueue({ suiteId: suite.id });
+  await runs.whenIdle();
+  assert.notEqual(getRun(db, run.id).errorCode, "repository-not-ready");
+});
+
+test("TB-042: a local clone that is cloning, failed or cancelled refuses a run with repository-not-ready; cloned, it is accepted", async () => {
+  const repository = createRepository(db, projectId, { name: "local-clone", location: SAMPLE }).id;
+  const suite = createSuite(db, projectId, { name: "Local clone", kind: "vitest", repositoryId: repository });
+  insertRepositoryClone(db, repository, { url: "git@gitlab.example.com:g/sample.git", branch: null });
+  for (const state of ["cloning", "failed", "cancelled"] as const) {
+    updateRepositoryClone(db, repository, { state });
+    assert.throws(() => runs.enqueue({ suiteId: suite.id }), (error: unknown) => error instanceof Error && error.message === "repository-not-ready", state);
+  }
+  updateRepositoryClone(db, repository, { state: "cloned", commit: "0123456789abcdef0123456789abcdef01234567" });
   const run = runs.enqueue({ suiteId: suite.id });
   await runs.whenIdle();
   assert.notEqual(getRun(db, run.id).errorCode, "repository-not-ready");

@@ -1,4 +1,5 @@
 // Pure decisions of the shell (no Electron, no processes), so that they can be tested alone.
+import { isAbsolute } from "node:path";
 
 export const FIRST_PORT = 4319;
 export const LAST_PORT = 4338;
@@ -63,16 +64,41 @@ export function serverEnvironment(source: NodeJS.ProcessEnv, platform: NodeJS.Pl
 }
 
 const MARK = "__TEST_BENCH_PATH__";
+const SOCK_MARK = "__TEST_BENCH_SSH_AUTH_SOCK__";
 
-/** The command that makes the user's login shell print its PATH (a Dock or Start-menu launch has a smaller one). */
-export const LOGIN_PATH_SCRIPT = `echo ${MARK}; printenv PATH`;
+/**
+ * The command that makes the user's login shell print its PATH and SSH agent socket (a Dock or Start-menu launch may
+ * have a smaller PATH and no agent). `true` last: printenv fails for an unset variable, and the PATH must still count.
+ */
+export const LOGIN_ENV_SCRIPT = `echo ${MARK}; printenv PATH; echo ${SOCK_MARK}; printenv SSH_AUTH_SOCK; true`;
 
-/** The PATH printed by `LOGIN_PATH_SCRIPT`; shell start-up files may print anything before the marker. */
-export function parseLoginPath(output: string): string | undefined {
+/** What `LOGIN_ENV_SCRIPT` printed; shell start-up files may print anything before the markers. */
+export function parseLoginEnv(output: string): { path?: string; sshAuthSock?: string } {
   const lines = output.split(/\r?\n/);
-  const at = lines.indexOf(MARK);
-  return at < 0 ? undefined : lines[at + 1]?.trim() || undefined;
+  const after = (mark: string) => {
+    const at = lines.indexOf(mark);
+    const value = at < 0 ? undefined : lines[at + 1]?.trim();
+    // An unset variable prints nothing, so the next line may be the other marker.
+    return value && value !== MARK && value !== SOCK_MARK ? value : undefined;
+  };
+  const path = after(MARK);
+  const sshAuthSock = after(SOCK_MARK);
+  return { ...(path ? { path } : {}), ...(sshAuthSock ? { sshAuthSock } : {}) };
 }
+
+/**
+ * The server argument for the user's SSH agent socket (ADR 0022): the login shell's, else the app's own. An argument,
+ * never the environment, so only the server's clone children get it; one word with `=`, so a value starting with `-`
+ * cannot be read as another option.
+ */
+export function sshAuthSockArgs(login: string | undefined, own: string | undefined): string[] {
+  const value = (login || own)?.trim();
+  return value ? [`--ssh-auth-sock=${value}`] : [];
+}
+
+/** The folder a native dialog chose: the first path when not cancelled and absolute, else null. */
+export const pickedFolder = (result: { canceled: boolean; filePaths: string[] }): string | null =>
+  !result.canceled && typeof result.filePaths[0] === "string" && isAbsolute(result.filePaths[0]) ? result.filePaths[0] : null;
 
 /** The URL to hand to the system browser, or null for anything but http and https. */
 export function externalUrl(url: string): string | null {

@@ -11,6 +11,7 @@ export {
   writeRunEnv,
 } from "./confined.ts";
 export { readContained } from "./contained.ts";
+export { type ProcessResult, runProcess } from "./process.ts";
 export { redactor } from "./redact.ts";
 export {
   type CaseResult,

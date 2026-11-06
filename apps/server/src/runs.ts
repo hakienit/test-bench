@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   appendEvent,
   audit,
+  cloneView,
   createRun,
   type Db,
   getEnvironment,
@@ -28,6 +29,7 @@ import {
 import { executeRun, type ProgressEvent, readContained, runnerReady } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
 import { HttpError } from "./http.ts";
+import { localUpdateJob } from "./local-update.ts";
 import { abortedBeforeInstall, installJob, JOB_TIMEOUT_MS, type Job, updateJob } from "./repositories.ts";
 
 export const MAX_QUEUE = 20;
@@ -62,14 +64,26 @@ interface RepositoryJob {
   dropped: () => void;
 }
 
+/** Local git work of one repository (TB-042, TB-043): a clone or an update, one at a time in arrival order. */
+interface LocalWork {
+  kind: "clone" | "update";
+  controller: AbortController;
+  progress: string | null;
+  work: (signal: AbortSignal, progress: (text: string) => void) => Promise<void>;
+  started: boolean;
+  done: Promise<void>;
+  finish: () => void;
+}
+
 /**
- * False when a connected repository's code is not on the VM yet, or a local clone (TB-042) has not ended `cloned`:
- * while it clones, its cleanup may remove the folder under a run. True for every other repository.
+ * False when a connected repository's code is not on the VM yet, or a local clone (TB-042) never ended with a commit
+ * or clones right now: while it clones, its cleanup may remove the folder under a run. An update's outcome, whatever
+ * it is, leaves the clone ready (TB-043). True for every other repository.
  */
 function repositoryReady(db: Db, repositoryId: string | null): boolean {
   const git = repositoryId ? getRepositoryGit(db, repositoryId) : null;
   const clone = repositoryId ? getRepositoryClone(db, repositoryId) : null;
-  return (!git || gitReady(git)) && (!clone || clone.state === "cloned");
+  return (!git || gitReady(git)) && (!clone || (clone.commit !== null && clone.state !== "cloning"));
 }
 
 /**
@@ -95,16 +109,27 @@ export class RunManager {
   private activeJob: { repositoryId: string; controller: AbortController } | null = null;
   /** The repository whose code the active run is updating or installing (TB-004): busy like a lane job. */
   private updating: string | null = null;
-  /** Local clones (TB-042): beside runs, not in the slot; at most one per repository; progress in memory only. */
-  private clones = new Map<string, { controller: AbortController; progress: string | null; done: Promise<void> }>();
-  private readonly confinement: { socket?: string; required?: boolean; gitHosts?: readonly string[] };
+  /**
+   * Local git work (TB-042, TB-043): beside runs, not in the slot; per repository a queue whose first entry runs; a
+   * clone's progress in memory only.
+   */
+  private local = new Map<string, LocalWork[]>();
+  private readonly confinement: { socket?: string; required?: boolean; gitHosts?: readonly string[]; sshAuthSock?: string };
+  /** The update of a local clone (TB-043); tests put a stand-in here. */
+  localUpdate = (repositoryId: string, signal: AbortSignal) => localUpdateJob({ db: this.db, repositoryId, sshAuthSock: this.confinement.sshAuthSock }, signal);
 
   /**
    * `socket`: the hosted launcher's (`--run-socket`, ADR 0005); every run executes in its own container.
    * `required` (hosted): without a usable launcher, runs end `runner-unavailable` and nothing runs here.
    * `gitHosts` (hosted, `--git-hosts`): the hosts a run's own update may send a GitLab token to.
+   * `sshAuthSock` (local, `--ssh-auth-sock`): the agent socket for the git children of a clone's update only, never a suite.
    */
-  constructor(db: Db, vault: Vault, dataDir: string, confinement: { socket?: string; required?: boolean; gitHosts?: readonly string[] } = {}) {
+  constructor(
+    db: Db,
+    vault: Vault,
+    dataDir: string,
+    confinement: { socket?: string; required?: boolean; gitHosts?: readonly string[]; sshAuthSock?: string } = {},
+  ) {
     this.db = db;
     this.vault = vault;
     this.dataDir = dataDir;
@@ -129,19 +154,19 @@ export class RunManager {
     return [...(this.active ? [this.active.runId] : []), ...this.queued()];
   }
 
-  /** Resolves when no run, repository job or clone is active and both queues are empty (tests and shutdown). */
+  /** Resolves when no run, repository job or local git work is active and every queue is empty (tests and shutdown). */
   async whenIdle(): Promise<void> {
-    while (this.active || this.queue.length || this.activeJob || this.jobs.length || this.clones.size)
-      await Promise.all([this.idle, ...[...this.clones.values()].map((clone) => clone.done)]);
+    while (this.active || this.queue.length || this.activeJob || this.jobs.length || this.local.size)
+      await Promise.all([this.idle, ...[...this.local.values()].flat().map((entry) => entry.done)]);
   }
 
-  /** True while a job of this repository waits or runs, a run updates its code, or it is being cloned. */
+  /** True while a job of this repository waits or runs, a run updates its code, or local git work of it waits or runs. */
   repositoryBusy(repositoryId: string): boolean {
     return (
       this.updating === repositoryId ||
       this.activeJob?.repositoryId === repositoryId ||
       this.jobs.some((job) => job.repositoryId === repositoryId) ||
-      this.clones.has(repositoryId)
+      this.local.has(repositoryId)
     );
   }
 
@@ -149,24 +174,63 @@ export class RunManager {
    * Starts a local clone (TB-042) at once, beside runs. `work` records its own outcome; it gets the abort reason
    * "cancelled" (cancelClone) or "interrupted" (stop).
    */
-  startClone(repositoryId: string, work: (signal: AbortSignal, progress: (text: string) => void) => Promise<void>): void {
+  startClone(repositoryId: string, work: LocalWork["work"]): void {
     if (this.repositoryBusy(repositoryId)) throw new HttpError(409, "repository-busy");
-    const clone = { controller: new AbortController(), progress: null as string | null, done: Promise.resolve() };
-    this.clones.set(repositoryId, clone);
-    clone.done = work(clone.controller.signal, (text) => (clone.progress = text))
-      .catch(() => {})
-      .finally(() => this.clones.delete(repositoryId));
+    this.queueLocal(repositoryId, "clone", work);
   }
 
   /** False when no clone of the repository runs. */
   cancelClone(repositoryId: string): boolean {
-    const clone = this.clones.get(repositoryId);
-    clone?.controller.abort("cancelled");
-    return Boolean(clone);
+    const head = this.local.get(repositoryId)?.[0];
+    if (head?.kind !== "clone") return false;
+    head.controller.abort("cancelled");
+    return true;
   }
 
   cloneProgress(repositoryId: string): string | null {
-    return this.clones.get(repositoryId)?.progress ?? null;
+    const head = this.local.get(repositoryId)?.[0];
+    return head?.kind === "clone" ? head.progress : null;
+  }
+
+  /**
+   * Queues the update of a local clone (TB-043) behind any local git work of the repository; resolves when it ended,
+   * never rejects. An abort of `signal` aborts it (reason "cancelled"); one still queued is dropped, nothing written.
+   */
+  updateClone(repositoryId: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.resolve();
+    const entry = this.queueLocal(repositoryId, "update", (inner) => this.localUpdate(repositoryId, inner));
+    const forward = () => entry.controller.abort("cancelled");
+    signal?.addEventListener("abort", forward, { once: true });
+    return entry.done.finally(() => signal?.removeEventListener("abort", forward));
+  }
+
+  private queueLocal(repositoryId: string, kind: LocalWork["kind"], work: LocalWork["work"]): LocalWork {
+    const entry: LocalWork = { kind, controller: new AbortController(), progress: null, work, started: false, done: Promise.resolve(), finish: () => {} };
+    entry.done = new Promise((done) => (entry.finish = done));
+    // Aborted while it waits: it never runs.
+    entry.controller.signal.addEventListener("abort", () => entry.started || this.endLocal(repositoryId, entry), { once: true });
+    this.local.set(repositoryId, [...(this.local.get(repositoryId) ?? []), entry]);
+    this.nextLocal(repositoryId);
+    return entry;
+  }
+
+  private nextLocal(repositoryId: string) {
+    const head = this.local.get(repositoryId)?.[0];
+    if (!head || head.started) return;
+    head.started = true;
+    // The work records its own outcome; a throw must not stall the repository's queue.
+    void head
+      .work(head.controller.signal, (text) => (head.progress = text))
+      .catch(() => {})
+      .finally(() => this.endLocal(repositoryId, head));
+  }
+
+  private endLocal(repositoryId: string, entry: LocalWork) {
+    const rest = (this.local.get(repositoryId) ?? []).filter((item) => item !== entry);
+    if (rest.length) this.local.set(repositoryId, rest);
+    else this.local.delete(repositoryId);
+    entry.finish();
+    this.nextLocal(repositoryId);
   }
 
   /**
@@ -271,9 +335,9 @@ export class RunManager {
     this.queue = [];
     for (const job of this.jobs) job.dropped();
     this.jobs = [];
+    for (const entry of [...this.local.values()].flat()) entry.controller.abort("interrupted");
     this.active?.controller.abort();
     this.activeJob?.controller.abort();
-    for (const clone of this.clones.values()) clone.controller.abort("interrupted");
     return this.whenIdle();
   }
 
@@ -335,6 +399,25 @@ export class RunManager {
         const refusal = await this.updateCode(runId, repository.id, socket, controller.signal);
         if (controller.signal.aborted) return updateRunStatus(this.db, runId, "cancelled", "cancelled");
         if (refusal) throw new Refusal(refusal);
+      }
+      // Local, a clone made by Test Bench (TB-043): its update first; the run then goes on with what is on disk, whatever
+      // the outcome, and its code records it. The agent socket goes to the update's git children only, never further.
+      if (!socket && !run.worktree && getRepositoryClone(this.db, repository.id)) {
+        setRunCode(this.db, runId, { phase: "updating", commit: null, updateReason: null, dependenciesReason: null });
+        await this.updateClone(repository.id, controller.signal);
+        if (controller.signal.aborted) return updateRunStatus(this.db, runId, "cancelled", "cancelled");
+        const clone = getRepositoryClone(this.db, repository.id);
+        setRunCode(
+          this.db,
+          runId,
+          clone && {
+            phase: "ready",
+            commit: clone.commit?.slice(0, 12) ?? null,
+            updateReason: clone.state === "up-to-date" ? null : (clone.reason ?? "update-failed"),
+            dependenciesReason: null,
+            local: { host: cloneView(clone, null).host, branch: clone.checkedOutBranch, defaultBranch: repository.defaultBranch },
+          },
+        );
       }
       const root = run.worktree ?? repository.location;
       const cwd = resolve(root, suite.workingDir);

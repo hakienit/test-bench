@@ -19,6 +19,7 @@ import {
   parentFolder,
   prepareDataDir,
   sshAddress,
+  updatableClones,
   updateRepositoryClone,
 } from "./index.ts";
 
@@ -122,8 +123,8 @@ test("TB-042: clone rows, the view, the start-up recovery and the audit entry", 
     assert.deepEqual(
       cleaned.sort((a, b) => a.location.localeCompare(b.location)),
       [
-        { repositoryId: created.id, location: "/home/t/api", cleanup: "remove-folder", folderId: "1:2" },
-        { repositoryId: running.id, location: "/home/t/web", cleanup: "empty-folder", folderId: "1:3" },
+        { repositoryId: created.id, location: "/home/t/api", cleanup: "remove-folder", folderId: "1:2", action: "repository.clone" },
+        { repositoryId: running.id, location: "/home/t/web", cleanup: "empty-folder", folderId: "1:3", action: "repository.clone" },
       ],
     );
     for (const id of [running.id, created.id]) {
@@ -142,6 +143,62 @@ test("TB-042: clone rows, the view, the start-up recovery and the audit entry", 
     assert.equal(getRepositoryClone(db, running.id), null, "the row goes with its repository");
     const plan = db.prepare("EXPLAIN QUERY PLAN SELECT c.* FROM repository_clones c JOIN repositories r ON r.id = c.repository_id WHERE r.project_id = ?").all(project.id) as Array<{ detail: string }>;
     assert.ok(plan.every((step) => !/^SCAN r\b/.test(step.detail)), "repositories are found by project, not scanned: " + JSON.stringify(plan));
+    db.close();
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("TB-043: the start-up list holds clones that ended with a commit; a restart ends a running update update-failed: interrupted; update audit entries", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-clone-update-"));
+  try {
+    const db = openDb(await prepareDataDir(join(base, "data")));
+    const project = createProject(db, { name: "P" });
+    const commit = "0123456789abcdef0123456789abcdef01234567";
+    const rows: Record<string, { state: string; commit: string | null }> = {
+      cloned: { state: "cloned", commit },
+      "up-to-date": { state: "up-to-date", commit },
+      "update-skipped": { state: "update-skipped", commit },
+      "update-failed": { state: "update-failed", commit },
+      updating: { state: "updating", commit },
+      cloning: { state: "cloning", commit: null },
+      failed: { state: "failed", commit: null },
+      cancelled: { state: "cancelled", commit: null },
+    };
+    const ids = new Map<string, string>();
+    for (const [name, row] of Object.entries(rows)) {
+      const repository = createRepository(db, project.id, { name, location: "/home/t/" + name });
+      insertRepositoryClone(db, repository.id, { url: "git@gitlab.example.com:g/" + name + ".git", branch: null });
+      updateRepositoryClone(db, repository.id, { state: row.state as "cloned", commit: row.commit });
+      ids.set(name, repository.id);
+    }
+    createRepository(db, project.id, { name: "hand-made", location: "/home/t/hand" });
+    const updatable = ["cloned", "up-to-date", "update-skipped", "update-failed", "updating"].map((name) => ids.get(name)!);
+    assert.deepEqual(updatableClones(db).sort(), updatable.sort(), "with a commit only; hand-made folders have no row");
+
+    updateRepositoryClone(db, ids.get("updating")!, { cleanup: "remove-folder", folderId: "1:9" });
+    assert.deepEqual(
+      markClonesInterrupted(db).sort((a, b) => a.location.localeCompare(b.location)),
+      [
+        { repositoryId: ids.get("cloning"), location: "/home/t/cloning", cleanup: null, folderId: null, action: "repository.clone" },
+        { repositoryId: ids.get("updating"), location: "/home/t/updating", cleanup: null, folderId: null, action: "repository.update" },
+      ],
+      "an interrupted update is reported for its audit entry, with nothing to clean",
+    );
+    assert.deepEqual(markClonesInterrupted(db), [], "nothing is reported twice");
+    const interrupted = getRepositoryClone(db, ids.get("updating")!)!;
+    assert.deepEqual([interrupted.state, interrupted.reason, interrupted.commit], ["update-failed", "interrupted", commit]);
+    assert.equal(getRepositoryClone(db, ids.get("update-skipped")!)!.state, "update-skipped", "an ended update is left alone");
+
+    auditClone(db, ids.get("cloned")!, "up-to-date", "repository.update");
+    auditClone(db, ids.get("cloned")!, "cloned");
+    const [clone, update] = listAudit(db, 2);
+    assert.equal(clone!.action, "repository.clone", "the default action stays the clone's");
+    assert.equal(update!.action, "repository.update");
+    assert.deepEqual(update!.detail, { projectId: project.id, repository: "cloned", outcome: "up-to-date" });
+
+    deleteRepository(db, ids.get("cloned")!);
+    assert.ok(!updatableClones(db).includes(ids.get("cloned")!), "a deleted repository is never updated again");
     db.close();
   } finally {
     await rm(base, { recursive: true, force: true });

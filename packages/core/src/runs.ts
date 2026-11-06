@@ -75,6 +75,8 @@ export interface RunCode {
   commit: string | null;
   updateReason: string | null;
   dependenciesReason: string | null;
+  /** Local clones (TB-043): what the warning names; `updateReason` is then the update's skipped or failed reason. */
+  local?: { host: string; branch: string | null; defaultBranch: string };
 }
 
 export function setRunCode(db: Db, id: string, code: RunCode | null) {

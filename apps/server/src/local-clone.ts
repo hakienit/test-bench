@@ -255,10 +255,13 @@ export async function cleanClone(target: string, cleanup: CloneCleanup | null, f
   for (const entry of await readdir(target)) await rm(join(target, entry), { recursive: true, force: true });
 }
 
-/** Server start, local mode: clones that were running end `failed: interrupted`; their folders are cleaned meanwhile. */
+/**
+ * Server start, local mode: clones that were running end `failed: interrupted`, their folders cleaned meanwhile; updates
+ * that were running end `update-failed: interrupted` (TB-043), with nothing to clean.
+ */
 export function recoverClones(db: Db): Promise<void> {
   const rows = markClonesInterrupted(db);
-  for (const row of rows) auditClone(db, row.repositoryId, "interrupted");
+  for (const row of rows) auditClone(db, row.repositoryId, "interrupted", row.action);
   return Promise.all(rows.map((row) => cleanClone(row.location, row.cleanup, row.folderId).catch(() => {}))).then(() => {});
 }
 

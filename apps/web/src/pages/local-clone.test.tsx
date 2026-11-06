@@ -9,6 +9,7 @@ import { ProjectPage } from "./project";
 // Clone, picker fill and cancel, preview, no picker in a browser, progress and Cancel call); this file covers the rest:
 // the reason texts of every SSH warning (AC5-7, 27-29), the refusals shown in the form (AC2, 3, 13, 14, 16-18),
 // no secret control (AC37), keyboard and screen reader use (AC48), polling (AC24), and local mode only.
+// TB-043 Q2 (the bottom of the file): the update states of a cloned repository, criteria 4-6, 9-11 (texts) and 23.
 
 const P = "22222222-2222-4222-8222-222222222222";
 const PROJECT = { id: P, name: "Shop", description: "", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
@@ -322,5 +323,172 @@ describe("local mode only", () => {
     expect(screen.queryByRole("button", { name: "Clone from GitLab" })).toBeNull();
     expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.some(([url]) => String(url).includes("git-setup"))).toBe(false);
     expect(calls.filter((call) => call.includes("clone"))).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- TB-043: the update state of a cloned repository
+
+/** A clone row as the server sends it after a clone or an update: no progress, a branch and a commit. */
+const cloned = (state: string, extra: Record<string, unknown> = {}) =>
+  repo(view({ state, progress: null, checkedOutBranch: "main", commit: "1a2b3c4d5e6f", updatedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(), ...extra }));
+
+describe("AC23: the update state, commit, updatedAt and reason of a cloned repository", () => {
+  it.each([
+    ["cloned", "Cloned"],
+    ["updating", "Updating"],
+    ["up-to-date", "Up to date"],
+    ["update-skipped", "Update skipped"],
+    ["update-failed", "Update failed"],
+  ])("state %s shows the badge %s, the branch at the commit and when it was updated", async (state, label) => {
+    stubServer({ lists: [[cloned(state, { reason: state === "update-skipped" ? "local-changes" : state === "update-failed" ? "network-failed" : null })]] });
+    renderTab();
+    expect(await screen.findByText(label)).toBeTruthy();
+    expect(screen.getByText("main at 1a2b3c4d5e6f")).toBeTruthy();
+    expect(screen.getByText("Updated 2h ago")).toBeTruthy();
+  });
+
+  it.each(["cloning", "failed", "cancelled"])("state %s shows no commit line and no updated time", async (state) => {
+    stubServer({ lists: [[repo(view({ state, progress: null, reason: state === "failed" ? "clone-failed" : null, updatedAt: "2026-01-01T00:00:00Z" }))]] });
+    renderTab();
+    await screen.findByText(state === "cloning" ? "Cloning" : state === "failed" ? "Failed" : "Cancelled");
+    expect(screen.queryByText(/^Updated /)).toBeNull();
+    expect(screen.queryByText(/ at /)).toBeNull();
+  });
+
+  it("no updated time is shown while the repository was never updated (updatedAt null)", async () => {
+    stubServer({ lists: [[cloned("up-to-date", { updatedAt: null })]] });
+    renderTab();
+    expect(await screen.findByText("Up to date")).toBeTruthy();
+    expect(screen.queryByText(/^Updated /)).toBeNull();
+  });
+
+  it.each(["cloned", "updating", "up-to-date", "update-skipped", "update-failed"])("the badge of state %s sits in a status region, so a screen reader announces a change", async (state) => {
+    stubServer({ lists: [[cloned(state, { reason: state === "update-skipped" ? "other-branch" : state === "update-failed" ? "update-failed" : null })]] });
+    renderTab();
+    const label = { cloned: "Cloned", updating: "Updating", "up-to-date": "Up to date", "update-skipped": "Update skipped", "update-failed": "Update failed" }[state]!;
+    const badge = await screen.findByText(label);
+    expect(badge.closest('[role="status"]'), "the badge is inside a role=status region").toBeTruthy();
+  });
+
+  it("a skipped update is announced politely (role=status) and a failed one assertively (role=alert); the others say nothing more", async () => {
+    stubServer({ lists: [[cloned("update-skipped", { reason: "local-changes" })]] });
+    renderTab();
+    await screen.findByText("Update skipped");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByRole("status").some((node) => /Commit or stash them/.test(node.textContent ?? ""))).toBe(true);
+    cleanup();
+    vi.unstubAllGlobals();
+    stubServer({ lists: [[cloned("update-failed", { reason: "update-failed" })]] });
+    renderTab();
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Updating failed/);
+    cleanup();
+    vi.unstubAllGlobals();
+    for (const state of ["updating", "up-to-date"]) {
+      stubServer({ lists: [[cloned(state)]] });
+      renderTab();
+      await screen.findByText(state === "updating" ? "Updating" : "Up to date");
+      expect(screen.queryByRole("alert"), state).toBeNull();
+      expect(screen.queryByText(/terminal/), state + ": no reason text").toBeNull();
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("while an update runs the list is read again; the status region keeps its place and its text changes, and reading stops when it ends", async () => {
+    stubServer({ lists: [[cloned("updating")], [cloned("update-skipped", { reason: "other-branch", checkedOutBranch: "feature" })], [cloned("update-skipped", { reason: "other-branch", checkedOutBranch: "feature" })]] });
+    renderTab();
+    const badge = await screen.findByText("Updating");
+    const region = badge.closest('[role="status"]')!;
+    expect(await screen.findByText("Update skipped", {}, { timeout: 6000 })).toBeTruthy();
+    expect(region.isConnected, "the same region stays in the page").toBe(true);
+    expect(region.textContent).toBe("Update skipped");
+    expect(screen.getByText("feature at 1a2b3c4d5e6f")).toBeTruthy();
+    const reads = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.length;
+    await new Promise((done) => setTimeout(done, 2600));
+    expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.length, "no more reads once nothing is updating").toBe(reads);
+  }, 20_000);
+});
+
+describe("AC4, AC5, AC6: why an update was skipped", () => {
+  const skipped = (reason: string, extra: Record<string, unknown> = {}) => cloned("update-skipped", { reason, ...extra });
+  const shown = async () => (await screen.findAllByRole("status")).map((node) => node.textContent ?? "");
+
+  it("AC4: local-changes says to commit or stash the changes", async () => {
+    stubServer({ lists: [[skipped("local-changes")]] });
+    renderTab();
+    await screen.findByText("Update skipped");
+    expect(await shown()).toContain("The folder has changes that are not committed. Commit or stash them in a terminal; Test Bench updates the folder at the next start or run.");
+  });
+
+  it("AC5: other-branch names both branches", async () => {
+    stubServer({ lists: [[skipped("other-branch", { checkedOutBranch: "feature/login" })]] });
+    renderTab();
+    await screen.findByText("Update skipped");
+    expect(await shown()).toContain("The folder is on feature/login, not on main. Switch back to main in a terminal to get updates.");
+  });
+
+  it("AC5: a detached HEAD reads as a detached commit, not as null or an empty name", async () => {
+    stubServer({ lists: [[skipped("other-branch", { checkedOutBranch: null })]] });
+    renderTab();
+    await screen.findByText("Update skipped");
+    const texts = await shown();
+    expect(texts).toContain("The folder is on a detached commit, not on main. Switch back to main in a terminal to get updates.");
+    expect(document.body.textContent).not.toMatch(/null|undefined/);
+  });
+
+  it("AC6: not-fast-forward says the folder has commits GitLab does not, to push or rebase them, and names the default branch", async () => {
+    stubServer({ lists: [[{ ...skipped("not-fast-forward"), defaultBranch: "trunk" }]] });
+    renderTab();
+    await screen.findByText("Update skipped");
+    expect(await shown()).toContain("The folder has commits that are not on trunk in GitLab, so it cannot be fast-forwarded. Push or rebase them in a terminal.");
+  });
+});
+
+describe("AC9, AC10, AC11: why an update failed", () => {
+  const failed = (reason: string | null) => cloned("update-failed", { reason });
+
+  it.each([
+    ["ssh-key-missing", [/SSH key/, /GitLab/, /ssh-add/, new RegExp(`ssh -T git@${HOST}`), /terminal/]],
+    ["host-key-unknown", [new RegExp(`ssh -T git@${HOST}`), /once in a terminal/, /fingerprint/, /accept/]],
+    ["host-key-changed", [/Do not continue/, /GitLab admin confirms the change/]],
+    ["network-failed", [/could not be reached/]],
+    ["repository-not-found", [/may not exist/, /no access/]],
+    ["branch-not-found", [/branch does not exist/i]],
+  ] as const)("AC9: %s has the text of the clone check, naming the host where that text does, in an alert", async (reason, patterns) => {
+    stubServer({ lists: [[failed(reason)]] });
+    renderTab();
+    const text = (await screen.findByRole("alert")).textContent!;
+    if (!["repository-not-found", "branch-not-found"].includes(reason)) expect(text).toContain(HOST);
+    for (const pattern of patterns) expect(text).toMatch(pattern);
+    expect(text).not.toMatch(/Cloning failed|cloning/i);
+  });
+
+  it("AC10: git-not-found and ssh-not-found say what to install", async () => {
+    stubServer({ lists: [[failed("git-not-found")]] });
+    renderTab();
+    expect((await screen.findByRole("alert")).textContent).toBe("Git is not installed or not on your PATH. Install Git, then try again.");
+    cleanup();
+    vi.unstubAllGlobals();
+    stubServer({ lists: [[failed("ssh-not-found")]] });
+    renderTab();
+    expect((await screen.findByRole("alert")).textContent).toBe("SSH is not installed or not on your PATH. Install an SSH client, then try again.");
+  });
+
+  it("AC11: folder-missing says the folder is gone and to delete the repository and clone again", async () => {
+    stubServer({ lists: [[failed("folder-missing")]] });
+    renderTab();
+    expect((await screen.findByRole("alert")).textContent).toBe("The folder is gone. Delete this repository in Test Bench and clone it again.");
+  });
+
+  it.each([
+    ["timeout", `Updating took too long and was stopped. Check the connection to ${HOST}.`],
+    ["interrupted", "The update was stopped before it finished: Test Bench stopped, or the run was cancelled."],
+    ["update-failed", "Updating failed. Run git pull --ff-only in the folder in a terminal to see git's message."],
+    ["a-reason-from-a-later-server", "Updating failed. Run git pull --ff-only in the folder in a terminal to see git's message."],
+    [null, "Updating failed. Run git pull --ff-only in the folder in a terminal to see git's message."],
+  ])("the reason %s reads: %s", async (reason, text) => {
+    stubServer({ lists: [[failed(reason)]] });
+    renderTab();
+    expect((await screen.findByRole("alert")).textContent).toBe(text);
   });
 });

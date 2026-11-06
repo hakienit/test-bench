@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MeProvider } from "../me-context";
+import { CodeNotes } from "../run-ui";
 import { RunPage } from "./run";
 
 // The run page reads who is signed in; the stubs answer /me with `{}`, which reads as local.
@@ -175,5 +176,118 @@ describe("a finished run", () => {
     const text = document.body.textContent!;
     expect(text).not.toMatch(/^Commit |older code|failed to install|Updating code|Waiting for another job/);
     expect(screen.queryByText(/^Commit /)).toBeNull();
+  });
+});
+
+// TB-043 Q2: the run page and the run lists for a local run on a cloned repository (`code.local`). Criteria 8-11.
+// A hosted `code` (no `local`) reads exactly as before: the tests above.
+
+const HOST = "gitlab.example.com";
+const local = (extra: Record<string, unknown> = {}, where: Record<string, unknown> = {}) =>
+  code({ local: { host: HOST, branch: "main", defaultBranch: "main", ...where }, ...extra });
+const TEXTS = {
+  "local-changes": "The folder has changes that are not committed. Commit or stash them in a terminal; Test Bench updates the folder at the next start or run.",
+  "other-branch": (branch: string) => `The folder is on ${branch}, not on main. Switch back to main in a terminal to get updates.`,
+  "not-fast-forward": "The folder has commits that are not on main in GitLab, so it cannot be fast-forwarded. Push or rebase them in a terminal.",
+  "folder-missing": "The folder is gone. Delete this repository in Test Bench and clone it again.",
+  "update-failed": "Updating failed. Run git pull --ff-only in the folder in a terminal to see git's message.",
+};
+
+describe("TB-043 AC8: a local run after a skipped update", () => {
+  it.each([
+    ["local-changes", "main", TEXTS["local-changes"]],
+    ["other-branch", "feature", TEXTS["other-branch"]("feature")],
+    ["not-fast-forward", "main", TEXTS["not-fast-forward"]],
+  ])("%s: the warning names the branch and commit it used, says skipped, and gives the reason text", async (reason, branch, text) => {
+    stubRun("RL1", "passed", { code: local({ updateReason: reason }, { branch }) });
+    renderRun("RL1");
+    const warning = await screen.findByText(/because the update was skipped\./);
+    expect(warning.textContent).toBe(`Ran on ${branch} at 1a2b3c4d5e6f because the update was skipped. ${text}`);
+    expect(warning.getAttribute("role")).toBe("status");
+    expect(document.body.textContent).not.toMatch(/older code/i);
+  });
+
+  it("a detached HEAD reads as a detached commit", async () => {
+    stubRun("RL2", "passed", { code: local({ updateReason: "other-branch" }, { branch: null }) });
+    renderRun("RL2");
+    const warning = await screen.findByText(/because the update was skipped\./);
+    expect(warning.textContent).toBe("Ran on a detached commit at 1a2b3c4d5e6f because the update was skipped. The folder is on a detached commit, not on main. Switch back to main in a terminal to get updates.");
+  });
+});
+
+describe("TB-043 AC9, AC10, AC11: a local run after a failed update", () => {
+  it.each([
+    ["network-failed", [/could not be reached/], HOST],
+    ["ssh-key-missing", [/ssh-add/], HOST],
+    ["host-key-unknown", [/fingerprint/], HOST],
+    ["host-key-changed", [/Do not continue/], HOST],
+    ["git-not-found", [/Git is not installed/], ""],
+    ["ssh-not-found", [/SSH is not installed/], ""],
+    ["update-failed", [/Updating failed/], ""],
+    ["timeout", [/Updating took too long/], HOST],
+  ] as const)("%s: the warning says failed, names branch and commit, and gives the reason text", async (reason, patterns, host) => {
+    stubRun("RL3", "passed", { code: local({ updateReason: reason }) });
+    renderRun("RL3");
+    const warning = await screen.findByText(/because the update failed\./);
+    expect(warning.textContent!.startsWith("Ran on main at 1a2b3c4d5e6f because the update failed. ")).toBe(true);
+    for (const pattern of patterns) expect(warning.textContent).toMatch(pattern);
+    if (host) expect(warning.textContent).toContain(host);
+    expect(warning.getAttribute("role")).toBe("status");
+    expect(document.body.textContent).not.toMatch(/older code/i);
+  });
+
+  it("folder-missing says the folder is gone", async () => {
+    stubRun("RL4", "error", { code: local({ updateReason: "folder-missing" }) }, "working-dir-missing");
+    renderRun("RL4");
+    expect((await screen.findByText(/because the update failed\./)).textContent).toBe(`Ran on main at 1a2b3c4d5e6f because the update failed. ${TEXTS["folder-missing"]}`);
+  });
+
+  it("with no branch and no commit the run is said to have used the code in the folder", async () => {
+    stubRun("RL5", "passed", { code: local({ updateReason: "update-failed", commit: null }, { branch: null }) });
+    renderRun("RL5");
+    expect((await screen.findByText(/because the update failed\./)).textContent).toBe(`Ran on the code in the folder because the update failed. ${TEXTS["update-failed"]}`);
+  });
+
+  it("with a branch but no commit the text drops ' at <commit>'", async () => {
+    stubRun("RL6", "passed", { code: local({ updateReason: "update-failed", commit: null }) });
+    renderRun("RL6");
+    expect((await screen.findByText(/because the update failed\./)).textContent).toBe(`Ran on main because the update failed. ${TEXTS["update-failed"]}`);
+  });
+});
+
+describe("TB-043: a local run with no update reason, and a hosted run", () => {
+  it("an update that went through shows no warning of either kind", async () => {
+    stubRun("RL7", "passed", { code: local() });
+    renderRun("RL7");
+    await screen.findByText(/Unit/);
+    expect(document.body.textContent).not.toMatch(/Ran on|skipped|older code|terminal/);
+  });
+
+  it("a hosted code (no local) still reads Ran on older code and never the local wording", async () => {
+    stubRun("RL8", "passed", { code: code({ updateReason: "network-failed" }) });
+    renderRun("RL8");
+    expect((await screen.findByText(/Ran on older code because the update failed\./)).textContent).toBe("Ran on older code because the update failed. GitLab could not be reached from this instance.");
+    expect(document.body.textContent).not.toMatch(/the code in the folder|detached commit|Ran on main/);
+  });
+});
+
+describe("TB-043 AC8: the run lists", () => {
+  const notes = (value: Record<string, unknown>) => {
+    const { container } = render(<CodeNotes code={value as never} />);
+    return container.textContent;
+  };
+
+  it.each(["local-changes", "other-branch", "not-fast-forward"])("a local run after a skipped update (%s) reads: Update skipped; ran on the code in the folder", (reason) => {
+    expect(notes(local({ updateReason: reason }))).toBe("Update skipped; ran on the code in the folder");
+  });
+
+  it.each(["network-failed", "ssh-key-missing", "git-not-found", "folder-missing", "update-failed"])("a local run after a failed update (%s) reads: Update failed; ran on the code in the folder", (reason) => {
+    expect(notes(local({ updateReason: reason }))).toBe("Update failed; ran on the code in the folder");
+  });
+
+  it("a hosted run keeps its line, and a run without a reason has none", () => {
+    expect(notes(code({ updateReason: "network-failed" }))).toBe("Ran on older code because the update failed");
+    cleanup();
+    expect(notes(local())).toBe("");
   });
 });

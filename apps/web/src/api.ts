@@ -34,7 +34,7 @@ export interface CloneView {
   url: string;
   host: string;
   branch: string | null;
-  state: "cloning" | "cloned" | "failed" | "cancelled";
+  state: "cloning" | "cloned" | "failed" | "cancelled" | "updating" | "up-to-date" | "update-skipped" | "update-failed";
   reason: string | null;
   /** While cloning: "Connecting", "Receiving objects 42%". */
   progress: string | null;
@@ -258,6 +258,8 @@ export interface RunCode {
   updateReason: string | null;
   /** Dependencies were `failed` when the suite started. */
   dependenciesReason: string | null;
+  /** Local runs on a cloned repository (TB-043): what the update warning names. */
+  local?: { host: string; branch: string | null; defaultBranch: string };
 }
 
 export interface Run {

@@ -339,6 +339,15 @@ configuration, hooks, fsmonitor, LFS filters, submodules and every transport but
 and `BatchMode=yes`, so no call waits for input. Nothing is installed after a clone. Deleting the repository keeps the
 folder. Audit: `repository.clone` with the outcome.
 
+The clone then follows the repository's default branch by fast-forward only (TB-043, amendment of ADR 0022): at
+server start and in the turn of each run of a suite that uses it, through one queue per repository shared with the
+clone. The update reads the branch and the tracked changes first and skips (`update-skipped`: `local-changes`,
+`other-branch`, `not-fast-forward`) or fails (`update-failed`: an SSH reason, `git-not-found`, `ssh-not-found`,
+`folder-missing`, `timeout`, `interrupted`, `update-failed`) without touching the folder; otherwise `git fetch` from
+the stored address and `git merge --ff-only` end `up-to-date`. The run starts on what is on disk either way and
+records the commit, branch and any reason in `runs.code` (`local`: host, branch, default branch). Nothing is installed
+after an update. Audit: `repository.update` with the outcome. Hand-made folders start no git process.
+
 ### CI ingest
 
 A project member with `integrations.manage` creates an upload token on the Integrations tab (stored as a

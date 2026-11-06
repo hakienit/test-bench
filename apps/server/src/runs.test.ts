@@ -413,6 +413,123 @@ test("TB-042: a local clone that is cloning, failed or cancelled refuses a run w
   assert.notEqual(getRun(db, run.id).errorCode, "repository-not-ready");
 });
 
+// TB-043: local git work of one repository (clone, start-up update, a run's update) goes through one queue.
+const busy = (error: unknown) => error instanceof Error && error.message === "repository-busy";
+
+test("TB-043 AC12: updates of one repository run one at a time in arrival order; busy while one waits; a clone is refused meanwhile", async () => {
+  const manager = new RunManager(db, vault, join(base, "data"));
+  const repository = createRepository(db, projectId, { name: "update-queue", location: SAMPLE + "-queue" }).id;
+  const other = createRepository(db, projectId, { name: "update-other", location: SAMPLE + "-other" }).id;
+  const order: string[] = [];
+  const ends: Array<() => void> = [];
+  manager.localUpdate = (id) =>
+    new Promise<void>((done) => {
+      const n = ends.length;
+      order.push(`start${n}:${id === repository ? "same" : "other"}`);
+      ends.push(() => (order.push(`end${n}`), done()));
+    });
+  const one = manager.updateClone(repository);
+  const two = manager.updateClone(repository);
+  const elsewhere = manager.updateClone(other);
+  assert.deepEqual(order, ["start0:same", "start1:other"], "the second update of a repository waits; another repository does not");
+  assert.equal(manager.repositoryBusy(repository), true);
+  assert.throws(() => manager.startClone(repository, async () => {}), busy);
+  ends[0]!();
+  await one;
+  assert.deepEqual(order, ["start0:same", "start1:other", "end0", "start2:same"]);
+  assert.equal(manager.repositoryBusy(repository), true, "busy while the second runs");
+  ends[2]!();
+  ends[1]!();
+  await Promise.all([two, elsewhere]);
+  assert.equal(manager.repositoryBusy(repository), false);
+  await manager.whenIdle();
+});
+
+test("TB-043: an aborted waiting update never runs and resolves at once; a running one gets the abort; stop() interrupts and whenIdle() waits", async () => {
+  const manager = new RunManager(db, vault, join(base, "data"));
+  const repository = createRepository(db, projectId, { name: "update-abort", location: SAMPLE + "-abort" }).id;
+  const reasons: unknown[] = [];
+  let finished = 0;
+  manager.localUpdate = (_, signal) =>
+    new Promise<void>((done) =>
+      signal.addEventListener("abort", () => (reasons.push(signal.reason), setTimeout(() => (finished++, done()), 50)), { once: true }),
+    );
+  const cancel = new AbortController();
+  const running = manager.updateClone(repository, cancel.signal);
+  const dropped = new AbortController();
+  const waiting = manager.updateClone(repository, dropped.signal);
+  dropped.abort();
+  await waiting;
+  assert.deepEqual(reasons, [], "the dropped entry never ran; the first still runs");
+  cancel.abort();
+  await running;
+  assert.deepEqual(reasons, ["cancelled"]);
+  assert.equal(manager.repositoryBusy(repository), false);
+  await manager.updateClone(repository, cancel.signal);
+  assert.equal(reasons.length, 1, "an already aborted signal queues nothing");
+
+  void manager.updateClone(repository);
+  void manager.updateClone(repository);
+  await manager.stop();
+  assert.deepEqual(reasons, ["cancelled", "interrupted"], "stop interrupts the running one and drops the waiting one");
+  assert.equal(finished, 2, "stop waited for the running one to end");
+  assert.equal(manager.repositoryBusy(repository), false);
+});
+
+test("TB-043 AC2, AC7, AC8, AC21: a local run of a cloned repository updates first, then runs on what is on disk with the outcome in its code; a hand-made folder starts no update", async () => {
+  const manager = new RunManager(db, vault, join(base, "data"));
+  const cloned = createRepository(db, projectId, { name: "update-run", location: SAMPLE }).id;
+  const handMade = createRepository(db, projectId, { name: "update-hand", location: SAMPLE }).id;
+  insertRepositoryClone(db, cloned, { url: "git@gitlab.example.com:g/sample.git", branch: null });
+  updateRepositoryClone(db, cloned, { state: "up-to-date", checkedOutBranch: "main", commit: "0123456789abcdef0123456789abcdef01234567" });
+  const suite = createSuite(db, projectId, { name: "Update run", kind: "vitest", repositoryId: cloned });
+  const plain = createSuite(db, projectId, { name: "Hand-made run", kind: "vitest", repositoryId: handMade });
+  const seen: string[] = [];
+  let outcome = { state: "update-skipped" as const, reason: "other-branch", checkedOutBranch: "feature", commit: "89abcdef0123456789abcdef0123456789abcdef" };
+  manager.localUpdate = async (id) => {
+    // Started synchronously inside enqueue, before `active` is assigned.
+    await new Promise((done) => setImmediate(done));
+    const run = getRun(db, active!);
+    seen.push(`${id === cloned ? "cloned" : "other"}:${run.status}:${runCode(db, active!)?.phase}`);
+    updateRepositoryClone(db, id, outcome);
+  };
+  let active: string | null = null;
+  const started = () => listAudit(db, 500).filter((entry) => entry.action === "run.start" && entry.target === active).length;
+
+  active = manager.enqueue({ suiteId: suite.id }).id;
+  await manager.whenIdle();
+  assert.deepEqual(seen, ["cloned:running:updating"], "the update ran in the run's turn, before the suite");
+  assert.deepEqual(runCode(db, active), {
+    phase: "ready",
+    commit: "89abcdef0123",
+    updateReason: "other-branch",
+    dependenciesReason: null,
+    local: { host: "gitlab.example.com", branch: "feature", defaultBranch: "main" },
+  });
+  assert.equal(started(), 1, "the run went ahead on what is on disk");
+
+  outcome = { state: "up-to-date" as never, reason: null as never, checkedOutBranch: "main", commit: "0123456789abcdef0123456789abcdef01234567" };
+  active = manager.enqueue({ suiteId: suite.id }).id;
+  await manager.whenIdle();
+  assert.equal(runCode(db, active)!.updateReason, null, "up to date: no warning");
+  assert.equal(runCode(db, active)!.local!.branch, "main");
+
+  active = manager.enqueue({ suiteId: plain.id }).id;
+  await manager.whenIdle();
+  assert.equal(seen.length, 2, "a hand-made folder starts no update");
+  assert.equal(runCode(db, active), null);
+  assert.equal(started(), 1);
+
+  // A cancel while the update runs ends the run cancelled, before the suite.
+  manager.localUpdate = (_, signal) => new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }));
+  active = manager.enqueue({ suiteId: suite.id }).id;
+  await new Promise((done) => setTimeout(done, 20));
+  manager.cancel(active);
+  await manager.whenIdle();
+  assert.deepEqual([getRun(db, active).status, getRun(db, active).errorCode], ["cancelled", "cancelled"]);
+  assert.equal(started(), 0);
+});
+
 // TB-004 (ADR 0008): a hosted run on a GitLab-connected repository updates its code in its turn. The runner is the
 // fake launcher; a run that reaches its suite step ends `tool-not-installed` on this host (no /data/repos), so a run
 // counts as "went ahead" when it ended that way after its `run.start` audit entry. Criterion numbers are the ticket's.

@@ -3,7 +3,7 @@ import { Badge, type BadgeTone, Button, Dialog, TextField } from "@test-bench/ui
 import { api, errorMessage, MESSAGES, type CloneView, type Repository } from "../api";
 import { useFormSubmit } from "../components";
 import { useResource } from "../hooks";
-import { cloneReasonText } from "../run-ui";
+import { ago, cloneReasonText, localUpdateText } from "../run-ui";
 
 // Local instances only (TB-042): clone a GitLab project over SSH with the user's own git and key.
 // Test Bench has no token, password or key field; the server decides every path and answer.
@@ -137,6 +137,10 @@ const STATE: Record<CloneView["state"], [BadgeTone, string]> = {
   cloned: ["success", "Cloned"],
   failed: ["danger", "Failed"],
   cancelled: ["neutral", "Cancelled"],
+  updating: ["info", "Updating"],
+  "up-to-date": ["success", "Up to date"],
+  "update-skipped": ["warning", "Update skipped"],
+  "update-failed": ["danger", "Update failed"],
 };
 
 /** The clone's state under the repository's location: badge, progress or reason, and Cancel while it runs. */
@@ -156,10 +160,15 @@ export function CloneStatus({ repository, clone, onChange }: { repository: Repos
       onChange();
     }
   };
-  const where = clone.state === "cloned" ? [clone.checkedOutBranch, clone.commit].filter(Boolean).join(" at ") : "";
+  const hasCode = clone.state !== "cloning" && clone.state !== "failed" && clone.state !== "cancelled";
+  const where = hasCode ? [clone.checkedOutBranch, clone.commit].filter(Boolean).join(" at ") : "";
+  const updateText = () => localUpdateText(clone.reason, { host: clone.host, branch: clone.checkedOutBranch, defaultBranch: repository.defaultBranch });
   return (
     <div className="mt-1.5 flex flex-col items-start gap-1">
-      <Badge tone={tone}>{label}</Badge>
+      {/* Always present so a screen reader announces a change of state. */}
+      <span role="status">
+        <Badge tone={tone}>{label}</Badge>
+      </span>
       {clone.state === "cloning" && (
         <>
           <span role="status" className="text-fg-muted">
@@ -171,6 +180,17 @@ export function CloneStatus({ repository, clone, onChange }: { repository: Repos
         </>
       )}
       {where && <span className="text-fg-muted">{where}</span>}
+      {hasCode && clone.updatedAt && <span className="text-fg-muted">Updated {ago(clone.updatedAt)}</span>}
+      {clone.state === "update-skipped" && (
+        <p role="status" className="text-warning-fg">
+          {updateText()}
+        </p>
+      )}
+      {clone.state === "update-failed" && (
+        <p role="alert" className="text-danger-fg">
+          {updateText()}
+        </p>
+      )}
       {clone.state === "failed" && (
         <p role="alert" className="text-danger-fg">
           {cloneReasonText(clone.reason, clone.host)}

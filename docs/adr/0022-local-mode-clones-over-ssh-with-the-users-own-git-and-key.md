@@ -71,6 +71,29 @@ Four constraints shape this decision:
   (`database-newer-than-app`), so restore `backups/bench.db.v11-*.bak` or keep the table unused; clones on disk
   stay ordinary git checkouts.
 
+## Amendment: the fast-forward update (TB-043)
+Adds detail within the decision above; nothing in it changes.
+- **When.** At server start (local mode) for every clone that ended with a commit, and in a run's turn before the
+  suite of a cloned repository starts. Local git work of one repository (clone, start-up update, run's update) goes
+  through one queue per repository in `RunManager`: one at a time, in arrival order. A run waits for its update, then
+  starts on what is on disk whatever the outcome, with the outcome in `runs.code`.
+- **What.** In the clone folder, with the clone's environment and the ceiling set to the folder's parent: read the
+  branch and commit; stop (`update-skipped`) when the folder is not on the repository's default branch or `git status`
+  (`GIT_OPTIONAL_LOCKS=0`, tracked files only) lists a change; `git fetch` from the address stored at clone time (not
+  `remote.origin.url`) into `refs/remotes/origin/<branch>` only; `merge-base --is-ancestor` decides fast-forward, ahead
+  (nothing to do) or diverged (`update-skipped`); then `git merge --ff-only --no-overwrite-ignore <commit id>`, so an
+  untracked or ignored file (such as a tester's `.env`) in the way of an incoming file stops the update
+  (`local-changes`) instead of being replaced. Nothing ever resets, rebases, stashes, cleans, checks out or pushes.
+  A missing folder is reported, never created.
+- **The clone's own config is not trusted.** Suite code runs in the folder and can write `.git/config`, so
+  `GIT_ALLOW_PROTOCOL=ssh` overrides any `protocol.<name>.allow` there. A filter driver other than LFS named in that
+  config can still run during `status` or the merge: accepted, since that code already runs as the same user.
+- **Hardening added to every call:** `-c filter.lfs.clean=` (a status may otherwise run it), `-c merge.autoStash=false`,
+  `-c gc.auto=0 -c maintenance.auto=false` (an automatic gc detaches from the process group).
+- **Limits.** The fetch is stopped after 2 minutes and counts as a failed update (`timeout`); a cancelled run or a
+  stop kills the update until the merge starts. The merge itself is never interrupted by a cancel (only by its own
+  5-minute limit), so a checkout is not cut off half-way.
+
 ## Alternatives
 - Reuse `repository_git` for local clones: it has the state columns and `gitReady`, but `token_version` and
   `token_sealed` are NOT NULL (a fake empty credential per row, or a table rebuild of hosted data), and every hosted

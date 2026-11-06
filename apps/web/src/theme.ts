@@ -1,10 +1,12 @@
+import { readPref, writePref } from "./storage";
+
 export type Theme = "light" | "dark";
 
-// Browser storage keeps only display preferences: colour theme, chosen project, shortcuts on or off.
+// Browser storage keeps only display preferences: colour theme, chosen project, shortcuts and help icons on or off.
 const KEY = "test-bench-theme";
 
 export function initialTheme(): Theme {
-  const saved = localStorage.getItem(KEY);
+  const saved = readPref(KEY);
   if (saved === "light" || saved === "dark") return saved;
   return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
@@ -14,6 +16,6 @@ export function applyTheme(theme: Theme) {
 }
 
 export function saveTheme(theme: Theme) {
-  localStorage.setItem(KEY, theme);
+  writePref(KEY, theme);
   applyTheme(theme);
 }

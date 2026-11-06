@@ -9,6 +9,7 @@ export {
   TextField,
   type TextFieldProps,
 } from "./components/field";
+export { HelpContext, HelpTip } from "./components/help-tip";
 export { Kbd, PageHeader, PageTitle, Panel, SectionLabel } from "./components/layout";
 export { Menu, MenuItem, MenuTrigger } from "./components/menu";
 export { Dialog, type DialogProps, Popover } from "./components/overlay";

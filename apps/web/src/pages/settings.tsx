@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { Button, Cell, Column, PageHeader, Panel, Row, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
+import { Button, Cell, Column, PageHeader, Panel, Row, Switch, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
 import { api } from "../api";
 import { testApi } from "../api-testing";
 import { formatTime, LoadState, useFormSubmit } from "../components";
+import { helpText } from "../help-texts";
+import { setHelpOn, useHelpOn } from "../help";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { RolesPanel, UsersPanel } from "./accounts";
@@ -24,13 +26,14 @@ function TesterPanel() {
     tester.reload();
   });
   return (
-    <Panel title="Your name">
+    <Panel title="Your name" help={helpText("settings.tester")}>
       <p className="text-sm text-fg-muted">Teammates see this name on the cases you change in a shared folder. New versions use the name you set when you save them.</p>
       <LoadState loading={tester.loading} error={tester.error} onRetry={tester.reload} empty={!tester.data} emptyText="">
         <form key={tester.data?.name ?? ""} onSubmit={submit} className="flex flex-wrap items-start gap-2" autoComplete="off">
           <TextField
             name="name"
             label="Your name"
+            help={helpText("settings.tester.name")}
             defaultValue={tester.data?.name ?? tester.data?.suggested ?? ""}
             maxLength={80}
             isInvalid={!!errors.name}
@@ -64,7 +67,7 @@ export function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" description="Where Test Bench keeps its data and what it changed." />
-      <Panel title={hosted ? "This instance" : "This computer"}>
+      <Panel title={hosted ? "This instance" : "This computer"} help={helpText(hosted ? "settings.instance" : "settings.computer")}>
         <LoadState loading={health.loading} error={health.error} onRetry={health.reload} empty={!health.data} emptyText="">
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
             <dt className="text-fg-muted">Version</dt>
@@ -77,6 +80,7 @@ export function SettingsPage() {
           </dl>
         </LoadState>
       </Panel>
+      <HelpPanel />
       {!hosted && <TesterPanel />}
       {hosted && admin && (
         <>
@@ -85,7 +89,7 @@ export function SettingsPage() {
         </>
       )}
       {admin && (
-        <Panel title="Audit log">
+        <Panel title="Audit log" help={helpText("settings.audit")}>
           <p className="text-sm text-fg-muted">Changes to projects and secrets. Values are never recorded.</p>
           <LoadState loading={audit.loading} error={audit.error} onRetry={audit.reload} empty={!audit.data?.length} emptyText="Nothing yet.">
             <Table aria-label="Audit log">
@@ -113,5 +117,16 @@ export function SettingsPage() {
         </Panel>
       )}
     </>
+  );
+}
+
+function HelpPanel() {
+  const on = useHelpOn();
+  return (
+    <Panel title="Help" help={helpText("settings.help")}>
+      <Switch isSelected={on} onChange={setHelpOn} help={false}>
+        Show help icons (?)
+      </Switch>
+    </Panel>
   );
 }

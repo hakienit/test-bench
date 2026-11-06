@@ -23,6 +23,7 @@ import {
 } from "@test-bench/ui";
 import { api, errorMessage, type Environment, type Repository, type SecretInfo } from "../api";
 import { ConfirmDialog, FormDialog, formatTime, list, LoadState } from "../components";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { agentApi } from "../api-agent";
 import { useMe } from "../me-context";
@@ -95,6 +96,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
     <>
       <PageHeader
         title={project.data?.name ?? "Project"}
+        help={helpText("project.page")}
         description={project.data?.description || "Environments, repositories and secrets of this project."}
         actions={
           (manage || canDelete) && (
@@ -370,10 +372,11 @@ export function ProjectPage({ projectId }: { projectId: string }) {
       >
         {(errors) => (
           <>
-            <TextField name="name" label="Name" placeholder="staging" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
+            <TextField name="name" label="Name" help={helpText("project.environment.name")} placeholder="staging" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
             <TextField
               name="baseUrl"
               label="Base URL"
+              help={helpText("project.environment.baseUrl")}
               placeholder="https://staging.example.com"
               isInvalid={!!errors.baseUrl}
               errorMessage={errors.baseUrl}
@@ -381,6 +384,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
             <TextField
               name="allowedOrigins"
               label="Other allowed origins"
+              help={helpText("project.environment.origins")}
               description="Live runs refuse any other target. One per line; the base URL's origin is always allowed."
               multiline
               rows={3}
@@ -419,10 +423,11 @@ export function ProjectPage({ projectId }: { projectId: string }) {
       >
         {(errors) => (
           <>
-            <TextField name="name" label="Name" placeholder="web" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
+            <TextField name="name" label="Name" help={helpText("project.repository.name")} placeholder="web" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
             <TextField
               name="location"
               label="Location"
+              help={helpText("project.repository.location")}
               description="Absolute local path, https URL or git@host:group/repo.git. Never include a token."
               isInvalid={!!errors.location}
               errorMessage={errors.location}
@@ -430,6 +435,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
             <TextField
               name="defaultBranch"
               label="Default branch"
+              help={helpText("project.repository.defaultBranch")}
               defaultValue="main"
               isInvalid={!!errors.defaultBranch}
               errorMessage={errors.defaultBranch}
@@ -437,6 +443,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
             <TextField
               name="protectedBranches"
               label="Other protected branches"
+              help={helpText("project.repository.protectedBranches")}
               description="AI jobs never push to these or to the default branch. One per line."
               multiline
               rows={2}
@@ -534,16 +541,18 @@ function SecretDialog({
               <TextField
                 name="name"
                 label="Name"
+                help={helpText("project.secret.name")}
                 placeholder="API_TOKEN"
                 autoFocus
                 isInvalid={!!errors.name}
                 errorMessage={errors.name}
               />
-              <Select name="scope" label="Scope" items={scopes} defaultSelectedKey="all" />
+              <Select name="scope" label="Scope" help={helpText("project.secret.scope")} items={scopes} defaultSelectedKey="all" />
             </>
           )}
           <Select
             label="Type"
+            help={helpText("project.secret.type")}
             items={[
               { id: "env", label: "Environment variable" },
               { id: "file", label: "File (for example a JSON key)" },
@@ -555,6 +564,7 @@ function SecretDialog({
             <TextField
               name="value"
               label="File content"
+              help={helpText("project.secret.value")}
               multiline
               rows={6}
               autoFocus={!!target}
@@ -565,6 +575,7 @@ function SecretDialog({
             <TextField
               name="value"
               label="Value"
+              help={helpText("project.secret.value")}
               type="password"
               autoFocus={!!target}
               isInvalid={!!errors.value}
@@ -608,6 +619,7 @@ function DeliveryDialog({ repository, onClose }: { repository: Repository; onClo
           </p>
           <Select
             label="Git host"
+            help={helpText("project.delivery.host")}
             items={[
               { id: "gitlab", label: "GitLab" },
               { id: "github", label: "GitHub" },
@@ -615,16 +627,17 @@ function DeliveryDialog({ repository, onClose }: { repository: Repository; onClo
             selectedKey={kind}
             onSelectionChange={(key) => setProvider(key === "github" ? "github" : "gitlab")}
           />
-          <TextField name="baseUrl" label="Host URL" placeholder={kind === "github" ? "https://github.com" : "https://gitlab.example.com"} defaultValue={remote.data?.baseUrl} isInvalid={!!errors.baseUrl} errorMessage={errors.baseUrl} />
+          <TextField name="baseUrl" label="Host URL" help={helpText("project.delivery.url")} placeholder={kind === "github" ? "https://github.com" : "https://gitlab.example.com"} defaultValue={remote.data?.baseUrl} isInvalid={!!errors.baseUrl} errorMessage={errors.baseUrl} />
           <div className="grid grid-cols-2 gap-3">
-            <TextField name="projectPath" label="Project path" placeholder="group/project" defaultValue={remote.data?.projectPath} isInvalid={!!errors.projectPath} errorMessage={errors.projectPath} />
-            <TextField name="remoteName" label="Git remote" defaultValue={remote.data?.remoteName ?? "origin"} isInvalid={!!errors.remoteName} errorMessage={errors.remoteName} />
+            <TextField name="projectPath" label="Project path" help={helpText("project.delivery.path")} placeholder="group/project" defaultValue={remote.data?.projectPath} isInvalid={!!errors.projectPath} errorMessage={errors.projectPath} />
+            <TextField name="remoteName" label="Git remote" help={helpText("project.delivery.remote")} defaultValue={remote.data?.remoteName ?? "origin"} isInvalid={!!errors.remoteName} errorMessage={errors.remoteName} />
           </div>
-          <TextField name="tokenSecret" label="Secret holding the API token" placeholder="GITLAB_TOKEN" defaultValue={remote.data?.tokenSecret} isInvalid={!!errors.tokenSecret} errorMessage={errors.tokenSecret} />
-          <TextField name="commitAuthor" label="Commit author" placeholder="Jane Doe <jane@example.com>" defaultValue={remote.data?.commitAuthor} isInvalid={!!errors.commitAuthor} errorMessage={errors.commitAuthor} />
+          <TextField name="tokenSecret" label="Secret holding the API token" help={helpText("project.delivery.token")} placeholder="GITLAB_TOKEN" defaultValue={remote.data?.tokenSecret} isInvalid={!!errors.tokenSecret} errorMessage={errors.tokenSecret} />
+          <TextField name="commitAuthor" label="Commit author" help={helpText("project.delivery.author")} placeholder="Jane Doe <jane@example.com>" defaultValue={remote.data?.commitAuthor} isInvalid={!!errors.commitAuthor} errorMessage={errors.commitAuthor} />
           <TextField
             name="branchPrefix"
             label="Agent branch prefix"
+            help={helpText("project.delivery.prefix")}
             description="Agent branches start with this; match your branch-name rules, for example test/ai-."
             defaultValue={remote.data?.branchPrefix ?? "test/ai-"}
             isInvalid={!!errors.branchPrefix}

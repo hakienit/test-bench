@@ -3,6 +3,7 @@ import { FolderInput, Plus } from "lucide-react";
 import { Button, Cell, Column, PageHeader, Panel, Row, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
 import { api } from "../api";
 import { FormDialog, formatTime, LoadState } from "../components";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { useProject } from "../project-context";
@@ -21,6 +22,7 @@ export function ProjectsPage() {
     <>
       <PageHeader
         title="Projects"
+        help={helpText("projects.page")}
         description="Each project has its own environments, repositories, suites and secrets."
         actions={
           mayCreate && (
@@ -86,10 +88,11 @@ export function ProjectsPage() {
       >
         {(errors) => (
           <>
-            <TextField name="name" label="Name" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
+            <TextField name="name" label="Name" help={helpText("projects.new.name")} autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
             <TextField
               name="description"
               label="Description"
+              help={helpText("projects.new.description")}
               multiline
               rows={3}
               isInvalid={!!errors.description}
@@ -99,6 +102,7 @@ export function ProjectsPage() {
               <TextField
                 name="lead"
                 label="Lead (username)"
+                help={helpText("projects.new.lead")}
                 description="Leads manage the project and its members. Leave empty to lead it yourself."
                 isInvalid={!!errors.lead}
                 errorMessage={errors.lead}

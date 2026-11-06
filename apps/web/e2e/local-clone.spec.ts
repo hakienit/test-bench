@@ -54,10 +54,12 @@ test("AC37: the form has the four text fields and no token, password or key fiel
   await expect(dialog.getByRole("textbox")).toHaveCount(4);
   await expect(dialog.locator('input[type="password"], input[type="file"]')).toHaveCount(0);
   for (const label of ["Name", "GitLab SSH address", "Parent folder", "Branch"]) await expect(dialog.getByRole("textbox", { name: label })).toBeVisible();
-  await expect(dialog.getByLabel(/token|password|passphrase|private key|credential/i)).toHaveCount(0);
+  await expect(dialog.getByLabel(/token|password|passphrase|private key|credential/i).and(page.locator("input, textarea, select"))).toHaveCount(0);
 });
 
 test("AC48, AC13, AC16: keyboard only, every field is labelled, refusals of the real server are announced and the dialog closes with Escape", async ({ page }) => {
+  // TB-056: the (?) buttons sit in the tab order before each field (help.spec.ts, AC1); this test walks the fields, so help is off.
+  await page.addInitScript(() => localStorage.setItem("test-bench-help", "off"));
   const call = await open(page);
   const id = await newProject(call, "keyboard");
   const dialog = await openForm(page, id);

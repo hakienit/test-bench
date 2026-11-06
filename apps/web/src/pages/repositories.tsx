@@ -3,6 +3,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { Badge, type BadgeTone, Button, Cell, Column, ErrorBlock, Row, SegmentedControl, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
 import { ApiError, api, errorMessage, type Dependencies, type Git, type GitState, type Presence, type Repository, type RepositoryState } from "../api";
 import { ConfirmDialog, FormDialog, list, LoadState } from "../components";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { dependencyReasonText, DEPENDENCY_REASONS, REASONS, UPDATE_REASONS, updateReasonText } from "../run-ui";
 
@@ -391,6 +392,7 @@ function TokenFields({
       <TextField
         name="token"
         label="Read-only token"
+        help={helpText("project.repository.token")}
         type="password"
         autoComplete="off"
         placeholder={change ? "Leave empty to keep the stored token" : undefined}
@@ -403,6 +405,7 @@ function TokenFields({
       <TextField
         name="tokenUsername"
         label="Token user name"
+        help={helpText("project.repository.tokenUser")}
         placeholder="oauth2"
         autoComplete="off"
         value={fields.tokenUsername}
@@ -462,6 +465,7 @@ function GitDialog({ repository, onClose, onSaved }: { repository: Repository; o
           <TextField
             name="url"
             label="GitLab address"
+            help={helpText("project.repository.url")}
             placeholder="https://gitlab.example.com/group/project.git"
             autoFocus
             defaultValue={git?.url ?? ""}
@@ -473,6 +477,7 @@ function GitDialog({ repository, onClose, onSaved }: { repository: Repository; o
           <TextField
             name="branch"
             label="Branch"
+            help={helpText("project.repository.branch")}
             placeholder="GitLab default branch"
             defaultValue={git?.branch ?? ""}
             description={
@@ -553,10 +558,11 @@ export function AddRepositoryDialog({
           <Fragment key={source}>
             {source === "gitlab" ? (
               <>
-                <TextField name="name" label="Name" placeholder="web" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
+                <TextField name="name" label="Name" help={helpText("project.repository.name")} placeholder="web" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
                 <TextField
                   name="folder"
                   label="Folder"
+                  help={helpText("project.repository.folder")}
                   placeholder="web"
                   description="The code goes to /data/repos/<folder> on this instance. Letters, digits, ., _ or -, starting with a letter or digit."
                   isInvalid={!!errors.folder}
@@ -565,6 +571,7 @@ export function AddRepositoryDialog({
                 <TextField
                   name="url"
                   label="GitLab address"
+                  help={helpText("project.repository.url")}
                   placeholder="https://gitlab.example.com/group/project.git"
                   description="The repository's https address, without a user name or token."
                   isInvalid={!!errors.url}
@@ -574,6 +581,7 @@ export function AddRepositoryDialog({
                 <TextField
                   name="branch"
                   label="Branch"
+                  help={helpText("project.repository.branch")}
                   placeholder="GitLab default branch"
                   description="Leave empty to use the repository's default branch."
                   isInvalid={!!errors.branch}
@@ -582,18 +590,20 @@ export function AddRepositoryDialog({
               </>
             ) : (
               <>
-                <TextField name="name" label="Name" placeholder="web" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
+                <TextField name="name" label="Name" help={helpText("project.repository.name")} placeholder="web" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
                 <TextField
                   name="location"
                   label="Location"
+                  help={helpText("project.repository.location")}
                   description="/data/repos/<name> on this instance, prepared on the VM. https URLs and other paths do not run suites here. Never include a token."
                   isInvalid={!!errors.location}
                   errorMessage={errors.location}
                 />
-                <TextField name="defaultBranch" label="Default branch" defaultValue="main" isInvalid={!!errors.defaultBranch} errorMessage={errors.defaultBranch} />
+                <TextField name="defaultBranch" label="Default branch" help={helpText("project.repository.defaultBranch")} defaultValue="main" isInvalid={!!errors.defaultBranch} errorMessage={errors.defaultBranch} />
                 <TextField
                   name="protectedBranches"
                   label="Other protected branches"
+                  help={helpText("project.repository.protectedBranches")}
                   description="AI jobs never push to these or to the default branch. One per line."
                   multiline
                   rows={2}

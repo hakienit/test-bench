@@ -276,9 +276,13 @@ test.describe("baseline: hosted controls per role", () => {
     await page.getByRole("button", { name: "Change password" }).click();
   }
 
+  // TB-056: the survey compares the controls with the ones before the (?) buttons existed, so these sessions run with help off.
+  const helpOff = () => localStorage.setItem("test-bench-help", "off");
+
   /** A new browser session for one account: first sign-in, forced password change, then the survey. */
   async function asAccount(browser: Browser, username: string, ids: Ids) {
     const context = await browser.newContext();
+    await context.addInitScript(helpOff);
     const page = await context.newPage();
     await signIn(page, username, TEMPORARY);
     await changePassword(page, TEMPORARY);
@@ -296,11 +300,13 @@ test.describe("baseline: hosted controls per role", () => {
 
     // The signed-out and forced-change screens first, before the accounts exist.
     const anonymous = await browser.newContext();
+    await anonymous.addInitScript(helpOff);
     const signedOut = await anonymous.newPage();
     await signedOut.goto(HOSTED + "/");
     const signInControls = await measureControls(signedOut, async () => {});
     await anonymous.close();
 
+    await page.context().addInitScript(helpOff);
     await signIn(page, "admin", TEMPORARY);
     const forced = await measureControls(page, async () => {});
     await changePassword(page, TEMPORARY);

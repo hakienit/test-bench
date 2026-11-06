@@ -239,7 +239,7 @@ test("AC14, TB-003 AC69: the Add repository dialog opens on Connect GitLab; Alre
   await page.getByRole("button", { name: "Add repository" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("radio", { name: "Connect GitLab" })).toBeChecked();
-  await expect(dialog.getByLabel("Read-only token")).toHaveAttribute("type", "password");
+  await expect(dialog.getByLabel("Read-only token", { exact: true })).toHaveAttribute("type", "password");
   await dialog.getByRole("radio", { name: "Already on the VM" }).check();
   await expect(dialog).toContainText("/data/repos/<name> on this instance, prepared on the VM. https URLs and other paths do not run suites here. Never include a token.");
   await expect(dialog).not.toContainText("Absolute local path");

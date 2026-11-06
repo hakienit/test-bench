@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronsUpDown, CircleUser, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu as MenuIcon, Moon, MoreHorizontal, Radio, Search, Sparkles, Sun } from "lucide-react";
-import { Button, cx, Dialog, ErrorBlock, Kbd, Loading, Menu, MenuItem, MenuTrigger } from "@test-bench/ui";
+import { ChevronsUpDown, CircleHelp, CircleUser, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu as MenuIcon, Moon, MoreHorizontal, Radio, Search, Sparkles, Sun } from "lucide-react";
+import { Button, cx, Dialog, ErrorBlock, HelpContext, Kbd, Loading, Menu, MenuItem, MenuTrigger } from "@test-bench/ui";
 import { dashboardApi, errorMessage } from "./api";
 import { accountsApi } from "./api-accounts";
+import { setHelpOn, useHelpOn } from "./help";
 import { useResource } from "./hooks";
 import { MeProvider, useMe } from "./me-context";
 import { CasesPage } from "./pages/cases";
@@ -60,9 +61,11 @@ function PageContent({ location }: { location: Location }) {
 
 export function App() {
   return (
-    <MeProvider>
-      <Gate />
-    </MeProvider>
+    <HelpContext value={useHelpOn()}>
+      <MeProvider>
+        <Gate />
+      </MeProvider>
+    </HelpContext>
   );
 }
 
@@ -106,15 +109,16 @@ function Shell() {
   const trail = crumbs(location);
   const [theme, setTheme] = useState<Theme>(() => (document.documentElement.classList.contains("dark") ? "dark" : "light"));
   const [searching, setSearching] = useState(false);
-  const [help, setHelp] = useState(false);
+  const [shortcuts, setShortcuts] = useState(false);
   const [menu, setMenu] = useState(false);
+  const helpOn = useHelpOn();
 
   const toggleTheme = useCallback(() => {
     const next = document.documentElement.classList.contains("dark") ? "light" : "dark";
     saveTheme(next);
     setTheme(next);
   }, []);
-  useGlobalShortcuts({ onSearch: useCallback(() => setSearching(true), []), onHelp: useCallback(() => setHelp(true), []) });
+  useGlobalShortcuts({ onSearch: useCallback(() => setSearching(true), []), onHelp: useCallback(() => setShortcuts(true), []) });
 
   // Move focus to the new page title so keyboard and screen reader users land on it.
   const routeKey = location.path.join("/");
@@ -177,6 +181,15 @@ function Shell() {
         <Button variant="secondary" size="icon" className="md:hidden" aria-label="Search" onPress={() => setSearching(true)}>
           <Search aria-hidden="true" />
         </Button>
+        <MenuTrigger>
+          <Button variant="secondary" size="icon" aria-label="Help">
+            <CircleHelp aria-hidden="true" />
+          </Button>
+          <Menu aria-label="Help" onAction={(key) => (key === "toggle" ? setHelpOn(!helpOn) : setShortcuts(true))}>
+            <MenuItem id="toggle">{helpOn ? "Hide help icons" : "Show help icons"}</MenuItem>
+            <MenuItem id="shortcuts">Keyboard shortcuts</MenuItem>
+          </Menu>
+        </MenuTrigger>
         <Button variant="secondary" size="icon" aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"} onPress={toggleTheme}>
           {theme === "dark" ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
         </Button>
@@ -210,7 +223,7 @@ function Shell() {
         </nav>
       </Dialog>
       <SearchPalette isOpen={searching} onOpenChange={setSearching} projectId={projectId} groups={groups} onToggleTheme={toggleTheme} />
-      <ShortcutSheet isOpen={help} onOpenChange={setHelp} location={location} />
+      <ShortcutSheet isOpen={shortcuts} onOpenChange={setShortcuts} location={location} />
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { Button, Cell, Column, Panel, Row, Select, Table, TableBody, TableHeader
 import { errorMessage } from "../api";
 import { testApi } from "../api-testing";
 import { FormDialog, formatTime, LoadState } from "../components";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 
@@ -33,7 +34,7 @@ export function Integrations({ projectId }: { projectId: string }) {
           {failure}
         </p>
       )}
-      <Panel title="Issue tracker">
+      <Panel title="Issue tracker" help={helpText("integrations.tracker")}>
         <p className="text-sm text-fg-muted">
           Failed cases can open a GitLab or Jira issue. The API token is a project secret; Test Bench reads it only to create the issue.
         </p>
@@ -57,7 +58,7 @@ export function Integrations({ projectId }: { projectId: string }) {
         </div>
       </Panel>
 
-      <Panel title="CI uploads">
+      <Panel title="CI uploads" help={helpText("integrations.ci")}>
         {hosted ? (
           <>
             <p className="text-sm text-fg-muted">
@@ -124,7 +125,7 @@ export function Integrations({ projectId }: { projectId: string }) {
         </LoadState>
       </Panel>
 
-      <Panel title="Quarantine">
+      <Panel title="Quarantine" help={helpText("integrations.quarantine")}>
         <LoadState loading={quarantine.loading} error={quarantine.error} onRetry={quarantine.reload} empty={!quarantine.data?.length} emptyText="No quarantined cases. Quarantine a failing case from its run.">
           <Table aria-label="Quarantined cases">
             <TableHeader>
@@ -180,6 +181,7 @@ export function Integrations({ projectId }: { projectId: string }) {
           <>
             <Select
               label="Tracker"
+              help={helpText("integrations.tracker.kind")}
               items={[
                 { id: "gitlab", label: "GitLab" },
                 { id: "jira", label: "Jira" },
@@ -187,10 +189,11 @@ export function Integrations({ projectId }: { projectId: string }) {
               selectedKey={kind}
               onSelectionChange={(key) => setKind(key === "jira" ? "jira" : "gitlab")}
             />
-            <TextField name="baseUrl" label="Base URL" placeholder="https://gitlab.example.com" defaultValue={tracker.data?.baseUrl} isInvalid={!!errors.baseUrl} errorMessage={errors.baseUrl} />
+            <TextField name="baseUrl" label="Base URL" help={helpText("integrations.tracker.baseUrl")} placeholder="https://gitlab.example.com" defaultValue={tracker.data?.baseUrl} isInvalid={!!errors.baseUrl} errorMessage={errors.baseUrl} />
             <TextField
               name="projectKey"
               label={kind === "gitlab" ? "Project path or ID" : "Project key"}
+              help={helpText("integrations.tracker.projectKey")}
               placeholder={kind === "gitlab" ? "group/project" : "PROJ"}
               defaultValue={tracker.data?.projectKey}
               isInvalid={!!errors.projectKey}
@@ -199,6 +202,7 @@ export function Integrations({ projectId }: { projectId: string }) {
             <TextField
               name="tokenSecret"
               label="Secret holding the API token"
+              help={helpText("integrations.tracker.tokenSecret")}
               placeholder="TRACKER_TOKEN"
               description="Add it on the Secrets tab first."
               defaultValue={tracker.data?.tokenSecret}
@@ -209,6 +213,7 @@ export function Integrations({ projectId }: { projectId: string }) {
               <TextField
                 name="userSecret"
                 label="Secret holding the Jira account e-mail"
+                help={helpText("integrations.tracker.userSecret")}
                 defaultValue={tracker.data?.userSecret ?? undefined}
                 isInvalid={!!errors.userSecret}
                 errorMessage={errors.userSecret}
@@ -229,7 +234,7 @@ export function Integrations({ projectId }: { projectId: string }) {
           tokens.reload();
         }}
       >
-        {(errors) => <TextField name="name" label="Name" placeholder="GitLab pipeline" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />}
+        {(errors) => <TextField name="name" label="Name" help={helpText("integrations.token.name")} placeholder="GitLab pipeline" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />}
       </FormDialog>
     </div>
   );

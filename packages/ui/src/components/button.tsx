@@ -20,6 +20,8 @@ const sizes = {
   md: "h-8 gap-1.5 px-3 text-xs",
   lg: "h-9 gap-2 px-4 text-[13px]",
   icon: "size-8 rounded-full",
+  /** 24 px, the smallest target; for the (?) help button. */
+  "icon-sm": "size-6 rounded-full",
 } as const;
 
 const base =

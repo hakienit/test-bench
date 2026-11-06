@@ -4,6 +4,7 @@ import { Badge, Button, Cell, Column, Row, Select, Table, TableBody, TableHeader
 import { errorMessage } from "../api";
 import { accountsApi, type Member } from "../api-accounts";
 import { ConfirmDialog, FormDialog, LoadState } from "../components";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 
@@ -63,6 +64,7 @@ export function Members({ projectId }: { projectId: string }) {
                     <Select
                       label={"Role of " + member.username}
                       hideLabel
+                      help={false}
                       className="w-40"
                       items={member.kind === "external" ? roleItems.filter((role) => role.id === "viewer") : roleItems}
                       selectedKey={member.roleId}
@@ -97,10 +99,11 @@ export function Members({ projectId }: { projectId: string }) {
       >
         {(errors) => (
           <>
-            <TextField name="username" label="Username" autoFocus isInvalid={!!errors.username} errorMessage={errors.username} />
+            <TextField name="username" label="Username" help={helpText("members.add.username")} autoFocus isInvalid={!!errors.username} errorMessage={errors.username} />
             <Select
               name="roleId"
               label="Role"
+              help={helpText("members.add.role")}
               items={roleItems}
               defaultSelectedKey={roleItems.some((role) => role.id === "member") ? "member" : roleItems[0]?.id}
               description="External accounts can only be viewers."

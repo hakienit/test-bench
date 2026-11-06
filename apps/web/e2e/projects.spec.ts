@@ -49,8 +49,8 @@ test("configure a project end to end; the secret value never comes back", async 
   await page.getByRole("button", { name: "Add secret" }).click();
   const secret = page.getByRole("dialog", { name: "Add secret" });
   await secret.getByRole("textbox", { name: "Name" }).fill("API_TOKEN");
-  await expect(secret.getByLabel("Value")).toHaveAttribute("type", "password");
-  await secret.getByLabel("Value").fill(CANARY);
+  await expect(secret.getByLabel("Value", { exact: true })).toHaveAttribute("type", "password");
+  await secret.getByLabel("Value", { exact: true }).fill(CANARY);
   await secret.getByRole("button", { name: "Save secret" }).click();
   await expect(page.getByRole("rowheader", { name: "API_TOKEN" })).toBeVisible();
   await expect(page.getByRole("row", { name: /API_TOKEN/ })).toContainText("All environments");
@@ -58,7 +58,7 @@ test("configure a project end to end; the secret value never comes back", async 
 
   await page.getByRole("button", { name: "Replace" }).click();
   const replace = page.getByRole("dialog", { name: "Replace API_TOKEN" });
-  await replace.getByLabel("Value").fill(CANARY + "-2");
+  await replace.getByLabel("Value", { exact: true }).fill(CANARY + "-2");
   await replace.getByRole("button", { name: "Replace value" }).click();
   await expect(page.getByRole("row", { name: /API_TOKEN/ }).getByRole("gridcell").nth(2)).toHaveText("2");
 

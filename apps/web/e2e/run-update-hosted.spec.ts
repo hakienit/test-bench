@@ -264,7 +264,7 @@ test("AC35, AC36, AC68: a branch saved alone in the Change dialog updates the co
   await expect(dialog).toContainText("Saving another branch updates the code to it.");
   await expect(dialog).not.toContainText("Changes only together with a new address");
   fake.script("update", { lines: [resultLine("staging", full(C3), false)] });
-  const field = dialog.getByLabel("Branch");
+  const field = dialog.getByLabel("Branch", { exact: true });
   await expect(field).toHaveValue("main");
   await field.fill("staging");
   await dialog.getByRole("button", { name: "Save" }).click();
@@ -276,7 +276,7 @@ test("AC35, AC36, AC68: a branch saved alone in the Change dialog updates the co
   fake.script("update", { exit: 12 });
   await row(page, web.name).getByRole("button", { name: `Change ${web.name}` }).click();
   const again = page.getByRole("dialog", { name: `Change GitLab connection of ${web.name}` });
-  await again.getByLabel("Branch").fill("missing");
+  await again.getByLabel("Branch", { exact: true }).fill("missing");
   await again.getByRole("button", { name: "Save" }).click();
   await expect(row(page, web.name)).toContainText("The branch does not exist in GitLab.", { timeout: 30_000 });
   await expect(row(page, web.name)).toContainText(`Still on staging at ${C3}`);

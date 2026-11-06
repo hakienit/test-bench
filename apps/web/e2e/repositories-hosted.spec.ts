@@ -108,11 +108,11 @@ async function connectThroughDialog(page: Page, repository: { name: string; fold
   await page.getByRole("button", { name: "Add repository" }).click();
   const dialog = page.getByRole("dialog", { name: "Add repository" });
   await dialog.getByLabel("Name", { exact: true }).fill(repository.name);
-  await dialog.getByLabel("Folder").fill(repository.folder);
-  await dialog.getByLabel("GitLab address").fill(`${ADDRESS}${repository.folder}.git`);
-  await dialog.getByLabel("Read-only token").fill(TOKEN);
-  await dialog.getByLabel("Token user name").fill(USERNAME);
-  if (extra.branch) await dialog.getByLabel("Branch").fill(extra.branch);
+  await dialog.getByLabel("Folder", { exact: true }).fill(repository.folder);
+  await dialog.getByLabel("GitLab address", { exact: true }).fill(`${ADDRESS}${repository.folder}.git`);
+  await dialog.getByLabel("Read-only token", { exact: true }).fill(TOKEN);
+  await dialog.getByLabel("Token user name", { exact: true }).fill(USERNAME);
+  if (extra.branch) await dialog.getByLabel("Branch", { exact: true }).fill(extra.branch);
   await dialog.getByRole("button", { name: "Connect" }).click();
   return dialog;
 }
@@ -141,16 +141,16 @@ test("AC1, AC3, AC29, AC39, AC70: a Lead connects through the dialog; the row go
   expect(job.raw).not.toContain(USERNAME);
   await page.getByRole("button", { name: "Add repository" }).click();
   const again = page.getByRole("dialog", { name: "Add repository" });
-  await expect(again.getByLabel("Read-only token")).toHaveValue("");
-  await expect(again.getByLabel("Token user name")).toHaveValue("");
-  await expect(again.getByLabel("Token user name")).toHaveAttribute("placeholder", "oauth2");
+  await expect(again.getByLabel("Read-only token", { exact: true })).toHaveValue("");
+  await expect(again.getByLabel("Token user name", { exact: true })).toHaveValue("");
+  await expect(again.getByLabel("Token user name", { exact: true })).toHaveAttribute("placeholder", "oauth2");
   await page.keyboard.press("Escape");
   // Change: the address is prefilled; the user name and token never are.
   await row(page, web.name).getByRole("button", { name: "Change" }).click();
   const change = page.getByRole("dialog", { name: `Change GitLab connection of ${web.name}` });
-  await expect(change.getByLabel("GitLab address")).toHaveValue(`${ADDRESS}${web.folder}.git`);
-  await expect(change.getByLabel("Read-only token")).toHaveValue("");
-  await expect(change.getByLabel("Token user name")).toHaveValue("");
+  await expect(change.getByLabel("GitLab address", { exact: true })).toHaveValue(`${ADDRESS}${web.folder}.git`);
+  await expect(change.getByLabel("Read-only token", { exact: true })).toHaveValue("");
+  await expect(change.getByLabel("Token user name", { exact: true })).toHaveValue("");
   await page.keyboard.press("Escape");
   await expect(page.locator("body")).not.toContainText(TOKEN);
   await expect(page.locator("body")).not.toContainText(USERNAME);

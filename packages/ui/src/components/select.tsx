@@ -19,6 +19,7 @@ import {
   fieldError,
   fieldLabel,
 } from "./field";
+import { HelpTip, useHelpText } from "./help-tip";
 import { Popover } from "./overlay";
 
 export interface SelectItem {
@@ -34,6 +35,8 @@ export interface SelectProps<T extends SelectItem>
   errorMessage?: string;
   /** Keep the label for screen readers only. */
   hideLabel?: boolean;
+  /** Short explanation behind a (?) button after the label; `false` says no help is needed. */
+  help?: string | false;
   className?: string;
 }
 
@@ -43,12 +46,22 @@ export function Select<T extends SelectItem>({
   description,
   errorMessage,
   hideLabel,
+  help,
   className,
   ...props
 }: SelectProps<T>) {
+  const helpText = useHelpText(help);
+  const labelEl = <Label className={cx(fieldLabel, hideLabel && "sr-only")}>{label}</Label>;
   return (
     <AriaSelect validationBehavior="aria" {...props} className={cx("flex flex-col gap-1.5", className)}>
-      <Label className={cx(fieldLabel, hideLabel && "sr-only")}>{label}</Label>
+      {helpText ? (
+        <div className="flex items-center gap-1">
+          {labelEl}
+          <HelpTip subject={label}>{helpText}</HelpTip>
+        </div>
+      ) : (
+        labelEl
+      )}
       <AriaButton
         className={cx(
           fieldControl,

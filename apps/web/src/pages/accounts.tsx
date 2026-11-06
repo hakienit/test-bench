@@ -4,6 +4,7 @@ import { Badge, Button, Cell, Checkbox, Column, Menu, MenuItem, MenuTrigger, Pan
 import { errorMessage } from "../api";
 import { accountsApi, PERMISSION_LABELS, type Permission, type Role, type User } from "../api-accounts";
 import { ConfirmDialog, FormDialog, formatTime, LoadState } from "../components";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 
 // Settings sections for admins of a hosted instance.
@@ -26,6 +27,7 @@ export function UsersPanel() {
   return (
     <Panel
       title="Users"
+      help={helpText("settings.users")}
       aside={
         <Button size="sm" onPress={() => setEditing("new")}>
           <UserPlus aria-hidden="true" />
@@ -101,6 +103,7 @@ export function UsersPanel() {
           <TextField
             name="password"
             label="Temporary password"
+            help={helpText("settings.user.password")}
             description="At least 12 characters. Their sessions end, and they choose their own password at the next sign-in."
             autoFocus
             isInvalid={!!errors.password}
@@ -135,16 +138,18 @@ function UserDialog({ user, onClose, onSaved }: { user: User | null; onClose: ()
             <TextField
               name="username"
               label="Username"
+              help={helpText("settings.user.username")}
               description="3 to 40 lowercase letters, digits, dots, dashes or underscores."
               autoFocus
               isInvalid={!!errors.username}
               errorMessage={errors.username}
             />
           )}
-          <TextField name="name" label="Full name" defaultValue={user?.name} autoFocus={!!user} isInvalid={!!errors.name} errorMessage={errors.name} />
+          <TextField name="name" label="Full name" help={helpText("settings.user.name")} defaultValue={user?.name} autoFocus={!!user} isInvalid={!!errors.name} errorMessage={errors.name} />
           <Select
             name="kind"
             label="Kind"
+            help={helpText("settings.user.kind")}
             items={[
               { id: "internal", label: "Internal (staff)" },
               { id: "external", label: "External (client or partner)" },
@@ -159,6 +164,7 @@ function UserDialog({ user, onClose, onSaved }: { user: User | null; onClose: ()
             <TextField
               name="expiresAt"
               label="End date"
+              help={helpText("settings.user.expires")}
               type="date"
               description="Signing in stops after this day."
               defaultValue={user?.expiresAt?.slice(0, 10)}
@@ -170,13 +176,14 @@ function UserDialog({ user, onClose, onSaved }: { user: User | null; onClose: ()
             <TextField
               name="password"
               label="Temporary password"
+              help={helpText("settings.user.password")}
               description="At least 12 characters. Give it to the user; they choose their own at the first sign-in."
               isInvalid={!!errors.password}
               errorMessage={errors.password}
             />
           )}
           <div className="flex flex-col gap-1.5">
-            <Checkbox name="admin" defaultSelected={user?.admin} isDisabled={external}>
+            <Checkbox name="admin" help={helpText("settings.user.admin")} helpSubject="Admin" defaultSelected={user?.admin} isDisabled={external}>
               Admin: manages users, roles and every project
             </Checkbox>
             {errors.admin && <p className="text-xs text-danger-fg">{errors.admin}</p>}
@@ -196,6 +203,7 @@ export function RolesPanel() {
   return (
     <Panel
       title="Roles"
+      help={helpText("settings.roles")}
       aside={
         <Button size="sm" onPress={() => setEditing("new")}>
           <Plus aria-hidden="true" />
@@ -254,11 +262,11 @@ export function RolesPanel() {
       >
         {(errors) => (
           <>
-            <TextField name="name" label="Name" defaultValue={editing === "new" ? "" : editing?.name} autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
+            <TextField name="name" label="Name" help={helpText("settings.role.name")} defaultValue={editing === "new" ? "" : editing?.name} autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-2 text-xs font-semibold text-fg">Permissions</legend>
               {all.map((permission: Permission) => (
-                <Checkbox key={permission} name={"permission:" + permission} defaultSelected={editing !== "new" && editing?.permissions.includes(permission)}>
+                <Checkbox key={permission} help={false} name={"permission:" + permission} defaultSelected={editing !== "new" && editing?.permissions.includes(permission)}>
                   <span>
                     {PERMISSION_LABELS[permission] ?? permission} <span className="font-mono text-fg-muted">{permission}</span>
                   </span>

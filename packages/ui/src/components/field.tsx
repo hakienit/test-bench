@@ -14,6 +14,7 @@ import {
 } from "react-aria-components";
 import { Check, Minus } from "lucide-react";
 import { cx } from "../cx";
+import { HelpTip, useHelpText } from "./help-tip";
 
 export const fieldLabel = "text-xs font-semibold text-fg";
 export const fieldDescription = "text-xs text-fg-muted";
@@ -30,6 +31,8 @@ export interface TextFieldProps extends Omit<AriaTextFieldProps, "className"> {
   rows?: number;
   /** Keep the label for screen readers only, for filter bars where a placeholder says it. */
   hideLabel?: boolean;
+  /** Short explanation behind a (?) button after the label; `false` says no help is needed. */
+  help?: string | false;
   className?: string;
 }
 
@@ -41,9 +44,12 @@ export function TextField({
   multiline,
   rows = 4,
   hideLabel,
+  help,
   className,
   ...props
 }: TextFieldProps) {
+  const helpText = useHelpText(help);
+  const labelEl = <Label className={cx(fieldLabel, hideLabel && "sr-only")}>{label}</Label>;
   return (
     <AriaTextField
       // Errors come from the server; native validation would block resubmitting a corrected form.
@@ -51,7 +57,14 @@ export function TextField({
       {...props}
       className={cx("flex flex-col gap-1.5", className)}
     >
-      <Label className={cx(fieldLabel, hideLabel && "sr-only")}>{label}</Label>
+      {helpText ? (
+        <div className="flex items-center gap-1">
+          {labelEl}
+          <HelpTip subject={label}>{helpText}</HelpTip>
+        </div>
+      ) : (
+        labelEl
+      )}
       {multiline ? (
         <TextArea
           rows={rows}
@@ -73,16 +86,23 @@ export function TextField({
 
 export interface CheckboxProps extends Omit<AriaCheckboxProps, "className" | "children"> {
   children: ReactNode;
+  /** Short explanation behind a (?) button next to the label; `false` says no help is needed. */
+  help?: string | false;
+  /** Names the (?) button; needed when `children` is not a string. */
+  helpSubject?: string;
   className?: string;
 }
 
-export function Checkbox({ children, className, ...props }: CheckboxProps) {
-  return (
+export function Checkbox({ children, help, helpSubject, className, ...props }: CheckboxProps) {
+  const helpText = useHelpText(help);
+  const subject = helpSubject ?? (typeof children === "string" ? children : undefined);
+  const withHelp = Boolean(helpText && subject);
+  const box = (
     <AriaCheckbox
       {...props}
       className={cx(
         "group flex min-h-6 min-w-6 items-center gap-2 text-xs text-fg outline-none data-disabled:opacity-50",
-        className,
+        !withHelp && className,
       )}
     >
       {({ isSelected, isIndeterminate }) => (
@@ -102,20 +122,35 @@ export function Checkbox({ children, className, ...props }: CheckboxProps) {
       )}
     </AriaCheckbox>
   );
+  return withHelp ? (
+    <div className={cx("flex items-center gap-1", className)}>
+      {box}
+      <HelpTip subject={subject!}>{helpText!}</HelpTip>
+    </div>
+  ) : (
+    box
+  );
 }
 
 export interface SwitchProps extends Omit<AriaSwitchProps, "className" | "children"> {
   children: ReactNode;
+  /** Short explanation behind a (?) button next to the label; `false` says no help is needed. */
+  help?: string | false;
+  /** Names the (?) button; needed when `children` is not a string. */
+  helpSubject?: string;
   className?: string;
 }
 
-export function Switch({ children, className, ...props }: SwitchProps) {
-  return (
+export function Switch({ children, help, helpSubject, className, ...props }: SwitchProps) {
+  const helpText = useHelpText(help);
+  const subject = helpSubject ?? (typeof children === "string" ? children : undefined);
+  const withHelp = Boolean(helpText && subject);
+  const toggle = (
     <AriaSwitch
       {...props}
       className={cx(
-        "group flex items-center gap-2 text-sm text-fg outline-none data-disabled:opacity-50",
-        className,
+        "group flex min-h-6 items-center gap-2 text-sm text-fg outline-none data-disabled:opacity-50",
+        !withHelp && className,
       )}
     >
       <span
@@ -126,5 +161,13 @@ export function Switch({ children, className, ...props }: SwitchProps) {
       </span>
       {children}
     </AriaSwitch>
+  );
+  return withHelp ? (
+    <div className={cx("flex items-center gap-1", className)}>
+      {toggle}
+      <HelpTip subject={subject!}>{helpText!}</HelpTip>
+    </div>
+  ) : (
+    toggle
   );
 }

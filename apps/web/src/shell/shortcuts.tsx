@@ -1,16 +1,16 @@
 import { useEffect, useState } from "react";
 import { Dialog, Kbd, SectionLabel, Switch } from "@test-bench/ui";
 import { type Location, navigate } from "../router";
+import { readPref, writePref } from "../storage";
 
 /** `g` then a letter (Draft 1, modeled on Linear's G-then-X). */
 const GO: Record<string, string> = { o: "overview", r: "runs", c: "cases", m: "manual", a: "ai/new", h: "history", s: "settings" };
 
 // Single-key shortcuts can be switched off (WCAG 2.1.4); the choice stays in this browser.
 const SHORTCUTS_KEY = "test-bench-shortcuts";
-export const shortcutsOn = () => localStorage.getItem(SHORTCUTS_KEY) !== "off";
+export const shortcutsOn = () => readPref(SHORTCUTS_KEY) !== "off";
 export function setShortcutsOn(on: boolean) {
-  if (on) localStorage.removeItem(SHORTCUTS_KEY);
-  else localStorage.setItem(SHORTCUTS_KEY, "off");
+  writePref(SHORTCUTS_KEY, on ? null : "off");
 }
 
 let goAt = 0;
@@ -129,7 +129,7 @@ export function ShortcutSheet({ isOpen, onOpenChange, location }: { isOpen: bool
   const [on, setOn] = useState(shortcutsOn);
   return (
     <Dialog title="Keyboard shortcuts" isOpen={isOpen} onOpenChange={onOpenChange}>
-      <Switch className="mb-3" isSelected={on} onChange={(value) => (setShortcutsOn(value), setOn(value))}>
+      <Switch className="mb-3" help={false} isSelected={on} onChange={(value) => (setShortcutsOn(value), setOn(value))}>
         Single-key shortcuts
       </Switch>
       <p className="mb-3">Letter keys do nothing while focus is in a text field. With single-key shortcuts off, only Ctrl+K and Esc work; every action stays on a button.</p>

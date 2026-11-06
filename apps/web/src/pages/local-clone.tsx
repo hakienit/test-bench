@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Badge, type BadgeTone, Button, Dialog, TextField } from "@test-bench/ui";
 import { api, errorMessage, MESSAGES, type CloneView, type Repository } from "../api";
 import { useFormSubmit } from "../components";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { ago, cloneReasonText, localUpdateText } from "../run-ui";
 
@@ -82,10 +83,11 @@ export function CloneDialog({ projectId, onClose, onCloned }: { projectId: strin
             </p>
           ))}
         </div>
-        <TextField name="name" label="Name" placeholder="web" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
+        <TextField name="name" label="Name" help={helpText("project.repository.name")} placeholder="web" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
         <TextField
           name="url"
           label="GitLab SSH address"
+          help={helpText("clone.url")}
           placeholder="git@gitlab.example.com:group/project.git"
           description="Copy it from GitLab's Clone button, under Clone with SSH."
           value={url}
@@ -97,6 +99,7 @@ export function CloneDialog({ projectId, onClose, onCloned }: { projectId: strin
           <TextField
             name="parent"
             label="Parent folder"
+            help={helpText("clone.parent")}
             placeholder={setup.data?.folderPicker ? undefined : "/Users/you/code"}
             description={setup.data?.folderPicker ? undefined : "The full path of the folder that will hold the clone."}
             value={parent}
@@ -118,6 +121,7 @@ export function CloneDialog({ projectId, onClose, onCloned }: { projectId: strin
         <TextField
           name="branch"
           label="Branch"
+          help={helpText("project.repository.branch")}
           description="Optional. Leave empty for GitLab's default branch."
           isInvalid={!!errors.branch}
           errorMessage={errors.branch}

@@ -78,7 +78,7 @@ test("hosted: the first admin signs in, adds accounts and a project; a lead adds
   await page.getByRole("button", { name: "New user" }).click();
   const dialog = page.getByRole("dialog", { name: "New user" });
   await dialog.getByRole("textbox", { name: "Username" }).fill("lead.one");
-  await dialog.getByLabel("Temporary password").fill("lead temporary password");
+  await dialog.getByLabel("Temporary password", { exact: true }).fill("lead temporary password");
   await dialog.getByRole("button", { name: /Create|Add|Save/ }).click();
   await expect(page.getByRole("row", { name: /lead\.one/ })).toBeVisible();
   const week = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
@@ -102,7 +102,7 @@ test("hosted: the first admin signs in, adds accounts and a project; a lead adds
   await page.getByRole("button", { name: "Add member" }).click();
   const add = page.getByRole("dialog", { name: "Add member" });
   await add.getByRole("textbox", { name: "Username" }).fill("client.qa");
-  await add.getByRole("button", { name: /Role/ }).click();
+  await add.getByRole("button", { name: /Role/ }).and(page.locator("[aria-haspopup=listbox]")).click();
   await page.getByRole("option", { name: "Viewer" }).click();
   await add.getByRole("button", { name: /Add|Save/ }).click();
   await expect(page.getByRole("row", { name: /client\.qa/ })).toBeVisible();

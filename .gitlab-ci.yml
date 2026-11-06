@@ -3,6 +3,13 @@
 
 stages: [test, image, deploy, smoke]
 
+# One switch for the hosted path (build-image, deploy-*, smoke-*): no hosted stack is deployed yet, so
+# every one of those jobs starts with a `when: never` rule while this is not "true". A Maintainer turns
+# them back on with the CI/CD variable HOSTED_PIPELINE=true (a project variable beats this default).
+# check, policy, visual and the desktop jobs never depend on it.
+variables:
+  HOSTED_PIPELINE: "false"
+
 # Clean history: every commit of the merge request, its branch name and its description.
 # Hooks run locally too, but `--no-verify` skips them; this job does not.
 policy:
@@ -91,6 +98,8 @@ build-image:
   # A rerun of a deploy job needs DEPLOY_IMAGE, so the dotenv is kept as long as the rollback window.
   artifacts: { reports: { dotenv: build.env }, expire_in: 90 days }
   rules:
+    - if: $HOSTED_PIPELINE != "true"
+      when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-rc\.\d+)?$/
 
@@ -130,6 +139,8 @@ deploy-dev:
     VM_RESOURCE_GROUP: $DEV_VM_RESOURCE_GROUP
     VM_NAME: $DEV_VM_NAME
   rules:
+    - if: $HOSTED_PIPELINE != "true"
+      when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 deploy-staging:
@@ -143,6 +154,8 @@ deploy-staging:
     VM_RESOURCE_GROUP: $STG_VM_RESOURCE_GROUP
     VM_NAME: $STG_VM_NAME
   rules:
+    - if: $HOSTED_PIPELINE != "true"
+      when: never
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-rc\.\d+)?$/
       when: manual
 
@@ -158,6 +171,8 @@ deploy-production:
     VM_RESOURCE_GROUP: $PROD_VM_RESOURCE_GROUP
     VM_NAME: $PROD_VM_NAME
   rules:
+    - if: $HOSTED_PIPELINE != "true"
+      when: never
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
       when: manual
 
@@ -177,6 +192,8 @@ smoke-dev:
   variables:
     SMOKE_URL_VARIABLE: DEV_URL
   rules:
+    - if: $HOSTED_PIPELINE != "true"
+      when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 smoke-staging:
@@ -186,6 +203,8 @@ smoke-staging:
   variables:
     SMOKE_URL_VARIABLE: STG_URL
   rules:
+    - if: $HOSTED_PIPELINE != "true"
+      when: never
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-rc\.\d+)?$/
 
 smoke-production:
@@ -195,6 +214,8 @@ smoke-production:
   variables:
     SMOKE_URL_VARIABLE: PROD_URL
   rules:
+    - if: $HOSTED_PIPELINE != "true"
+      when: never
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
 
 # Desktop installers (ADR 0019, deploy/README.md section 9): release tags only. Linux and Windows are built here,

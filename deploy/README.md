@@ -90,7 +90,20 @@ Replace `<env>` with `dev`, `staging` or `production`.
    ```
 
 6. **GitLab**: add the CI/CD variables from architecture section 9.6 (masked where GitLab allows it), each
-   with the environment scope of the only job type that uses it (ADR 0003):
+   with the environment scope of the only job type that uses it (ADR 0003).
+
+   **The hosted jobs are off by default.** No hosted stack is deployed yet (PM decision 2026-11-06), so
+   `.gitlab-ci.yml` sets `HOSTED_PIPELINE: "false"` and `build-image`, `deploy-dev`, `deploy-staging`,
+   `deploy-production`, `smoke-dev`, `smoke-staging` and `smoke-production` start with a
+   `- if: $HOSTED_PIPELINE != "true"` / `when: never` rule: they are not in any pipeline. `check`, `policy`
+   (merge requests), `visual` (manual) and the desktop jobs (section 9) run as before. To switch the hosted
+   path back on, a Maintainer sets the project CI/CD variable `HOSTED_PIPELINE=true` (Settings, CI/CD,
+   Variables; a project variable beats the file's default; no commit needed). Before that, finish this
+   section (variables, runner `/certs/client`, protected tags and environments). Rollback of the switch:
+   delete the variable or set it to `false`. The rest of this section and sections 2 to 6 apply only once
+   the switch is on.
+
+   The variables:
 
    - `DEV_`, `STG_`, `PROD_` + `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`,
      `VM_RESOURCE_GROUP`, `VM_NAME`: protected, scope `dev`, `staging` or `production` (the prefix's
@@ -197,6 +210,8 @@ Replace `<env>` with `dev`, `staging` or `production`.
    - **Workbench**: switch AI off (hosted instances do not run agents yet).
 
 ## 2. Routine operations
+
+The CI rows below need the hosted jobs on (`HOSTED_PIPELINE=true`, section 1 step 6); by default they are skipped.
 
 | Task | How |
 | ---- | --- |
@@ -1150,7 +1165,8 @@ node scripts/desktop-release.mjs check --tag vX.Y.Z-rc.N
 2. **Watch CI**: `desktop-linux` and `desktop-windows` (stage `image`, after `check`) run the version check and build
    `test-bench-<label>-linux-x64.deb` and `test-bench-<label>-windows-x64-setup.exe`; `desktop-upload` (stage `deploy`)
    uploads both and a two-line `SHA256SUMS.ci` (the CI half; testers never need it). It refuses a tag that is not
-   protected. A failed job publishes nothing past what it uploaded; read its log.
+   protected. A failed job publishes nothing past what it uploaded; read its log. These three jobs need only
+   `check` and do not depend on `HOSTED_PIPELINE`, so a tag pipeline builds the installers with the hosted path off.
 3. **On the Mac** (Apple silicon), in a clean checkout of the tag:
 
    ```sh

@@ -70,9 +70,15 @@ const rulesOf = (job) => {
   return rules;
 };
 
+// The hosted switch (top-level variable HOSTED_PIPELINE, "false" by default): ctx.hosted === false is the
+// default pipeline, anything else is a pipeline with HOSTED_PIPELINE=true, which is what the tests below
+// check unless they say otherwise.
+const switchCond = '$HOSTED_PIPELINE != "true"';
+const isSwitch = (rule) => rule.cond === switchCond && rule.when === "never";
 // The first rule whose condition is true decides; undefined means the job is not in the pipeline.
 const ruleFor = (job, ctx) => {
   const rule = rulesOf(job).find(({ cond }) => {
+    if (cond === switchCond) return ctx.hosted === false;
     const tag = cond.match(/^\$CI_COMMIT_TAG =~ \/(.+)\/$/);
     if (tag) return Boolean(ctx.tag) && new RegExp(tag[1]).test(ctx.tag);
     if (cond === "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH") return ctx.defaultBranch === true;
@@ -169,7 +175,8 @@ test("guard: deploy-staging is never allowed to fail", () => {
 // TB-002: one smoke job after each deploy job, same environment, same lock, no credentials.
 const envs = { dev: "DEV_URL", staging: "STG_URL", production: "PROD_URL" };
 const resourceGroupOf = (job) => body(job).match(/^  resource_group: (\S+)$/m)?.[1];
-const bareRules = (job) => rulesOf(job).map((r) => r.cond);
+const ownRules = (job) => rulesOf(job).filter((r) => !isSwitch(r)); // without the hosted switch rule
+const bareRules = (job) => ownRules(job).map((r) => r.cond);
 const smokeJobs = [".smoke", ...Object.keys(envs).map((env) => `smoke-${env}`)];
 
 test("TB-002 AC1: stages end with smoke, after deploy", () => {
@@ -187,8 +194,9 @@ for (const [env, urlVariable] of Object.entries(envs)) {
 
   test(`TB-002 AC1: ${smokeJob} has the deploy rule's condition, no when, so it starts by itself`, () => {
     assert.deepEqual(bareRules(smokeJob), bareRules(deployJob));
-    assert.doesNotMatch(body(smokeJob), /^\s+when:/m, "no when key");
-    for (const rule of rulesOf(smokeJob)) assert.equal(rule.when, "on_success");
+    assert.equal(rulesOf(smokeJob).filter((r) => r.when !== "on_success").length, 1, "only the switch rule has a when");
+    assert.doesNotMatch(body(smokeJob).replace(/^      when: never\n/m, ""), /^\s+when:/m, "no when key");
+    for (const rule of ownRules(smokeJob)) assert.equal(rule.when, "on_success");
   });
 
   test(`TB-002 AC1: ${smokeJob} runs in the pipelines where ${deployJob} runs, and in no other`, () => {
@@ -264,7 +272,7 @@ const atLeast = (version, range) => {
   const at = version.findIndex((n, i) => n !== minimum[i]);
   return at < 0 || version[at] > minimum[at];
 };
-const jobs = [...blocks.keys()].filter((job) => job !== "stages");
+const jobs = [...blocks.keys()].filter((job) => !["stages", "variables"].includes(job));
 const deployJobs = ["deploy-dev", "deploy-staging", "deploy-production"];
 const ownScript = (job) => noComments(readScript(body(job)) ?? "");
 const ownVariables = (job) => noComments(body(job).split(/^  variables:\n/m)[1]?.split(/^  \S/m)[0] ?? "");
@@ -578,4 +586,49 @@ test("TB-031 AC1: desktop-upload publishes with the tag it runs for and the dire
   const items = itemsOf("desktop-upload");
   assert.deepEqual(items.filter((i) => i.includes("desktop-release.mjs")), ['node scripts/desktop-release.mjs upload --tag "$CI_COMMIT_TAG" --dir apps/desktop/dist/app']);
   assert.doesNotMatch(noComments(body("desktop-upload")), /artifacts:\s*false/);
+});
+
+// Hosted switch: no hosted stack is deployed, so the default pipeline runs only check, visual (manual), policy
+// (merge requests) and the desktop jobs. The jobs above are checked with the switch on (ruleFor without ctx.hosted).
+const hostedJobs = ["build-image", "deploy-dev", "deploy-staging", "deploy-production", "smoke-dev", "smoke-staging", "smoke-production"];
+const alwaysJobs = ["policy", "check", "visual", ...desktopJobs];
+const hostedTemplates = [".deploy", ".smoke"];
+
+test("hosted switch: HOSTED_PIPELINE defaults to the string \"false\" at the top level", () => {
+  assert.match(text, /^variables:\n  HOSTED_PIPELINE: "false"\n(?!  )/m);
+  assert.equal(text.match(/^\s*HOSTED_PIPELINE:/gm).length, 1, "defined once");
+});
+
+test("hosted switch: every job of the file is a listed hosted job, a hosted template or an always-on job", () => {
+  assert.deepEqual([...jobs].sort(), [...hostedJobs, ...hostedTemplates, ...alwaysJobs].sort());
+});
+
+test("hosted switch: every hosted job has the never-rule first, and only the hosted jobs name the switch", () => {
+  for (const job of hostedJobs) {
+    const [first, ...rest] = rulesOf(job);
+    assert.deepEqual(first, { cond: switchCond, when: "never" }, `${job}: first rule`);
+    assert.ok(rest.length > 0 && !rest.some((r) => r.cond.includes("HOSTED_PIPELINE")), `${job}: one switch rule`);
+  }
+  for (const job of [...alwaysJobs, ...hostedTemplates]) assert.doesNotMatch(noComments(body(job)), /HOSTED_PIPELINE/, job);
+});
+
+test("hosted switch: with the default no hosted job is in any pipeline, check and the desktop jobs are unchanged", () => {
+  const off = (ctx) => ({ ...ctx, hosted: false });
+  const contexts = [defaultBranchCtx, {}, ...["v1.2.3", "v1.2.3-rc.1", "release-1"].map(tagCtx)];
+  for (const ctx of contexts) {
+    for (const job of hostedJobs) assert.equal(ruleFor(job, off(ctx)), undefined, `${job} for ${JSON.stringify(ctx)}`);
+    for (const job of desktopJobs) assert.equal(Boolean(ruleFor(job, off(ctx))), Boolean(ruleFor(job, ctx)), job);
+  }
+  // with the switch on the hosted jobs run as before
+  assert.ok(ruleFor("build-image", defaultBranchCtx) && ruleFor("deploy-dev", defaultBranchCtx));
+  assert.ok(ruleFor("deploy-production", tagCtx("v1.2.3")));
+});
+
+test("hosted switch: no job outside the hosted path needs a hosted job, and the desktop jobs need only check", () => {
+  for (const job of [...alwaysJobs, ...hostedTemplates.slice(1)]) {
+    if (!/^  needs:/m.test(body(job))) continue;
+    for (const need of needsOf(job)) assert.ok(!hostedJobs.includes(need), `${job} needs hosted job ${need}`);
+  }
+  for (const job of desktopBuilds) assert.deepEqual(needsOf(job), ["check"], job);
+  assert.deepEqual(needsOf("desktop-upload").sort(), desktopBuilds);
 });

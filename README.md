@@ -125,6 +125,11 @@ terminal without a question. Test Bench uses your own git and SSH configuration 
 reads or stores a key, token or password, never pushes and never installs dependencies. Deleting the repository in
 Test Bench keeps the folder.
 
+Test Bench keeps the clone on its default branch up to date: at start and before each run of a suite that uses it,
+it fetches and fast-forwards the branch. It never resets, rebases, stashes or discards anything: with uncommitted
+changes, another branch checked out or local commits that are not on GitLab, it leaves the folder as it is, shows why
+on the Repositories tab and runs the suite on the code in the folder, with a warning on the run.
+
 ## Adding a project
 
 1. **Projects → New project**, then add its environments (base URL and allowed origins), the local

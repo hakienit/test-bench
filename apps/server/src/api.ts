@@ -133,11 +133,12 @@ function overview(db: Db, visible: Set<string> | null) {
 
 /**
  * Hosted runs on a GitLab-connected repository carry the code they used (TB-004); the commit id only for those who see
- * the repository's commit. Every other run, and every local one, is returned as it was.
+ * the repository's commit. Local runs of a clone made by Test Bench carry theirs as stored (TB-043). Every other run is
+ * returned as it was.
  */
 function withCode<T extends Run>(c: ApiContext, runs: T[]): T[] {
-  if (!c.user) return runs;
   const codes = runCodes(c.db, runs.map((run) => run.id));
+  if (!c.user) return runs.map((run) => (codes.has(run.id) ? { ...run, code: codes.get(run.id) } : run));
   const members = new Map<string, boolean>();
   return runs.map((run) => {
     const code = codes.get(run.id);

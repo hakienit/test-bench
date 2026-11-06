@@ -7,7 +7,7 @@ import { sshAddress } from "./validate.ts";
 // Local clones over SSH (TB-042, ADR 0022). The user's own git, key and agent do the work; nothing here holds or
 // returns a credential, as none ever reaches Test Bench.
 
-export type CloneState = "cloning" | "cloned" | "failed" | "cancelled";
+export type CloneState = "cloning" | "cloned" | "failed" | "cancelled" | "updating" | "up-to-date" | "update-skipped" | "update-failed";
 export type CloneCleanup = "remove-folder" | "empty-folder";
 
 export interface RepositoryClone {
@@ -99,25 +99,41 @@ export function updateRepositoryClone(db: Db, repositoryId: string, patch: Patch
   );
 }
 
+/** Local: repository IDs whose clone ended with a commit, for the start-up update (TB-043). */
+export function updatableClones(db: Db): string[] {
+  const rows = db.prepare("SELECT repository_id FROM repository_clones WHERE commit_id IS NOT NULL").all() as Array<{ repository_id: string }>;
+  return rows.map((row) => row.repository_id);
+}
+
 /**
  * Server start: clones that were running end `failed: interrupted`; returns them with the folders to clean and how. The
- * rows keep their location, so no new clone can target those folders while they are cleaned.
+ * rows keep their location, so no new clone can target those folders while they are cleaned. Updates that were running
+ * end `update-failed: interrupted` (TB-043) and are returned with nothing to clean. `action` names the audit entry.
  */
-export function markClonesInterrupted(db: Db): Array<{ repositoryId: string; location: string; cleanup: CloneCleanup | null; folderId: string | null }> {
+export function markClonesInterrupted(
+  db: Db,
+): Array<{ repositoryId: string; location: string; cleanup: CloneCleanup | null; folderId: string | null; action: "repository.clone" | "repository.update" }> {
   return transaction(db, () => {
     const rows = db
-      .prepare("SELECT c.repository_id, r.location, c.cleanup, c.folder_id FROM repository_clones c JOIN repositories r ON r.id = c.repository_id WHERE c.state = 'cloning'")
-      .all() as Array<{ repository_id: string; location: string; cleanup: CloneCleanup | null; folder_id: string | null }>;
+      .prepare(
+        "SELECT c.repository_id, r.location, c.state, c.cleanup, c.folder_id FROM repository_clones c JOIN repositories r ON r.id = c.repository_id WHERE c.state IN ('cloning', 'updating')",
+      )
+      .all() as Array<{ repository_id: string; location: string; state: string; cleanup: CloneCleanup | null; folder_id: string | null }>;
     // ponytail: cleanup is cleared here, so a second crash while the start cleans leaves that folder as it is; keep it until cleaned if that matters.
     db.exec("UPDATE repository_clones SET state = 'failed', reason = 'interrupted', cleanup = NULL, folder_id = NULL WHERE state = 'cloning'");
-    return rows.map((row) => ({ repositoryId: row.repository_id, location: row.location, cleanup: row.cleanup, folderId: row.folder_id }));
+    db.exec("UPDATE repository_clones SET state = 'update-failed', reason = 'interrupted' WHERE state = 'updating'");
+    return rows.map((row) =>
+      row.state === "cloning"
+        ? { repositoryId: row.repository_id, location: row.location, cleanup: row.cleanup, folderId: row.folder_id, action: "repository.clone" as const }
+        : { repositoryId: row.repository_id, location: row.location, cleanup: null, folderId: null, action: "repository.update" as const },
+    );
   });
 }
 
-/** One entry per clone outcome: names and outcome only (the address may name a user, never a key). */
-export function auditClone(db: Db, repositoryId: string, outcome: string) {
+/** One entry per clone or update outcome: names and outcome only (the address may name a user, never a key). */
+export function auditClone(db: Db, repositoryId: string, outcome: string, action: "repository.clone" | "repository.update" = "repository.clone") {
   const repository = getRepository(db, repositoryId);
-  audit(db, "repository.clone", repositoryId, { projectId: repository.projectId, repository: repository.name, outcome });
+  audit(db, action, repositoryId, { projectId: repository.projectId, repository: repository.name, outcome });
 }
 
 /** Built field by field; the full commit id is stored, 12 characters are shown. */

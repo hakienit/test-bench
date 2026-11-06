@@ -66,8 +66,8 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   const [secretTarget, setSecretTarget] = useState<SecretInfo | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [delivery, setDelivery] = useState<Repository | null>(null);
-  // Local: a clone from GitLab runs on the server; read it again every 2 s until it ends.
-  usePolling(!hosted && Boolean(repositories.data?.some((repo) => repo.clone?.state === "cloning")), repositories.reload, 2000);
+  // Local: a clone or an update runs on the server; read it again every 2 s until it ends.
+  usePolling(!hosted && Boolean(repositories.data?.some((repo) => repo.clone?.state === "cloning" || repo.clone?.state === "updating")), repositories.reload, 2000);
 
   if (project.error)
     return (

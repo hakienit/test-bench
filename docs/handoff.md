@@ -7,10 +7,10 @@ on the private board, not here.
 
 - Shipped: TB-037 (app icon from `brand/logo.svg`), TB-038 (desktop e2e uses a mock keychain), TB-039 (desktop
   e2e skipped locally, job `desktop-e2e` on every merge request), TB-041 (desktop e2e passes on Linux under xvfb),
-  TB-042 (local mode clones a GitLab repository over SSH, ADR 0022).
-- Next: TB-043, fast-forward update of a cloned repository's default branch at app start and before each run.
-  Approved; not started. It builds on TB-042 (same `repository_clones` table, `apps/server/src/local-git.ts` and
-  `RunManager` queue).
+  TB-042 (local mode clones a GitLab repository over SSH, ADR 0022), TB-043 (a clone's default branch is
+  fast-forwarded at app start and before each run; skipped with a reason, never forced; ADR 0022 amendment).
+- Next: no approved ticket is waiting. The desktop app and installers have not been tried by hand with a real
+  GitLab clone yet; do that before the next release.
 - Open: TB-040, flaky axe colour-contrast check in `apps/web/e2e/share.spec.ts` during a dialog fade. Also flaky
   on macOS: `apps/web/e2e/management.spec.ts:6` (a run result read before it updates; passes on rerun).
 - Not done: release `0.1.0-rc.8` with the new icon (`pnpm release 0.1.0-rc.8`, needs the releaser's GitLab
@@ -28,4 +28,4 @@ on the private board, not here.
 2. Copy the private folder (board, specs, plans, denylist) next to the checkout and link it: it is never
    committed. `ln -s ../test-bench-private private` from the checkout root.
 3. `pnpm check` and `pnpm test:e2e` (browser suites; `pnpm test:e2e:desktop` opens Electron windows).
-4. Resume with `/status`, then build TB-043 with the `feature` workflow or by hand from its approved spec.
+4. Resume with `/status`.

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { Badge, type BadgeTone } from "@test-bench/ui";
-import type { Project, RunCode, RunStatus } from "./api";
+import { MESSAGES, type Project, type RunCode, type RunStatus } from "./api";
 import { useProject } from "./project-context";
 
 const STATUS: Record<RunStatus, [BadgeTone, string]> = {
@@ -112,15 +112,52 @@ export const DEPENDENCY_REASONS: Record<string, string> = {
 export const updateReasonText = (reason: string | null) => (reason && (UPDATE_REASONS[reason] ?? REASONS[reason])) || UPDATE_REASONS["update-failed"]!;
 export const dependencyReasonText = (reason: string | null) => (reason && (DEPENDENCY_REASONS[reason] ?? REASONS[reason])) || DEPENDENCY_REASONS["install-failed"]!;
 
+/** Local update (TB-043): reasons with their own wording; the rest fall back to `MESSAGES` or `CLONE_REASONS`. */
+const LOCAL_UPDATE_REASONS: Record<string, string> = {
+  "local-changes": "The folder has changes that are not committed. Commit or stash them in a terminal; Test Bench updates the folder at the next start or run.",
+  "other-branch": "The folder is on {branch}, not on {defaultBranch}. Switch back to {defaultBranch} in a terminal to get updates.",
+  "not-fast-forward":
+    "The folder has commits that are not on {defaultBranch} in GitLab, so it cannot be fast-forwarded. Push or rebase them in a terminal.",
+  "folder-missing": "The folder is gone. Delete this repository in Test Bench and clone it again.",
+  timeout: "Updating took too long and was stopped. Check the connection to {host}.",
+  interrupted: "The update was stopped before it finished: Test Bench stopped, or the run was cancelled.",
+  "update-failed": "Updating failed. Run git pull --ff-only in the folder in a terminal to see git's message.",
+};
+
+/** Reasons where the folder was left alone on purpose: the update was skipped, not failed. */
+export const SKIPPED_REASONS = new Set(["local-changes", "other-branch", "not-fast-forward"]);
+
+export function localUpdateText(reason: string | null, where: { host: string; branch: string | null; defaultBranch: string }) {
+  const text =
+    (reason && (LOCAL_UPDATE_REASONS[reason] ?? (reason === "git-not-found" || reason === "ssh-not-found" ? MESSAGES[reason] : CLONE_REASONS[reason]))) ||
+    LOCAL_UPDATE_REASONS["update-failed"]!;
+  // One pass with function replacements: a branch name is inserted literally, never read as a pattern or placeholder.
+  const values: Record<string, string> = { branch: where.branch ?? "a detached commit", defaultBranch: where.defaultBranch, host: where.host };
+  return text.replace(/\{(branch|defaultBranch|host)\}/g, (_, key: string) => values[key]!);
+}
+
+/** Local run warning: what the run used and why the update did not happen. */
+function localWarning(code: RunCode & { local: NonNullable<RunCode["local"]> }) {
+  const { branch, defaultBranch, host } = code.local;
+  const used =
+    branch === null && !code.commit
+      ? "the code in the folder"
+      : (branch ?? "a detached commit") + (code.commit ? " at " + code.commit : "");
+  const why = SKIPPED_REASONS.has(code.updateReason!) ? "was skipped" : "failed";
+  return `Ran on ${used} because the update ${why}. ` + localUpdateText(code.updateReason, { host, branch, defaultBranch });
+}
+
 const OLDER_CODE = "Ran on older code because the update failed";
 const BAD_DEPENDENCIES = "Ran with dependencies that failed to install";
+
+const localNote = (reason: string) => `Update ${SKIPPED_REASONS.has(reason) ? "skipped" : "failed"}; ran on the code in the folder`;
 
 /** Run lists: the warnings as text lines under the status badge. Renders nothing without a warning. */
 export function CodeNotes({ code }: { code?: RunCode }) {
   if (!code?.updateReason && !code?.dependenciesReason) return null;
   return (
     <div className="mt-1 text-[11px] text-warning-fg">
-      {code.updateReason && <p>{OLDER_CODE}</p>}
+      {code.updateReason && <p>{code.local ? localNote(code.updateReason) : OLDER_CODE}</p>}
       {code.dependenciesReason && <p>{BAD_DEPENDENCIES}</p>}
     </div>
   );
@@ -134,7 +171,7 @@ export function CodeWarnings({ code }: { code?: RunCode }) {
     <>
       {code.updateReason && (
         <div role="status" className={box}>
-          {OLDER_CODE}. {updateReasonText(code.updateReason)}
+          {code.local ? localWarning({ ...code, local: code.local }) : `${OLDER_CODE}. ${updateReasonText(code.updateReason)}`}
         </div>
       )}
       {code.dependenciesReason && (

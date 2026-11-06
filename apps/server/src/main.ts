@@ -18,6 +18,7 @@ import {
   openDb,
   prepareDataDir,
   safeEnvironment,
+  updatableClones,
 } from "@test-bench/core";
 import {
   type KeyProvider,
@@ -168,11 +169,16 @@ const runs = new RunManager(db, vault, dataDir, {
   required: publicOrigin !== undefined,
   // Connections exist only on hosted instances.
   gitHosts: publicOrigin ? gitHosts : [],
+  sshAuthSock,
 });
 // Hosted: scratch folders kept by an earlier process (ADR 0012). Listed now, before any request can start a run or job.
 if (publicOrigin && values["run-socket"]) void sweepScratch(values["run-socket"], join(dataDir, "tmp"));
 // Local: clones cut off by a stop end failed/interrupted now; their folders are cleaned in the background (TB-042).
-if (publicOrigin === undefined) void recoverClones(db);
+if (publicOrigin === undefined) {
+  void recoverClones(db);
+  // Then every clone that ended with a commit is brought up to date, each in its repository's queue (TB-043).
+  for (const id of updatableClones(db)) void runs.updateClone(id);
+}
 // Local, started by the desktop shell: its native folder dialog over the IPC channel (TB-042).
 const picker = publicOrigin === undefined && process.send ? shellFolderPicker((message) => process.connected && (process.send!(message), true)) : null;
 const agent = new AgentManager(db, vault, runs, dataDir);

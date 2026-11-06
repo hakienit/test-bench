@@ -7,7 +7,10 @@ import { type ProcessResult, runProcess } from "@test-bench/runners";
 // closed and in its own process group. Everything that would run another command is turned off on the command line
 // only; nothing is written to the user's or the clone's configuration. Output is parsed here and never stored or logged.
 
-/** Before every git call: hooks, fsmonitor, LFS filters, submodules, credential helpers and every transport but ssh off. */
+/**
+ * Before every git call: hooks, fsmonitor, LFS filters, submodules, credential helpers and every transport but ssh off;
+ * no automatic stash before a merge, and no automatic gc or maintenance (they detach from the process group).
+ */
 export const HARDENING = [
   "-c", "core.hooksPath=" + devNull,
   "-c", "core.fsmonitor=false",
@@ -17,6 +20,10 @@ export const HARDENING = [
   "-c", "filter.lfs.smudge=",
   "-c", "filter.lfs.process=",
   "-c", "filter.lfs.required=false",
+  "-c", "filter.lfs.clean=",
+  "-c", "merge.autoStash=false",
+  "-c", "gc.auto=0",
+  "-c", "maintenance.auto=false",
   "-c", "credential.helper=",
   "-c", "transfer.fsckObjects=true",
   "-c", "core.longpaths=true",
@@ -25,6 +32,8 @@ export const HARDENING = [
 const PROBE_TIMEOUT_MS = 10_000;
 export const LS_REMOTE_TIMEOUT_MS = 60_000;
 export const CLONE_TIMEOUT_MS = 30 * 60_000;
+export const FETCH_TIMEOUT_MS = 2 * 60_000;
+export const MERGE_TIMEOUT_MS = 5 * 60_000;
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const KEPT_LINES = 200;
 
@@ -89,7 +98,7 @@ export async function probeSetup(): Promise<Setup> {
 
 /**
  * The environment of every clone git call, exactly: the safe set, no prompt, C messages (the classification reads
- * them), the user's own ssh command with `BatchMode=yes` appended, and the agent socket when known. Without
+ * them), ssh as the only transport, the user's own ssh command with `BatchMode=yes` appended, and the agent socket when known. Without
  * `withSshCommand` (the `config --get` call itself) there is no `GIT_SSH_COMMAND`. `ceiling`: the folder above the
  * job's private working folder, so git never finds a repository (and its config) above it (CVE-2022-24765 class).
  */
@@ -98,6 +107,8 @@ export function gitEnvironment(options: { sshCommand?: string | null; withSshCom
     ...safeEnvironment(process.env),
     GIT_TERMINAL_PROMPT: "0",
     LC_ALL: "C",
+    // Overrides any protocol.<name>.allow in the clone's own config, which code run from the folder can write.
+    GIT_ALLOW_PROTOCOL: "ssh",
     ...(options.ceiling ? { GIT_CEILING_DIRECTORIES: options.ceiling } : {}),
     ...(options.withSshCommand ? { GIT_SSH_COMMAND: `${options.sshCommand ?? "ssh"} -o BatchMode=yes` } : {}),
     ...(options.sshAuthSock ? { SSH_AUTH_SOCK: options.sshAuthSock } : {}),
@@ -119,28 +130,40 @@ export async function userSshCommand(git: string[], signal: AbortSignal, options
   return value && !/[\r\n]/.test(value) ? value : null;
 }
 
-/** The argv of each clone step; `--` keeps the address from ever being read as an option. */
+/**
+ * The argv of each clone and update step; `--` keeps the address from ever being read as an option. Branch names come
+ * through `repositoryBranch` (no `:`, no leading `-`); commits are full ids read from git itself.
+ */
 export const gitArgs = {
   lsRemote: (url: string, branch: string | null) => [...HARDENING, "ls-remote", "--symref", "--", url, "HEAD", ...(branch ? ["refs/heads/" + branch] : [])],
   clone: (url: string, branch: string | null, target: string) => [...HARDENING, "clone", "--progress", "--no-recurse-submodules", ...(branch ? ["--branch", branch] : []), "--", url, target],
   branch: () => [...HARDENING, "rev-parse", "--abbrev-ref", "HEAD"],
   commit: () => [...HARDENING, "rev-parse", "HEAD"],
+  // Update (TB-043): tracked files only; the fetch names the stored address and writes one remote-tracking ref only.
+  status: () => [...HARDENING, "status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=all"],
+  fetch: (url: string, branch: string) => [...HARDENING, "fetch", "--no-tags", "--no-recurse-submodules", "--", url, `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
+  remoteCommit: (branch: string) => [...HARDENING, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}^{commit}`],
+  isAncestor: (a: string, b: string) => [...HARDENING, "merge-base", "--is-ancestor", a, b],
+  // --no-overwrite-ignore: an ignored file (a tester's .env) the new commit adds stops the merge instead of being replaced.
+  fastForward: (commit: string) => [...HARDENING, "merge", "--ff-only", "--no-stat", "--no-overwrite-ignore", commit],
 };
 
-// First match wins. Messages of OpenSSH and GitLab under LC_ALL=C; anything unknown is clone-failed, never success.
+// First match wins. Messages of OpenSSH, GitLab and git under LC_ALL=C; anything unknown is the fallback, never success.
 const REASONS: Array<[RegExp, string]> = [
   [/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .* has changed/, "host-key-changed"],
   [/Host key verification failed|No \S+ host key is known for/, "host-key-unknown"],
   [/Permission denied \(publickey|Too many authentication failures/, "ssh-key-missing"],
   [/could not be found or you don't have permission|Repository not found/i, "repository-not-found"],
   [/Could not resolve hostname|Connection timed out|Operation timed out|Connection refused|Network is unreachable|No route to host|Connection closed by|Connection reset|kex_exchange_identification/, "network-failed"],
+  [/would be overwritten by merge/, "local-changes"],
+  [/couldn't find remote ref/, "branch-not-found"],
   [/Remote branch .* not found/, "branch-not-found"],
 ];
 
-/** The failed reason a git call's stderr names. */
-export function classify(stderr: string[]): string {
+/** The failed reason a git call's stderr names; `fallback` when none. */
+export function classify(stderr: string[], fallback = "clone-failed"): string {
   const text = stderr.join("\n");
-  return REASONS.find(([pattern]) => pattern.test(text))?.[1] ?? "clone-failed";
+  return REASONS.find(([pattern]) => pattern.test(text))?.[1] ?? fallback;
 }
 
 /** "Receiving objects 42%" from one progress segment of git's stderr; null for any other line. */

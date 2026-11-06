@@ -1,10 +1,22 @@
 import assert from "node:assert/strict";
-import { chmod, chown, lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { access, chmod, chown, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { after, before, test } from "node:test";
+import {
+  createProject,
+  createRepository,
+  getRepositoryClone,
+  insertRepositoryClone,
+  listAudit,
+  openDb,
+  prepareDataDir,
+  updateRepositoryClone,
+} from "@test-bench/core";
 import { absentOrEmpty, cleanClone, shellFolderPicker } from "./local-clone.ts";
 import { classify, gitArgs, gitEnvironment, HARDENING, progressOf, run } from "./local-git.ts";
+import { localUpdateJob } from "./local-update.ts";
 
 let base: string;
 before(async () => {
@@ -59,7 +71,7 @@ test("TB-042: run splits stderr on a lone carriage return, so each progress redr
 
 test("TB-042 AC9, AC34: the clone environment holds only the safe set, no prompt, C messages, BatchMode appended to the user's own ssh command and the agent socket", () => {
   const keys = (env: Record<string, string>) => Object.keys(env).sort();
-  const safe = Object.keys(gitEnvironment({ withSshCommand: false })).filter((key) => !["GIT_TERMINAL_PROMPT", "LC_ALL"].includes(key));
+  const safe = Object.keys(gitEnvironment({ withSshCommand: false })).filter((key) => !["GIT_ALLOW_PROTOCOL", "GIT_TERMINAL_PROMPT", "LC_ALL"].includes(key));
   assert.ok(safe.every((key) => ["PATH", "HOME", "TMPDIR", "SystemRoot", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].includes(key)), safe.join());
 
   const plain = gitEnvironment({ withSshCommand: true });
@@ -72,10 +84,12 @@ test("TB-042 AC9, AC34: the clone environment holds only the safe set, no prompt
   assert.equal(own.GIT_SSH_COMMAND, "ssh -i ~/.ssh/work_ed25519 -o BatchMode=yes");
   assert.equal(own.SSH_AUTH_SOCK, "/tmp/agent.sock");
   assert.equal(own.GIT_CEILING_DIRECTORIES, "/tmp", "git never looks above the job's private folder");
-  assert.deepEqual(keys(own), [...safe, "GIT_CEILING_DIRECTORIES", "GIT_SSH_COMMAND", "GIT_TERMINAL_PROMPT", "LC_ALL", "SSH_AUTH_SOCK"].sort());
+  assert.equal(own.GIT_ALLOW_PROTOCOL, "ssh", "ssh only, whatever the clone's own config allows");
+  assert.deepEqual(keys(own), [...safe, "GIT_ALLOW_PROTOCOL", "GIT_CEILING_DIRECTORIES", "GIT_SSH_COMMAND", "GIT_TERMINAL_PROMPT", "LC_ALL", "SSH_AUTH_SOCK"].sort());
 
   const config = gitEnvironment({ withSshCommand: false, sshCommand: "ignored", sshAuthSock: "/tmp/agent.sock" });
   assert.ok(!("GIT_SSH_COMMAND" in config), "the config call reads core.sshCommand without an override");
+  assert.equal(config.GIT_ALLOW_PROTOCOL, "ssh");
 });
 
 test("TB-042 AC39-41: every git call carries the hardening flags, `--` before the address, and none pushes", () => {
@@ -89,6 +103,10 @@ test("TB-042 AC39-41: every git call carries the hardening flags, `--` before th
     "filter.lfs.smudge=",
     "filter.lfs.process=",
     "filter.lfs.required=false",
+    "filter.lfs.clean=",
+    "merge.autoStash=false",
+    "gc.auto=0",
+    "maintenance.auto=false",
     "credential.helper=",
     "transfer.fsckObjects=true",
     "core.longpaths=true",
@@ -100,6 +118,32 @@ test("TB-042 AC39-41: every git call carries the hardening flags, `--` before th
   }
   assert.deepEqual(gitArgs.lsRemote(url, "dev").slice(HARDENING.length), ["ls-remote", "--symref", "--", url, "HEAD", "refs/heads/dev"]);
   assert.deepEqual(gitArgs.clone(url, "dev", "/home/t/web").slice(HARDENING.length), ["clone", "--progress", "--no-recurse-submodules", "--branch", "dev", "--", url, "/home/t/web"]);
+});
+
+test("TB-043 AC17: the update's argv carry the hardening, `--` before the address, a full-id ff-only merge, and no push, reset, rebase, clean, stash or checkout", () => {
+  const url = "git@gitlab.example.com:g/web.git";
+  const head = "0123456789abcdef0123456789abcdef01234567";
+  const remote = "89abcdef0123456789abcdef0123456789abcdef";
+  const calls = [gitArgs.status(), gitArgs.fetch(url, "main"), gitArgs.remoteCommit("main"), gitArgs.isAncestor(head, remote), gitArgs.fastForward(remote)];
+  for (const argv of calls) {
+    assert.deepEqual(argv.slice(0, HARDENING.length), HARDENING);
+    const rest = argv.slice(HARDENING.length);
+    for (const word of ["push", "reset", "rebase", "clean", "stash", "checkout", "pull", "switch"]) assert.ok(!rest.includes(word), rest.join(" "));
+  }
+  assert.deepEqual(gitArgs.status().slice(HARDENING.length), ["status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=all"]);
+  assert.deepEqual(gitArgs.fetch(url, "main").slice(HARDENING.length), ["fetch", "--no-tags", "--no-recurse-submodules", "--", url, "+refs/heads/main:refs/remotes/origin/main"]);
+  assert.deepEqual(gitArgs.remoteCommit("main").slice(HARDENING.length), ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"]);
+  assert.deepEqual(gitArgs.isAncestor(head, remote).slice(HARDENING.length), ["merge-base", "--is-ancestor", head, remote]);
+  assert.deepEqual(gitArgs.fastForward(remote).slice(HARDENING.length), ["merge", "--ff-only", "--no-stat", "--no-overwrite-ignore", remote]);
+});
+
+test("TB-043: a merge refused for files in the way is local-changes, a missing remote branch branch-not-found, anything else the caller's fallback", () => {
+  assert.equal(classify(["error: Your local changes to the following files would be overwritten by merge:", "\tREADME.md", "Aborting"], "update-failed"), "local-changes");
+  assert.equal(classify(["error: The following untracked working tree files would be overwritten by merge:", "\tnew.txt", "Aborting"], "update-failed"), "local-changes");
+  assert.equal(classify(["fatal: couldn't find remote ref refs/heads/main"], "update-failed"), "branch-not-found");
+  assert.equal(classify(["git@gitlab.example.com: Permission denied (publickey)."], "update-failed"), "ssh-key-missing");
+  assert.equal(classify(["fatal: something new"], "update-failed"), "update-failed");
+  assert.equal(classify(["fatal: something new"]), "clone-failed", "the clone keeps its fallback");
 });
 
 const identity = async (path: string) => {
@@ -217,4 +261,152 @@ test("TB-042: the shell folder picker answers the pending id only, one dialog at
   assert.equal(await lost, null, "a lost channel answers null");
   const closed = shellFolderPicker(() => false);
   assert.equal(await closed.pick(), null, "no channel answers null at once");
+});
+
+// TB-043, against real git: a fake `ssh` first on PATH serves bare repositories under `remote/` with the real
+// `git upload-pack`, and HOME is an empty folder, so no configuration of this computer's user takes part.
+test("TB-043: the update fast-forwards, skips local changes, other branches and diverged history before touching anything, and keeps commits ahead", { skip: process.platform === "win32" }, async () => {
+  const root = join(base, "update");
+  const remote = join(root, "remote");
+  const bin = join(root, "bin");
+  const home = join(root, "home");
+  const log = join(root, "ssh.log");
+  for (const folder of [join(remote, "g"), bin, home]) await mkdir(folder, { recursive: true });
+  await writeFile(
+    join(bin, "ssh"),
+    `#!${process.execPath}
+const fs = require("node:fs"), cp = require("node:child_process");
+const argv = process.argv.slice(2);
+if (argv.includes("-V") || argv.includes("-G")) { process.stderr.write("OpenSSH_9.6p1, fake\\n"); process.exit(0); }
+const [, command, path] = /^(git-upload-pack) '(.+)'$/.exec(argv.at(-1)) ?? [];
+fs.appendFileSync(${JSON.stringify(log)}, argv.at(-2) + " " + argv.at(-1) + "\\n");
+if (!command) process.exit(2);
+process.exit(cp.spawnSync("git", ["upload-pack", ${JSON.stringify(remote)} + "/" + path], { stdio: "inherit" }).status ?? 1);
+`,
+  );
+  await chmod(join(bin, "ssh"), 0o755);
+  const saved = { PATH: process.env.PATH, HOME: process.env.HOME };
+  process.env.PATH = bin + delimiter + (saved.PATH ?? "");
+  process.env.HOME = home;
+  const env = { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.test" };
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+  const commitFile = async (cwd: string, file: string, content: string, push = true) => {
+    await writeFile(join(cwd, file), content);
+    git(cwd, "add", file);
+    git(cwd, "commit", "-q", "-m", file);
+    if (push) git(cwd, "push", "-q", "origin", "main");
+    return git(cwd, "rev-parse", "HEAD");
+  };
+  const fetches = async () => (await readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean);
+  try {
+    git(root, "init", "-q", "--bare", "-b", "main", join(remote, "g", "web.git"));
+    git(root, "clone", "-q", join(remote, "g", "web.git"), "seed");
+    const seed = join(root, "seed");
+    git(seed, "checkout", "-q", "-b", "main");
+    const first = await commitFile(seed, "README.md", "one\n");
+    git(root, "clone", "-q", join(remote, "g", "web.git"), "web");
+    const web = join(root, "web");
+    // The fetch must name the stored address, never what the folder's own config says.
+    git(web, "remote", "set-url", "origin", "git@elsewhere.test:other/repo.git");
+    await writeFile(join(web, ".git", "hooks", "post-merge"), `#!/bin/sh\ntouch ${JSON.stringify(join(root, "hook-ran"))}\n`);
+    await chmod(join(web, ".git", "hooks", "post-merge"), 0o755);
+
+    const db = openDb(await prepareDataDir(join(root, "data")));
+    const project = createProject(db, { name: "P" });
+    const repository = createRepository(db, project.id, { name: "web", location: web, defaultBranch: "main" });
+    insertRepositoryClone(db, repository.id, { url: "git@gitlab.example.test:g/web.git", branch: null });
+    updateRepositoryClone(db, repository.id, { state: "cloned", checkedOutBranch: "main", commit: first, updatedAt: "2026-01-01T00:00:00.000Z" });
+    const update = () => localUpdateJob({ db, repositoryId: repository.id }, new AbortController().signal);
+    const state = () => {
+      const row = getRepositoryClone(db, repository.id)!;
+      return { state: row.state, reason: row.reason, branch: row.checkedOutBranch, commit: row.commit };
+    };
+    const refs = () => git(web, "for-each-ref") + "\n" + git(web, "rev-parse", "HEAD");
+
+    // AC1: behind, so fast-forwarded; the clone's own hook never runs (AC15).
+    const second = await commitFile(seed, "new.txt", "two\n");
+    await update();
+    assert.deepEqual(state(), { state: "up-to-date", reason: null, branch: "main", commit: second });
+    assert.equal(await readFile(join(web, "new.txt"), "utf8"), "two\n");
+    assert.notEqual(getRepositoryClone(db, repository.id)!.updatedAt, "2026-01-01T00:00:00.000Z");
+    assert.deepEqual(await fetches(), ["git@gitlab.example.test git-upload-pack 'g/web.git'"], "the stored address only");
+    await assert.rejects(access(join(root, "hook-ran")), "no hook ran");
+
+    // AC3: at the remote tip, nothing changes on disk.
+    const mtime = (await stat(join(web, "new.txt"))).mtimeMs;
+    await update();
+    assert.deepEqual(state(), { state: "up-to-date", reason: null, branch: "main", commit: second });
+    assert.equal((await stat(join(web, "new.txt"))).mtimeMs, mtime);
+
+    // AC4: a tracked change: skipped before the fetch, so no ref moves.
+    const third = await commitFile(seed, "third.txt", "three\n");
+    await writeFile(join(web, "README.md"), "mine\n");
+    const before = { refs: refs(), fetches: (await fetches()).length };
+    await update();
+    assert.deepEqual(state(), { state: "update-skipped", reason: "local-changes", branch: "main", commit: second });
+    assert.equal(refs(), before.refs);
+    assert.equal((await fetches()).length, before.fetches, "no fetch");
+    assert.equal(await readFile(join(web, "README.md"), "utf8"), "mine\n");
+    git(web, "checkout", "-q", "--", "README.md");
+
+    // AC5: another branch, or a detached commit.
+    git(web, "checkout", "-q", "-b", "feature");
+    await update();
+    assert.deepEqual(state(), { state: "update-skipped", reason: "other-branch", branch: "feature", commit: second });
+    git(web, "checkout", "-q", "--detach");
+    await update();
+    assert.deepEqual(state(), { state: "update-skipped", reason: "other-branch", branch: null, commit: second });
+    git(web, "checkout", "-q", "main");
+    assert.equal((await fetches()).length, before.fetches, "no fetch");
+
+    // AC4: an untracked file the new commit adds: the merge refuses, the file stays.
+    await writeFile(join(web, "third.txt"), "untracked\n");
+    await update();
+    assert.deepEqual(state(), { state: "update-skipped", reason: "local-changes", branch: "main", commit: second });
+    assert.equal(await readFile(join(web, "third.txt"), "utf8"), "untracked\n");
+    assert.equal(git(web, "rev-parse", "HEAD"), second);
+    await rm(join(web, "third.txt"));
+    await update();
+    assert.deepEqual(state(), { state: "up-to-date", reason: null, branch: "main", commit: third });
+
+    // An ignored file (a tester's .env) the new commit adds: the merge refuses rather than replace it.
+    await writeFile(join(web, ".git", "info", "exclude"), ".env\n");
+    await writeFile(join(web, ".env"), "SECRET=mine\n");
+    const withEnv = await commitFile(seed, ".env", "SECRET=upstream\n");
+    await update();
+    assert.deepEqual(state(), { state: "update-skipped", reason: "local-changes", branch: "main", commit: third });
+    assert.equal(await readFile(join(web, ".env"), "utf8"), "SECRET=mine\n");
+    await rm(join(web, ".env"));
+    await update();
+    assert.deepEqual(state(), { state: "up-to-date", reason: null, branch: "main", commit: withEnv });
+
+    // Commits ahead of the remote count as up to date (EM); diverged history is skipped.
+    const ahead = await commitFile(web, "local.txt", "local\n", false);
+    await update();
+    assert.deepEqual(state(), { state: "up-to-date", reason: null, branch: "main", commit: ahead });
+    await commitFile(seed, "other.txt", "other\n");
+    await update();
+    assert.deepEqual(state(), { state: "update-skipped", reason: "not-fast-forward", branch: "main", commit: ahead });
+    assert.equal(git(web, "rev-parse", "HEAD"), ahead);
+    await assert.rejects(access(join(root, "hook-ran")), "no hook ran");
+
+    // AC11: the folder is gone: reported, never created. No clone row with a commit: nothing at all.
+    const gone = createRepository(db, project.id, { name: "gone", location: join(root, "gone"), defaultBranch: "main" });
+    insertRepositoryClone(db, gone.id, { url: "git@gitlab.example.test:g/gone.git", branch: null });
+    await localUpdateJob({ db, repositoryId: gone.id }, new AbortController().signal);
+    assert.equal(getRepositoryClone(db, gone.id)!.state, "cloning", "no commit: no update");
+    updateRepositoryClone(db, gone.id, { state: "cloned", commit: first });
+    await localUpdateJob({ db, repositoryId: gone.id }, new AbortController().signal);
+    assert.deepEqual([getRepositoryClone(db, gone.id)!.state, getRepositoryClone(db, gone.id)!.reason], ["update-failed", "folder-missing"]);
+    await assert.rejects(access(join(root, "gone")));
+
+    // AC20: one audit entry per update, with names and the outcome only.
+    const entries = listAudit(db, 50).filter((entry) => entry.action === "repository.update");
+    assert.equal(entries.length, 12, "the call without a commit wrote none");
+    assert.deepEqual(entries[0]!.detail, { projectId: project.id, repository: "gone", outcome: "folder-missing" });
+    db.close();
+  } finally {
+    process.env.PATH = saved.PATH;
+    process.env.HOME = saved.HOME;
+  }
 });

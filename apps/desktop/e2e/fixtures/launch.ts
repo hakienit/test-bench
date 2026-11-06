@@ -41,6 +41,8 @@ export const newScratch = () => mkdtemp(join(tmpdir(), "tb-desktop-"));
 export function appArgs(scratch: string, options: Options = {}): string[] {
   const args = [DESKTOP, `--user-data-dir=${options.userData ?? join(scratch, "user-data")}`];
   if (process.env.TB_E2E_NO_SANDBOX) args.push("--no-sandbox");
+  // macOS: the unpackaged app is also named "Test Bench", so os_crypt and safeStorage would open the real keychain item and prompt for it.
+  args.push("--use-mock-keychain");
   args.push("--");
   if (!options.defaultDataDir) args.push("--data-dir", options.dataDir ?? join(scratch, "data"));
   if (!options.passphrase) args.push("--insecure-memory-key");

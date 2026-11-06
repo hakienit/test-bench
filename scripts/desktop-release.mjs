@@ -140,12 +140,45 @@ export function checkPackageFiles(files, { label, tag, commit, projectId, others
   return Object.fromEntries(files.map((file) => [file.file_name, file.file_sha256]));
 }
 
+// The server constant and the desktop version line: read by `check` and written by `bumpVersion`, so they cannot drift.
+const SERVER_VERSION_LINE = /^(export const VERSION = ")(.+)(")/m;
+const DESKTOP_VERSION_LINE = /^(\s*"version": ")([^"]*)(")/m;
+
+// What `pnpm release` writes on main before it tags: the three places `checkVersions` compares, nothing else changes
+// (byte for byte). `subjects` fill a new CHANGELOG section when there is no Unreleased one to rename.
+export function bumpVersion({ tag, desktopJson, mainTs, changelog, date, subjects }) {
+  const { version } = parseTag(tag);
+  const heading = `## ${version} (${date})`;
+  const unreleasedVersion = new RegExp(`^## ${version.replaceAll(".", "\\.")} \\(unreleased\\)$`, "im");
+  let log = changelog;
+  if (unreleasedVersion.test(log)) log = log.replace(unreleasedVersion, heading);
+  else if (!headingOf(version).test(log)) {
+    const unreleased = /^## unreleased[ \t]*$/im;
+    if (unreleased.test(log)) log = log.replace(unreleased, heading);
+    else {
+      const bullets = subjects.map((subject) => `- ${subject}`).join("\n") || "- No changes recorded since the previous release.";
+      const at = log.search(/^## /m);
+      log = at < 0 ? `${log.replace(/\n*$/, "\n\n")}${heading}\n\n${bullets}\n` : `${log.slice(0, at)}${heading}\n\n${bullets}\n\n${log.slice(at)}`;
+    }
+  }
+  let desktop = desktopJson;
+  if (JSON.parse(desktop).version !== version) {
+    desktop = desktop.replace(DESKTOP_VERSION_LINE, (_, a, __, c) => a + version + c);
+    if (JSON.parse(desktop).version !== version) throw new Error('apps/desktop/package.json has no "version" line to set.');
+  }
+  let server = mainTs;
+  const current = SERVER_VERSION_LINE.exec(server)?.[2];
+  if (current === undefined) throw new Error("apps/server/src/main.ts has no VERSION line to set.");
+  if (current !== version) server = server.replace(SERVER_VERSION_LINE, (_, a, __, c) => a + version + c);
+  return { desktopJson: desktop, mainTs: server, changelog: log, changed: desktop !== desktopJson || server !== mainTs || log !== changelog };
+}
+
 function readVersions(root, tag) {
   const main = readFileSync(join(root, "apps", "server", "src", "main.ts"), "utf8");
   return checkVersions({
     tag,
     desktopVersion: JSON.parse(readFileSync(join(root, "apps", "desktop", "package.json"), "utf8")).version,
-    serverVersion: /^export const VERSION = "(.+)"/m.exec(main)?.[1],
+    serverVersion: SERVER_VERSION_LINE.exec(main)?.[2],
     changelog: readFileSync(join(root, "CHANGELOG.md"), "utf8"),
   });
 }
@@ -153,7 +186,7 @@ function readVersions(root, tag) {
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 // Requests to one project. Errors carry method, path, HTTP status and GitLab's message only.
-function gitlab({ api, project, header, token, fetch }) {
+export function gitlab({ api, project, header, token, fetch }) {
   if (!api.startsWith("https://")) throw new Error("Refusing a GitLab API that is not https.");
   if (!token) throw new Error("No GitLab token: set GITLAB_TOKEN in this shell only (CI uses CI_JOB_TOKEN).");
   const base = `${api}/projects/${project}`;

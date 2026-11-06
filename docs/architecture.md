@@ -685,7 +685,8 @@ flowchart LR
   `SHA256SUMS.ci` into the generic package `test-bench-desktop/<tag without v>` with the job token. They declare no
   environment and get no secret. The macOS file, `SHA256SUMS` (written once from `SHA256SUMS.ci` plus the dmg line;
   generic duplicates are denied) and the release page come from the releaser (`scripts/desktop-release.mjs`), which
-  first checks that every CI file came from a pipeline of the tag's commit.
+  first checks that every CI file came from a pipeline of the tag's commit. `pnpm release [version]` on the
+  releaser's Mac runs the whole flow: version bump on `main`, tag, wait for CI, macOS build, release page.
 
 CI/CD variables (masked where GitLab allows it; all protected except `TEST_BENCH_DENYLIST`, which merge request pipelines need):
 

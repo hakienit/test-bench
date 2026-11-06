@@ -19,6 +19,7 @@
     "test:e2e": "pnpm -r --if-present test:e2e",
     "start": "pnpm --filter @test-bench/web build && node packages/cli/bin/test-bench.mjs start",
     "doctor": "node packages/cli/bin/test-bench.mjs doctor",
+    "release": "node scripts/release-mac.mjs",
     "release:mac": "node scripts/release-mac.mjs",
     "private:link": "node scripts/private-link.mjs",
     "notices": "node scripts/third-party-notices.mjs"

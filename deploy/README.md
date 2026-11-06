@@ -1159,57 +1159,98 @@ final release share `X.Y.Z`: bump nothing for an rc; only the file names carry `
 node scripts/desktop-release.mjs check --tag vX.Y.Z-rc.N
 ```
 
-### Steps
+### One command
 
-1. **Tag** the commit on the default branch and push the tag (`git tag vX.Y.Z-rc.N <commit>`,
-   `git push origin vX.Y.Z-rc.N`). A tag that does not match `vX.Y.Z` or `vX.Y.Z-rc.N` runs no desktop job.
+On the PM's Mac (Apple silicon), from any checkout of this repository (it may be dirty or on another branch; it is
+never changed):
+
+```sh
+corepack enable                 # once, if pnpm is missing
+pnpm release                    # next version from the tags, shows it and asks
+pnpm release --rc               # the next release candidate instead
+pnpm release --minor            # or --major (add --rc for a first candidate); an explicit version works too:
+pnpm release 0.2.0-rc.1
+```
+
+`scripts/release-mac.mjs` (`pnpm release:mac` is the same command) does everything up to a GitLab release page that
+lists the macOS, Windows and Linux installers and `SHA256SUMS`, so installed apps show the update notice:
+
+1. **Version.** Without an argument it reads the `v*` tags reachable from `origin/main` (after `git fetch --tags origin`):
+   when the newest line `X.Y.Z` has rc tags but no `vX.Y.Z`, the plain command finalizes it (`X.Y.Z`) and `--rc` gives
+   the next candidate (`X.Y.Z-rc.N+1`); otherwise it gives `X.Y.(Z+1)` (`--rc`: `-rc.1`). `--minor` gives `X.(Y+1).0`,
+   `--major` `(X+1).0.0`. With no tag at all it uses the version in `apps/desktop/package.json` on `origin/main`. An explicit
+   version must be higher than every final tag (an rc may sit on its own, not yet released, line). It prints the newest
+   tag, the version and the steps, then asks `Release <version>? [y/N, or type a version]`: `y` goes on, an empty answer or
+   `n` stops, a typed version is checked by the same rules and asked about again (three wrong answers stop it).
+   `--yes` skips the question for scripts. Nothing outward happens before the answer.
+2. **Bump** (only when `v<version>` does not exist and `origin/main` does not carry it yet; the rc and the final share
+   `X.Y.Z`, so a later rc needs none). In a temporary worktree of `origin/main`: `version` in `apps/desktop/package.json`,
+   `VERSION` in `apps/server/src/main.ts`, and the CHANGELOG heading (`## Unreleased` or `## X.Y.Z (unreleased)` becomes
+   `## X.Y.Z (date)`; with neither, a new section on top lists the Conventional Commit subjects since the previous `v*`
+   tag on main). `desktop-release.mjs check` must pass, then one commit `chore(release): X.Y.Z` is pushed to `main`. The
+   commit runs the `commit-msg` check but not the `pre-commit` hook (a fresh worktree has no `node_modules`); CI runs
+   `check` on it. If `main` moved meanwhile, it stops with one line: run the command again.
+3. **Tag.** The tag goes on that commit and only that tag is pushed. An existing tag must point to a commit on
+   `origin/main`, else it stops.
+4. **CI.** It polls the GitLab API for the tag pipeline and prints one line per change of `check`, `desktop-linux`,
+   `desktop-windows` and `desktop-upload`. A failed job stops it with the job name and URL; after 60 minutes it stops with
+   the pipeline URL.
+5. **macOS build.** In a fresh detached worktree of the tag it runs the tag's own `node scripts/desktop-release.mjs mac
+   --tag vX.Y.Z` (the dmg, then `SHA256SUMS`), unless `SHA256SUMS` is already in the package.
+6. **Release page.** In another fresh worktree of the tag, `desktop-release.mjs release --tag vX.Y.Z --notes <file>`.
+   The notes are `--notes <file>` when given, else a temporary file saying `Checked with
+   apps/desktop/e2e/RELEASE-CHECKLIST.md: not yet run for this version.` An rc is marked pre-release. It then prints
+   the release page and the four download links (Mac, Windows, Linux, `SHA256SUMS`).
+
+The token (a personal access token with the `api` scope, expiry 7 days or less, Maintainer if the project requires it)
+is `GITLAB_TOKEN` from the shell or asked, with no echo, after the question is answered. It goes only into the
+request headers of this process and the environment of the mac and release children: never a command line, a file,
+the output or the shell history; git and every other child get none. Do not run `pnpm install` first: the mac step
+runs `pnpm install --frozen-lockfile --ignore-scripts`, so no dependency script runs on the machine that holds the token.
+Worktrees and temporary files are removed at the end, also on failure.
+
+**Resume.** Every step is skipped when its result exists, so after a failure fix the cause and run the same command
+with the explicit version it printed (`pnpm release X.Y.Z-rc.N`; without a version it would pick the next one): the
+tag exists, so it is not created again; `SHA256SUMS` in the package skips the mac build; an existing release only
+prints the links. A mac build that failed after its dmg upload cannot be repeated (GitLab refuses a second file of the
+same name): tag the next rc.
+
+**Without publishing** (a quick local test of an existing tag), `pnpm release X.Y.Z-rc.N --local` needs no token,
+asks nothing and uploads nothing: it builds the dmg in a worktree of the tag (`pnpm install --frozen-lockfile
+--ignore-scripts`, then `desktop-package.mjs --installer --target darwin-arm64` with the origin project as release
+source), copies it to `~/Downloads` and prints its path and SHA-256.
+
+The checklist is not run by the command. Run `apps/desktop/e2e/RELEASE-CHECKLIST.md` on each OS from fresh downloads;
+the default release notes say it was not run. To state otherwise, write the notes file first and pass `--notes`, or
+delete the release page in GitLab and run the command again with `--notes`.
+
+### Steps by hand (fallback)
+
+The same result without `pnpm release`:
+
+1. **Tag** the commit on the default branch (versions and CHANGELOG already bumped) and push only the tag
+   (`git tag vX.Y.Z-rc.N <commit>`, `git push origin refs/tags/vX.Y.Z-rc.N`). A tag that does not match `vX.Y.Z` or
+   `vX.Y.Z-rc.N` runs no desktop job.
 2. **Watch CI**: `desktop-linux` and `desktop-windows` (stage `image`, after `check`) run the version check and build
    `test-bench-<label>-linux-x64.deb` and `test-bench-<label>-windows-x64-setup.exe`; `desktop-upload` (stage `deploy`)
-   uploads both and a two-line `SHA256SUMS.ci` (the CI half; testers never need it). It refuses a tag that is not
-   protected. A failed job publishes nothing past what it uploaded; read its log. These three jobs need only
+   uploads both and a two-line `SHA256SUMS.ci` (the CI half; testers never need it). It refuses a tag whose commit is
+   not on `main`. A failed job publishes nothing past what it uploaded; read its log. These three jobs need only
    `check` and do not depend on `HOSTED_PIPELINE`, so a tag pipeline builds the installers with the hosted path off.
-3. **On the Mac** (Apple silicon), one command from any checkout of this repository (it may be dirty or on another
-   branch; it is never changed), with the version of the tag, without the `v`:
-
-   ```sh
-   corepack enable                             # once, if pnpm is missing
-   pnpm release:mac X.Y.Z-rc.N                 # asks for the token, no echo
-   ```
-
-   `scripts/release-mac.mjs` refuses unless this is an Apple silicon Mac and the version is `X.Y.Z` or `X.Y.Z-rc.N`,
-   runs `git fetch --tags origin`, builds in a fresh detached worktree of the tag under the temp folder (removed at
-   the end, also on failure) and runs the tag's own `node scripts/desktop-release.mjs mac --tag vX.Y.Z-rc.N` there.
-   At the end it prints the three download links of the package `test-bench-desktop/<label>` (dmg, exe, deb) and of
-   `SHA256SUMS`; testers only download them. Without `GITLAB_TOKEN` in the shell it asks for the token with no echo;
-   `read -rs GITLAB_TOKEN && export GITLAB_TOKEN` before the command works too. The token goes only into the
-   environment of the release child: never a command line, a file, the output or the shell history.
-
-   **Without publishing** (for a quick local test), `pnpm release:mac X.Y.Z-rc.N --local` needs no token and uploads nothing: it builds the dmg in the same
-   worktree (`pnpm install --frozen-lockfile --ignore-scripts`, then `desktop-package.mjs --installer --target
-   darwin-arm64` with the origin project as release source), copies it to `~/Downloads` and prints its path and
-   SHA-256. A local dmg has no `SHA256SUMS` and no release page.
-
-   Do not run `pnpm install` yourself: the release step runs `pnpm install --frozen-lockfile --ignore-scripts`, so no
-   dependency script runs on the machine that holds the token (the build fetches the Electron binary itself and
-   checks it). The token is a personal access token with the `api` scope and an expiry of 7 days or less. It lives in
-   that shell only: never in a file, a command line or the shell history. `desktop-release.mjs` takes it out of its
-   environment before it starts git, the install or the build, so no grandchild process sees it. The release step
-   refuses a dirty tree
-   (untracked files count), a HEAD that is not the tag, a missing tag, a package without `SHA256SUMS.ci` yet, a
-   package that already has `SHA256SUMS`, a package that holds any file besides the two installers and
-   `SHA256SUMS.ci`, and a CI file that GitLab does not list as uploaded only by a pipeline of the tag's commit in
-   this project (package files API); then it installs, builds `test-bench-<label>-macos-arm64.dmg` (ad-hoc signed,
-   not notarized), uploads it, and writes `SHA256SUMS` once: the two lines of `SHA256SUMS.ci` byte for byte, then
-   the macOS line.
+3. **On the Mac**: `git fetch --tags origin`, `git checkout vX.Y.Z-rc.N`, a clean `git status`, `GITLAB_TOKEN` in
+   the shell only (`read -rs GITLAB_TOKEN && export GITLAB_TOKEN`), then
+   `node scripts/desktop-release.mjs mac --tag vX.Y.Z-rc.N`. It refuses a dirty tree (untracked files count), a HEAD that is
+   not the tag, a missing tag, a package without `SHA256SUMS.ci` yet, a package that already has `SHA256SUMS`, a package
+   that holds any file besides the two installers and `SHA256SUMS.ci`, and a CI file that GitLab does not list as
+   uploaded only by a pipeline of the tag's commit in this project (package files API); then it installs without
+   dependency scripts, builds `test-bench-<label>-macos-arm64.dmg` (ad-hoc signed, not notarized), uploads it, and writes
+   `SHA256SUMS` once: the two lines of `SHA256SUMS.ci` byte for byte, then the macOS line.
 4. **Checklist**: download the three files and `SHA256SUMS` fresh from the package `test-bench-desktop/<label>`
    (Deploy, Package registry; not from the build folders), into a folder outside the checkout, and run
    `apps/desktop/e2e/RELEASE-CHECKLIST.md` on each OS. Record every result in the ticket log.
 5. **Notes**: write the not-verified list to a file outside the repository, for example `~/tb-notes.md`. A step that
    failed or did not run goes into the notes, or the release is not created. When every step passed, the file says
    so; `--notes` is always required.
-6. **Release** (`pnpm release:mac` leaves no checkout of the tag behind, so this step still needs one: `git fetch
-   --tags origin`, `git checkout vX.Y.Z-rc.N`, a clean `git status`, and `GITLAB_TOKEN` in the shell as for the Mac
-   step; it refuses otherwise):
+6. **Release** (same clean checkout of the tag and `GITLAB_TOKEN` as for the Mac step; it refuses otherwise):
 
    ```sh
    node scripts/desktop-release.mjs release --tag vX.Y.Z-rc.N --notes ~/tb-notes.md
@@ -1223,7 +1264,8 @@ node scripts/desktop-release.mjs check --tag vX.Y.Z-rc.N
    three installers and `SHA256SUMS`).
 7. **Revoke the token** (User settings, Access tokens), then `unset GITLAB_TOKEN` or close the shell.
 
-The final release repeats steps 1 to 7 with `vX.Y.Z` on the commit the accepted rc was tagged on.
+The final release is `pnpm release` again (it finalizes the rc line), or steps 1 to 7 by hand with `vX.Y.Z` on the commit
+the accepted rc was tagged on.
 
 ### Reruns and rollback
 
@@ -1241,7 +1283,10 @@ The final release repeats steps 1 to 7 with `vX.Y.Z` on the commit the accepted 
 | `Release check failed for vX.Y.Z: ...` | A version or the CHANGELOG heading differs from the tag. Fix them on the default branch and tag again (a new rc) |
 | `SHA256SUMS.ci already published for <label>; tag a new rc instead.` | `desktop-upload` ran before for this label. Tag `-rc.N+1` |
 | `SHA256SUMS already published for <label>; tag a new rc instead.` | The Mac step ran before for this label, or someone else wrote `SHA256SUMS`. Find out which; tag `-rc.N+1` |
-| `Tag <tag> points to a commit that is not on main; ...` | The tag is on a commit outside `main`. Merge to `main`, then tag `-rc.N+1` on `main` |
+| `Tag <tag> points to a commit that is not on main; ...` (CI) or `Tag vX points to <sha>, which is not on origin/main; ...` (`pnpm release`) | The tag is on a commit outside `main`. Merge to `main`, then use the next version (`pnpm release`) |
+| `origin/main moved or refused the push of the version bump ...` | `main` changed while the command ran, or you may not push to it. Run the command again; nothing was tagged |
+| `CI job <name> failed: <url>` | Read that job's log, fix on `main`, then `pnpm release --rc` (or the next version); the failed tag stays |
+| `Timed out after 60 minutes ...`, `No pipeline for <tag> after 5 minutes ...` | The pipeline is stuck, or CI did not start for the tag. Open the URL; when it finishes, run `pnpm release X.Y.Z-rc.N` again to continue |
 | `PUT .../packages/generic/... failed with HTTP 4xx` naming a duplicate | That file name is already in the package (duplicates are denied). Do not delete it to retry; tag `-rc.N+1` |
 | `The CI upload for <label> is not finished; wait for desktop-upload.` | Run the Mac step after `desktop-upload` has passed |
 | `Uncommitted changes in the working tree; ...`, `HEAD is ..., not the commit of ...`, `Tag ... does not exist here; ...` | The Mac or release checkout is not a clean checkout of the tag (downloads and notes belong outside it). Fix it as the message says; nothing was built, uploaded or released |

@@ -593,3 +593,39 @@ test("AC5: check prints the label when the versions match and names every mismat
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+import { bumpVersion } from "./desktop-release.mjs";
+
+const bumpFiles = {
+  desktopJson: '{\n  "name": "@test-bench/desktop",\n  "version": "0.1.0",\n  "dependencies": { "x": "1.0.0" }\n}\n',
+  mainTs: 'import x from "y";\nexport const VERSION = "0.1.0";\nconst other = 1;\n',
+  changelog: "# Changelog\n\n## 0.1.0 (2026-01-01)\n\nOld.\n",
+};
+
+test("bumpVersion writes the version in the desktop package and the server constant, nothing else changes", () => {
+  const out = bumpVersion({ tag: "v0.2.0", ...bumpFiles, date: "2026-11-06", subjects: ["feat: a"] });
+  assert.equal(out.desktopJson, bumpFiles.desktopJson.replace('"version": "0.1.0"', '"version": "0.2.0"'));
+  assert.equal(out.mainTs, bumpFiles.mainTs.replace('VERSION = "0.1.0"', 'VERSION = "0.2.0"'));
+  assert.equal(out.changed, true);
+});
+
+test("bumpVersion: a new CHANGELOG section from the commit subjects goes on top, the rest is byte for byte", () => {
+  const out = bumpVersion({ tag: "v0.2.0", ...bumpFiles, date: "2026-11-06", subjects: ["feat(ui): one", "fix: two"] });
+  assert.equal(out.changelog, "# Changelog\n\n## 0.2.0 (2026-11-06)\n\n- feat(ui): one\n- fix: two\n\n## 0.1.0 (2026-01-01)\n\nOld.\n");
+  assert.equal(bumpVersion({ tag: "v0.2.0", ...bumpFiles, date: "d", subjects: [] }).changelog.includes("- No changes recorded"), true);
+});
+
+test("bumpVersion: an Unreleased heading (any case) or X.Y.Z (unreleased) is renamed and dated, its text kept", () => {
+  for (const heading of ["## Unreleased", "## unreleased", "## 0.2.0 (unreleased)"]) {
+    const changelog = `# Changelog\n\n${heading}\n\nNew text.\n\n## 0.1.0\n\nOld.\n`;
+    const out = bumpVersion({ tag: "v0.2.0-rc.1", ...bumpFiles, changelog, date: "2026-11-06", subjects: ["feat: ignored"] });
+    assert.equal(out.changelog, "# Changelog\n\n## 0.2.0 (2026-11-06)\n\nNew text.\n\n## 0.1.0\n\nOld.\n");
+  }
+});
+
+test("bumpVersion is a no-op when the three places already carry the version with a dated heading", () => {
+  const first = bumpVersion({ tag: "v0.2.0", ...bumpFiles, date: "2026-11-06", subjects: ["feat: a"] });
+  const again = bumpVersion({ tag: "v0.2.0-rc.3", desktopJson: first.desktopJson, mainTs: first.mainTs, changelog: first.changelog, date: "2026-12-01", subjects: ["feat: b"] });
+  assert.deepEqual(again, { ...first, changed: false });
+  assert.throws(() => bumpVersion({ tag: "v0.2.0", ...bumpFiles, mainTs: "no version here\n", date: "d", subjects: [] }), /no VERSION line/);
+});

@@ -7,6 +7,7 @@ import {
   caseVersions,
   closeCycle,
   compareRun,
+  ConflictError,
   createCase,
   createCycle,
   createIngestToken,
@@ -15,7 +16,9 @@ import {
   createRun,
   createSuite,
   cycleItems,
+  deleteCase,
   failureSignature,
+  getCase,
   importCanonicalCases,
   ingestResults,
   InputError,
@@ -105,6 +108,25 @@ test("cycles pin case versions and record manual results in bulk", async () => {
       assert.throws(() => recordResults(db, cycle.id, [{ caseId: a.id, status: "passed", steps }]), (e: unknown) => e instanceof InputError);
     closeCycle(db, cycle.id);
     assert.throws(() => recordResults(db, cycle.id, [{ caseId: a.id, status: "passed" }]), (e: unknown) => e instanceof InputError && e.code === "cycle-closed");
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("TB-049: a case any cycle holds cannot be deleted; results survive; free cases delete", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const [run, planned, free] = ["R01", "R02", "R03"].map((key) => createCase(db, project.id, { key, title: key, steps: [step] }));
+    const cycle = createCycle(db, project.id, { name: "C1", caseIds: [run!.id, planned!.id] });
+    recordResults(db, cycle.id, [{ caseId: run!.id, status: "passed" }]);
+    for (const item of [run!, planned!])
+      assert.throws(() => deleteCase(db, item.id), (e: unknown) => e instanceof ConflictError && e.message === "case-in-cycle");
+    assert.equal(cycleItems(db, cycle.id).length, 2, "cycle rows and results are still there");
+    assert.equal(cycleItems(db, cycle.id).find((i) => i.caseId === run!.id)?.status, "passed");
+    assert.equal(caseVersions(db, run!.id).length, 1, "versions are still there");
+    deleteCase(db, free!.id);
+    assert.throws(() => getCase(db, free!.id));
   } finally {
     db.close();
     await rm(base, { recursive: true, force: true });

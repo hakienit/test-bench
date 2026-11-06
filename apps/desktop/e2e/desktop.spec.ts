@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -66,11 +66,14 @@ const portOf = (url: string) => Number(new URL(url).port);
 
 /** The error screen of the launcher: plain cause, no stack, a Quit button that ends the app. */
 /** `others`: servers of other programs on this data directory that stay (the app left none of its own). */
-async function expectErrorScreen(session: Session, cause: RegExp, others = 0) {
+async function expectErrorScreen(session: Session, cause: RegExp, others = 0, advice: RegExp = /Try again\. If this keeps happening|Check that the data folder|Close the programs/) {
   const page = await launcher(session.app);
   await expect(page.getByRole("heading", { name: "Test Bench could not start" })).toBeVisible();
   const message = await page.locator("#error-message").innerText();
   expect(message).toMatch(cause);
+  // TB-045 A4: the cause and the advice are two elements; the advice is never part of the cause.
+  await expect(page.locator("#error-advice")).toHaveText(advice);
+  expect(message).not.toMatch(advice);
   expect(message, "a plain sentence, not a stack").not.toMatch(/\n\s+at |\.ts:\d+|ERR_[A-Z_]+/);
   expect(session.app.windows().some((window) => window.url().startsWith("http")), "no dashboard behind the error").toBe(false);
   const quit = page.getByRole("button", { name: "Quit" });
@@ -296,6 +299,141 @@ test("AC10: the app refuses a later `test-bench start`, and itself refuses a dat
   expect(refusal).toMatch(/Another Test Bench is using this data directory/);
 });
 
+/** Starts a server of another program on `dir` with `test-bench start`; returns its process. */
+async function startOtherServer(dir: string) {
+  const cli = spawn(process.execPath, [CLI, "start", "--port", String(await freePort()), "--data-dir", dir, "--insecure-memory-key"], { stdio: ["ignore", "pipe", "pipe"] });
+  track(cli.pid!);
+  let said = "";
+  cli.stdout.on("data", (chunk) => (said += chunk));
+  cli.stderr.on("data", (chunk) => (said += chunk));
+  await expect.poll(() => said, { message: "the first server to print its link" }).toContain("Open:");
+  return cli;
+}
+
+/** Calls the shell's `launcher:retry` handler as `sender` and returns the states it sent to the launcher page, synchronously. */
+function emitRetry(app: Session["app"], spoofed: boolean): Promise<string[]> {
+  return app.evaluate(({ BrowserWindow, ipcMain }, spoofed) => {
+    const window = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL().endsWith("launcher.html"))!;
+    const sent: string[] = [];
+    const send = window.webContents.send.bind(window.webContents);
+    window.webContents.send = ((channel: string, ...args: Array<{ screen?: string }>) => {
+      if (channel === "state") sent.push(String(args[0]?.screen));
+      return send(channel, ...args);
+    }) as typeof window.webContents.send;
+    // begin() shows the starting screen before its first await, so what it sent is known when emit returns.
+    ipcMain.emit("launcher:retry", { sender: spoofed ? {} : window.webContents });
+    window.webContents.send = send;
+    return sent;
+  }, spoofed);
+}
+
+test("TB-045 A4: a data directory in use shows the data-folder advice and no dashboard, and Try again fails the same way while it is in use", async () => {
+  const dir = join(scratch, "shared-data");
+  await startOtherServer(dir);
+  const { app } = await launch(scratch, { dataDir: dir });
+  const page = await launcher(app);
+  await expect(page.getByRole("heading", { name: "Test Bench could not start" })).toBeVisible();
+  await expect(page.locator("#error-message")).toHaveText(/Another Test Bench is using this data directory/);
+  await expect(page.locator("#error-advice")).toHaveText(/Check that the data folder exists/);
+  const retry = page.getByRole("button", { name: "Try again", exact: true });
+  await expect(retry).toBeVisible();
+  // Try again with the other server still there is the same refusal, on the same screen, and no second server of the app.
+  await retry.click();
+  await expect(page.locator("#error-message")).toHaveText(/Another Test Bench is using this data directory/);
+  await expect(page.getByRole("heading", { name: "Test Bench could not start" })).toBeVisible();
+  expect(app.windows().some((window) => window.url().startsWith("http")), "still no dashboard").toBe(false);
+  expect(await serverProcesses(dir), "only the other program's server").toHaveLength(1);
+});
+
+test("TB-045 A4: Try again starts the app once the cause is gone (a data directory that was a file)", async () => {
+  // The dev memory key does not survive a restart, so the cause fixed here is one that leaves no data behind.
+  const target = join(scratch, "later-a-folder");
+  writeFileSync(target, "x");
+  const { app } = await launch(scratch, { dataDir: target });
+  const page = await launcher(app);
+  await expect(page.locator("#error-message")).toHaveText(/Data directory is not a plain directory/);
+  await page.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(page.locator("#error-message")).toHaveText(/Data directory is not a plain directory/);
+  expect(app.windows().some((window) => window.url().startsWith("http")), "still no dashboard").toBe(false);
+  rmSync(target);
+  // The launcher closes when the dashboard opens, possibly before the click returns.
+  await clickClosing(page.getByRole("button", { name: "Try again", exact: true }));
+  const dash = await dashboard(app);
+  expect(await serverProcesses(target), "one server of the app").toHaveLength(1);
+  expect((await api(dash, "GET", "/health")).status).toBe(200);
+});
+
+test("TB-045 A4: launcher:retry is honoured from the launcher on the error screen only", async () => {
+  // The error screen: a data directory that is a file ends the server at once.
+  const file = join(scratch, "not-a-directory");
+  writeFileSync(file, "x");
+  const { app } = await launch(scratch, { dataDir: file });
+  const page = await launcher(app);
+  await expect(page.locator("#error-message")).toHaveText(/Data directory is not a plain directory/);
+  expect(await emitRetry(app, true), "a sender that is not the launcher is ignored").toEqual([]);
+  expect(await emitRetry(app, false), "the launcher on the error screen restarts the start").toEqual(["starting"]);
+  await expect(page.locator("#error-message")).toHaveText(/Data directory is not a plain directory/);
+});
+
+test("TB-045 A4: launcher:retry is ignored on the passphrase screen, so no passphrase-less start begins", async () => {
+  const { app, dataDir } = await launch(scratch, { passphrase: true });
+  const page = await launcher(app);
+  await expect(page.getByRole("heading", { name: "Enter your passphrase" })).toBeVisible();
+  expect(await emitRetry(app, false), "retry on the passphrase screen does nothing").toEqual([]);
+  expect(await serverProcesses(dataDir), "no server started").toEqual([]);
+  await expect(page.getByRole("heading", { name: "Enter your passphrase" })).toBeVisible();
+});
+
+test("TB-045 A4: Copy details copies the cause to the clipboard from the real launcher window", async () => {
+  const dir = join(scratch, "shared-data");
+  await startOtherServer(dir);
+  const { app } = await launch(scratch, { dataDir: dir });
+  const page = await launcher(app);
+  await expect(page.locator("#error-message")).toHaveText(/Another Test Bench is using this data directory/);
+  await page.getByRole("button", { name: "Copy details", exact: true }).click();
+  await expect(page.locator("#error-copied")).toHaveText("Details copied.");
+  expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toContain("Another Test Bench is using this data directory");
+});
+
+test("TB-045 A4: a server that ends by itself shows the stopped screen with a Restart button, and Restart starts again", async () => {
+  // A passphrase start, so that the first start is the one the shell makes without a keystore.
+  const { app, dataDir } = await launch(scratch, { passphrase: true });
+  await enterPassphrase(await launcher(app), PASSPHRASE);
+  await dashboard(app);
+  const [server] = await serverProcesses(dataDir);
+  expect(server, "the server process").toBeDefined();
+  killProcess(server!.pid);
+  const page = await launcher(app);
+  await expect(page.getByRole("heading", { name: "Test Bench could not start" })).toBeVisible();
+  await expect(page.locator("#error-message")).toHaveText("Test Bench stopped unexpectedly.");
+  await expect(page.locator("#error-advice")).toHaveText(/Restart Test Bench to continue/);
+  await expect(page.locator("#error-retry")).toHaveText("Restart");
+  expect(app.windows().some((window) => window.url().startsWith("http")), "the dashboard is gone").toBe(false);
+  await page.locator("#error-retry").click();
+  // Restart began a new start: it runs as the first launch did, with no passphrase. In this dev fixture that start meets
+  // the computer's own keystore, which has no key for the new data directory, so it ends with a different cause.
+  await expect(page.locator("#error-message")).not.toHaveText("Test Bench stopped unexpectedly.");
+  await expect(page.locator("#error-advice")).not.toHaveText(/Restart Test Bench to continue/);
+  await expect(page.locator("#error-retry")).toHaveText("Try again");
+});
+
+test("TB-045 A4: quitting shows the stopping screen while the server ends, and never the error screen", async () => {
+  test.setTimeout(240_000);
+  const { app } = await launch(scratch);
+  const dash = await dashboard(app);
+  await stubDialogs(app, "confirm");
+  const seed = await seedActiveRun(dash, scratch, "Stopping screen");
+  await activeTree(seed);
+  // The launcher window made for the quit; the active run makes the stop take a moment.
+  const opened = app.waitForEvent("window");
+  const done = exitWithin(app, 120_000);
+  await requestQuit(app);
+  const page = await opened;
+  await expect(page.getByRole("heading", { name: "Stopping Test Bench…" })).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator("#error")).toBeHidden();
+  await done;
+});
+
 test("AC14: a run written by `test-bench ingest` into the same data directory shows after a reload", async () => {
   const { app, dataDir } = await launch(scratch);
   const page = await dashboard(app);
@@ -317,6 +455,12 @@ test("AC17: a passphrase under 12 characters is refused and the prompt stays", a
   await enterPassphrase(page, "too short");
   await expect(page.getByRole("alert").filter({ hasText: "at least 12 characters" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Enter your passphrase" })).toBeVisible();
+  // TB-045 A3: the field is marked invalid, and the show toggle reveals and hides what was typed.
+  await expect(page.getByLabel("Passphrase", { exact: true })).toHaveAttribute("aria-invalid", "true");
+  await page.getByRole("button", { name: "Show", exact: true }).click();
+  await expect(page.getByLabel("Passphrase", { exact: true })).toHaveAttribute("type", "text");
+  await page.getByRole("button", { name: "Hide", exact: true }).click();
+  await expect(page.getByLabel("Passphrase", { exact: true })).toHaveAttribute("type", "password");
   // The shell checks again: a page that skips its own check still gets the same answer.
   await page.evaluate(() => (window as unknown as { testBench: { submitPassphrase(value: string): void } }).testBench.submitPassphrase("short"));
   await expect(page.getByRole("alert").filter({ hasText: "at least 12 characters" })).toBeVisible();
@@ -339,6 +483,7 @@ test("AC18: a different passphrase on a passphrase-created data directory says i
   const page = await launcher(app);
   await enterPassphrase(page, "another long passphrase");
   await expect(page.getByRole("alert").filter({ hasText: "does not match this data directory" })).toBeVisible();
+  await expect(page.getByLabel("Passphrase", { exact: true })).toHaveAttribute("aria-invalid", "true");
   await expect(page.getByRole("heading", { name: "Enter your passphrase" })).toBeVisible();
   expect(app.windows().some((window) => window.url().startsWith("http"))).toBe(false);
   await enterPassphrase(page, PASSPHRASE);

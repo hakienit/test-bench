@@ -9,9 +9,23 @@
   </head>
   <body>
     <main>
+      <div class="brand" aria-hidden="true">
+        <span class="mark"><i></i><i></i><i></i><i></i></span>
+        <span class="brand-name">Test Bench</span>
+      </div>
+
       <section id="starting" hidden>
         <h1 tabindex="-1">Starting Test Bench…</h1>
+        <p id="starting-status" role="status">Starting the local server. This usually takes a few seconds.</p>
+        <div class="bar" aria-hidden="true"><div class="bar-fill"></div></div>
+        <p id="starting-slow" class="hint" role="status"></p>
         <div class="actions"><button type="button" class="secondary" data-quit>Quit</button></div>
+      </section>
+
+      <section id="stopping" hidden>
+        <h1 tabindex="-1">Stopping Test Bench…</h1>
+        <p role="status">Finishing active work. This can take a few minutes.</p>
+        <div class="bar" aria-hidden="true"><div class="bar-fill"></div></div>
       </section>
 
       <section id="passphrase" hidden>
@@ -22,7 +36,16 @@
         </p>
         <form id="passphrase-form" novalidate>
           <label for="passphrase-input">Passphrase</label>
-          <input id="passphrase-input" type="password" autocomplete="off" aria-describedby="passphrase-error" />
+          <div class="field">
+            <input
+              id="passphrase-input"
+              type="password"
+              autocomplete="current-password"
+              spellcheck="false"
+              aria-describedby="passphrase-error"
+            />
+            <button type="button" class="secondary" id="passphrase-toggle" aria-controls="passphrase-input">Show</button>
+          </div>
           <p id="passphrase-error" class="error" role="alert"></p>
           <div class="actions">
             <button type="submit">Continue</button>
@@ -34,11 +57,17 @@
       <section id="error" hidden>
         <h1 tabindex="-1">Test Bench could not start</h1>
         <p id="error-message" class="error" role="alert"></p>
+        <p id="error-advice"></p>
         <details id="error-detail" hidden>
           <summary>Details</summary>
           <pre id="error-detail-text"></pre>
         </details>
-        <div class="actions"><button type="button" data-quit>Quit</button></div>
+        <p id="error-copied" class="hint" role="status"></p>
+        <div class="actions">
+          <button type="button" id="error-retry">Try again</button>
+          <button type="button" class="secondary" id="error-copy">Copy details</button>
+          <button type="button" class="secondary" data-quit>Quit</button>
+        </div>
       </section>
     </main>
     <script src="launcher.js"></script>

@@ -152,6 +152,22 @@ test("manual cycle: record results in bulk, close it and export its report", asy
   assert.ok(report.body.length > 1000);
 });
 
+test("TB-049: deleting a case a cycle holds answers 409 case-in-cycle and keeps its results; a free case deletes", async () => {
+  const project = (await json("POST", "/api/v1/projects", { name: "Keep results" })).body;
+  const made = async (key: string) => (await json("POST", `/api/v1/projects/${project.id}/cases`, { key, title: key, steps: [{ action: "a", expected: "b" }] })).body;
+  const [run, planned, free] = [await made("K01"), await made("K02"), await made("K03")];
+  const cycle = (await json("POST", `/api/v1/projects/${project.id}/cycles`, { name: "C", caseIds: [run.id, planned.id] })).body;
+  await json("POST", `/api/v1/cycles/${cycle.id}/results`, { results: [{ caseId: run.id, status: "passed" }] });
+  for (const item of [run, planned]) {
+    const refused = await json("DELETE", `/api/v1/cases/${item.id}`);
+    assert.deepEqual([refused.status, refused.body], [409, { error: "case-in-cycle" }]);
+    assert.equal((await json("GET", `/api/v1/cases/${item.id}`)).status, 200);
+  }
+  const detail = (await json("GET", `/api/v1/cycles/${cycle.id}`)).body;
+  assert.equal(detail.counts.passed, 1, "the result survived");
+  assert.equal((await json("DELETE", `/api/v1/cases/${free.id}`)).status, 204);
+});
+
 test("defects open in the configured tracker with the vault token and are linked", async () => {
   const project = (await json("POST", "/api/v1/projects", { name: "Tracked" })).body;
   assert.equal((await json("POST", `/api/v1/projects/${project.id}/defects/create`, { title: "x" })).body.error, "tracker-not-configured");

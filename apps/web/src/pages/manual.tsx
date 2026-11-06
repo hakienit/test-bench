@@ -24,7 +24,7 @@ import {
 } from "@test-bench/ui";
 import { api, errorMessage } from "../api";
 import { type Cycle, type CycleItem, type ItemStatus, type StepResult, testApi } from "../api-testing";
-import { FormDialog, formatTime, LoadState, NoProject } from "../components";
+import { ConfirmDialog, FormDialog, formatTime, LoadState, NoProject } from "../components";
 import { ExportDialog } from "../export-dialog";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
@@ -101,15 +101,17 @@ function ProjectCycles({ projectId }: { projectId: string }) {
         title="Manual QC"
         description="A cycle runs a fixed set of case versions; results stay with the version that was tested."
         actions={
-          <>
-            <Button variant="secondary" onPress={() => setDialog("plan")}>
-              New plan
-            </Button>
-            <Button onPress={() => setDialog("cycle")}>
-              <Plus aria-hidden="true" />
-              New cycle
-            </Button>
-          </>
+          can(projectId, "manual.execute") && (
+            <>
+              <Button variant="secondary" onPress={() => setDialog("plan")}>
+                New plan
+              </Button>
+              <Button onPress={() => setDialog("cycle")}>
+                <Plus aria-hidden="true" />
+                New cycle
+              </Button>
+            </>
+          )
         }
       />
       <Panel padding="none" title="Cycles" aside={cycles.data ? `${open.length} open · ${cycles.data.length} total` : undefined}>
@@ -274,6 +276,8 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const [failure, setFailure] = useState<string>();
   const [issue, setIssue] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const { can } = useMe();
   const placed = useRef(false);
   const listRef = useRef<HTMLOListElement>(null);
   const items = cycle.data?.items ?? [];
@@ -399,8 +403,8 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                 <Download aria-hidden="true" />
                 Report…
               </Button>
-              {!closed && (
-                <Button variant="secondary" onPress={() => testApi.closeCycle(cycleId).then(cycle.reload, (error) => setFailure(errorMessage(error)))}>
+              {!closed && can(data.projectId, "manual.execute") && (
+                <Button variant="secondary" onPress={() => setClosing(true)}>
                   <Lock aria-hidden="true" />
                   Close cycle
                 </Button>
@@ -673,6 +677,14 @@ function CyclePage({ cycleId }: { cycleId: string }) {
           )}
         </div>
       )}
+      <ConfirmDialog
+        title={`Close ${data?.name ?? "this cycle"}?`}
+        body="A closed cycle keeps its results but can no longer be changed."
+        confirmLabel="Close cycle"
+        isOpen={closing}
+        onOpenChange={setClosing}
+        onConfirm={() => testApi.closeCycle(cycleId).then(cycle.reload)}
+      />
       {exporting && <ExportDialog kind="cycle" path={`/cycles/${cycleId}/report`} subject={data?.name} isOpen onOpenChange={setExporting} />}
       <IssueDialog
         projectId={data?.projectId ?? ""}

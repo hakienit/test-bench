@@ -1,3 +1,4 @@
+import { Play } from "lucide-react";
 import { Badge, CountChip, EmptyState, ErrorBlock, HistoryStrip, LinkButton, Loading, PageHeader, Panel, ResultBar, ScrollArea, SectionLabel } from "@test-bench/ui";
 import { dashboardApi, errorMessage, type Dashboard } from "../api";
 import { NoProject } from "../components";
@@ -47,7 +48,6 @@ function ProjectOverview({ projectId, name }: { projectId: string; name: string 
             {name}
             {data && ` · ${data.suites.length} suite${data.suites.length === 1 ? "" : "s"}`}
             {latest && ` · last run ${ago(latest.createdAt)}`}
-            {dashboard.loading && data && " · refreshing"}
           </>
         }
         actions={
@@ -60,7 +60,7 @@ function ProjectOverview({ projectId, name }: { projectId: string; name: string 
             {/* With no runs the empty block below holds the page's one primary. */}
             {can(projectId, "runs.start") && (
               <LinkButton variant={data && !data.recent.length ? "secondary" : "primary"} href={href("run")}>
-                ▶ Run suites
+                <Play aria-hidden="true" /> Run suites
               </LinkButton>
             )}
           </>
@@ -101,7 +101,15 @@ function Loaded({ data, projectId }: { data: Dashboard; projectId: string }) {
         ? askLead
         : askLead + " " + notRunner;
   const emptyAction = (hasSuites ? canRun : canManage) ? (
-    <LinkButton href={href("run")}>{hasSuites ? "▶ Run suites" : "Add a suite"}</LinkButton>
+    <LinkButton href={href("run")}>
+      {hasSuites ? (
+        <>
+          <Play aria-hidden="true" /> Run suites
+        </>
+      ) : (
+        "Add a suite"
+      )}
+    </LinkButton>
   ) : canRun ? undefined : (
     <>
       <LinkButton variant="secondary" href={href("history")}>

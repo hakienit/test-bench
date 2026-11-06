@@ -3,11 +3,15 @@
   color-scheme: light dark;
   --canvas: #f3f7fa;
   --surface: #ffffff;
-  --border: #7d90a6;
+  --surface-muted: #edf2f6;
+  --border: #dce5ed;
+  --border-strong: #7d90a6;
   --fg: #122744;
   --fg-muted: #52637a;
   --heading: #123456;
   --accent: #087f83;
+  --accent-hover: #066b70;
+  --accent-subtle: #e5f5f3;
   --on-accent: #ffffff;
   --focus: #087f83;
   --danger-fg: #b03a40;
@@ -18,10 +22,13 @@
   :root {
     --canvas: #0d1520;
     --surface: #152030;
-    --border: #6b7f96;
+    --surface-muted: #1b293b;
+    --border: #2b3a4c;
+    --border-strong: #6b7f96;
     --fg: #e3ebf4;
     --fg-muted: #a3b1c2;
     --heading: #d7e6f6;
+    --accent-subtle: #12363a;
     --focus: #5fd3ce;
     --danger-fg: #ff9aa0;
     --danger-subtle: #3d1d21;
@@ -39,29 +46,72 @@ body {
   place-items: center;
   background: var(--canvas);
   color: var(--fg);
-  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 13px/1.5 "Avenir Next", Avenir, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
 }
 
 main {
-  width: min(32rem, 100% - 2rem);
-  padding: 2rem;
+  width: min(28rem, 100% - 2rem);
+  padding: 1.25rem 1.5rem 1.5rem;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 0.5rem;
+  border-radius: 12px;
 }
 
 [hidden] {
   display: none !important;
 }
 
-h1 {
-  margin: 0 0 1rem;
-  font-size: 1.5rem;
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  margin-bottom: 1rem;
+  font-weight: 600;
   color: var(--heading);
 }
 
+.mark {
+  display: grid;
+  grid-template-columns: repeat(2, 7px);
+  gap: 2px;
+  transform: rotate(-8deg);
+}
+
+.mark i {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.mark i:nth-child(2),
+.mark i:nth-child(3) {
+  background: var(--accent-subtle);
+}
+
+h1 {
+  margin: 0 0 0.5rem;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--heading);
+}
+
+/* Focus moves here on a screen change for screen readers; a ring on a heading is noise. */
+h1[tabindex="-1"]:focus {
+  outline: none;
+}
+
 p {
-  margin: 0 0 1rem;
+  margin: 0 0 0.75rem;
+}
+
+.hint {
+  color: var(--fg-muted);
+}
+
+.hint:empty {
+  display: none;
 }
 
 label {
@@ -70,22 +120,34 @@ label {
   font-weight: 600;
 }
 
+.field {
+  display: flex;
+  gap: 0.5rem;
+}
+
 input {
-  width: 100%;
-  min-height: 2.5rem;
-  padding: 0.5rem 0.75rem;
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 0.75rem;
   font: inherit;
   color: var(--fg);
-  background: var(--canvas);
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--danger-fg);
 }
 
 .error {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.75rem;
   color: var(--danger-fg);
   background: var(--danger-subtle);
-  border-radius: 0.375rem;
-  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--danger-fg);
+  border-radius: 8px;
   overflow-wrap: anywhere;
 }
 
@@ -95,53 +157,130 @@ input {
 
 .actions {
   display: flex;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  gap: 0.5rem;
   margin-top: 1rem;
 }
 
 button {
-  min-height: 2.5rem;
-  padding: 0.5rem 1.25rem;
+  min-height: 32px;
+  padding: 0 1rem;
   font: inherit;
   font-weight: 600;
   color: var(--on-accent);
   background: var(--accent);
   border: 1px solid var(--accent);
-  border-radius: 0.375rem;
+  border-radius: 8px;
   cursor: pointer;
+}
+
+button:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 button.secondary {
   color: var(--fg);
   background: transparent;
-  border-color: var(--border);
+  border-color: var(--border-strong);
+}
+
+button.secondary:hover {
+  background: var(--surface-muted);
 }
 
 summary {
+  min-height: 24px;
   cursor: pointer;
   color: var(--fg-muted);
 }
 
+details {
+  margin-top: 0.75rem;
+}
+
 pre {
-  max-height: 12rem;
+  max-height: 6rem;
+  margin: 0.5rem 0 0;
   overflow: auto;
-  padding: 0.75rem;
+  padding: 0.5rem 0.75rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 0.8125rem;
-  background: var(--canvas);
+  font: 12px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  background: var(--surface-muted);
   border: 1px solid var(--border);
-  border-radius: 0.375rem;
+  border-radius: 8px;
+}
+
+/* An unfinished process: a bar that moves, or a striped one at rest for people who ask for less motion. */
+.bar {
+  height: 6px;
+  margin: 1rem 0 0.75rem;
+  overflow: hidden;
+  background: var(--surface-muted);
+  border-radius: 999px;
+}
+
+.bar-fill {
+  width: 40%;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bar-fill {
+    animation: slide 1.4s ease-in-out infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar-fill {
+    width: 100%;
+    background: repeating-linear-gradient(90deg, var(--accent) 0 12px, var(--accent-subtle) 12px 24px);
+  }
+}
+
+@keyframes slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
 }
 
 :focus-visible {
-  outline: 3px solid var(--focus);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
 @media (forced-colors: active) {
+  main,
+  button,
+  input,
+  pre,
+  .error {
+    border: 1px solid CanvasText;
+  }
+
   button,
   input {
-    border: 2px solid ButtonText;
+    border-width: 2px;
+    border-color: ButtonText;
+  }
+
+  .bar {
+    border: 1px solid CanvasText;
+  }
+
+  .bar-fill {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .mark i {
+    forced-color-adjust: none;
+    background: Highlight;
   }
 }

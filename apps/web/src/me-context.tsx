@@ -13,6 +13,8 @@ interface MeContextValue {
   /** No session on a hosted instance: show the sign-in screen. */
   signIn: boolean;
   loading: boolean;
+  /** /me failed for a reason other than a missing session; there is no earlier answer to fall back on. */
+  error: unknown;
   reload: () => void;
 }
 
@@ -30,7 +32,7 @@ export function MeProvider({ children }: { children: ReactNode }) {
   const can = (projectId: string | null, permission: Permission) => !hosted || Boolean(projectId && data.projects[projectId]?.includes(permission));
   const signIn = me.error instanceof ApiError && me.error.message === "login-required";
   return (
-    <MeContext.Provider value={{ me: data, user: hosted ? data.user : null, hosted, can, signIn, loading: me.loading, reload: me.reload }}>{children}</MeContext.Provider>
+    <MeContext.Provider value={{ me: data, user: hosted ? data.user : null, hosted, can, signIn, loading: me.loading, error: data || signIn ? undefined : me.error, reload: me.reload }}>{children}</MeContext.Provider>
   );
 }
 

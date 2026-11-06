@@ -3,7 +3,7 @@ import { audit } from "./audit.ts";
 import type { Db } from "./db.ts";
 import { getMeta, transaction } from "./db.ts";
 import { getProject, NotFoundError } from "./projects.ts";
-import { httpUrl, InputError, text } from "./validate.ts";
+import { ConflictError, httpUrl, InputError, text } from "./validate.ts";
 
 export const CATEGORIES = ["functional", "authentication", "authorization", "security", "accessibility", "performance", "visual", "regression"];
 export const PRIORITIES = ["blocker", "critical", "high", "medium", "low"];
@@ -273,12 +273,23 @@ function markShareDeleted(db: Db, projectId: string, kind: "case" | "requirement
     );
 }
 
+/** True when any cycle holds the case, run or not: deleting it would cascade away that cycle's results. */
+export function caseInCycle(db: Db, id: string): boolean {
+  return !!db.prepare("SELECT 1 FROM cycle_items WHERE case_id = ? LIMIT 1").get(id);
+}
+
+/** Removes a case no cycle holds; ConflictError case-in-cycle otherwise. The check sits inside the write transaction. */
+export function deleteCaseRow(db: Db, id: string) {
+  if (caseInCycle(db, id)) throw new ConflictError("case-in-cycle");
+  db.prepare("DELETE FROM cases WHERE id = ?").run(id);
+}
+
 /** Returns the project and share id for the shared-folder delete hook. */
 export function deleteCase(db: Db, id: string): { projectId: string; shareId: string } {
   const current = getCase(db, id);
   const { share_id: shareId } = db.prepare("SELECT share_id FROM cases WHERE id = ?").get(id) as { share_id: string };
   transaction(db, () => {
-    db.prepare("DELETE FROM cases WHERE id = ?").run(id);
+    deleteCaseRow(db, id);
     markShareDeleted(db, current.projectId, "case", shareId, current.key);
   });
   audit(db, "case.delete", id, { projectId: current.projectId, key: current.key });

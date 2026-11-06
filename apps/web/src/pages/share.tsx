@@ -100,7 +100,7 @@ function describe(item: ShareItem) {
   if (item.state === "pending") return "Not shared yet. The next sync writes it to the folder.";
   if (item.state === "key-clash") return `Same key as another case here, from ${by(item)}. Give it a free key to keep both.`;
   if (item.reason === "deleted-remote") return `Deleted by ${by(item)}, changed by you.`;
-  if (item.reason === "has-results") return `Deleted by ${by(item)}, has results here. It stays here until you delete it.`;
+  if (item.reason === "has-results") return `Deleted by ${by(item)}; it is in a cycle here, so it stays. Keep it, or mark it deprecated.`;
   return `Changed here and by ${by(item)}${item.at ? " on " + formatTime(item.at) : ""}. Neither side was overwritten.`;
 }
 
@@ -317,7 +317,7 @@ export function SharePanel({ projectId, share }: { projectId: string; share: Ret
       />
       <ConfirmDialog
         title={"Delete " + (deleting?.key ?? "") + " here?"}
-        body="The case is deleted on this computer, together with its results in cycles. Your teammate already deleted it from the folder."
+        body="The case is deleted on this computer. Your teammate already deleted it from the folder. A case that is in a cycle cannot be deleted; mark it deprecated instead."
         confirmLabel="Delete here"
         isOpen={deleting !== null}
         onOpenChange={(open) => !open && setDeleting(null)}

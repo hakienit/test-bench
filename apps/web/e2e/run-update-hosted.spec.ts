@@ -186,7 +186,7 @@ test("AC8, AC9, AC49, AC12: an update that fails before a run: the run page read
   await page.goto(`${ORIGIN}/#/runs/${run.id}`);
   await expect(page.getByText(/^Waiting for another job.* Test Bench updates the code from GitLab before the run starts\.$/)).toBeVisible();
   slot.open();
-  await expect(page.getByText("◉ Updating code")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("Updating code", { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("Updating code from GitLab.")).toBeVisible();
   updating.open();
   const warning = page.getByText(/^Ran on older code because the update failed\./);

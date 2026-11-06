@@ -252,19 +252,23 @@ function History({ projectId, location }: { projectId: string; location: Locatio
               <ScrollArea label="Pass rate per day">
                 {/* Phone only: a slot is a 24 px bar and a 4 px gap, so 31 days scroll inside the chart. From sm up the bars share the width. */}
                 <div ref={toLatest} style={{ "--days": rates.length } as CSSProperties} className="max-sm:min-w-[calc(var(--days)*1.75rem)] sm:px-2">
-                  <div role="list" aria-label="Pass rate per day" className="flex h-[120px] items-end gap-1 border-b border-border-strong sm:gap-px">
+                  <ul aria-label="Pass rate per day" className="flex h-[120px] items-end gap-1 border-b border-border-strong sm:gap-px">
                     {rates.map((rate) => {
                       const height = mode === "percent" ? rate.rate : rate.total / max;
-                      if (!rate.total) return <span key={rate.date} role="listitem" aria-label={rate.date + ": no runs"} className="h-full min-w-0 flex-1 max-sm:min-w-6" />;
+                      if (!rate.total)
+                        return (
+                          <li key={rate.date} className="h-full min-w-0 flex-1 max-sm:min-w-6">
+                            <span className="sr-only">{rate.date}: no runs</span>
+                          </li>
+                        );
                       return (
+                        <li key={rate.date} className="h-full min-w-0 flex-1 max-sm:min-w-6">
                         <button
-                          key={rate.date}
                           type="button"
-                          role="listitem"
                           aria-label={`${rate.date}: ${Math.round(rate.rate * 100)}% passed, ${rate.passed} of ${rate.total} cases, ${rate.flaky} flaky. Show this day.`}
                           title={`${rate.date} · ${Math.round(rate.rate * 100)}% · ${rate.passed}/${rate.total}`}
                           onClick={() => (setOffset(0), set({ from: rate.date, to: rate.date }))}
-                          className="flex h-full min-w-0 flex-1 items-end rounded-t max-sm:min-w-6 outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                          className="flex h-full w-full items-end rounded-t outline-none focus-visible:ring-2 focus-visible:ring-focus"
                         >
                           <svg aria-hidden="true" className="h-full w-full" preserveAspectRatio="none" viewBox="0 0 10 100">
                             <rect
@@ -277,9 +281,10 @@ function History({ projectId, location }: { projectId: string; location: Locatio
                             />
                           </svg>
                         </button>
+                        </li>
                       );
                     })}
-                  </div>
+                  </ul>
                   <div aria-hidden="true" className="flex gap-1 pt-1 text-[10px] text-fg-muted sm:gap-px">
                     {rates.map((rate, index) => (
                       <span key={rate.date} className="min-w-0 flex-1 text-center whitespace-nowrap max-sm:min-w-6">
@@ -334,7 +339,7 @@ function FlakyPanel({ suites, suiteId }: { suites: Array<{ id: string; name: str
               </a>
               <span className="min-w-0 flex-1 truncate text-fg-muted">{item.title}</span>
               <Badge tone="warning">
-                {item.failed}✗ {item.passed}✓
+                {item.failed} failed · {item.passed} passed
               </Badge>
             </li>
           ))}

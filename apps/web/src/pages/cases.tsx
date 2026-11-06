@@ -181,18 +181,22 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
                 { id: "traceability", label: "Traceability" },
               ]}
             />
-            <LinkButton variant="secondary" href={href("import")}>
-              <Upload aria-hidden="true" />
-              Import
-            </LinkButton>
+            {can(projectId, "cases.write") && (
+              <LinkButton variant="secondary" href={href("import")}>
+                <Upload aria-hidden="true" />
+                Import
+              </LinkButton>
+            )}
             <Button variant="secondary" onPress={copyBrief}>
               <Copy aria-hidden="true" />
               Copy agent brief
             </Button>
-            <Button onPress={() => setEditing("new")}>
-              <Plus aria-hidden="true" />
-              New case
-            </Button>
+            {can(projectId, "cases.write") && (
+              <Button onPress={() => setEditing("new")}>
+                <Plus aria-hidden="true" />
+                New case
+              </Button>
+            )}
           </>
         }
       />
@@ -391,7 +395,7 @@ function CaseDrawer({
   onDeleted: () => void;
 }) {
   const suites = useResource(() => runsApi.suites(projectId), projectId + "-suites");
-  const { hosted } = useMe();
+  const { hosted, can } = useMe();
   const [message, setMessage] = useState<{ ok: boolean; text: string; runId?: string }>();
   const [deleting, setDeleting] = useState(false);
   useEffect(() => setMessage(undefined), [openKey]);
@@ -517,7 +521,7 @@ function CaseDrawer({
             </p>
           )}
           <div className="mt-1 flex flex-wrap gap-2">
-            {runnable && (
+            {runnable && can(projectId, "runs.start") && (
               <Button
                 onPress={() =>
                   runsApi.start(suite!.id, { caseIds: [entry.key] }).then(
@@ -530,7 +534,7 @@ function CaseDrawer({
                 Run this case
               </Button>
             )}
-            {item && (
+            {item && can(projectId, "cases.write") && (
               <Button variant="secondary" onPress={() => onEdit(item)}>
                 <Pencil aria-hidden="true" />
                 Edit
@@ -548,7 +552,7 @@ function CaseDrawer({
                 Open in Manual QC
               </LinkButton>
             )}
-            {item && (
+            {item && can(projectId, "cases.write") && (
               <Button variant="ghost" onPress={() => setDeleting(true)}>
                 <Trash2 aria-hidden="true" />
                 Delete
@@ -557,7 +561,7 @@ function CaseDrawer({
           </div>
           <ConfirmDialog
             title={"Delete " + entry.key + "?"}
-            body="Its versions are deleted too. Cycles that already ran it keep their results."
+            body="Its versions are deleted too. A case that is in a cycle cannot be deleted; mark it deprecated instead."
             confirmLabel="Delete"
             isOpen={deleting}
             onOpenChange={setDeleting}

@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent } from "react";
-import { MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { CircleDot, MoreHorizontal, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import {
   Badge,
   Button,
@@ -104,7 +104,7 @@ function Launcher({ projectId }: { projectId: string }) {
   const onKeyDown = (event: KeyboardEvent) => {
     // React bubbles key events out of portals, so Ctrl+Enter inside a dialog would otherwise start the suites.
     if (!event.currentTarget.contains(event.target as Node) || editing !== null || deleting !== null) return;
-    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && can(projectId, "runs.start")) {
       event.preventDefault();
       void start();
     }
@@ -117,10 +117,12 @@ function Launcher({ projectId }: { projectId: string }) {
         title="Run suites"
         description="Choose suites and their scope, then run. Each run gets its own page."
         actions={
-          <Button variant="secondary" onPress={() => setEditing("new")}>
-            <Plus aria-hidden="true" />
-            Add suite
-          </Button>
+          can(projectId, "suites.manage") && (
+            <Button variant="secondary" onPress={() => setEditing("new")}>
+              <Plus aria-hidden="true" />
+              Add suite
+            </Button>
+          )
         }
       />
       <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_330px]">
@@ -174,6 +176,7 @@ function Launcher({ projectId }: { projectId: string }) {
                       onSelect={(on) => toggle(suite.id, on)}
                       target={target(suite).id}
                       onTarget={(id) => setTargets((previous) => ({ ...previous, [suite.id]: id }))}
+                      manage={can(projectId, "suites.manage")}
                       onEdit={() => setEditing(suite)}
                       onDelete={() => setDeleting(suite)}
                     />
@@ -257,18 +260,22 @@ function Launcher({ projectId }: { projectId: string }) {
             <p className="text-xs text-fg-muted">Select suites to check them.</p>
           )}
           <div className="mt-1 flex flex-wrap gap-2">
-            <Button size="lg" isDisabled={!chosen.length || busy || blocked} onPress={() => void start()}>
-              ▶ {chosen.length > 1 ? `Run ${chosen.length} suites` : chosen.length ? "Run 1 suite" : "Run"}
-            </Button>
+            {can(projectId, "runs.start") && (
+              <Button size="lg" isDisabled={!chosen.length || busy || blocked} onPress={() => void start()}>
+                <Play aria-hidden="true" /> {chosen.length > 1 ? `Run ${chosen.length} suites` : chosen.length ? "Run 1 suite" : "Run"}
+              </Button>
+            )}
             {latest && (
               <LinkButton variant="secondary" size="lg" href={href("runs/" + latest.id)}>
                 View latest run
               </LinkButton>
             )}
           </div>
-          <p className="flex items-center gap-1 text-xs text-fg-muted">
-            <Kbd>Ctrl</Kbd>+<Kbd>Enter</Kbd> starts the run from here
-          </p>
+          {can(projectId, "runs.start") && (
+            <p className="flex items-center gap-1 text-xs text-fg-muted">
+              <Kbd>Ctrl</Kbd>+<Kbd>Enter</Kbd> starts the run from here
+            </p>
+          )}
           {outcome && (
             <div role="status" className="flex flex-col gap-1 text-xs">
               {outcome.started.length > 0 && (
@@ -298,7 +305,13 @@ function Launcher({ projectId }: { projectId: string }) {
               <ul className="text-xs">
                 {[...(active ? [active] : []), ...(live.data?.queued ?? [])].map((run) => (
                   <li key={run.id} className="flex items-center gap-2.5 border-t border-border py-1.5">
-                    <Badge tone={run.status === "running" ? "info" : "neutral"}>{run.status === "running" ? "◉ Live" : "Queued"}</Badge>
+                    <Badge tone={run.status === "running" ? "info" : "neutral"}>{run.status === "running" ? (
+                        <>
+                          <CircleDot aria-hidden="true" /> Live
+                        </>
+                      ) : (
+                        "Queued"
+                      )}</Badge>
                     <a href={href("runs/" + run.id)} className="min-w-0 flex-1 truncate hover:underline">
                       {runTag(run.id)} {run.label}
                     </a>
@@ -343,6 +356,7 @@ function SuiteRow({
   onSelect,
   target,
   onTarget,
+  manage,
   onEdit,
   onDelete,
 }: {
@@ -352,6 +366,8 @@ function SuiteRow({
   onSelect: (on: boolean) => void;
   target: string;
   onTarget: (id: string) => void;
+  /** Whether the account may edit or delete suites. */
+  manage: boolean;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -394,21 +410,23 @@ function SuiteRow({
       </td>
       <td className={cell + " whitespace-nowrap text-fg-muted"}>{estimate(stats) ?? "—"}</td>
       <td className={cell + " text-right"}>
-        <MenuTrigger>
-          <Button variant="ghost" size="icon" aria-label={"More for " + suite.name}>
-            <MoreHorizontal aria-hidden="true" />
-          </Button>
-          <Menu onAction={(key) => (key === "edit" ? onEdit() : onDelete())}>
-            <MenuItem id="edit">
-              <Pencil aria-hidden="true" />
-              Edit suite
-            </MenuItem>
-            <MenuItem id="delete" tone="danger">
-              <Trash2 aria-hidden="true" />
-              Delete suite
-            </MenuItem>
-          </Menu>
-        </MenuTrigger>
+        {manage && (
+          <MenuTrigger>
+            <Button variant="ghost" size="icon" aria-label={"More for " + suite.name}>
+              <MoreHorizontal aria-hidden="true" />
+            </Button>
+            <Menu onAction={(key) => (key === "edit" ? onEdit() : onDelete())}>
+              <MenuItem id="edit">
+                <Pencil aria-hidden="true" />
+                Edit suite
+              </MenuItem>
+              <MenuItem id="delete" tone="danger">
+                <Trash2 aria-hidden="true" />
+                Delete suite
+              </MenuItem>
+            </Menu>
+          </MenuTrigger>
+        )}
       </td>
     </tr>
   );

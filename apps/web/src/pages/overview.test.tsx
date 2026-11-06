@@ -60,7 +60,7 @@ function renderOverview() {
 
 const CHECKLIST = { level: 2 as const, name: "Set up this instance" };
 const onboarding = (text: string) => screen.getByText(text).closest("section")!;
-const links = (root: HTMLElement) => within(root).queryAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]);
+const links = (root: HTMLElement) => within(root).queryAllByRole("link").map((link) => [link.textContent?.trim(), link.getAttribute("href")]);
 
 afterEach(() => {
   cleanup();
@@ -147,11 +147,11 @@ describe("the no-runs block by role (AC9, AC10, AC11)", () => {
   const member = (permissions: string[]): Account => ({ kind: "hosted", user: user("someone"), permissions });
   const readerLinks = [["Run history", "#/history"], ["Test cases", "#/cases"]];
 
-  it("AC9: suites and runs.start: unchanged text and primary '▶ Run suites'", async () => {
+  it("AC9: suites and runs.start: unchanged text and primary 'Run suites'", async () => {
     stubServer(member(RUNS_ONLY), dashboard([SUITE]));
     renderOverview();
     await screen.findByText(OVERVIEW_TEXT.withSuites);
-    expect(links(onboarding(OVERVIEW_TEXT.withSuites))).toEqual([["▶ Run suites", "#/run"]]);
+    expect(links(onboarding(OVERVIEW_TEXT.withSuites))).toEqual([["Run suites", "#/run"]]);
   });
 
   it("AC10: suites and no runs.start: says runs are started by someone with permission, points to Run history and Test cases, no Run suites button anywhere", async () => {
@@ -173,7 +173,7 @@ describe("the no-runs block by role (AC9, AC10, AC11)", () => {
   it("AC10: with runs.start the header 'Run suites' link is there", async () => {
     stubServer(member(RUNS_ONLY), dashboard([SUITE], [RUN]));
     renderOverview();
-    expect((await screen.findByRole("link", { name: "▶ Run suites" })).getAttribute("href")).toBe("#/run");
+    expect((await screen.findByRole("link", { name: "Run suites" })).getAttribute("href")).toBe("#/run");
   });
 
   it("AC11: no suites and suites.manage: unchanged text and 'Add a suite'", async () => {
@@ -210,8 +210,8 @@ describe("local mode is unchanged (AC22)", () => {
     const calls = stubServer({ kind: "local" }, dashboard([SUITE]));
     renderOverview();
     await screen.findByText("No runs yet. Run Unit to set a baseline.");
-    expect(links(onboarding("No runs yet. Run Unit to set a baseline."))).toEqual([["▶ Run suites", "#/run"]]);
-    expect(screen.getAllByRole("link", { name: "▶ Run suites" })).toHaveLength(2);
+    expect(links(onboarding("No runs yet. Run Unit to set a baseline."))).toEqual([["Run suites", "#/run"]]);
+    expect(screen.getAllByRole("link", { name: "Run suites" })).toHaveLength(2);
     expect(screen.queryByRole("heading", CHECKLIST)).toBeNull();
     expect(calls.filter((call) => /\/users$|\/repositories$|\/ingest-tokens$|\/environments$/.test(call))).toEqual([]);
   });

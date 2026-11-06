@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { activeWork, debugRequested, devArgs, externalUrl, keepTlsChecks, LOGIN_ENV_SCRIPT, parseLoginEnv, pickedFolder, sameOrigin, serverEnvironment, sshAuthSockArgs, startFailure, stopConfirmation } from "./logic.ts";
+import { readFileSync } from "node:fs";
+import { activeWork, debugRequested, devArgs, EXIT, externalUrl, keepTlsChecks, LOGIN_ENV_SCRIPT, parseLoginEnv, pickedFolder, sameOrigin, serverEnvironment, sshAuthSockArgs, startFailure, stopConfirmation } from "./logic.ts";
 
 test("dev switches are read after the first --, and never from a packaged app", () => {
   const argv = ["electron", "app", "--user-data-dir=x", "--", "--data-dir", "d", "--insecure-memory-key", "--insecure-agent-scripts", "a", "--passphrase", "--release-source", "http://127.0.0.1:9/api/v4/projects/1"];
@@ -81,7 +82,7 @@ test("a page is inside when its origin is the instance's own, port included", ()
 });
 
 test("a one-line refusal from the server is shown as it is", () => {
-  assert.deepEqual(startFailure(6, "Another Test Bench is using this data directory: C:\\x\n"), { screen: "error", message: "Another Test Bench is using this data directory: C:\\x" });
+  assert.deepEqual(startFailure(6, "Another Test Bench is using this data directory: C:\\x\n"), { screen: "error", kind: "data-dir", message: "Another Test Bench is using this data directory: C:\\x" });
   const withWarning = "(node:12) ExperimentalWarning: something\n(Use `node --trace-warnings ...` to show where)\nData directory is not a plain directory: d\n";
   assert.equal(startFailure(1, withWarning).message, "Data directory is not a plain directory: d");
 });
@@ -94,6 +95,27 @@ test("a stack or an empty stderr gets a generic sentence and the text as details
   assert.match(failure.detail ?? "", /Error: boom/);
   assert.match(startFailure(null, "").detail ?? "", /signal/);
   assert.match(startFailure(7, "").detail ?? "", /code 7/);
+});
+
+test("TB-045 A4: the error kind follows the server's exit code: 5 port, 6 data-dir, 4 keystore, anything else generic", () => {
+  assert.deepEqual([EXIT.keyMismatch, EXIT.portBusy, EXIT.dataDirBusy], [4, 5, 6]);
+  const line = "A plain refusal of the server.";
+  for (const [code, kind] of [[5, "port"], [6, "data-dir"], [4, "keystore"], [1, "generic"], [3, "generic"], [null, "generic"], [137, "generic"]] as const) {
+    assert.equal(startFailure(code, line + "\n").kind, kind, `exit ${code}, one line`);
+    // The cause stays the line itself, and the kind does not depend on whether the text is a stack.
+    assert.equal(startFailure(code, line + "\n").message, line, `exit ${code}: #error-message begins with the cause`);
+    assert.equal(startFailure(code, "Error: boom\n    at run (file:///a/main.ts:3:1)\n").kind, kind, `exit ${code}, stack`);
+    assert.equal(startFailure(code, "").kind, kind, `exit ${code}, no text`);
+  }
+  assert.equal(startFailure(6, "x\ny\n").detail, "x\ny", "two lines are details, with the generic sentence as message");
+});
+
+test("TB-045 A4: a server that stopped by itself is shown as kind stopped, and the screen types allow the stopping screen", () => {
+  const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  assert.match(source, /show\(\{ \.\.\.startFailure\(code, stderr\), kind: "stopped", message: "Test Bench stopped unexpectedly\." \}\)/);
+  const logic = readFileSync(new URL("./logic.ts", import.meta.url), "utf8");
+  assert.match(logic, /\{ screen: "stopping" \}/);
+  assert.match(logic, /kind: "port" \| "data-dir" \| "keystore" \| "stopped" \| "generic"/);
 });
 
 test("the quit confirmation names every active run and job", () => {

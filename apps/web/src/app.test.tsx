@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./app";
@@ -231,5 +231,38 @@ describe("App start and sign-in states (TB-001)", () => {
     render(<App />);
     const h1 = await screen.findByRole("heading", { level: 1, name: "Sign in" });
     expect(screen.getAllByRole("heading")).toEqual([h1]);
+  });
+});
+
+describe("App start when /me fails (TB-045 C2)", () => {
+  it("C2: a failed /me that is not a missing session shows an error with Retry, not the loading screen or the app", async () => {
+    let answers = 0;
+    stubServer((call) => (call === "GET /me" && ++answers === 1 ? reply(500, { error: "internal" }) : undefined));
+    render(<App />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The request failed (internal).");
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("heading", { level: 1, name: "Sign in" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).toBeNull();
+    // Retry asks /me again and, once it answers, opens the app.
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await screen.findByRole("navigation", { name: "Breadcrumb" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(answers).toBe(2);
+  });
+
+  it("C2: an unreachable server shows the same error with Retry", async () => {
+    stubServer((call) => (call === "GET /me" ? (Promise.reject(new TypeError("fetch failed")) as unknown as Response) : undefined));
+    render(<App />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The server cannot be reached.");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("C2: a missing session still shows the sign-in screen, not the error", async () => {
+    stubServer((call) => (call === "GET /me" ? reply(401, { error: "login-required" }) : undefined));
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "Sign in" });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });

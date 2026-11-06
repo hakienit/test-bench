@@ -4,7 +4,7 @@ import { lstat, mkdir, open, opendir, realpath, rename, rm, stat, writeFile } fr
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { audit } from "./audit.ts";
-import { CASE_KEY, caseFields, getCase, linkRequirements, requirementFields, type TestCase } from "./cases.ts";
+import { CASE_KEY, caseFields, caseInCycle, deleteCaseRow, getCase, linkRequirements, requirementFields, type TestCase } from "./cases.ts";
 import { type Db, getMeta, setMeta, transaction } from "./db.ts";
 import { createProject, getProject, NotFoundError, type Project } from "./projects.ts";
 import { InputError, text } from "./validate.ts";
@@ -437,10 +437,6 @@ function tombstone(format: string, id: string | null, detail: Detail) {
   return serialize({ format, ...(id ? { id } : {}), key: detail.key ?? "", deleted: true, updatedBy: detail.by ?? "", updatedAt: detail.at ?? now() });
 }
 
-function hasResults(db: Db, caseId: string): boolean {
-  return !!db.prepare("SELECT 1 FROM cycle_items WHERE case_id = ? AND (executed_at IS NOT NULL OR status <> 'untested') LIMIT 1").get(caseId);
-}
-
 /**
  * Inserts the history entries whose content this install does not have, numbered after its highest version in time order
  * (Q7). Existing numbers never change: results keep their case_version. Content alone identifies an entry: a teammate
@@ -519,7 +515,7 @@ function applyRemote(db: Db, projectId: string, shareId: string, caseId: string 
 
 function deleteLocal(db: Db, projectId: string, item: TestCase, shareId: string, by: string) {
   transaction(db, () => {
-    db.prepare("DELETE FROM cases WHERE id = ?").run(item.id);
+    deleteCaseRow(db, item.id);
     dropState(db, projectId, "case", shareId);
     audit(db, "case.delete", item.id, { projectId, key: item.key, source: "share", by });
   });
@@ -701,7 +697,8 @@ async function syncOneCase(db: Db, projectId: string, folder: string, shareId: s
     if (remote.deleted) {
       const detail = { by: remote.by, at: remote.at };
       if (base !== mine) return setState(db, projectId, "case", shareId, base, "conflict", { reason: "deleted-remote", ...detail });
-      if (hasResults(db, local.id)) return setState(db, projectId, "case", shareId, base, "kept", { reason: "has-results", ...detail });
+      // Any cycle row counts, run or not: deleting the case would cascade its cycle results away (TB-049). The reason code stays has-results.
+      if (caseInCycle(db, local.id)) return setState(db, projectId, "case", shareId, base, "kept", { reason: "has-results", ...detail });
       deleteLocal(db, projectId, local, shareId, remote.by);
       result.applied += 1;
       return;

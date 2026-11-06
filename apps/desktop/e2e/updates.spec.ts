@@ -166,6 +166,15 @@ const updatesWindows = async (app: ElectronApplication) => (await windowUrls(app
 const heading = (page: Page) => page.locator("h1:visible");
 const expectHeading = (page: Page, text: string | RegExp, timeout?: number) => expect(heading(page)).toHaveText(text, timeout === undefined ? {} : { timeout });
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+/** The primary button of `Ready to install`; its label depends on the system (Close and install, Open disk image, Open installer). */
+const install = (page: Page) => page.locator("#install:visible");
+
+/** Settings is a closed <details>: its controls cannot be used before the summary is opened. */
+async function openSettings(page: Page) {
+  const details = page.locator("details#settings");
+  if (!(await details.evaluate((element: HTMLDetailsElement) => element.open))) await details.locator("summary").click();
+  await expect(details).toHaveAttribute("open", "");
+}
 
 /** The label of the update item of the application menu (Help on Windows and Linux, the app menu on macOS). */
 const menuLabel = (app: ElectronApplication): Promise<string | undefined> =>
@@ -351,6 +360,7 @@ test("AC5: with automatic check off nothing is requested at start, and the choic
   await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
   const box = win.getByLabel("Check for updates automatically");
   await expect(box).toBeChecked();
+  await openSettings(win);
   await box.uncheck();
   await expect.poll(() => readSettings(first.userData).autoCheck, { message: "the switch is saved" }).toBe(false);
 
@@ -510,6 +520,7 @@ test("AC15: the pre-release switch is saved, and a tester who turns it on sees t
   await dashboard(session.app);
   const win = await manualCheck(session.app);
   await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
+  await openSettings(win);
   await win.getByLabel("Include pre-release versions").check();
   await expect.poll(() => readSettings(session.userData).includePrerelease).toBe(true);
   await recheck(win, host.releases);
@@ -690,6 +701,26 @@ for (const failure of failures) {
   });
 }
 
+test("TB-045 B4: a sign-in failure offers Add a token, which opens Settings and puts the focus in the token field", async () => {
+  newRelease();
+  host.cfg.releasesStatus = 401;
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Could not check for updates", 60_000);
+  await expect(win.locator("#failed-text")).toHaveText(/needs sign-in/i);
+  await expect(win.locator("#failed-text")).toHaveAttribute("role", "alert");
+  await expect(button(win, "Try again")).toBeVisible();
+  await expect(win.locator("details#settings")).not.toHaveAttribute("open", "");
+  const add = button(win, "Add a token");
+  // A computer with no OS keystore cannot store a token: the page offers no button then.
+  if ((await win.getByText("Token: unavailable").count()) > 0) return void (await expect(add).toBeHidden());
+  await add.click();
+  await expect(win.locator("details#settings")).toHaveAttribute("open", "");
+  await expect(win.getByLabel("GitLab access token")).toBeFocused();
+});
+
 test("AC24: Try again checks again and shows the result", async () => {
   needInstaller();
   newRelease();
@@ -783,7 +814,10 @@ test("AC26: a download with no announced size shows bytes and speed with an unfi
   await expect(win.getByText(/^Speed: /)).toBeVisible();
   await expect(bar).not.toHaveAttribute("aria-valuenow");
   await expect(win.getByText(/^\d+%$/)).toBeHidden();
-  expect(await win.locator("#bar-fill").evaluate((element) => element.getBoundingClientRect().width), "unfilled").toBe(0);
+  // TB-045 B2: with no size the bar is indeterminate (it moves), not a fill at a width that would claim progress.
+  await expect(bar).toHaveClass(/indeterminate/);
+  await expect(bar).toHaveAttribute("aria-valuetext", "Size unknown");
+  expect(await win.locator("#bar-fill").evaluate((element) => element.style.width), "no width set").toBe("");
   host.open("installer");
   await expectHeading(win, "Ready to install", 60_000);
 });
@@ -815,7 +849,7 @@ test("AC28: a connection that drops ends in `Download interrupted`, nothing is l
   await expectHeading(win, "Download interrupted");
   await expect(win.locator("#failed-text")).toContainText("Nothing was installed");
   await expect(button(win, "Try again")).toBeVisible();
-  await expect(button(win, "Install")).toHaveCount(0);
+  await expect(install(win)).toHaveCount(0);
   expect(await names(session), "the partial file is deleted").toEqual([]);
 
   host.cfg.installerDropAt = undefined;
@@ -972,7 +1006,7 @@ test("AC35 and AC36: a wrong hash, a missing line, a missing or unreadable SHA25
     await expectHeading(win, title, 60_000);
     await expect(win.locator("#failed-text")).toContainText(text);
     await expect(button(win, "Try again")).toBeVisible();
-    await expect(button(win, "Install")).toHaveCount(0);
+    await expect(install(win)).toHaveCount(0);
     expect(await names(session), "the file is deleted").toEqual([]);
     expect(opener.opened(), "nothing was opened").toEqual([]);
   };
@@ -1009,10 +1043,10 @@ test("AC37: a file changed after `Ready to install` is hashed again at Install, 
   const { session, win } = await toReady();
   const opener = await stubOpenPath(session);
   appendFileSync(installerPath(session), "x");
-  await button(win, "Install").click();
+  await install(win).click();
   await expectHeading(win, "The file does not match the published checksum");
   await expect(win.locator("#failed-text")).toContainText("deleted");
-  await expect(button(win, "Install")).toHaveCount(0);
+  await expect(install(win)).toHaveCount(0);
   await expect(button(win, "Try again")).toBeVisible();
   expect(await names(session)).toEqual([]);
   expect(opener.opened()).toEqual([]);
@@ -1045,7 +1079,7 @@ test("AC43-AC46: Install with nothing active opens the installer file with the s
   const { session, win } = await toReady();
   const opener = await stubOpenPath(session);
   const exited = OS_NAME === "linux" ? undefined : exitWithin(session.app, 60_000);
-  await button(win, "Install").click();
+  await install(win).click();
   if (OS_NAME === "linux") {
     await expectHeading(win, "Finish the install in a terminal");
     expect(opener.opened()).toHaveLength(1);
@@ -1074,7 +1108,7 @@ test("AC39-AC41: with a run active, Install asks first; Keep running leaves ever
   await activeTree(seed);
 
   // AC39 and AC40: asked, kept running.
-  await button(win, "Install").click();
+  await install(win).click();
   await expect.poll(async () => (await dialogs(session.app)).length, { message: "the confirmation" }).toBe(1);
   const [asked] = await dialogs(session.app);
   expect(asked).toMatchObject({ type: "warning", title: "Install the update?", message: "Test Bench is still working.", buttons: ["Stop and install", "Keep running"], defaultId: 1, cancelId: 1 });
@@ -1086,7 +1120,7 @@ test("AC39-AC41: with a run active, Install asks first; Keep running leaves ever
 
   // AC41: confirmed.
   await stubDialogs(session.app, "confirm");
-  await button(win, "Install").click();
+  await install(win).click();
   await expect.poll(() => opener.opened().length, { message: "the installer is about to start", timeout: 90_000 }).toBe(1);
   expect(query<{ status: string }>(session.dataDir, "SELECT status FROM runs WHERE id = ?", seed.runId)[0]?.status, "recorded cancelled before the installer starts").toBe("cancelled");
   expect(await serverProcesses(session.dataDir), "the server stopped before the installer starts").toEqual([]);
@@ -1107,7 +1141,7 @@ test("AC42: when the server's status cannot be read, Install still asks, naming 
   expect(server, "the server process").toBeDefined();
   process.kill(server!.pid, "SIGSTOP");
   try {
-    await button(win, "Install").click();
+    await install(win).click();
     await expect.poll(async () => (await dialogs(session.app)).length, { message: "the confirmation (status times out after 5 s)", timeout: 60_000 }).toBe(1);
     const [asked] = await dialogs(session.app);
     expect(asked).toMatchObject({ type: "warning", title: "Install the update?", message: "Test Bench could not check for active work.", buttons: ["Stop and install", "Keep running"], defaultId: 1, cancelId: 1 });
@@ -1118,7 +1152,7 @@ test("AC42: when the server's status cannot be read, Install still asks, naming 
     process.kill(server!.pid, "SIGCONT");
   }
   // Readable again and nothing active: no question.
-  await button(win, "Install").click();
+  await install(win).click();
   await expect.poll(() => opener.opened().length, { timeout: 60_000 }).toBe(1);
   expect((await dialogs(session.app)).length).toBe(1);
 });
@@ -1129,7 +1163,7 @@ test("AC43: when the system cannot open the installer, an error box says the app
   const opener = await stubOpenPath(session, false, "No application is associated with the file");
   const boxes = await stubMessageBoxes(session);
   const exited = OS_NAME === "linux" ? undefined : exitWithin(session.app, 60_000);
-  await button(win, "Install").click();
+  await install(win).click();
   if (OS_NAME === "linux") {
     await expectHeading(win, "Finish the install in a terminal");
     expect(boxes.shown(), "no error box on Linux: the command is the install").toEqual([]);
@@ -1152,7 +1186,7 @@ test("AC37: a file changed while the stop-and-install confirmation is open is de
   const boxes = await stubMessageBoxes(session, true);
   const seed = await seedActiveRun(dash, scratch, "Changed run");
   await activeTree(seed);
-  await button(win, "Install").click();
+  await install(win).click();
   await expect.poll(() => boxes.shown().length, { message: "the confirmation is open" }).toBe(1);
   // The first hash already passed; the file changes while the question waits.
   appendFileSync(installerPath(session), "x");
@@ -1186,6 +1220,7 @@ test("AC47: the flow writes only the updates folder and the settings file: the d
   await expectHeading(win, "Update available");
   await button(win, "Download").click();
   await expectHeading(win, "Ready to install");
+  await openSettings(win);
   await win.getByLabel("Include pre-release versions").check();
   await expect.poll(() => readSettings(session.userData).includePrerelease).toBe(true);
 
@@ -1328,6 +1363,7 @@ test("AC54 and AC55: a stored token is kept encrypted, shown only as `stored`, s
   await dashboard(session.app);
   const win = await manualCheck(session.app);
   await expectHeading(win, "Update available");
+  await openSettings(win);
   const unavailable = await win.getByText("Token: unavailable").count();
   if (unavailable > 0) {
     // A computer with no OS keystore (a Linux runner): the token cannot be stored, and nothing leaks.
@@ -1338,8 +1374,10 @@ test("AC54 and AC55: a stored token is kept encrypted, shown only as `stored`, s
     return;
   }
   await win.getByLabel("GitLab access token").fill(token);
+  await expect(button(win, "Save token"), "enabled once the field has text").toBeEnabled();
   await button(win, "Save token").click();
   await expect(win.getByText("Token: stored")).toBeVisible();
+  await expect(win.locator("#token-saved")).toHaveText("Token saved");
   await expect(button(win, "Remove token")).toBeVisible();
   await expect.poll(() => readSettings(session.userData).token, { message: "the encrypted token is in settings.json" }).toBeTruthy();
 
@@ -1377,10 +1415,14 @@ test("AC54: a token that is not valid is refused, and Remove token deletes a sto
   await dashboard(session.app);
   const win = await manualCheck(session.app);
   await expectHeading(win, "Update available");
+  await openSettings(win);
   test.skip((await win.getByText("Token: unavailable").count()) > 0, "this computer has no OS keystore (see the previous test)");
+  await expect(button(win, "Save token"), "disabled while the field is empty").toBeDisabled();
   await win.getByLabel("GitLab access token").fill("has a space");
   await button(win, "Save token").click();
   await expect(win.getByRole("alert")).toContainText(/not valid/i);
+  await expect(win.getByLabel("GitLab access token")).toHaveAttribute("aria-invalid", "true");
+  await expect(win.locator("#token-saved"), "a refused token is not saved").toHaveText("");
   await expect(win.getByText("Token: stored")).toHaveCount(0);
   expect(readSettings(session.userData).token).toBeUndefined();
 
@@ -1388,6 +1430,13 @@ test("AC54: a token that is not valid is refused, and Remove token deletes a sto
   await button(win, "Save token").click();
   await expect(win.getByText("Token: stored")).toBeVisible();
   await button(win, "Remove token").click();
+  // Removing asks first, in place: nothing is removed until the answer.
+  await expect(button(win, "Yes, remove it")).toBeVisible();
+  await button(win, "Keep it").click();
+  await expect(win.getByText("Token: stored")).toBeVisible();
+  expect(readSettings(session.userData).token, "Keep it removes nothing").toBeTruthy();
+  await button(win, "Remove token").click();
+  await button(win, "Yes, remove it").click();
   await expect(win.getByText("Token: stored")).toHaveCount(0);
   await expect.poll(() => readSettings(session.userData).token).toBeUndefined();
   host.requests.length = 0;
@@ -1405,7 +1454,7 @@ test("AC56: every control is reachable by keyboard in a sensible order and focus
   const { win } = await toAvailable();
   await expect(heading(win)).toBeFocused();
   const reachable = await win.evaluate(
-    () => [...document.querySelectorAll<HTMLElement>("button, input, [tabindex='0']")].filter((element) => element.checkVisibility() && !(element as HTMLInputElement).disabled).length,
+    () => [...document.querySelectorAll<HTMLElement>("button, input, summary, [tabindex='0']")].filter((element) => element.checkVisibility() && !(element as HTMLInputElement).disabled).length,
   );
   const order: string[] = [];
   for (let i = 0; i < reachable; i++) {
@@ -1423,7 +1472,20 @@ test("AC56: every control is reachable by keyboard in a sensible order and focus
   expect(at("Download")).toBeGreaterThanOrEqual(0);
   expect(at("Download"), "Download before Later").toBeLessThan(at("Later"));
   expect(at("Later"), "Later before Skip this version").toBeLessThan(at("Skip this version"));
-  expect(at("Skip this version"), "the actions come before the settings").toBeLessThan(at("Check for updates automatically"));
+  expect(at("Settings"), "Settings is one stop (its summary), after the actions").toBeGreaterThan(at("Skip this version"));
+  expect(at("Check for updates automatically"), "a closed Settings has no stops inside").toBe(-1);
+  // Enter on the summary opens it; its controls then follow in order.
+  await win.locator("details#settings > summary").focus();
+  await win.keyboard.press("Enter");
+  await expect(win.locator("details#settings")).toHaveAttribute("open", "");
+  const inside: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    await win.keyboard.press("Tab");
+    inside.push(await win.evaluate(() => (document.activeElement as HTMLInputElement).labels?.[0]?.textContent ?? ""));
+  }
+  expect(inside).toEqual(["Check for updates automatically", "Include pre-release versions", "GitLab access token"]);
+  await win.locator("details#settings > summary").focus();
+  await win.keyboard.press("Enter");
   // Focus follows each state change.
   await button(win, "Download").click();
   await expectHeading(win, "Ready to install", 60_000);

@@ -1,0 +1,5 @@
+{
+  "name": "tb-page-harness",
+  "private": true,
+  "main": "main.cjs"
+}

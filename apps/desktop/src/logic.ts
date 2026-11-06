@@ -5,7 +5,7 @@ export const FIRST_PORT = 4319;
 export const LAST_PORT = 4338;
 
 /** Server exit codes (apps/server/src/main.ts). */
-export const EXIT = { noKeystore: 3, keyMismatch: 4, portBusy: 5 } as const;
+export const EXIT = { noKeystore: 3, keyMismatch: 4, portBusy: 5, dataDirBusy: 6 } as const;
 
 export const MIN_PASSPHRASE = 12;
 
@@ -113,7 +113,8 @@ export const sameOrigin = (url: string, origin: string) => URL.canParse(url) && 
 export type LauncherState =
   | { screen: "starting" }
   | { screen: "passphrase"; error?: "mismatch" | "too-short" }
-  | { screen: "error"; message: string; detail?: string };
+  | { screen: "error"; kind: "port" | "data-dir" | "keystore" | "stopped" | "generic"; message: string; detail?: string }
+  | { screen: "stopping" };
 
 const GENERIC = "Test Bench could not start. Close it and open it again. If this keeps happening, send the details below to your team.";
 
@@ -127,9 +128,11 @@ const NOISE = /^\(node:\d+\)|^\(Use `node|ExperimentalWarning/;
 export function startFailure(code: number | null, stderr: string): Extract<LauncherState, { screen: "error" }> {
   const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !NOISE.test(line));
   const line = lines[0];
-  if (lines.length === 1 && line && !/^at |Error\b|\.[cm]?[jt]s:\d+|\bERR_[A-Z_]+/.test(line)) return { screen: "error", message: line };
+  // Only a key mismatch without a passphrase reaches here (with one, the launcher asks again).
+  const kind = code === EXIT.portBusy ? "port" : code === EXIT.dataDirBusy ? "data-dir" : code === EXIT.keyMismatch ? "keystore" : "generic";
+  if (lines.length === 1 && line && !/^at |Error\b|\.[cm]?[jt]s:\d+|\bERR_[A-Z_]+/.test(line)) return { screen: "error", kind, message: line };
   const detail = (lines.join("\n") || `The server ended with ${code === null ? "a signal" : "code " + code}.`).slice(-4000);
-  return { screen: "error", message: GENERIC, detail };
+  return { screen: "error", kind, message: GENERIC, detail };
 }
 
 /** The confirmation shown when a quit would stop work: what is active, by name. */

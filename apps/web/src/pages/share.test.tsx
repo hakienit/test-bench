@@ -203,7 +203,7 @@ describe("items", () => {
     renderPanel();
     expect(flat((await group("L01")).textContent)).toContain("Changed here and by Ann");
     expect(flat((await group("L02")).textContent)).toContain("Deleted by Bob, changed by you");
-    expect(flat((await group("L04")).textContent)).toContain("Deleted by Dee, has results here");
+    expect(flat((await group("L04")).textContent)).toContain("Deleted by Dee; it is in a cycle here, so it stays");
     expect(flat((await group("L05")).textContent)).toContain("Not shared yet");
   });
 
@@ -217,13 +217,13 @@ describe("items", () => {
     await waitFor(() => expect(calls).toContain(`POST /projects/${P}/share/resolve {"shareId":"${S1}","choice":"theirs"}`));
   });
 
-  it("AC21: Keep it keeps the case; Delete here warns about the results before it deletes", async () => {
+  it("AC21: Keep it keeps the case; Delete here says a case in a cycle cannot be deleted", async () => {
     const calls = stubServer({ [`GET /projects/${P}/share`]: status({ items: [items[1]!] }), [`POST /projects/${P}/share/resolve`]: status() });
     renderPanel();
     const row = within(await group("L02"));
     await userEvent.click(row.getByRole("button", { name: "Delete here" }));
     const dialog = await screen.findByRole("dialog");
-    expect(flat(dialog.textContent)).toContain("together with its results in cycles");
+    expect(flat(dialog.textContent)).toContain("A case that is in a cycle cannot be deleted");
     expect(calls.some((call) => call.includes("/resolve"))).toBe(false);
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete here" }));
     await waitFor(() => expect(calls).toContain(`POST /projects/${P}/share/resolve {"shareId":"${S2}","choice":"theirs"}`));

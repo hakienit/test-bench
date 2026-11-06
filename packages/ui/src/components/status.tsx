@@ -75,20 +75,28 @@ export function ResultBar({
 
 const SQUARE: Record<string, string> = {
   passed: "bg-success",
+  // A pill, not a square, so a failure stands out without colour.
   failed: "bg-danger-fg",
   flaky: "bg-warning",
   error: "bg-warning",
-  cancelled: "bg-border",
+  cancelled: "bg-border-strong",
+  skipped: "bg-border-strong",
   running: "bg-accent",
-  queued: "bg-border",
+  queued: "bg-border-strong",
+  // A run that never happened: an empty outline.
+  none: "border border-border-strong",
 };
 
-/** Last runs, oldest to newest, as small squares (Draft 1 history strip). */
+/** Last runs, oldest to newest, as small squares (Draft 1 history strip). The label gains the outcome counts and the latest outcome. */
 export function HistoryStrip({ items, label, size = "md" }: { items: Array<{ id: string; status: string; title?: string }>; label: string; size?: "sm" | "md" }) {
+  const ran = items.filter((item) => item.status !== "none");
+  const counts = new Map<string, number>();
+  for (const item of ran) counts.set(item.status, (counts.get(item.status) ?? 0) + 1);
+  const summary = ran.length ? [...counts].map(([status, count]) => `${count} ${status}`).join(", ") + ". Latest: " + ran.at(-1)!.status : "no runs";
   return (
-    <div role="img" aria-label={label} className="flex gap-[3px]">
+    <div role="img" aria-label={`${label}: ${summary}`} className="flex gap-[3px]">
       {items.map((item) => (
-        <i key={item.id} title={item.title} className={cx("block rounded-[2px]", size === "sm" ? "h-3.5 w-2" : "h-[18px] w-2.5", SQUARE[item.status] ?? "bg-border")} />
+        <i key={item.id} title={item.title} className={cx("block", item.status === "failed" ? "rounded-full" : "rounded-[2px]", size === "sm" ? "h-3.5 w-2" : "h-[18px] w-2.5", SQUARE[item.status] ?? "bg-border-strong")} />
       ))}
     </div>
   );

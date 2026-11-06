@@ -7,6 +7,7 @@ import {
   Dialog,
   DialogTrigger,
   EmptyState,
+  HistoryStrip,
   ErrorBlock,
   LinkButton,
   Loading,
@@ -284,5 +285,36 @@ describe("ui components", () => {
     );
     expect(screen.getByRole("tablist").className).toContain("overflow-x-auto");
     expect(screen.getByRole("tab").className).toContain("shrink-0");
+  });
+});
+
+describe("HistoryStrip (TB-045 C3)", () => {
+  const strip = (statuses: string[], label = "Last runs") => render(<HistoryStrip label={label} items={statuses.map((status, index) => ({ id: String(index), status }))} />);
+
+  it("C3: the label states the outcome counts and the latest outcome", () => {
+    strip(["passed", "failed", "passed", "flaky", "failed"]);
+    expect(screen.getByRole("img", { name: "Last runs: 2 passed, 2 failed, 1 flaky. Latest: failed" })).toBeTruthy();
+  });
+
+  it("C3: runs that never happened are left out of the counts and the latest outcome; all of them say no runs", () => {
+    const { unmount } = strip(["passed", "none", "none"]);
+    expect(screen.getByRole("img", { name: "Last runs: 1 passed. Latest: passed" })).toBeTruthy();
+    unmount();
+    strip(["none", "none"]);
+    expect(screen.getByRole("img", { name: "Last runs: no runs" })).toBeTruthy();
+  });
+
+  it("C3: an empty strip says no runs", () => {
+    strip([]);
+    expect(screen.getByRole("img", { name: "Last runs: no runs" })).toBeTruthy();
+  });
+
+  it("C3: a failed square differs from a passed one by shape, not only by colour; a missing run is an outline", () => {
+    const { container } = strip(["passed", "failed", "flaky", "none"]);
+    const [passed, failed, flaky, none] = [...container.querySelectorAll("i")];
+    expect(failed!.className).toContain("rounded-full");
+    for (const other of [passed!, flaky!, none!]) expect(other.className).not.toContain("rounded-full");
+    expect(none!.className).toContain("border");
+    expect(passed!.className).not.toContain("border ");
   });
 });

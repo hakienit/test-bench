@@ -51,7 +51,7 @@
       ],
       "links": [
         "Open latest run",
-        "▶ Run suites",
+        "Run suites",
         "Open Settings",
         "Go to Projects",
         "Open Repositories",
@@ -99,7 +99,7 @@
         "Add suite",
         "More for Unit",
         "Each suite's default",
-        "▶ Run"
+        "Run"
       ],
       "links": [
         "#TAG · 2/2",
@@ -130,7 +130,7 @@
       "radios": [],
       "buttons": [],
       "links": [
-        "▶ Run suites",
+        "Run suites",
         "Older runs in Run history ›",
         "#TAG",
         "#TAG"
@@ -832,7 +832,7 @@
       ],
       "links": [
         "Open latest run",
-        "▶ Run suites",
+        "Run suites",
         "#TAG · TIME",
         "AI draftJOB-IDCheckout casesAI job",
         "Resume QC ›",
@@ -874,7 +874,7 @@
         "Add suite",
         "More for Unit",
         "Each suite's default",
-        "▶ Run"
+        "Run"
       ],
       "links": [
         "#TAG · 2/2",
@@ -905,7 +905,7 @@
       "radios": [],
       "buttons": [],
       "links": [
-        "▶ Run suites",
+        "Run suites",
         "Older runs in Run history ›",
         "#TAG",
         "#TAG"
@@ -1595,7 +1595,7 @@
       ],
       "links": [
         "Open latest run",
-        "▶ Run suites",
+        "Run suites",
         "#TAG · TIME",
         "AI draftJOB-IDCheckout casesAI job",
         "Resume QC ›",
@@ -1634,10 +1634,8 @@
         "2"
       ],
       "buttons": [
-        "Add suite",
-        "More for Unit",
         "Each suite's default",
-        "▶ Run"
+        "Run"
       ],
       "links": [
         "#TAG · 2/2",
@@ -1668,7 +1666,7 @@
       "radios": [],
       "buttons": [],
       "links": [
-        "▶ Run suites",
+        "Run suites",
         "Older runs in Run history ›",
         "#TAG",
         "#TAG"
@@ -2291,10 +2289,7 @@
         "2"
       ],
       "buttons": [
-        "Add suite",
-        "More for Unit",
-        "Each suite's default",
-        "▶ Run"
+        "Each suite's default"
       ],
       "links": [
         "#TAG · 2/2",
@@ -2321,7 +2316,6 @@
       "radios": [],
       "buttons": [],
       "links": [
-        "▶ Run suites",
         "Older runs in Run history ›",
         "#TAG",
         "#TAG"
@@ -2380,10 +2374,7 @@
       ],
       "tabs": [],
       "radios": [],
-      "buttons": [
-        "New plan",
-        "New cycle"
-      ],
+      "buttons": [],
       "links": [
         "Sprint 1"
       ]
@@ -2416,7 +2407,6 @@
       ],
       "buttons": [
         "Report…",
-        "Close cycle",
         "▸L01current",
         "○L02→ next untested",
         "Fail & create issue ↗",
@@ -2449,13 +2439,11 @@
       ],
       "buttons": [
         "Copy agent brief",
-        "New case",
         "Last result: Any",
         "Type: Any",
         "Owner: Any"
       ],
       "links": [
-        "Import",
         "L01",
         "L02"
       ]
@@ -2483,13 +2471,10 @@
       ],
       "buttons": [
         "Copy agent brief",
-        "New case",
         "Add requirement",
         "Delete requirement FRD-1"
       ],
-      "links": [
-        "Import"
-      ]
+      "links": []
     },
     "cases#Traceability": {
       "nav": [
@@ -2513,11 +2498,9 @@
         "Traceability"
       ],
       "buttons": [
-        "Copy agent brief",
-        "New case"
+        "Copy agent brief"
       ],
       "links": [
-        "Import",
         "Passed",
         "Passed"
       ]
@@ -2541,7 +2524,6 @@
       "radios": [],
       "buttons": [
         "Export cases…",
-        "Choose file",
         "Download empty JSON template",
         "Download empty CSV template",
         "Download empty XLSX template"
@@ -2868,10 +2850,7 @@
         "2"
       ],
       "buttons": [
-        "Add suite",
-        "More for Unit",
-        "Each suite's default",
-        "▶ Run"
+        "Each suite's default"
       ],
       "links": [
         "#TAG · 2/2",
@@ -2898,7 +2877,6 @@
       "radios": [],
       "buttons": [],
       "links": [
-        "▶ Run suites",
         "Older runs in Run history ›",
         "#TAG",
         "#TAG"
@@ -2957,10 +2935,7 @@
       ],
       "tabs": [],
       "radios": [],
-      "buttons": [
-        "New plan",
-        "New cycle"
-      ],
+      "buttons": [],
       "links": [
         "Sprint 1"
       ]
@@ -2993,7 +2968,6 @@
       ],
       "buttons": [
         "Report…",
-        "Close cycle",
         "▸L01current",
         "○L02→ next untested",
         "Fail & create issue ↗",
@@ -3026,13 +3000,11 @@
       ],
       "buttons": [
         "Copy agent brief",
-        "New case",
         "Last result: Any",
         "Type: Any",
         "Owner: Any"
       ],
       "links": [
-        "Import",
         "L01",
         "L02"
       ]
@@ -3060,13 +3032,10 @@
       ],
       "buttons": [
         "Copy agent brief",
-        "New case",
         "Add requirement",
         "Delete requirement FRD-1"
       ],
-      "links": [
-        "Import"
-      ]
+      "links": []
     },
     "cases#Traceability": {
       "nav": [
@@ -3090,11 +3059,9 @@
         "Traceability"
       ],
       "buttons": [
-        "Copy agent brief",
-        "New case"
+        "Copy agent brief"
       ],
       "links": [
-        "Import",
         "Passed",
         "Passed"
       ]
@@ -3118,7 +3085,6 @@
       "radios": [],
       "buttons": [
         "Export cases…",
-        "Choose file",
         "Download empty JSON template",
         "Download empty CSV template",
         "Download empty XLSX template"

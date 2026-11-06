@@ -8,9 +8,11 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   caseVersions,
+  ConflictError,
   connectShareFolder,
   createCase,
   createCycle,
+  cycleItems,
   createIngestToken,
   createProject,
   createRequirement,
@@ -319,16 +321,17 @@ test("TB-032 AC18: a key rename keeps the teammate's case, its id and history", 
 test("TB-032 AC20-AC22: deletes travel as tombstones; an edited or executed case is not removed", async () => {
   await withFolder(async (env) => {
     const a = await env.install("a", "Alice");
-    const [one, two, three] = ["TC01", "TC02", "TC03"].map((key) => createCase(a.db, a.project, { key, title: key }));
+    const [one, two, three, four] = ["TC01", "TC02", "TC03", "TC04"].map((key) => createCase(a.db, a.project, { key, title: key }));
     await connectShareFolder(a.db, a.dataDir, a.project, env.folder);
     const b = await join2(env, "b");
     const executed = byKey(b.db, b.project, "TC03")!;
-    const cycle = createCycle(b.db, b.project, { name: "Run 1", caseIds: [executed.id] });
+    const planned = byKey(b.db, b.project, "TC04")!;
+    const cycle = createCycle(b.db, b.project, { name: "Run 1", caseIds: [executed.id, planned.id] });
     recordResults(b.db, cycle.id, [{ caseId: executed.id, status: "passed" }]);
     const edited = byKey(b.db, b.project, "TC02")!;
     updateCase(b.db, edited.id, { title: "Bob kept this" });
 
-    for (const item of [one!, two!, three!]) {
+    for (const item of [one!, two!, three!, four!]) {
       deleteCase(a.db, item.id);
       await syncDeletedCase(a.db, a.project, item.id);
       assert.equal((await readCase(env.folder, item.id)).deleted, true);
@@ -343,17 +346,22 @@ test("TB-032 AC20-AC22: deletes travel as tombstones; an edited or executed case
       [
         ["TC02", "conflict", "deleted-remote", "Alice"],
         ["TC03", "kept", "has-results", "Alice"],
+        ["TC04", "kept", "has-results", "Alice"],
       ],
     );
     assert.ok(getCase(b.db, executed.id), "AC22: results stay");
+    assert.ok(getCase(b.db, planned.id), "TB-049: a case in a cycle that has not run it stays too");
 
     await resolveShare(b.db, b.project, { shareId: two!.id, choice: "mine" });
     assert.equal((await readCase(env.folder, two!.id)).title, "Bob kept this", "AC21: keeping it writes it back");
     await syncProject(a.db, a.project);
     assert.equal(byKey(a.db, a.project, "TC02")?.title, "Bob kept this");
-    await resolveShare(b.db, b.project, { shareId: three!.id, choice: "theirs" });
-    assert.equal(byKey(b.db, b.project, "TC03"), undefined);
-    assert.deepEqual(shareStatus(b.db, b.project).items, []);
+    // TB-049: taking the teammate's delete would cascade the cycle results away, so it is refused.
+    for (const item of [three!, four!])
+      await assert.rejects(resolveShare(b.db, b.project, { shareId: item.id, choice: "theirs" }), (e: unknown) => e instanceof ConflictError && e.message === "case-in-cycle");
+    assert.ok(byKey(b.db, b.project, "TC03") && byKey(b.db, b.project, "TC04"));
+    assert.equal(cycleItems(b.db, cycle.id).find((i) => i.caseId === executed.id)?.status, "passed");
+    assert.deepEqual(shareStatus(b.db, b.project).items.map((item) => item.key), ["TC03", "TC04"]);
   });
 });
 

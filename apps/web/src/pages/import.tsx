@@ -1,10 +1,11 @@
 import { useRef, useState, type DragEvent } from "react";
 import { Download, FileUp } from "lucide-react";
-import { Button, PageHeader, Panel, SectionLabel } from "@test-bench/ui";
+import { Button, EmptyState, PageHeader, Panel, SectionLabel } from "@test-bench/ui";
 import { errorMessage } from "../api";
 import { testApi } from "../api-testing";
 import { NoProject } from "../components";
 import { ExportDialog } from "../export-dialog";
+import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href } from "../router";
 
@@ -26,6 +27,7 @@ function download(url: string) {
 /** Draft 1 Import: pick a file, Test Bench reads it in a sandbox, then reports what changed. */
 export function ImportPage() {
   const { projectId } = useProject();
+  const { can } = useMe();
   const input = useRef<HTMLInputElement>(null);
   const [reading, setReading] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -73,43 +75,49 @@ export function ImportPage() {
       ) : (
         <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_330px]">
           <Panel>
-            <div
-              onDragOver={(event) => (event.preventDefault(), setDragging(true))}
-              onDragLeave={() => setDragging(false)}
-              onDrop={onDrop}
-              className={
-                "flex flex-col items-center gap-3 rounded-xl border-2 border-dashed px-6 py-12 text-center " +
-                (dragging ? "border-accent bg-accent-subtle" : "border-border-strong bg-canvas")
-              }
-            >
-              <FileUp aria-hidden="true" className="size-8 text-fg-muted" />
-              <p className="text-[13px] text-fg">{reading ? `Reading ${reading}…` : "Choose a file or drop it here. JSON, CSV, XLSX, PDF or DOCX."}</p>
-              <Button isDisabled={Boolean(reading)} onPress={() => input.current?.click()}>
-                Choose file
-              </Button>
-              <input
-                ref={input}
-                type="file"
-                accept=".json,.csv,.xlsx,.pdf,.docx"
-                className="sr-only"
-                aria-label="Case file to import"
-                tabIndex={-1}
-                onChange={(event) => {
-                  const file = event.currentTarget.files?.[0];
-                  event.currentTarget.value = "";
-                  if (file) void importFile(file);
-                }}
-              />
-            </div>
-            {result && (
-              <p role={result.ok ? "status" : "alert"} className={"text-xs " + (result.ok ? "text-success-fg" : "text-danger-fg")}>
-                {result.text}{" "}
-                {result.ok && (
-                  <a href={href("cases")} className="font-bold underline">
-                    Open Test cases
-                  </a>
+            {!can(projectId, "cases.write") ? (
+              <EmptyState>Importing cases needs permission to write cases. Ask a Lead or an admin.</EmptyState>
+            ) : (
+              <>
+                <div
+                  onDragOver={(event) => (event.preventDefault(), setDragging(true))}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={onDrop}
+                  className={
+                    "flex flex-col items-center gap-3 rounded-xl border-2 border-dashed px-6 py-12 text-center " +
+                    (dragging ? "border-accent bg-accent-subtle" : "border-border-strong bg-canvas")
+                  }
+                >
+                  <FileUp aria-hidden="true" className="size-8 text-fg-muted" />
+                  <p className="text-[13px] text-fg">{reading ? `Reading ${reading}…` : "Choose a file or drop it here. JSON, CSV, XLSX, PDF or DOCX."}</p>
+                  <Button isDisabled={Boolean(reading)} onPress={() => input.current?.click()}>
+                    Choose file
+                  </Button>
+                  <input
+                    ref={input}
+                    type="file"
+                    accept=".json,.csv,.xlsx,.pdf,.docx"
+                    className="sr-only"
+                    aria-label="Case file to import"
+                    tabIndex={-1}
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0];
+                      event.currentTarget.value = "";
+                      if (file) void importFile(file);
+                    }}
+                  />
+                </div>
+                {result && (
+                  <p role={result.ok ? "status" : "alert"} className={"text-xs " + (result.ok ? "text-success-fg" : "text-danger-fg")}>
+                    {result.text}{" "}
+                    {result.ok && (
+                      <a href={href("cases")} className="font-bold underline">
+                        Open Test cases
+                      </a>
+                    )}
+                  </p>
                 )}
-              </p>
+              </>
             )}
           </Panel>
           <aside aria-label="Formats" className="flex flex-col gap-2.5 rounded-xl border border-border bg-surface px-4 py-3.5">

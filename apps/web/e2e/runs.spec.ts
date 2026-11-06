@@ -15,7 +15,7 @@ async function runOnly(page: Page, suite: string, workers?: string) {
     if (await box.isChecked()) await page.locator("label", { has: box }).click();
   await page.locator("label", { has: page.getByRole("checkbox", { name: "Select " + suite, exact: true }) }).click();
   if (workers) await page.getByRole("radiogroup", { name: "Workers" }).getByRole("radio", { name: workers, exact: true }).click();
-  await page.getByRole("button", { name: "▶ Run 1 suite" }).click();
+  await page.getByRole("button", { name: "Run 1 suite" }).click();
   await page.getByRole("status").getByRole("link", { name: new RegExp("^" + suite + " #") }).click();
 }
 

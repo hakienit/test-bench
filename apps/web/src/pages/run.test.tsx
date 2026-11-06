@@ -136,7 +136,7 @@ describe("RunPage code (TB-004)", () => {
   it("shows the update phase and the queue text", async () => {
     stubRun("R6", null, "running", { code: { phase: "updating", updateReason: null, dependenciesReason: null } });
     renderRun("R6");
-    expect(await screen.findByText("◉ Updating code")).toBeTruthy();
+    expect(await screen.findByText("Updating code")).toBeTruthy();
     expect(screen.getByText("Updating code from GitLab.")).toBeTruthy();
     cleanup();
     stubRun("R7", null, "queued", { queuePosition: 2, code: { phase: "waiting", updateReason: null, dependenciesReason: null } });

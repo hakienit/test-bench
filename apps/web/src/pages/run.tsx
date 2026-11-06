@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bug, Download, MoreHorizontal, RotateCcw, ShieldOff } from "lucide-react";
+import { Bug, Check, CircleDot, Download, Loader, MoreHorizontal, RotateCcw, ShieldOff } from "lucide-react";
 import {
   Badge,
   type BadgeTone,
@@ -43,7 +43,7 @@ const typing = (target: EventTarget | null) =>
 
 /** Draft 1 frames (c) live and (d) finished: one page per run, a live view while it runs. */
 export function RunPage({ runId, query }: { runId: string; query?: URLSearchParams }) {
-  const { hosted } = useMe();
+  const { hosted, can } = useMe();
   const run = useResource(() => runsApi.run(runId), runId);
   const data = run.data;
   const live = data?.status === "queued" || data?.status === "running";
@@ -96,7 +96,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (typing(event.target) || document.querySelector("[role=dialog]") || !shortcutsOn()) return;
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && view === "errors" && data?.failed && !live) {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && view === "errors" && data?.failed && !live && can(data.projectId, "runs.start")) {
         event.preventDefault();
         void rerun();
       }
@@ -272,6 +272,7 @@ function Header({
 }) {
   const [confirming, setConfirming] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const mayRun = useMe().can(run.projectId, "runs.start");
   const environments = useResource(() => api.environments(run.projectId), run.projectId);
   const environment = environments.data?.find((env) => env.id === run.environmentId)?.name;
   const gate = useResource(() => (run.status === "failed" ? testApi.gate(run.id) : Promise.resolve(null)), run.id + run.status + gateVersion);
@@ -291,9 +292,13 @@ function Header({
             {run.label} · {runTag(run.id)}
           </PageTitle>
           {run.status === "running" && (run.code?.phase === "updating" || run.code?.phase === "installing") ? (
-            <Badge tone="info">{run.code.phase === "updating" ? "◉ Updating code" : "◉ Installing dependencies"}</Badge>
+            <Badge tone="info">
+              <CircleDot aria-hidden="true" /> {run.code.phase === "updating" ? "Updating code" : "Installing dependencies"}
+            </Badge>
           ) : run.status === "running" ? (
-            <Badge tone="info">◉ Running {total ? `${completed}/${total}` : ""}</Badge>
+            <Badge tone="info">
+              <CircleDot aria-hidden="true" /> Running {total ? `${completed}/${total}` : ""}
+            </Badge>
           ) : run.status === "queued" ? (
             <Badge>Queued</Badge>
           ) : (
@@ -343,7 +348,7 @@ function Header({
         )}
       </div>
       {live ? (
-        confirming ? (
+        !mayRun ? null : confirming ? (
           <span className="flex items-center gap-2 text-xs">
             Cancel run?
             <Button variant="danger" size="sm" onPress={() => void runsApi.cancel(run.id).catch((error) => onCancelError(errorMessage(error))).finally(() => setConfirming(false))}>
@@ -379,7 +384,7 @@ function Header({
               <MenuItem id="copy">Copy run ID</MenuItem>
             </Menu>
           </MenuTrigger>
-          {run.failed > 0 && run.source === "native" && (
+          {run.failed > 0 && run.source === "native" && mayRun && (
             <Button onPress={onRerun}>
               <RotateCcw aria-hidden="true" />
               Rerun failed ({run.failed})
@@ -510,7 +515,15 @@ function Layers({ run, events }: { run: Run; events: RunEvent[] }) {
               (state === "done" ? "border-accent text-accent-fg" : state === "on" ? "border-heading text-heading" : "border-border text-fg-muted")
             }
           >
-            {label} {state === "done" ? "✓" : state === "on" ? "◐" : ""}
+            {label}{" "}
+            {state === "done" ? (
+              <>
+                <Check aria-hidden="true" className="inline size-3" />
+                <span className="sr-only">(done)</span>
+              </>
+            ) : state === "on" ? (
+              <Loader aria-hidden="true" className="inline size-3" />
+            ) : null}
           </li>
         ))}
       </ol>
@@ -590,6 +603,9 @@ function Results({
   onDefect: (item: Result) => void;
   onQuarantine: (caseId: string) => void;
 }) {
+  const { can } = useMe();
+  const mayDefect = can(run.projectId, "defects.write");
+  const mayQuarantine = can(run.projectId, "quarantine.manage");
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
   useEffect(() => setOffset(0), [filter, search]);
@@ -656,20 +672,24 @@ function Results({
                   </td>
                   <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">{item.durationMs ? duration(item.durationMs) : "—"}</td>
                   <td className="border-b border-border px-2.5 py-1 text-right">
-                    {item.status === "failed" && (
+                    {item.status === "failed" && (mayDefect || mayQuarantine) && (
                       <MenuTrigger>
                         <Button variant="ghost" size="icon" aria-label={"Actions for " + item.caseId}>
                           <MoreHorizontal aria-hidden="true" />
                         </Button>
                         <Menu onAction={(key) => (key === "defect" ? onDefect(item) : onQuarantine(item.caseId))}>
-                          <MenuItem id="defect">
-                            <Bug aria-hidden="true" />
-                            Open a defect
-                          </MenuItem>
-                          <MenuItem id="quarantine">
-                            <ShieldOff aria-hidden="true" />
-                            Quarantine this case
-                          </MenuItem>
+                          {mayDefect && (
+                            <MenuItem id="defect">
+                              <Bug aria-hidden="true" />
+                              Open a defect
+                            </MenuItem>
+                          )}
+                          {mayQuarantine && (
+                            <MenuItem id="quarantine">
+                              <ShieldOff aria-hidden="true" />
+                              Quarantine this case
+                            </MenuItem>
+                          )}
                         </Menu>
                       </MenuTrigger>
                     )}
@@ -736,6 +756,7 @@ function Errors({
   onRerun: () => void;
   onDefect: (item: { caseId: string; title: string; message: string | null }) => void;
 }) {
+  const { can } = useMe();
   const comparison = useResource(() => (live ? Promise.resolve(null) : testApi.compare(run.id)), run.id + run.status);
   const failed = useResource(() => runsApi.results(run.id, { status: "failed", limit: 500 }), run.id + run.status + "failed");
   const flaky = useResource(() => runsApi.results(run.id, { status: "flaky", limit: 200 }), run.id + run.status + "flaky");
@@ -805,7 +826,7 @@ function Errors({
                   <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{item.caseId}</span>
                   <HistoryStrip
                     size="sm"
-                    label={`${item.retries} failed attempt${item.retries === 1 ? "" : "s"}, then passed`}
+                    label={`${item.retries + 1} attempts`}
                     items={[...Array.from({ length: item.retries }, (_, n) => ({ id: "f" + n, status: "failed" })), { id: "p", status: "passed" }]}
                   />
                   <span className="text-[11px] text-fg-muted">retry {item.retries}</span>
@@ -825,7 +846,9 @@ function Errors({
               </SectionLabel>
               <h2 className="text-sm font-extrabold [overflow-wrap:anywhere] text-heading">{group.signature.slice(0, 120)}</h2>
             </div>
-            {run.source === "native" && <span className="rounded-md border border-border bg-canvas px-1.5 text-[11px] text-fg-muted">Ctrl+Enter reruns the failures</span>}
+            {run.source === "native" && can(run.projectId, "runs.start") && (
+              <span className="rounded-md border border-border bg-canvas px-1.5 text-[11px] text-fg-muted">Ctrl+Enter reruns the failures</span>
+            )}
           </div>
           <pre
             role="region"
@@ -846,7 +869,7 @@ function Errors({
                     {item.caseId}
                   </a>
                   <span className="min-w-0 flex-1 truncate text-fg-muted">{item.title}</span>
-                  <HistoryStrip size="sm" label={`${attempts} attempt${attempts === 1 ? "" : "s"}, all failed`} items={Array.from({ length: attempts }, (_, n) => ({ id: String(n), status: "failed" }))} />
+                  <HistoryStrip size="sm" label={`${attempts} attempt${attempts === 1 ? "" : "s"}`} items={Array.from({ length: attempts }, (_, n) => ({ id: String(n), status: "failed" }))} />
                 </li>
               );
             })}
@@ -860,16 +883,18 @@ function Errors({
             </>
           )}
           <div className="mt-1 flex flex-wrap gap-2">
-            {run.source === "native" && (
+            {run.source === "native" && can(run.projectId, "runs.start") && (
               <Button onPress={onRerun}>
                 <RotateCcw aria-hidden="true" />
                 Rerun failed ({run.failed})
               </Button>
             )}
-            <Button variant="secondary" onPress={() => onDefect({ caseId: group.cases[0]!.caseId, title: group.cases[0]!.title, message: first?.message ?? group.signature })}>
-              <Bug aria-hidden="true" />
-              Create issue from group
-            </Button>
+            {can(run.projectId, "defects.write") && (
+              <Button variant="secondary" onPress={() => onDefect({ caseId: group.cases[0]!.caseId, title: group.cases[0]!.title, message: first?.message ?? group.signature })}>
+                <Bug aria-hidden="true" />
+                Create issue from group
+              </Button>
+            )}
           </div>
         </section>
       )}

@@ -25,7 +25,7 @@ test("AI workbench: proposals need acceptance; a code job goes through diff, ver
   await page.getByRole("textbox", { name: "Idea or requirement" }).fill("The checkout shows the order total and refuses an empty cart.");
   await page.getByRole("button", { name: "Start agent" }).click();
   await expect(page.getByRole("heading", { level: 2, name: "Drafted cases · 2" })).toBeVisible();
-  await expect(page.getByText("3 · Review ◉ GATE")).toBeVisible();
+  await expect(page.getByText("3 · Review GATE")).toBeVisible();
   await page.getByRole("button", { name: /CHK-02/ }).click();
   await page.getByRole("button", { name: "Reject", exact: true }).click();
   await axe(page);
@@ -52,7 +52,7 @@ test("AI workbench: proposals need acceptance; a code job goes through diff, ver
   const changes = page.getByRole("dialog", { name: "Request changes" });
   await expect(changes.getByRole("textbox", { name: "What should change?" })).toHaveValue(/I removed these hunks/);
   await changes.getByRole("button", { name: "Send to the agent" }).click();
-  await expect(page.getByText("3 · Review code ◉ GATE")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("3 · Review code GATE")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "tests/checkout.test.mjs" })).toBeVisible();
   await expect(page.getByRole("log", { name: "Agent log" })).toContainText("changes-requested");
   await page.getByRole("button", { name: "Approve file" }).click();

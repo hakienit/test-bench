@@ -59,10 +59,12 @@ const webPreferences = { sandbox: true, contextIsolation: true, nodeIntegration:
 function open() {
   if (WINDOWS) app.setAppUserModelId("dev.testbench.desktop");
   const defaults = session.defaultSession;
-  // The dashboard asks only for clipboard writes (Copy buttons): no camera, location, notifications, device access.
-  const allowed = (permission: string, url: string) => permission === "clipboard-sanitized-write" && ready !== undefined && sameOrigin(url, ready.origin);
-  defaults.setPermissionRequestHandler((contents, permission, answer) => answer(allowed(permission, contents.getURL())));
-  defaults.setPermissionCheckHandler((contents, permission) => allowed(permission, contents?.getURL() ?? ""));
+  // The dashboard and the launcher ask only for clipboard writes (Copy buttons): no camera, location, notifications, device access.
+  const allowed = (permission: string, contents: Electron.WebContents | null) =>
+    permission === "clipboard-sanitized-write" && contents !== null &&
+    ((ready !== undefined && sameOrigin(contents.getURL(), ready.origin)) || (launcher !== undefined && !launcher.isDestroyed() && contents === launcher.webContents));
+  defaults.setPermissionRequestHandler((contents, permission, answer) => answer(allowed(permission, contents)));
+  defaults.setPermissionCheckHandler((contents, permission) => allowed(permission, contents));
   defaults.on("will-download", (_event, item) => item.setSavePath(downloadPath(item.getFilename())));
   app.on("web-contents-created", (_event, contents) => contents.on("will-attach-webview", (attach) => attach.preventDefault()));
   setupUpdates();
@@ -75,6 +77,8 @@ function open() {
     if (value.length < MIN_PASSPHRASE) show({ screen: "passphrase", error: "too-short" });
     else void begin(value);
   });
+  // A passphrase is never kept after a start, so a retry starts as the first launch did (and asks again when needed).
+  ipcMain.on("launcher:retry", (event) => fromLauncher(event.sender) && state.screen === "error" && void begin());
 
   showLauncher();
   if (dev.passphrase) show({ screen: "passphrase" });
@@ -136,7 +140,7 @@ function showLauncher() {
 }
 
 function showDashboard(info: Ready) {
-  const window = new BrowserWindow({ width: 1360, height: 900, minWidth: 900, minHeight: 600, show: false, title: "Test Bench", icon, webPreferences });
+  const window = new BrowserWindow({ width: 1360, height: 900, minWidth: 1024, minHeight: 600, show: false, title: "Test Bench", icon, webPreferences });
   dashboard = window;
   closeQuits(window);
   lock(window, (url) => sameOrigin(url, info.origin));
@@ -235,7 +239,7 @@ async function begin(passphrase?: string) {
     let port = await freePort(FIRST_PORT);
     for (;;) {
       if (quitting) return;
-      if (port === undefined) return show({ screen: "error", message: `Test Bench found no free port between ${FIRST_PORT} and ${LAST_PORT}. Close the programs that use them and open Test Bench again.` });
+      if (port === undefined) return show({ screen: "error", kind: "port", message: `Test Bench found no free port between ${FIRST_PORT} and ${LAST_PORT}.` });
       const args = ["--port", String(port)];
       if (dev.dataDir) args.push("--data-dir", dev.dataDir);
       if (dev.memoryKey) args.push("--insecure-memory-key");
@@ -268,10 +272,11 @@ function opened(started: Server, info: Ready) {
     .set({ url: info.origin, name: "test_bench_session", value: info.token, path: "/", httpOnly: true, sameSite: "strict" })
     .then(() => showDashboard(info));
   started.onExit((code, stderr) => {
-    if (quitting || replacing) return;
+    // "stopping": the quit is stopping this server, so its end is no failure (and must not replace that screen).
+    if (quitting || replacing || state.screen === "stopping") return;
     ready = undefined;
     // The error screen first: destroying the last window emits window-all-closed at once, which would quit the app.
-    show({ ...startFailure(code, stderr), message: "Test Bench stopped unexpectedly. Quit and open it again." });
+    show({ ...startFailure(code, stderr), kind: "stopped", message: "Test Bench stopped unexpectedly." });
     dashboard?.destroy();
     dashboard = undefined;
   });
@@ -291,8 +296,11 @@ function beforeQuit(event: Electron.Event) {
         downloading?.controller.abort();
         await downloading?.done;
       }
-      // The pages go first: their open connections would keep the server from closing. `asking` holds the quit meanwhile.
-      for (const window of BrowserWindow.getAllWindows()) window.destroy();
+      // The launcher shows "stopping" (created first, so the app is never without a window); the other pages go: their
+      // open connections would keep the server from closing. `asking` holds the quit meanwhile.
+      show({ screen: "stopping" });
+      for (const window of [dashboard, updatesWindow]) window?.destroy();
+      dashboard = undefined;
       await server?.stop();
       quitting = true;
     } finally {
@@ -464,7 +472,8 @@ function showUpdates() {
   }
   const window = new BrowserWindow({
     width: 560,
-    height: 620,
+    height: 540,
+    minWidth: 480,
     useContentSize: true,
     show: false,
     title: "Test Bench updates",

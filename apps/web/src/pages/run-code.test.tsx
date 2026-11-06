@@ -61,20 +61,20 @@ describe("a queued run", () => {
 
 describe("a running run, by phase", () => {
   it.each([
-    ["updating", "◉ Updating code", "Updating code from GitLab."],
-    ["installing", "◉ Installing dependencies", "Installing dependencies after the update."],
+    ["updating", "Updating code", "Updating code from GitLab."],
+    ["installing", "Installing dependencies", "Installing dependencies after the update."],
   ])("AC49, AC6: phase %s shows the badge %s and the panel text", async (phase, badge, panel) => {
     stubRun("RR1", "running", { code: code({ phase, commit: null }) });
     renderRun("RR1");
     expect(await screen.findByText(badge)).toBeTruthy();
     expect(screen.getByText(panel)).toBeTruthy();
-    expect(screen.queryByText(/◉ Running/)).toBeNull();
+    expect(screen.queryByText(/^Running/)).toBeNull();
   });
 
   it("AC49: once the suite started (phase ready) the usual running badge shows and no update text", async () => {
     stubRun("RR2", "running", { code: code(), progress: { completed: 1, total: 4, currentCaseId: null, passed: 1, failed: 0, flaky: 0 }, total: 4 });
     renderRun("RR2");
-    expect(await screen.findByText(/◉ Running/)).toBeTruthy();
+    expect(await screen.findByText(/^Running/)).toBeTruthy();
     expect(screen.queryByText(/Updating code/)).toBeNull();
     expect(screen.queryByText(/Installing dependencies after/)).toBeNull();
   });

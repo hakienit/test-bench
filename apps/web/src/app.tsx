@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronsUpDown, CircleUser, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu as MenuIcon, Moon, MoreHorizontal, Radio, Search, Sparkles, Sun } from "lucide-react";
-import { Button, cx, Dialog, Kbd, Loading, Menu, MenuItem, MenuTrigger } from "@test-bench/ui";
-import { dashboardApi } from "./api";
+import { Button, cx, Dialog, ErrorBlock, Kbd, Loading, Menu, MenuItem, MenuTrigger } from "@test-bench/ui";
+import { dashboardApi, errorMessage } from "./api";
 import { accountsApi } from "./api-accounts";
 import { useResource } from "./hooks";
 import { MeProvider, useMe } from "./me-context";
@@ -68,16 +68,22 @@ export function App() {
 
 /** Hosted: sign in and replace a temporary password before the app. Local: straight to the app. */
 function Gate() {
-  const { me, user, signIn, loading } = useMe();
+  const { me, user, signIn, loading, error, reload } = useMe();
   if (signIn) return <SignInPage />;
-  if (!me && loading)
+  if (!me && (loading || error !== undefined))
     return (
-      <div className="flex h-dvh flex-col items-center justify-center gap-4 bg-canvas text-fg">
+      <div className="flex h-dvh flex-col items-center justify-center gap-4 bg-canvas px-4 text-fg">
         <p className="flex items-center gap-2 text-[13px] font-extrabold tracking-[0.08em] text-heading">
           <BrandMark />
           TEST BENCH
         </p>
-        <Loading />
+        {loading ? (
+          <Loading />
+        ) : (
+          <div className="w-full max-w-md">
+            <ErrorBlock onRetry={reload}>{errorMessage(error)}</ErrorBlock>
+          </div>
+        )}
       </div>
     );
   if (user?.mustChangePassword) return <ChangePasswordPage />;

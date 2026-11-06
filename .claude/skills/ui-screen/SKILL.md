@@ -26,6 +26,24 @@ Checklist (WCAG 2.2 AA)
 - [ ] Contrast from token pairs (`fg` on `surface`, `danger-fg` on `danger-subtle`); targets at least 24 px.
 - [ ] Four states, refused role, local mode unchanged, new codes in `MESSAGES`.
 
+Interface details (also for the static pages in `apps/desktop/static`; source: vercel-labs/web-interface-guidelines @ 434b7f9, MIT, rewritten)
+- [ ] `<button>` for actions, `<a href>` for navigation, never `<div onClick>`; native elements before ARIA.
+- [ ] Never remove an outline without the `focusRing` replacement; `:focus-visible`, not `:focus`; `focus-within` for compound controls.
+- [ ] Sticky bars (`RunBar`, headers) never cover the focused element; anchors and focus targets get `scroll-mt-*`.
+- [ ] Async results (saved, failed) are announced in one `aria-live="polite"` region that is always mounted.
+- [ ] Inputs have a `name`, the right `type`/`inputMode`, `spellCheck={false}` on tokens, URLs, paths and IDs, and `autocomplete` on sign-in fields. Secret and token fields use `type="password"` with `autocomplete="new-password"`, are never prefilled and never go in the URL. Never block paste.
+- [ ] Submit stays enabled until the request starts, then shows progress and ignores repeat clicks (`useFormSubmit`); a failed submit focuses the first invalid field.
+- [ ] Placeholders show an example value; text uses `…`, not `...`.
+- [ ] Warn before leaving a form with unsaved changes.
+- [ ] Destructive actions go through `ConfirmDialog` that names the item, or offer undo.
+- [ ] Animate `transform`/`opacity` only and list the properties (`transition-colors`), never `transition: all`.
+- [ ] Numeric columns (counts, sizes, durations) are right-aligned with `tabular-nums`.
+- [ ] Long names, paths, URLs and log lines truncate or wrap (`truncate`, `line-clamp-*`, `break-words`; `min-w-0` on flex children); try empty, short and very long values.
+- [ ] Filters, tabs and the selected item live in the URL (IDs and filters only, never tokens, secrets or personal data); navigation uses real links so middle-click works.
+- [ ] Dates, numbers and durations go through `Intl.DateTimeFormat` / `Intl.NumberFormat`; no hand-built formats.
+- [ ] Lists that grow without bound (runs, history, logs) are paginated, capped or virtualized.
+- [ ] Dark mode: `color-scheme` on the root; native controls in static pages get token colours explicitly.
+
 Pitfalls
 - No bare `<button>`/`<input>`; the React Aria based components carry labels and focus.
 - `LoadState` shows the loading text only while there is no data; a reload keeps old rows, do not blank them.

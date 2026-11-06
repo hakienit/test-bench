@@ -205,11 +205,11 @@ test.describe("accounts that may not act", () => {
       counts[username]!.newProject = await page.locator("main").getByRole("button", { name: "New project" }).count();
       await page.context().close();
     }
-    // Today the page headers show these buttons to every role (the server refuses the call); the empty block adds one only for who may act.
+    // TB-045 C5: the header button shows only to who may act, like the empty block's, so a Lead sees two and a Viewer or external account none.
     for (const hash of ["run", "manual", "cases"]) {
       expect(counts["lead.one"]![hash], hash + " lead").toBe(2);
-      expect(counts["viewer.one"]![hash], hash + " viewer").toBe(1);
-      expect(counts["client.qa"]![hash], hash + " external").toBe(1);
+      expect(counts["viewer.one"]![hash], hash + " viewer").toBe(0);
+      expect(counts["client.qa"]![hash], hash + " external").toBe(0);
     }
     expect(counts["lead.one"]!.import).toBeGreaterThan(counts["viewer.one"]!.import!);
     expect(counts["client.qa"]!.newProject).toBe(0);

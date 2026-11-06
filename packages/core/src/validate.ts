@@ -11,6 +11,9 @@ export class InputError extends Error {
   }
 }
 
+/** The request is fine but the data's state refuses it (HTTP 409); `message` is the code that goes back. */
+export class ConflictError extends Error {}
+
 /** C0/C1 control characters, which break logs and exports. */
 export const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 

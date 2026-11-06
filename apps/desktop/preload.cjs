@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld("testBench", {
   submitPassphrase(value) {
     ipcRenderer.send("launcher:passphrase", String(value));
   },
+  retry() {
+    ipcRenderer.send("launcher:retry");
+  },
   quit() {
     ipcRenderer.send("launcher:quit");
   },

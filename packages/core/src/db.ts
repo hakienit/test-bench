@@ -397,6 +397,11 @@ export const MIGRATIONS: readonly string[] = [
     created_at TEXT NOT NULL
   );
   `,
+  // Which cycles hold a case (TB-049): the delete check and the case_id foreign key look cycle_items up by case alone
+  // (its primary key leads with cycle_id). IF NOT EXISTS: older upgrade tests replay earlier steps over a current schema.
+  `
+  CREATE INDEX IF NOT EXISTS cycle_items_case ON cycle_items (case_id);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

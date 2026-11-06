@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Lock } from "lucide-react";
+import { CircleDot, Lock } from "lucide-react";
 import { Button, LinkButton, ResultBar } from "@test-bench/ui";
 import { dashboardApi, runsApi, type Live, type Run } from "../api";
 import { href, type Location } from "../router";
@@ -94,7 +94,9 @@ export function RunBar({ location }: { location: Location }) {
     const left = total && completed ? (elapsed / completed) * (total - completed) : null;
     bar = (
       <Bar label="Run in progress">
-        <span className="font-extrabold text-accent-fg">● Running</span>
+        <span className="inline-flex items-center gap-1 font-extrabold text-accent-fg">
+          <CircleDot aria-hidden="true" className="size-3" /> Running
+        </span>
         <span className="max-w-full min-w-0 truncate">
           <strong>{active.label}</strong>
           {total ? ` · ${completed}/${total}` : completed ? ` · ${completed} done` : " · starting"}

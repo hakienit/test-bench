@@ -183,6 +183,7 @@ export const MESSAGES: Record<string, string> = {
   "invalid-secret-name": "Use UPPER_SNAKE_CASE, starting with a letter.",
   "session-required": "Your session ended. Open the link printed by test-bench start.",
   "not-found": "It no longer exists.",
+  "case-in-cycle": "This case is in a cycle, so it cannot be deleted. Mark it deprecated instead.",
   "queue-full": "The queue is full. Wait for a run to finish.",
   "rerun-not-supported": "Only Playwright suites can rerun single cases.",
   "nothing-to-rerun": "No failed case has an ID that can be rerun.",

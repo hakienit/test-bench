@@ -115,7 +115,9 @@ function DraftsInbox({ projectId }: { projectId: string }) {
                   <tr key={job.id} className="hover:bg-surface-muted">
                     <td className="border-b border-border px-2.5 py-2">
                       <span className="flex items-center gap-2">
-                        <Badge tone="ai">✦ AI</Badge>
+                        <Badge tone="ai">
+                          <Sparkles aria-hidden="true" /> AI
+                        </Badge>
                         <a href={href("ai/jobs/" + job.id)} className="rounded font-semibold outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
                           {job.title}
                         </a>

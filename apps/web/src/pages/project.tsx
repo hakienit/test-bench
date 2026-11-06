@@ -462,7 +462,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
       {delivery && <DeliveryDialog repository={delivery} onClose={() => setDelivery(null)} />}
 
       <ConfirmDialog
-        title={pending?.kind === "project" ? "Delete project?" : "Delete " + (pending?.kind ?? "") + "?"}
+        title={pending?.kind === "project" ? "Delete project?" : pending ? `Delete ${pending.kind} ${pending.item.name}?` : "Delete?"}
         confirmLabel="Delete"
         isOpen={pending !== null}
         onOpenChange={(open) => !open && setPending(null)}

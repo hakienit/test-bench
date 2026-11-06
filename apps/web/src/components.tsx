@@ -110,10 +110,20 @@ export function ConfirmDialog({
     <Dialog
       title={title}
       isOpen={isOpen}
-      onOpenChange={onOpenChange}
+      onOpenChange={(open) => {
+        // A failure belongs to one attempt; a reopened dialog starts clean.
+        if (!open) setFailure(undefined);
+        onOpenChange(open);
+      }}
       footer={
         <>
-          <Button variant="secondary" onPress={() => onOpenChange(false)}>
+          <Button
+            variant="secondary"
+            onPress={() => {
+              setFailure(undefined);
+              onOpenChange(false);
+            }}
+          >
             Cancel
           </Button>
           <Button
@@ -182,8 +192,9 @@ export function LoadState({
 /** The one block every project-scoped page shows without a project. */
 export function NoProject() {
   const { hosted, user } = useMe();
-  const { projects, loading } = useProject();
+  const { projects, loading, error, reload } = useProject();
   if (!projects && loading) return <Loading inset />;
+  if (error) return <ErrorBlock onRetry={reload}>{errorMessage(error)}</ErrorBlock>;
   const mayCreate = !hosted || user?.admin;
   return (
     <Panel padding="none">

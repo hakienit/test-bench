@@ -172,6 +172,27 @@ test("TB-032 AC9: a v10 database with cases and versions upgrades with share_id 
   }
 });
 
+// TB-049: migration 13 indexes cycle_items by case, for the case-in-cycle check and the foreign key.
+test("TB-049: a v12 database gains cycle_items_case and the case lookup uses it, a backup is kept", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-migrate-cycle-case-"));
+  try {
+    const dataDir = await prepareDataDir(join(base, "data"));
+    let db = openDb(dataDir);
+    db.exec("DROP INDEX cycle_items_case; PRAGMA user_version = 12;");
+    db.close();
+
+    db = openDb(dataDir);
+    assert.ok(MIGRATIONS.length >= 13);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
+    const plan = (db.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM cycle_items WHERE case_id = ? LIMIT 1").all("x") as Array<{ detail: string }>).map((row) => row.detail).join(" ");
+    assert.match(plan, /USING (COVERING )?INDEX cycle_items_case/);
+    db.close();
+    assert.ok((await readdir(join(dataDir, "backups"))).some((name) => /^bench\.db\.v12-\d{14}\.bak$/.test(name)));
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
 // TB-042 (ADR 0022): migration 12 adds repository_clones and rewrites nothing.
 test("TB-042: a v11 database with repositories upgrades with an empty repository_clones without a credential column, old rows untouched, a backup is kept", async () => {
   const base = await mkdtemp(join(tmpdir(), "tb-migrate-clone-"));

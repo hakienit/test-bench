@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { extname, resolve, sep } from "node:path";
-import { InputError, NotFoundError, SESSION_HOURS, sessionUser, signIn, signOut } from "@test-bench/core";
+import { ConflictError, InputError, NotFoundError, SESSION_HOURS, sessionUser, signIn, signOut } from "@test-bench/core";
 import { handleApi, type ApiContext } from "./api.ts";
 import { handleIngest } from "./ingest.ts";
 import { cookies, error, guard, hasSession, HttpError, json, readJson, SESSION_COOKIE, sameToken, securityHeaders } from "./http.ts";
@@ -117,6 +117,7 @@ export function createBenchServer(options: BenchServerOptions): { server: Server
         } catch (failure) {
           if (failure instanceof InputError) return error(response, 400, failure.code, failure.field);
           if (failure instanceof NotFoundError) return error(response, 404, "not-found");
+          if (failure instanceof ConflictError) return error(response, 409, failure.message);
           if (failure instanceof HttpError) return error(response, failure.status, failure.message);
           throw failure;
         }

@@ -10,6 +10,8 @@ interface ProjectContextValue {
   projectId: string | null;
   choose: (id: string) => void;
   loading: boolean;
+  /** The project list failed to load and there is no earlier list to show. */
+  error: unknown;
   reload: () => void;
 }
 
@@ -31,7 +33,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     setChosen(id);
   };
   return (
-    <ProjectContext.Provider value={{ projects: list, projectId, choose, loading: projects.loading, reload: projects.reload }}>
+    <ProjectContext.Provider value={{ projects: list, projectId, choose, loading: projects.loading, error: list ? undefined : projects.error, reload: projects.reload }}>
       {children}
     </ProjectContext.Provider>
   );

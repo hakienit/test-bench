@@ -6,6 +6,9 @@ const $ = (id) => document.getElementById(id);
 const SECTIONS = ["checking", "not-configured", "up-to-date", "available", "no-installer", "progress", "installer-opened", "failed"];
 const MB = 1024 * 1024;
 
+// The primary button of the ready screen says what happens on this system.
+const INSTALL_LABEL = { macos: "Open disk image", windows: "Close and install", linux: "Open installer" };
+
 const READY_TEXT = {
   macos:
     "Install opens the downloaded disk image. Drag Test Bench to Applications, choose Replace, then open it again. Test Bench closes first.",
@@ -32,6 +35,10 @@ const FAILED_TEXT = {
 
 let current = null;
 let failedStep = "check";
+let saving = false; // a token was sent and its result has not come back yet
+let stallTimer = null;
+let lastBytes = -1;
+let lastMove = 0;
 
 function size(bytes) {
   return (bytes / MB).toFixed(1);
@@ -81,7 +88,6 @@ function describe(state) {
 function renderAvailable(state) {
   const view = state.view;
   $("available-prerelease").hidden = !view.prerelease;
-  $("available-installed").textContent = state.installed;
   $("available-version").textContent = view.version;
   $("available-cancelled").textContent = view.notice === "cancelled" ? "Download cancelled" : "";
   $("notes").textContent = view.notes || "No release notes.";
@@ -91,19 +97,46 @@ function renderAvailable(state) {
   $("available-page").hidden = !view.releasePage;
 }
 
+// "Waiting for data…" when a download shows no new bytes for this long.
+const STALL_MS = 10_000;
+
+function watchStall(downloading, received) {
+  if (!downloading) {
+    clearInterval(stallTimer);
+    stallTimer = null;
+    lastBytes = -1;
+    $("progress-waiting").textContent = "";
+    return;
+  }
+  if (received !== lastBytes) {
+    lastBytes = received;
+    lastMove = Date.now();
+    $("progress-waiting").textContent = "";
+  }
+  stallTimer ??= setInterval(() => {
+    if (Date.now() - lastMove >= STALL_MS) $("progress-waiting").textContent = "Waiting for data…";
+  }, 1000);
+}
+
 function renderProgress(state) {
   const view = state.view;
   const step = { downloading: 0, verifying: 1, ready: 2 }[view.screen];
   $("progress-version").textContent = view.version;
+  for (const name of ["downloading", "verifying", "ready"]) $(`icon-${name}`).toggleAttribute("hidden", name !== view.screen);
   [...$("steps").children].forEach((item, index) => {
     if (index === step) item.setAttribute("aria-current", "step");
     else item.removeAttribute("aria-current");
     item.classList.toggle("done", index < step);
+    item.querySelector(".sr-only").textContent = index < step ? " (done)" : "";
   });
   $("download-block").hidden = view.screen !== "downloading";
   $("verify-block").hidden = view.screen !== "verifying";
   $("ready-block").hidden = view.screen !== "ready";
-  if (view.screen === "ready") $("ready-text").textContent = READY_TEXT[state.os] ?? READY_TEXT.linux;
+  if (view.screen === "ready") {
+    $("ready-text").textContent = READY_TEXT[state.os] ?? READY_TEXT.linux;
+    $("install").textContent = INSTALL_LABEL[state.os] ?? INSTALL_LABEL.linux;
+  }
+  watchStall(view.screen === "downloading", view.received);
   if (view.screen !== "downloading") return;
 
   const bar = $("bar");
@@ -114,6 +147,7 @@ function renderProgress(state) {
   $("progress-speed").textContent = `Speed: ${speed(view.bytesPerSecond)}`;
   $("progress-percent").hidden = !known;
   $("progress-left").hidden = !known;
+  bar.classList.toggle("indeterminate", !known);
   if (known) {
     const percent = Math.min(100, Math.floor((view.received / view.total) * 100));
     // The value read out by a screen reader moves in steps of 10 percent; the fill and the text are exact.
@@ -126,7 +160,7 @@ function renderProgress(state) {
   } else {
     bar.removeAttribute("aria-valuenow");
     bar.setAttribute("aria-valuetext", "Size unknown");
-    $("bar-fill").style.width = "0";
+    $("bar-fill").style.width = "";
   }
 }
 
@@ -138,10 +172,16 @@ function renderSettings(state) {
   $("token-state").textContent = state.token === "stored" ? "stored" : unavailable ? "unavailable" : "not set";
   $("token-unavailable").hidden = !unavailable;
   $("token-input").disabled = unavailable;
-  $("token-save").disabled = unavailable;
+  $("token-save").disabled = unavailable || $("token-input").value === "";
   $("token-remove").hidden = state.token !== "stored";
-  $("token-error").textContent =
-    state.tokenError === "invalid" ? "That token is not valid. Use 1 to 512 characters, with no spaces." : "";
+  if (state.token !== "stored") endRemove();
+  const invalid = state.tokenError === "invalid";
+  $("token-error").textContent = invalid ? "That token is not valid. Use 1 to 512 characters, with no spaces." : "";
+  $("token-input").setAttribute("aria-invalid", String(invalid));
+  if (saving && (invalid || state.token === "stored")) {
+    $("token-saved").textContent = invalid ? "" : "Token saved";
+    saving = false;
+  }
 }
 
 function render(state) {
@@ -162,6 +202,8 @@ function render(state) {
     if (current !== key) $("copied").textContent = "";
   } else if (view.screen === "failed") {
     failedStep = view.step;
+    $("add-token").hidden = view.reason !== "sign-in" || state.token === "unavailable";
+    $("retry").classList.toggle("secondary", !$("add-token").hidden);
     $("failed-text").textContent = FAILED_TEXT[view.reason] ?? FAILED_TEXT.unexpected;
   }
   renderSettings(state);
@@ -184,6 +226,10 @@ const ACTIONS = {
     $("copied").textContent = "Command copied";
   },
   retry: () => (failedStep === "check" ? api.check() : api.download()),
+  "add-token": () => {
+    $("settings").open = true;
+    $("token-input").focus();
+  },
 };
 
 for (const button of document.querySelectorAll("[data-action]")) {
@@ -192,15 +238,40 @@ for (const button of document.querySelectorAll("[data-action]")) {
 
 $("auto-check").addEventListener("change", (event) => api.setOptions({ autoCheck: event.target.checked }));
 $("prerelease").addEventListener("change", (event) => api.setOptions({ includePrerelease: event.target.checked }));
+
+// Removing asks first, in place, instead of a dialog.
+function endRemove() {
+  $("token-confirm").hidden = true;
+  $("token-actions").hidden = false;
+}
+
 $("token-remove").addEventListener("click", () => {
+  $("token-actions").hidden = true;
+  $("token-confirm").hidden = false;
+  $("token-remove-no").focus();
+});
+$("token-remove-no").addEventListener("click", () => {
+  endRemove();
+  $("token-remove").focus();
+});
+$("token-remove-yes").addEventListener("click", () => {
+  endRemove();
+  $("token-saved").textContent = "";
   api.removeToken();
   $("token-input").focus(); // the Remove button disappears
+});
+$("token-input").addEventListener("input", (event) => {
+  $("token-save").disabled = event.target.value === "";
+  $("token-saved").textContent = "";
 });
 $("token-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const input = $("token-input");
   const value = input.value;
+  if (value === "") return;
   input.value = "";
+  $("token-save").disabled = true;
+  saving = true;
   api.storeToken(value);
   input.focus();
 });

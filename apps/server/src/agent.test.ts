@@ -469,9 +469,9 @@ test("AC10: triage history counts the later of two tied oldest runs", async () =
     projectId: project.id,
     input: { runId: newest.id },
   });
-  const block = /<data name="history-last-20-runs">\n([\s\S]*?)\n<\/data>/.exec(prompt);
+  const block = /<(data-[0-9a-f]{12}) name="history-last-20-runs">\n([\s\S]*?)\n<\/\1>/.exec(prompt);
   assert.ok(block, "the prompt holds the history block");
-  const history = JSON.parse(block[1]!) as Array<{ caseId: string; passed: number; failed: number }>;
+  const history = JSON.parse(block[2]!) as Array<{ caseId: string; passed: number; failed: number }>;
   const x = history.find((row) => row.caseId === "X")!;
   assert.deepEqual([x.failed, x.passed], [1, 19], "window holds newest, 18 between, and B; A is outside");
 });

@@ -1,4 +1,4 @@
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   appendEvent,
@@ -28,6 +28,7 @@ import {
 } from "@test-bench/core";
 import { executeRun, type ProgressEvent, readContained, runnerReady } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
+import { listPng, registerRun } from "./artifacts.ts";
 import { HttpError } from "./http.ts";
 import { localUpdateJob } from "./local-update.ts";
 import { abortedBeforeInstall, installJob, JOB_TIMEOUT_MS, type Job, updateJob } from "./repositories.ts";
@@ -501,6 +502,8 @@ export class RunManager {
       });
       secrets.clear();
       saveResults(this.db, runId, outcome.results);
+      // Before the final status, so a hosted list stays empty until the files are registered; never changes the outcome.
+      await registerRun({ db: this.db, dataDir: this.dataDir }, runId, outcome).catch(() => process.stderr.write(`runner: evidence-failed ${runId}\n`));
       updateRunStatus(this.db, runId, outcome.status, outcome.errorCode);
     } catch (error) {
       updateRunStatus(this.db, runId, "error", error instanceof Refusal ? error.message : "runner-failed");
@@ -570,15 +573,14 @@ export class RunManager {
     return join(this.dataDir, "artifacts", runId);
   }
 
-  /** PNG files the run left behind, by position; the browser asks for an index, never a path. */
+  /** PNG files a run left behind, for the legacy scan of evidence (artifacts.ts); no route serves them. */
   async images(runId: string): Promise<Array<{ index: number; name: string; size: number; path: string }>> {
     const run = getRun(this.db, runId);
     // Hosted: only once the run is over, as while it runs its code could still swap a listed file for a link.
     if (this.confined && (run.status === "queued" || run.status === "running" || this.active?.runId === runId)) return [];
     const root = this.artifactsDir(runId);
-    const files = await readdir(root, { recursive: true }).catch(() => [] as string[]);
     const images = [];
-    for (const name of files.filter((file) => file.toLowerCase().endsWith(".png")).sort().slice(0, 500)) {
+    for (const name of await listPng(root)) {
       const path = join(root, name);
       // lstat: a symlinked x.png is not a regular file, so a test cannot point the images endpoint at any readable file.
       const info = await lstat(path).catch(() => null);

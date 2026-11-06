@@ -85,6 +85,41 @@ test("cases keep versions, link requirements and import idempotently", async () 
   }
 });
 
+test("listCases reads every case's requirement keys in one query, with or without filters", async () => {
+  const { base, db, project } = await setup();
+  try {
+    for (const key of ["FRD-1", "FRD-2"]) createRequirement(db, project.id, { key, title: "Requirement " + key });
+    const keys = (n: number) => (n % 3 === 0 ? ["FRD-2", "FRD-1"] : n % 3 === 1 ? ["FRD-1"] : []);
+    for (let n = 0; n < 30; n++)
+      createCase(db, project.id, { key: `K${String(n).padStart(2, "0")}`, title: "Case " + n, folder: n < 15 ? "A" : "B", tags: n % 2 ? ["odd"] : [], requirementKeys: keys(n) });
+    let prepared = 0;
+    const counted = new Proxy(db, {
+      get: (target, name) => {
+        if (name === "prepare") return (sql: string) => (prepared++, target.prepare(sql));
+        const value = Reflect.get(target, name);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const expected = (n: number) => [...keys(n)].sort();
+    const all = listCases(counted, project.id);
+    assert.ok(prepared <= 4, `${prepared} statements for 30 cases`);
+    assert.deepEqual(all.map((item) => item.requirementKeys), all.map((item) => expected(Number(item.key.slice(1)))));
+    for (const [filters, wanted] of [
+      [{ tag: "odd" }, (n: number) => n % 2 === 1],
+      [{ folder: "B" }, (n: number) => n >= 15],
+      [{ search: "Case 2" }, (n: number) => n === 2 || (n >= 20 && n < 30)],
+    ] as const) {
+      const found = listCases(counted, project.id, filters);
+      assert.deepEqual(found.map((item) => [item.key, item.requirementKeys]), all.filter((item) => wanted(Number(item.key.slice(1)))).map((item) => [item.key, item.requirementKeys]), JSON.stringify(filters));
+    }
+    assert.deepEqual(getCase(db, all[3]!.id).requirementKeys, ["FRD-1", "FRD-2"]);
+    assert.deepEqual(listCases(counted, project.id, { search: "no such case" }), []);
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
 test("cycles pin case versions and record manual results in bulk", async () => {
   const { base, db, project } = await setup();
   try {

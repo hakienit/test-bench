@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, type StdioOptions } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createProject, createRepository, createSuite, getRun, MIGRATIONS, openDb, prepareDataDir } from "@test-bench/core";
+import { createProject, createRepository, createRun, createSuite, getRun, listRunArtifacts, MIGRATIONS, openDb, prepareDataDir, saveResults, updateRunStatus } from "@test-bench/core";
+import { registerRun } from "./artifacts.ts";
 
 // TB-030 contract A: the server as the desktop shell starts it, with the resolve hook and an IPC channel.
 
@@ -259,4 +260,62 @@ test("a passphrase that does not open the vault exits 4; a short one exits 1", a
   const short = start(args, { passphrase: "short" });
   assert.equal(await short.exit, 1);
   assert.equal(short.stderr(), "The passphrase must have at least 12 characters.\n");
+});
+
+// TB-059 AC32 (ADR 0027): the open route hands the viewer folder and the trace file to the shell over IPC and answers 204;
+// without an IPC channel (a plain server) it answers 404 and the web downloads the trace.
+test("TB-059 AC32: POST artifacts/:id/open sends open-trace with both absolute paths to the shell; a server without a shell answers 404", async () => {
+  const repo = join(base, "trace-repo");
+  const viewer = join(repo, "node_modules", "playwright-core", "lib", "vite", "traceViewer");
+  await mkdir(join(repo, "node_modules", "@playwright", "test"), { recursive: true });
+  await mkdir(viewer, { recursive: true });
+  await writeFile(join(repo, "node_modules", "@playwright", "test", "cli.js"), "");
+  await writeFile(join(repo, "node_modules", "playwright-core", "package.json"), JSON.stringify({ name: "playwright-core" }));
+  await writeFile(join(viewer, "index.html"), "<!doctype html>");
+  const dir = await dataDir("open-trace");
+  const db = openDb(dir);
+  const project = createProject(db, { name: "Traces" });
+  const repository = createRepository(db, project.id, { name: "repo", location: repo });
+  const suite = createSuite(db, project.id, { name: "UI", kind: "playwright", repositoryId: repository.id });
+  const run = createRun(db, { projectId: project.id, suiteId: suite.id, label: "UI" });
+  updateRunStatus(db, run.id, "running");
+  saveResults(db, run.id, [{ caseId: "T0", title: "t", file: null, status: "failed", durationMs: 1, retries: 0, flaky: false, errorCode: null, message: null }]);
+  const file = join(dir, "artifacts", run.id, "a", "trace.zip");
+  await mkdir(join(dir, "artifacts", run.id, "a"), { recursive: true });
+  await writeFile(file, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]));
+  await registerRun(
+    { db, dataDir: dir },
+    run.id,
+    { logs: { stdout: "", stderr: "" }, artifactsReadable: true, results: [{ caseId: "T0", title: "t", attempts: [{ attempt: 1, status: "failed", attachments: [{ name: "trace", contentType: "application/zip", path: "a/trace.zip" }] }] }] },
+  );
+  updateRunStatus(db, run.id, "failed");
+  const trace = listRunArtifacts(db, run.id).items.find((item) => item.kind === "trace")!;
+  db.close();
+  // The vault key of the first start stays with its data directory: the plain server gets a copy.
+  const plainDir = dir + "-plain";
+  await cp(dir, plainDir, { recursive: true });
+
+  const open = (ready: Record<string, unknown>, id: string) =>
+    fetch(`${ready.origin}/api/v1/artifacts/${id}/open`, { method: "POST", headers: { Cookie: "test_bench_session=" + ready.token, Origin: String(ready.origin) } });
+  const withShell = start(["--port", String(await freePort()), "--data-dir", dir, "--insecure-memory-key"]);
+  const ready = await withShell.next("ready");
+  const list = await (await fetch(`${ready.origin}/api/v1/runs/${run.id}/artifacts`, { headers: { Cookie: "test_bench_session=" + ready.token } })).json() as { traceViewer: boolean };
+  assert.equal(list.traceViewer, true, "a shell is there: the web may offer Open trace");
+  const message = withShell.next("open-trace");
+  assert.equal((await open(ready, trace.id)).status, 204);
+  assert.deepEqual(await message, { type: "open-trace", viewer: join(repo, "node_modules", "playwright-core", "lib", "vite", "traceViewer"), trace: file });
+  withShell.child.send({ type: "shutdown" });
+  assert.equal(await withShell.exit, 0, withShell.stderr());
+
+  // A plain server (no shell, as `test-bench start` runs it): the list says download and the route is not there.
+  const plainPort = await freePort();
+  const plain = start(["--port", String(plainPort), "--data-dir", plainDir, "--insecure-memory-key", "--insecure-token", "plain-token-0123456789abcdef"], { ipc: false });
+  const origin = `http://127.0.0.1:${plainPort}`;
+  await waitFor(() => fetch(origin + "/healthz").then((reply) => (reply.status < 500 ? "up" : ""), () => ""));
+  const plainReady = { origin, token: "plain-token-0123456789abcdef" };
+  assert.equal((await open(plainReady, trace.id)).status, 404);
+  const plainList = await (await fetch(`${origin}/api/v1/runs/${run.id}/artifacts`, { headers: { Cookie: "test_bench_session=" + plainReady.token } })).json() as { traceViewer: boolean };
+  assert.equal(plainList.traceViewer, false);
+  plain.child.kill("SIGKILL");
+  await plain.exit;
 });

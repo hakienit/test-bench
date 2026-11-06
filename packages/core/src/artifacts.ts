@@ -1,0 +1,318 @@
+import { randomUUID } from "node:crypto";
+import type { Db } from "./db.ts";
+import { transaction } from "./db.ts";
+import { NotFoundError } from "./projects.ts";
+import { CASE_KEY } from "./cases.ts";
+import { InputError } from "./validate.ts";
+
+// Evidence store (TB-059, ADR 0026). Rows only: the server writes, opens and deletes the files.
+
+export const ARTIFACT_KINDS = ["screenshot", "video", "trace", "visual-diff", "console-log", "network-log", "log", "error", "file"] as const;
+export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
+export type ArtifactSource = "run" | "auto" | "manual";
+
+const MiB = 1024 * 1024;
+export const LIMITS = {
+  manualFile: 10 * MiB,
+  manualFiles: 20,
+  autoScreenshot: 1 * MiB,
+  screenshot: 10 * MiB,
+  video: 50 * MiB,
+  trace: 100 * MiB,
+  text: 2 * MiB,
+  item: 50 * MiB,
+  cycle: 100 * MiB,
+  run: 500 * MiB,
+  /** Rows a finished run registers; the rest are not stored (`count`). */
+  runRows: 2000,
+};
+
+export interface Artifact {
+  id: string;
+  projectId: string;
+  source: ArtifactSource;
+  kind: ArtifactKind;
+  runId: string | null;
+  resultSeq: number | null;
+  cycleId: string | null;
+  caseId: string | null;
+  caseKey: string | null;
+  caseVersion: number | null;
+  step: number | null;
+  testTitle: string | null;
+  attempt: number | null;
+  environment: string | null;
+  appVersion: string | null;
+  testCommit: string | null;
+  group: string | null;
+  variant: "expected" | "actual" | "diff" | null;
+  name: string;
+  type: string;
+  size: number;
+  createdAt: string;
+  createdBy: string | null;
+}
+
+export type RunArtifact = Artifact & { resultStatus: "passed" | "flaky" | "failed" | "skipped" | null };
+
+/**
+ * A row to insert. Run artifacts carry their metadata; for `manual` and `auto` the project, case key, case version and
+ * environment come from the cycle item. `id` lets the caller name the file `<id>.<ext>` before the row exists.
+ */
+export interface NewArtifact {
+  id?: string;
+  projectId: string;
+  source: ArtifactSource;
+  kind: string;
+  runId?: string | null;
+  resultSeq?: number | null;
+  cycleId?: string | null;
+  caseId?: string | null;
+  caseKey?: string | null;
+  caseVersion?: number | null;
+  step?: number | null;
+  testTitle?: string | null;
+  attempt?: number | null;
+  environment?: string | null;
+  appVersion?: string | null;
+  testCommit?: string | null;
+  group?: string | null;
+  variant?: Artifact["variant"];
+  name: string;
+  type: string;
+  size: number;
+  /** Relative to the data directory, "/" separators; never returned. */
+  path: string;
+  createdBy?: string | null;
+}
+
+const IMAGES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const TEXT = "text/plain; charset=utf-8";
+/** What each kind of a cycle item accepts, per source: allowed types and the per-file cap. */
+const ITEM_KINDS: Record<"manual" | "auto", Partial<Record<ArtifactKind, { types: string[]; max: number }>>> = {
+  manual: {
+    screenshot: { types: IMAGES, max: LIMITS.manualFile },
+    file: { types: [...IMAGES, "application/pdf", TEXT], max: LIMITS.manualFile },
+  },
+  auto: {
+    screenshot: { types: IMAGES, max: LIMITS.autoScreenshot },
+    "console-log": { types: [TEXT], max: LIMITS.text },
+    "network-log": { types: [TEXT], max: LIMITS.text },
+  },
+};
+
+const TRUNCATED = "\n[truncated]";
+
+/** The text as is when it fits in `max` UTF-8 bytes; otherwise cut at a line break with a last line "[truncated]". */
+export function textArtifact(text: string, max = LIMITS.text): string {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= max) return text;
+  const budget = Math.max(max - Buffer.byteLength(TRUNCATED), 0);
+  let end = bytes.lastIndexOf(0x0a, budget - 1);
+  if (end === -1) {
+    // One long line: cut at a character boundary instead.
+    end = budget;
+    while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  }
+  return bytes.subarray(0, end).toString("utf8") + TRUNCATED;
+}
+
+/** A display name: the last path segment, without control characters, trimmed, at most 120 characters. */
+export function cleanName(name: string): string {
+  const segment = (name.split(/[/\\]/).pop() ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+  const cut = [...segment].slice(0, 120).join("").trim();
+  return cut && cut !== "." && cut !== ".." ? cut : "file";
+}
+
+const starts = (head: Buffer, bytes: number[], at = 0) => head.length >= at + bytes.length && bytes.every((byte, index) => head[at + index] === byte);
+const ascii = (text: string) => [...text].map((char) => char.charCodeAt(0));
+
+/** The type from the file's first bytes; text only for `.txt`/`.log` names that hold UTF-8 without NUL. Else null. */
+export function sniffType(head: Buffer, name: string): string | null {
+  if (!head.length) return null;
+  if (starts(head, [0x89, 0x50, 0x4e, 0x47])) return "image/png";
+  if (starts(head, [0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (starts(head, ascii("GIF8"))) return "image/gif";
+  if (starts(head, ascii("RIFF")) && starts(head, ascii("WEBP"), 8)) return "image/webp";
+  if (starts(head, ascii("%PDF-"))) return "application/pdf";
+  if (starts(head, [0x1a, 0x45, 0xdf, 0xa3])) return "video/webm";
+  if (starts(head, [0x50, 0x4b, 0x03, 0x04])) return "application/zip";
+  if (/\.(txt|log)$/i.test(name) && !head.includes(0)) {
+    try {
+      // stream: a head cut inside a character is still text.
+      new TextDecoder("utf-8", { fatal: true }).decode(head, { stream: true });
+      return TEXT;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+type Row = Record<string, string | number | null>;
+
+const toArtifact = (row: Row): Artifact => ({
+  id: row.id as string,
+  projectId: row.project_id as string,
+  source: row.source as ArtifactSource,
+  kind: row.kind as ArtifactKind,
+  runId: row.run_id as string | null,
+  resultSeq: row.result_seq as number | null,
+  cycleId: row.cycle_id as string | null,
+  caseId: row.case_id as string | null,
+  caseKey: row.case_key as string | null,
+  caseVersion: row.case_version as number | null,
+  step: row.step as number | null,
+  testTitle: row.test_title as string | null,
+  attempt: row.attempt as number | null,
+  environment: row.environment as string | null,
+  appVersion: row.app_version as string | null,
+  testCommit: row.test_commit as string | null,
+  group: row.group_key as string | null,
+  variant: row.variant as Artifact["variant"],
+  name: row.name as string,
+  type: row.type as string,
+  size: row.size as number,
+  createdAt: row.created_at as string,
+  createdBy: row.created_by as string | null,
+});
+
+/**
+ * Inserts one artifact. `manual` and `auto` rows belong to a cycle item: the item, the open cycle, the kind, the step,
+ * the size, the type and the caps (20 manual files per item, 50 MiB per item, 100 MiB of manual and auto per cycle) are
+ * checked with the insert in one transaction, so parallel uploads cannot pass a cap. Errors are InputError with field
+ * "file" (or "kind", "step", "cycle"); the server answers 413 for `body-too-large`, `item-quota-exceeded` and
+ * `cycle-quota-exceeded`, 415 for `unsupported-type`. Run rows are inserted as given (the server caps them).
+ */
+export function addArtifact(db: Db, input: NewArtifact): Artifact {
+  return transaction(db, () => {
+    const row = { ...input, id: input.id ?? randomUUID(), createdAt: new Date().toISOString() };
+    if (input.source === "run") {
+      if (!input.runId) throw new InputError("run", "required");
+      if (!(ARTIFACT_KINDS as readonly string[]).includes(input.kind)) throw new InputError("kind", "kind-invalid");
+    } else if (input.source === "manual" || input.source === "auto") {
+      const item = db
+        .prepare(
+          `SELECT c.project_id, c.status, e.name AS environment, i.case_version, json_extract(v.data, '$.key') AS case_key
+             FROM cycle_items i
+             JOIN cycles c ON c.id = i.cycle_id
+             LEFT JOIN environments e ON e.id = c.environment_id
+             LEFT JOIN case_versions v ON v.case_id = i.case_id AND v.version = i.case_version
+            WHERE i.cycle_id = ? AND i.case_id = ?`,
+        )
+        .get(input.cycleId ?? "", input.caseId ?? "") as Row | undefined;
+      if (!item || item.project_id !== input.projectId) throw new NotFoundError("cycle-item");
+      if (item.status === "closed") throw new InputError("cycle", "cycle-closed");
+      const rule = ITEM_KINDS[input.source][input.kind as ArtifactKind];
+      if (!rule) throw new InputError("kind", "kind-invalid");
+      if (input.step !== undefined && input.step !== null && (!Number.isInteger(input.step) || input.step < 1 || input.step > 500))
+        throw new InputError("step", "invalid");
+      if (input.size > rule.max) throw new InputError("file", "body-too-large");
+      if (input.size <= 0) throw new InputError("file", "empty-file");
+      if (!rule.types.includes(input.type)) throw new InputError("file", "unsupported-type");
+      const used = (where: string, ...values: string[]) =>
+        db.prepare("SELECT COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM artifacts WHERE " + where).get(...values) as { files: number; bytes: number };
+      const [cycleId, caseId] = [input.cycleId!, input.caseId!];
+      if (input.source === "manual" && used("cycle_id = ? AND case_id = ? AND source = 'manual'", cycleId, caseId).files >= LIMITS.manualFiles)
+        throw new InputError("file", "too-many-files");
+      if (used("cycle_id = ? AND case_id = ?", cycleId, caseId).bytes + input.size > LIMITS.item) throw new InputError("file", "item-quota-exceeded");
+      if (used("cycle_id = ? AND source IN ('manual', 'auto')", cycleId).bytes + input.size > LIMITS.cycle) throw new InputError("file", "cycle-quota-exceeded");
+      Object.assign(row, { caseKey: item.case_key, caseVersion: item.case_version, environment: item.environment, runId: null, resultSeq: null, attempt: null });
+    } else throw new InputError("source", "invalid");
+    db.prepare(
+      `INSERT INTO artifacts (id, project_id, source, kind, run_id, result_seq, cycle_id, case_id, case_key, case_version, step, test_title, attempt,
+         environment, app_version, test_commit, group_key, variant, name, type, size, path, created_at, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      row.id,
+      row.projectId,
+      row.source,
+      row.kind,
+      row.runId ?? null,
+      row.resultSeq ?? null,
+      row.cycleId ?? null,
+      row.caseId ?? null,
+      row.caseKey ?? null,
+      row.caseVersion ?? null,
+      row.step ?? null,
+      row.testTitle ?? null,
+      row.attempt ?? null,
+      row.environment ?? null,
+      row.appVersion ?? null,
+      row.testCommit ?? null,
+      row.group ?? null,
+      row.variant ?? null,
+      cleanName(row.name),
+      row.type,
+      row.size,
+      row.path,
+      row.createdAt,
+      row.createdBy ?? null,
+    );
+    return getArtifact(db, row.id);
+  });
+}
+
+/** The artifact with its stored path (for the server only; `path` never goes to a client). */
+export function getArtifact(db: Db, id: string): Artifact & { path: string } {
+  const row = db.prepare("SELECT * FROM artifacts WHERE id = ?").get(id) as Row | undefined;
+  if (!row) throw new NotFoundError("artifact");
+  return { ...toArtifact(row), path: row.path as string };
+}
+
+/** A run's artifacts by result (whole-run ones last), attempt, group, kind and name; 1-1000 per page, 500 by default. */
+export function listRunArtifacts(db: Db, runId: string, page: { limit?: number; offset?: number } = {}): { total: number; items: RunArtifact[] } {
+  const { n } = db.prepare("SELECT COUNT(*) AS n FROM artifacts WHERE run_id = ?").get(runId) as { n: number };
+  const rows = db
+    .prepare(
+      `SELECT a.*, r.status AS result_status, r.flaky AS result_flaky FROM artifacts a
+         LEFT JOIN results r ON r.run_id = a.run_id AND r.seq = a.result_seq
+        WHERE a.run_id = ?
+        ORDER BY a.result_seq IS NULL, a.result_seq, a.attempt, a.group_key, a.kind, a.name, a.id
+        LIMIT ? OFFSET ?`,
+    )
+    .all(runId, Math.min(Math.max(page.limit ?? 500, 1), 1000), Math.max(page.offset ?? 0, 0)) as Row[];
+  return {
+    total: n,
+    items: rows.map((row) => ({
+      ...toArtifact(row),
+      resultStatus: row.result_status === null ? null : row.result_status === "passed" && row.result_flaky === 1 ? "flaky" : (row.result_status as RunArtifact["resultStatus"]),
+    })),
+  };
+}
+
+export function deleteArtifactRow(db: Db, id: string): void {
+  db.prepare("DELETE FROM artifacts WHERE id = ?").run(id);
+}
+
+/** What a registered run keeps in `runs.evidence`; `kept` when its container was not confirmed gone, so nothing is read or removed in its folders. */
+export interface RunEvidence {
+  notStored: string[];
+  kept?: true;
+}
+
+/** Null while the run's files were never registered. */
+export function runEvidence(db: Db, runId: string): RunEvidence | null {
+  const row = db.prepare("SELECT evidence FROM runs WHERE id = ?").get(runId) as { evidence: string | null } | undefined;
+  return row?.evidence ? (JSON.parse(row.evidence) as RunEvidence) : null;
+}
+
+/** Marks the run registered; false when it already was (another registration won). */
+export function setRunEvidence(db: Db, runId: string, value: RunEvidence): boolean {
+  return db.prepare("UPDATE runs SET evidence = ? WHERE id = ? AND evidence IS NULL").run(JSON.stringify(value), runId).changes > 0;
+}
+
+/**
+ * The case key of a run result's case ID: a project case with that key, else the ID without its `-XXXXXX` scope suffix
+ * (a key the test carries in its title); hashed `CASE-...` IDs give null. The version is the case's newest at or before
+ * the run's start, null when the case or its start is unknown.
+ */
+export function caseAtRunStart(db: Db, projectId: string, caseId: string, startedAt: string | null): { caseKey: string | null; caseVersion: number | null } {
+  const find = db.prepare("SELECT id, key FROM cases WHERE project_id = ? AND key = ?");
+  const bare = caseId.replace(/-[A-F0-9]{6}$/, "");
+  const match = (find.get(projectId, caseId) ?? find.get(projectId, bare)) as { id: string; key: string } | undefined;
+  const caseKey = match?.key ?? (/^CASE-[A-F0-9]{12}$/.test(bare) || !CASE_KEY.test(bare) ? null : bare);
+  if (!match || !startedAt) return { caseKey, caseVersion: null };
+  const version = db.prepare("SELECT MAX(version) AS version FROM case_versions WHERE case_id = ? AND created_at <= ?").get(match.id, startedAt) as { version: number | null };
+  return { caseKey, caseVersion: version.version };
+}

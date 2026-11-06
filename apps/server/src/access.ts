@@ -84,6 +84,14 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", new RegExp(`^${P}/(defects|defects/create)$`), "defects.write"],
   ["DELETE", new RegExp(`^defects/${ID}$`), "defects.write"],
 
+  // Evidence (TB-059): internal members read; external accounts see no artifact, list or file.
+  ["GET", new RegExp(`^runs/${RUN}/artifacts$`), "view-internal"],
+  ["DELETE", new RegExp(`^runs/${RUN}/artifacts/${ID}$`), "runs.start"],
+  ["POST", new RegExp(`^cycles/${ID}/items/${ID}/artifacts$`), "manual.execute"],
+  ["DELETE", new RegExp(`^cycles/${ID}/artifacts/${ID}$`), "manual.execute"],
+  ["GET", new RegExp(`^artifacts/${ID}$`), "view-internal"],
+  ["POST", new RegExp(`^artifacts/${ID}/open$`), "view-internal"],
+
   // AI workbench
   ["POST", new RegExp(`^jobs/${ID}/(verify|commit|push|merge-request)$`), "ai.deliver"],
   ["GET POST", new RegExp(`^${P}/jobs$`), "ai.use"],
@@ -93,7 +101,7 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   // Everything else a member reads
   ["GET", new RegExp(`^${P}(/[a-z-]+(/[a-z-]+)?)?$`), "view"],
   ["GET", new RegExp(`^(environments|suites|cases|requirements|plans|cycles|defects)/${ID}(/[a-z]+)?$`), "view"],
-  ["GET", new RegExp(`^runs/${RUN}(/(results|events|images|images/[0-9]{1,3}|compare|gate|report))?$`), "view"],
+  ["GET", new RegExp(`^runs/${RUN}(/(results|events|compare|gate|report))?$`), "view"],
 ];
 
 // The table that tells which project a resource belongs to, by the first path segment.
@@ -110,6 +118,7 @@ const TABLES: Record<string, string> = {
   defects: "defects",
   "ingest-tokens": "ingest_tokens",
   jobs: "agent_jobs",
+  artifacts: "artifacts",
 };
 
 function projectOf(c: ApiContext, path: string): string | null {

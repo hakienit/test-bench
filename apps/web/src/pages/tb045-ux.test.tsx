@@ -287,13 +287,15 @@ describe("C5: header and row actions follow the permission (hosted); local shows
       (path) =>
         path.endsWith("/runs/" + current.id)
           ? current
-          : path.endsWith("/events") || path.endsWith("/images")
+          : path.endsWith("/events")
             ? []
-            : path.endsWith("/compare")
-              ? comparison
-              : path.includes("/results")
-                ? { items: [RESULT], total: 1 }
-                : undefined;
+            : path.includes("/artifacts")
+              ? { total: 0, items: [], notStored: [], traceViewer: false }
+              : path.endsWith("/compare")
+                ? comparison
+                : path.includes("/results")
+                  ? { items: [RESULT], total: 1 }
+                  : undefined;
     const results = () => <RunPage runId={FAILED.id} query={new URLSearchParams("tab=results")} />;
     const errors = () => <RunPage runId={FAILED.id} query={new URLSearchParams("tab=errors")} />;
     const open = async () => {

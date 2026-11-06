@@ -10,6 +10,17 @@ export interface CaseResult {
   flaky: boolean;
   errorCode: string | null;
   message: string | null;
+  /** Every attempt of a Playwright test (TB-059); left out by the other tools. */
+  attempts?: Attempt[];
+}
+
+/** One try of a test. Attachment paths are relative to the run's artifacts folder; the server still checks every one. */
+export interface Attempt {
+  attempt: number;
+  status: CaseStatus;
+  /** Failed attempts: message and stack, newlines kept. */
+  error?: string;
+  attachments: Array<{ name: string; contentType: string; path: string }>;
 }
 
 export interface ProgressEvent {
@@ -54,6 +65,41 @@ export function sanitizeEvent(raw: unknown): ProgressEvent | null {
   };
 }
 
+const CONTENT_TYPE = /^[a-z]+\/[a-z0-9.+-]+$/;
+const MAX_ERROR = 16 * 1024;
+
+/** A reporter attachment kept only with a bounded name and type and a relative path that cannot leave its folder. */
+function attachment(raw: unknown): Attempt["attachments"] {
+  const { name, contentType, path } = (raw ?? {}) as Record<string, unknown>;
+  if (typeof name !== "string" || !name || name.length > 200 || /[\u0000-\u001f\u007f]/.test(name)) return [];
+  if (typeof contentType !== "string" || contentType.length > 100 || !CONTENT_TYPE.test(contentType)) return [];
+  if (typeof path !== "string" || !path || path.length > 500 || /[\u0000-\u001f\u007f]/.test(path)) return [];
+  // Absolute (POSIX, UNC, drive letter) or with a `..` segment under either separator: refused.
+  if (/^(?:[/\\]|[A-Za-z]:)/.test(path) || path.split(/[/\\]/).includes("..")) return [];
+  return [{ name, contentType, path }];
+}
+
+function attempts(value: unknown): Attempt[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.slice(0, 20).flatMap((raw): Attempt[] => {
+    const item = (raw ?? {}) as Record<string, unknown>;
+    const number = item.attempt;
+    if (typeof number !== "number" || !Number.isInteger(number) || number < 1 || number > 20) return [];
+    if (item.status !== "passed" && item.status !== "failed" && item.status !== "skipped") return [];
+    const attempt: Attempt = {
+      attempt: number,
+      status: item.status,
+      attachments: Array.isArray(item.attachments) ? item.attachments.slice(0, 20).flatMap(attachment) : [],
+    };
+    const error =
+      item.status === "failed" && typeof item.error === "string"
+        ? item.error.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "")
+        : "";
+    if (error.trim() && error.length <= MAX_ERROR) attempt.error = error;
+    return [attempt];
+  });
+}
+
 /** Reads a CTRF report (ours or any tool's) into case results. Unknown statuses count as skipped. */
 export function parseCtrf(source: unknown): CaseResult[] {
   const tests = (source as { results?: { tests?: unknown } })?.results?.tests;
@@ -63,7 +109,9 @@ export function parseCtrf(source: unknown): CaseResult[] {
     const extra = (raw.extra ?? {}) as Record<string, unknown>;
     const status: CaseStatus = raw.status === "passed" || raw.status === "failed" ? raw.status : "skipped";
     const errorCode = ERROR_CODES.has(extra.errorCode as string) ? (extra.errorCode as string) : status === "failed" ? "assertion-failed" : null;
+    const tries = attempts(extra.attempts);
     return {
+      ...(tries ? { attempts: tries } : {}),
       caseId: typeof extra.caseId === "string" && CASE_ID.test(extra.caseId) ? extra.caseId : "CASE-" + String(index).padStart(12, "0"),
       title: text(raw.name, 240) ?? "unknown",
       file: text(raw.filePath, 500) ?? null,

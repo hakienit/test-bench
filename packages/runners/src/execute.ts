@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { safeEnvironment } from "@test-bench/core";
+import { safeEnvironment, textArtifact } from "@test-bench/core";
 import { runConfined, unlockTree, writeRunEnv } from "./confined.ts";
 import { readContained } from "./contained.ts";
 import { MAX_REPORT_BYTES } from "./junit.ts";
@@ -42,11 +42,18 @@ export interface RunOutcome {
   errorCode: string | null;
   exitCode: number | null;
   results: CaseResult[];
+  /** What the run printed, progress lines excluded: redacted, then cut to the text artifact limit; "" when nothing. */
+  logs: { stdout: string; stderr: string };
+  /** False when the run container was not confirmed gone: nothing in its folders may be read or deleted then. */
+  artifactsReadable: boolean;
 }
 
 const PREFIX = "TEST_BENCH_PROGRESS:";
 const REPORTERS = resolve(dirname(fileURLToPath(import.meta.url)), "../reporters");
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+/** Raw output kept per stream for the log artifacts; redaction runs on the whole text before textArtifact cuts it. */
+const MAX_LOG_BYTES = 4 * 1024 * 1024;
+const NO_LOGS = { stdout: "", stderr: "" };
 
 const TOOLS: Record<RunnerKind, [pkg: string, entry: string]> = {
   vitest: ["vitest", "vitest.mjs"],
@@ -95,9 +102,9 @@ function redactStrings(value: unknown, redact: (text: string) => string): unknow
 
 export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
   const tool = resolveTool(spec.kind, spec.cwd);
-  if (!tool) return { status: "error", errorCode: "tool-not-installed", exitCode: null, results: [] };
+  if (!tool) return { status: "error", errorCode: "tool-not-installed", exitCode: null, results: [], logs: NO_LOGS, artifactsReadable: true };
   if (!(await stat(spec.cwd).then((s) => s.isDirectory(), () => false)))
-    return { status: "error", errorCode: "working-dir-missing", exitCode: null, results: [] };
+    return { status: "error", errorCode: "working-dir-missing", exitCode: null, results: [], logs: NO_LOGS, artifactsReadable: true };
 
   await mkdir(spec.scratchDir, { recursive: true, mode: 0o700 });
   await mkdir(spec.artifactsDir, { recursive: true });
@@ -124,9 +131,15 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
     }
 
     const started = Date.now();
-    const onLine = (line: string) => {
+    const output = { stdout: { lines: [] as string[], bytes: 0 }, stderr: { lines: [] as string[], bytes: 0 } };
+    const onLine = (line: string, stream: "stdout" | "stderr") => {
       const at = line.indexOf(PREFIX);
-      if (at === -1) return;
+      if (at === -1) {
+        const kept = output[stream];
+        // One long line is cut too; what lies past 4 MB never reaches the 2 MB artifact.
+        if (kept.bytes < MAX_LOG_BYTES) (kept.lines.push(line.slice(0, MAX_LOG_BYTES - kept.bytes)), (kept.bytes += Buffer.byteLength(line) + 1));
+        return;
+      }
       try {
         const event = sanitizeEvent(redactStrings(JSON.parse(redact(line.slice(at + PREFIX.length))), redact));
         if (event) spec.onEvent(event);
@@ -134,6 +147,16 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
         // Not a complete progress line.
       }
     };
+    // Lines are redacted joined, so a secret that spans a line break (a file secret) is found too.
+    const log = (stream: "stdout" | "stderr") => {
+      const lines = output[stream].lines;
+      return lines.length ? textArtifact(redact(lines.join("\n") + "\n")) : "";
+    };
+    const done = (outcome: Omit<RunOutcome, "logs" | "artifactsReadable">): RunOutcome => ({
+      ...outcome,
+      logs: { stdout: log("stdout"), stderr: log("stderr") },
+      artifactsReadable: !keepScratch,
+    });
     let result: ProcessResult;
     if (spec.confinement) {
       await writeRunEnv(join(spec.scratchDir, "run.env"), env);
@@ -151,7 +174,7 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
         keepScratch = true;
         process.stderr.write(`runner: scratch-kept ${spec.confinement.runId}\n`);
       }
-      if (confined.refused) return { status: "error", errorCode: confined.refused, exitCode: null, results: [] };
+      if (confined.refused) return done({ status: "error", errorCode: confined.refused, exitCode: null, results: [] });
       result = confined;
     } else
       result = await runProcess({ argv: argv(spec, tool), cwd: spec.cwd, env, timeoutMs: spec.timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, signal: spec.signal, onLine });
@@ -172,15 +195,17 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
       if (raw) results = parseCtrf(redactStrings(JSON.parse(redact(raw)), redact));
     }
 
-    if (result.cancelled) return { status: "cancelled", errorCode: "cancelled", exitCode: result.exitCode, results };
-    if (result.timedOut) return { status: "error", errorCode: "timeout", exitCode: result.exitCode, results };
-    if (result.outputLimited) return { status: "error", errorCode: "output-limit", exitCode: result.exitCode, results };
-    if (result.exitCode === null) return { status: "error", errorCode: "spawn-failed", exitCode: null, results };
-    if (result.exitCode === 0) return { status: "passed", errorCode: null, exitCode: 0, results };
+    if (result.cancelled) return done({ status: "cancelled", errorCode: "cancelled", exitCode: result.exitCode, results });
+    if (result.timedOut) return done({ status: "error", errorCode: "timeout", exitCode: result.exitCode, results });
+    if (result.outputLimited) return done({ status: "error", errorCode: "output-limit", exitCode: result.exitCode, results });
+    if (result.exitCode === null) return done({ status: "error", errorCode: "spawn-failed", exitCode: null, results });
+    if (result.exitCode === 0) return done({ status: "passed", errorCode: null, exitCode: 0, results });
     // A non-zero exit without results means the tool failed before running tests (config, build, login).
-    return results.some((item) => item.status === "failed")
-      ? { status: "failed", errorCode: "suite-failed", exitCode: result.exitCode, results }
-      : { status: "error", errorCode: "runner-failed", exitCode: result.exitCode, results };
+    return done(
+      results.some((item) => item.status === "failed")
+        ? { status: "failed", errorCode: "suite-failed", exitCode: result.exitCode, results }
+        : { status: "error", errorCode: "runner-failed", exitCode: result.exitCode, results },
+    );
   } finally {
     if (!keepScratch) {
       if (spec.confinement) await unlockTree(spec.scratchDir);

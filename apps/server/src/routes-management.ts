@@ -56,6 +56,7 @@ import {
   syncShare,
 } from "./share.ts";
 import { createIssue } from "./trackers.ts";
+import { ownerIds, removeOwnerFolders } from "./artifacts.ts";
 
 const ID = "([0-9a-f-]{36})";
 const RUN = "(RUN-[0-9TZ]+-[A-F0-9]{8})";
@@ -153,7 +154,17 @@ export const managementRoutes: Route[] = [
   // Plans, cycles and manual execution
   ["GET", new RegExp(`^/api/v1/projects/${ID}/plans$`), (c, [id]) => listPlans(c.db, id!)],
   ["POST", new RegExp(`^/api/v1/projects/${ID}/plans$`), async (c, [id], r) => createPlan(c.db, id!, await readJson(r)), 201],
-  ["DELETE", new RegExp(`^/api/v1/plans/${ID}$`), (c, [id]) => deletePlan(c.db, id!), 204],
+  [
+    "DELETE",
+    new RegExp(`^/api/v1/plans/${ID}$`),
+    async (c, [id]) => {
+      // The plan's cycles go with it (cascade), and so do their evidence folders.
+      const owners = ownerIds(c.db, { planId: id! });
+      deletePlan(c.db, id!);
+      await removeOwnerFolders(c, owners);
+    },
+    204,
+  ],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/cycles$`), (c, [id]) => listCycles(c.db, id!)],
   [
     "POST",
@@ -175,7 +186,15 @@ export const managementRoutes: Route[] = [
     async (c, [id], r) => recordResults(c.db, id!, ((await readJson(r)).results ?? []) as never),
   ],
   ["POST", new RegExp(`^/api/v1/cycles/${ID}/close$`), (c, [id]) => closeCycle(c.db, id!)],
-  ["DELETE", new RegExp(`^/api/v1/cycles/${ID}$`), (c, [id]) => deleteCycle(c.db, id!), 204],
+  [
+    "DELETE",
+    new RegExp(`^/api/v1/cycles/${ID}$`),
+    async (c, [id]) => {
+      deleteCycle(c.db, id!);
+      await removeOwnerFolders(c, ownerIds(c.db, { cycleId: id! }));
+    },
+    204,
+  ],
   // Run analysis and reports
   ["GET", new RegExp(`^/api/v1/runs/${RUN}/compare$`), (c, [id]) => compareRun(c.db, id!)],
   ["GET", new RegExp(`^/api/v1/runs/${RUN}/gate$`), (c, [id]) => runGate(c.db, id!)],

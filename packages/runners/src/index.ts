@@ -10,10 +10,11 @@ export {
   sweepScratch,
   writeRunEnv,
 } from "./confined.ts";
-export { readContained } from "./contained.ts";
+export { openContained, readContained } from "./contained.ts";
 export { type ProcessResult, runProcess } from "./process.ts";
 export { redactor } from "./redact.ts";
 export {
+  type Attempt,
   type CaseResult,
   type CaseStatus,
   ERROR_CODES,

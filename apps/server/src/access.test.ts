@@ -4,6 +4,7 @@ import { needOf } from "./access.ts";
 import { routes } from "./api.ts";
 import { accountRoutes } from "./routes-accounts.ts";
 import { agentRoutes } from "./routes-agent.ts";
+import { artifactRoutes } from "./routes-artifacts.ts";
 import { dashboardRoutes } from "./routes-dashboard.ts";
 import { managementRoutes } from "./routes-management.ts";
 import { reportRoutes } from "./routes-reports.ts";
@@ -77,11 +78,18 @@ const EXPECTED: Record<string, string> = {
   "POST folder-picker": "user",
   "POST projects/:id/repositories/clone": "user",
   "POST repositories/:id/clone/cancel": "user",
+  // TB-059 AC22: evidence reads are for internal members; writes follow manual.execute and runs.start.
+  "GET runs/RUN/artifacts": "view-internal",
+  "DELETE runs/RUN/artifacts/:id": "runs.start",
+  "POST cycles/:id/items/:id/artifacts": "manual.execute",
+  "DELETE cycles/:id/artifacts/:id": "manual.execute",
+  "GET artifacts/:id": "view-internal",
+  "POST artifacts/:id/open": "view-internal",
 };
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {
   const seen: string[] = [];
-  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes]) {
+  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes]) {
     const path = sample(pattern);
     const name = method + " " + path.replaceAll("00000000-0000-4000-8000-000000000000", ":id").replace(/RUN-\w+-\w+/, "RUN");
     const need = needOf(method, path);

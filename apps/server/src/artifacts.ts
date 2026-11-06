@@ -1,0 +1,443 @@
+// Evidence store on disk (TB-059, ADR 0026). Rows live in core; this module registers a run's files, serves, writes and
+// deletes them. Files a run wrote stay in `artifacts/<runId>/` and are only opened through openContained (ADR 0005);
+// Test Bench's own files go to `evidence/runs/<runId>/` and `evidence/cycles/<cycleId>/`, named by the artifact id.
+import { randomUUID } from "node:crypto";
+import type { IncomingMessage } from "node:http";
+import { chmod, type FileHandle, lstat, mkdir, opendir, readdir, realpath, rm, unlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { basename, dirname, join, posix, resolve } from "node:path";
+import {
+  addArtifact,
+  type Artifact,
+  audit,
+  cleanName,
+  caseAtRunStart,
+  cycleItems,
+  type Db,
+  deleteArtifactRow,
+  getArtifact,
+  getCycle,
+  getEnvironment,
+  getRepository,
+  getRun,
+  getSuite,
+  InputError,
+  LIMITS,
+  type NewArtifact,
+  runCode,
+  setRunEvidence,
+  sniffType,
+  textArtifact,
+  transaction,
+} from "@test-bench/core";
+import { openContained, resolveTool } from "@test-bench/runners";
+import { HttpError, readBuffer } from "./http.ts";
+
+/** What registration and the file helpers need from the server. */
+export interface Store {
+  db: Db;
+  dataDir: string;
+}
+
+/** What `registerRun` reads of a run's outcome (`RunOutcome` of @test-bench/runners). */
+export interface RunFiles {
+  results: Array<{
+    caseId: string;
+    title: string;
+    attempts?: Array<{
+      attempt: number;
+      status: string;
+      error?: string;
+      attachments: Array<{ name: string; contentType: string; path: string }>;
+    }>;
+  }>;
+  logs: { stdout: string; stderr: string };
+  artifactsReadable: boolean;
+}
+
+type StoredArtifact = Artifact & { path: string };
+
+const RUN_ID = /^RUN-[0-9TZ]+-[A-F0-9]{8}$/;
+const UUID = /^[0-9a-f-]{36}$/;
+const TEXT = "text/plain; charset=utf-8";
+const DIFF = /^(.*)-(expected|actual|diff)\.png$/i;
+/** The PNG files the folder scan looks at, as the images route did. */
+const MAX_SCAN = 500;
+/** Folder entries a scan reads at most: a run could leave millions. shortcut: PNG files past the first 20,000 entries are not listed. */
+const MAX_VISIT = 20_000;
+const EXTENSIONS: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "application/pdf": "pdf",
+  [TEXT]: "txt",
+};
+/** The largest file of each kind; serving refuses anything bigger. */
+const CAPS: Record<string, number> = {
+  screenshot: LIMITS.screenshot,
+  "visual-diff": LIMITS.screenshot,
+  video: LIMITS.video,
+  trace: LIMITS.trace,
+  file: LIMITS.manualFile,
+  "console-log": LIMITS.text,
+  "network-log": LIMITS.text,
+  log: LIMITS.text,
+  error: LIMITS.text,
+};
+const QUOTA_CODES = new Map([
+  ["body-too-large", 413],
+  ["item-quota-exceeded", 413],
+  ["cycle-quota-exceeded", 413],
+  ["unsupported-type", 415],
+]);
+
+const artifactsDir = (dataDir: string, runId: string) => join(dataDir, "artifacts", runId);
+
+/** Size and type (from the first bytes) of a regular file inside `root`; null for links, FIFOs and paths out of it. */
+async function probe(path: string, root: string): Promise<{ size: number; type: string | null } | null> {
+  const opened = await openContained(path, root, Number.MAX_SAFE_INTEGER);
+  if (!opened) return null;
+  try {
+    const head = Buffer.alloc(Math.min(16, opened.size));
+    const { bytesRead } = await opened.handle.read(head, 0, head.length, 0);
+    return { size: opened.size, type: sniffType(head.subarray(0, bytesRead), basename(path)) };
+  } finally {
+    await opened.handle.close();
+  }
+}
+
+/** The kind a run file is stored as, from the reporter's attachment name and the file's content; null leaves it on disk. */
+function classify(name: string, relativePath: string, type: string | null): Pick<NewArtifact, "kind" | "group" | "variant"> | null {
+  if (name === "trace" && type === "application/zip") return { kind: "trace" };
+  if (name === "video" && type === "video/webm") return { kind: "video" };
+  const diff = DIFF.exec(relativePath);
+  if (diff && type === "image/png") return { kind: "visual-diff", group: diff[1]!, variant: diff[2]!.toLowerCase() as "expected" | "actual" | "diff" };
+  if (type === "image/png" || type === "image/jpeg") return { kind: "screenshot" };
+  return null;
+}
+
+function environmentName(db: Db, id: string | null): string | null {
+  try {
+    return id ? getEnvironment(db, id).name : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The first MAX_SCAN PNG file names (relative, with `/`, sorted) under `root` that are not in `skip`; reads at most `budget` entries. Links are not followed. */
+export async function listPng(root: string, skip: Set<string> = new Set(), budget = MAX_VISIT): Promise<string[]> {
+  const found: string[] = [];
+  const queue = [""];
+  let visited = 0;
+  for (let at = 0; at < queue.length && visited < budget; at++) {
+    const folder = await opendir(join(root, queue[at]!)).catch(() => null);
+    if (!folder) continue;
+    for await (const entry of folder) {
+      if (++visited > budget) break;
+      const name = queue[at]! + entry.name;
+      if (entry.isDirectory()) queue.push(name + "/");
+      else if (entry.name.toLowerCase().endsWith(".png") && !skip.has(name)) found.push(name);
+    }
+  }
+  return found.sort().slice(0, MAX_SCAN);
+}
+
+type Pending = NewArtifact & { file?: string; text?: string };
+
+/**
+ * Registers a finished run's files (called before its final status is written). Attachments are classified and capped
+ * (per file, 2,000 rows, then 500 MB per run: videos first, then traces, then pictures); passed attempts keep no trace or video; failed attempts get
+ * an `error` artifact; stdout and stderr become `log` artifacts. Files not kept are deleted; nothing is moved. When the
+ * run container was not confirmed gone, nothing the run wrote is read: logs only.
+ */
+export async function registerRun(c: Store, runId: string, outcome: RunFiles): Promise<void> {
+  const run = getRun(c.db, runId);
+  const root = artifactsDir(c.dataDir, runId);
+  const base = {
+    projectId: run.projectId,
+    source: "run" as const,
+    runId,
+    environment: environmentName(c.db, run.environmentId),
+    testCommit: runCode(c.db, runId)?.commit ?? null,
+  };
+  const rows: Pending[] = [];
+  const notStored = new Set<string>();
+  const drop = (path: string) => unlink(path).catch(() => undefined);
+
+  if (outcome.artifactsReadable) {
+    const seen = new Set<string>();
+    /** The owner of the first attachment of each folder: PNG files the reporter did not list inherit it. */
+    const folders = new Map<string, Partial<NewArtifact>>();
+    for (const [seq, result] of outcome.results.entries()) {
+      const known = caseAtRunStart(c.db, run.projectId, result.caseId, run.startedAt);
+      for (const attempt of result.attempts ?? []) {
+        const owner = { ...base, resultSeq: seq, attempt: attempt.attempt, caseKey: known.caseKey, caseVersion: known.caseVersion, testTitle: result.title };
+        for (const attachment of attempt.attachments) {
+          if (seen.has(attachment.path)) continue;
+          const file = join(root, attachment.path);
+          const found = await probe(file, root);
+          if (!found) continue;
+          seen.add(attachment.path);
+          const kind = classify(attachment.name, attachment.path, found.type);
+          if (!kind) continue;
+          if (attempt.status === "passed" && (kind.kind === "trace" || kind.kind === "video")) {
+            await drop(file);
+            continue;
+          }
+          if (found.size > CAPS[kind.kind]!) {
+            await drop(file);
+            notStored.add("size");
+            continue;
+          }
+          if (!folders.has(posix.dirname(attachment.path))) folders.set(posix.dirname(attachment.path), owner);
+          rows.push({ ...owner, ...kind, name: basename(attachment.path), type: found.type!, size: found.size, path: `artifacts/${runId}/${attachment.path}`, file });
+        }
+        if (attempt.status === "failed" && attempt.error)
+          rows.push({ ...owner, kind: "error", name: `error-attempt-${attempt.attempt}.txt`, type: TEXT, size: 0, path: "", text: textArtifact(attempt.error) });
+      }
+    }
+    // PNG files no attachment named (a test's own screenshots, other reporters, the old layout).
+    for (const name of await listPng(root, seen)) {
+      const file = join(root, name);
+      const found = await probe(file, root);
+      const kind = found && classify(basename(name), name, found.type);
+      if (!found || !kind) continue;
+      if (found.size > CAPS[kind.kind]!) {
+        await drop(file);
+        notStored.add("size");
+        continue;
+      }
+      rows.push({ ...base, ...folders.get(posix.dirname(name)), ...kind, name: basename(name), type: found.type!, size: found.size, path: `artifacts/${runId}/${name}`, file });
+    }
+  }
+  for (const [stream, text] of [["stdout", outcome.logs.stdout], ["stderr", outcome.logs.stderr]] as const)
+    if (text) rows.push({ ...base, kind: "log", name: stream + ".log", type: TEXT, size: 0, path: "", text: textArtifact(text) });
+  for (const row of rows) if (row.text !== undefined) row.size = Buffer.byteLength(row.text);
+
+  // Over the row cap: logs and errors stay, files go in the order they were found.
+  if (rows.length > LIMITS.runRows) {
+    const keep = new Set([...rows.filter((row) => row.text !== undefined), ...rows.filter((row) => row.text === undefined)].slice(0, LIMITS.runRows));
+    for (const row of rows) if (!keep.has(row) && row.file) await drop(row.file);
+    rows.splice(0, rows.length, ...rows.filter((row) => keep.has(row)));
+    notStored.add("count");
+  }
+  // Over the run's cap: the largest videos first, then traces, then screenshots and diffs, until it fits.
+  let total = rows.reduce((sum, row) => sum + row.size, 0);
+  for (const kind of ["video", "trace", "screenshot", "visual-diff"]) {
+    for (const row of rows.filter((item) => item.kind === kind).sort((a, b) => b.size - a.size)) {
+      if (total <= LIMITS.run) break;
+      rows.splice(rows.indexOf(row), 1);
+      await drop(row.file!);
+      total -= row.size;
+      notStored.add("size");
+    }
+  }
+
+  const own = join(c.dataDir, "evidence", "runs", runId);
+  for (const row of rows) {
+    if (row.text === undefined) continue;
+    row.id = randomUUID();
+    row.path = `evidence/runs/${runId}/${row.id}.txt`;
+    await mkdir(own, { recursive: true });
+    await writeFile(join(c.dataDir, row.path), row.text, { flag: "wx" });
+  }
+  // The mark first: when the run was already registered nothing is inserted, and the texts just written go again.
+  const marked = transaction(c.db, () => {
+    if (!setRunEvidence(c.db, runId, { notStored: [...notStored], ...(outcome.artifactsReadable ? {} : { kept: true as const }) })) return false;
+    for (const row of rows) addArtifact(c.db, row);
+    return true;
+  });
+  if (!marked) for (const row of rows) if (row.text !== undefined) await unlink(join(c.dataDir, row.path)).catch(() => undefined);
+}
+
+/**
+ * A finished run whose files were never registered (made before TB-059, or cut by a restart): its PNG files as the images
+ * route listed them, metadata unknown, nothing moved or deleted. Registered once: the first call to mark the run wins.
+ */
+export async function legacyScan(c: Store & { runs: { images(runId: string): Promise<Array<{ name: string; path: string }>> } }, runId: string): Promise<void> {
+  const run = getRun(c.db, runId);
+  const root = artifactsDir(c.dataDir, runId);
+  const rows: NewArtifact[] = [];
+  const notStored = new Set<string>();
+  for (const image of await c.runs.images(runId)) {
+    const found = await probe(image.path, root);
+    const kind = found && classify(basename(image.name), image.name, found.type);
+    if (!found || !kind) continue;
+    if (found.size > CAPS[kind.kind]!) {
+      notStored.add("size");
+      continue;
+    }
+    rows.push({ projectId: run.projectId, source: "run", runId, ...kind, name: basename(image.name), type: found.type!, size: found.size, path: `artifacts/${runId}/${image.name}` });
+  }
+  transaction(c.db, () => {
+    if (setRunEvidence(c.db, runId, { notStored: [...notStored] })) for (const row of rows) addArtifact(c.db, row);
+  });
+}
+
+/** Opens the artifact's file if it is a regular file inside its owner's folder (built from validated ids, never the path). */
+async function openFile(c: Store, artifact: StoredArtifact): Promise<{ handle: FileHandle; size: number; file: string } | null> {
+  const owners = [
+    ...(artifact.runId && RUN_ID.test(artifact.runId) ? [`artifacts/${artifact.runId}`, `evidence/runs/${artifact.runId}`] : []),
+    ...(artifact.cycleId && UUID.test(artifact.cycleId) ? [`evidence/cycles/${artifact.cycleId}`] : []),
+  ];
+  const owner = owners.find((folder) => artifact.path.startsWith(folder + "/"));
+  if (!owner) return null;
+  const file = join(c.dataDir, artifact.path);
+  const opened = await openContained(file, join(c.dataDir, owner), CAPS[artifact.kind] ?? 0);
+  return opened && { ...opened, file };
+}
+
+/** The file of `artifacts/:id`, streamed by handleApi. */
+export async function openArtifact(c: Store, id: string): Promise<{ artifact: StoredArtifact; handle: FileHandle; size: number; file: string }> {
+  const artifact = getArtifact(c.db, id);
+  const opened = await openFile(c, artifact);
+  if (!opened) throw new HttpError(404, "not-found");
+  return { artifact, ...opened };
+}
+
+/** Unlinks the artifact's file after the contained check; a link or a file out of its folder is left alone. */
+export async function removeArtifactFile(c: Store, artifact: StoredArtifact): Promise<void> {
+  const opened = await openFile(c, artifact);
+  if (!opened) return;
+  await opened.handle.close();
+  await unlink(opened.file).catch(() => undefined);
+}
+
+/** A delete of a run's or a cycle's own artifact: the row and its audit entry in one transaction, then the file. */
+export async function deleteArtifact(c: Store, artifact: StoredArtifact, owner: { runId: string } | { cycleId: string }): Promise<void> {
+  transaction(c.db, () => {
+    deleteArtifactRow(c.db, artifact.id);
+    audit(c.db, "artifact.delete", artifact.id, { projectId: artifact.projectId, ...owner, caseKey: artifact.caseKey, name: artifact.name, size: artifact.size });
+  });
+  await removeArtifactFile(c, artifact);
+}
+
+/**
+ * A tester's file on a cycle item. Everything that needs no body is checked before the body is read (the order of the
+ * contract); the caps are checked again with the insert in one transaction. The file is written first, under the
+ * artifact id, and removed when the insert is refused.
+ */
+export async function storeUpload(c: Store & { user?: { username: string } }, cycleId: string, caseId: string, request: IncomingMessage): Promise<Artifact> {
+  const cycle = getCycle(c.db, cycleId);
+  // shortcut: reads every item of the cycle (fine for hundreds); a core lookup of one item if cycles grow to thousands.
+  if (!cycleItems(c.db, cycleId).some((item) => item.caseId === caseId)) throw new HttpError(404, "not-found");
+  if (cycle.status === "closed") throw new InputError("cycle", "cycle-closed");
+  const q = new URL(request.url ?? "", "http://local").searchParams;
+  const kind = q.get("kind");
+  if (kind !== "screenshot" && kind !== "file") throw new InputError("kind", "kind-invalid");
+  const stepText = q.get("step");
+  if (stepText !== null && stepText !== "" && (!/^\d{1,3}$/.test(stepText) || Number(stepText) < 1 || Number(stepText) > 500)) throw new InputError("step", "invalid");
+  const step = stepText ? Number(stepText) : null;
+  const name = cleanName(q.get("name") ?? "");
+  const body = await readBuffer(request, LIMITS.manualFile);
+  if (!body.length) throw new InputError("file", "empty-file");
+  const type = sniffType(body, name);
+  if (!type || !EXTENSIONS[type] || (kind === "screenshot" && !type.startsWith("image/"))) throw new HttpError(415, "unsupported-type");
+
+  const id = randomUUID();
+  const path = `evidence/cycles/${cycleId}/${id}.${EXTENSIONS[type]}`;
+  const file = join(c.dataDir, path);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, body, { flag: "wx" });
+  try {
+    return transaction(c.db, () => {
+      const artifact = addArtifact(c.db, {
+        id,
+        projectId: cycle.projectId,
+        source: "manual",
+        kind,
+        cycleId,
+        caseId,
+        step,
+        name,
+        type,
+        size: body.length,
+        path,
+        createdBy: c.user?.username ?? null,
+      });
+      audit(c.db, "artifact.upload", id, { projectId: cycle.projectId, cycleId, caseKey: artifact.caseKey, name: artifact.name, size: artifact.size });
+      return artifact;
+    });
+  } catch (failure) {
+    await unlink(file).catch(() => undefined);
+    const status = failure instanceof InputError ? QUOTA_CODES.get(failure.code) : undefined;
+    throw status ? new HttpError(status, (failure as InputError).code) : failure;
+  }
+}
+
+/**
+ * The runs and cycles whose folders go with a project, a plan or a cycle; read before the rows are deleted. A run whose
+ * container was never confirmed gone is `keptRunIds`: its own folder under `artifacts/` may still be written by the run,
+ * so it is neither unlocked nor removed here (an operator's sweep, slice d); Test Bench's own `evidence/runs/` folder goes.
+ */
+export function ownerIds(db: Db, scope: { projectId: string } | { planId: string } | { cycleId: string }): { runIds: string[]; keptRunIds: string[]; cycleIds: string[] } {
+  const ids = (sql: string, value: string) => (db.prepare(sql).all(value) as Array<{ id: string }>).map((row) => row.id);
+  if ("cycleId" in scope) return { runIds: [], keptRunIds: [], cycleIds: [scope.cycleId] };
+  if ("planId" in scope) return { runIds: [], keptRunIds: [], cycleIds: ids("SELECT id FROM cycles WHERE plan_id = ?", scope.planId) };
+  return {
+    runIds: ids("SELECT id FROM runs WHERE project_id = ?", scope.projectId),
+    keptRunIds: ids("SELECT id FROM runs WHERE project_id = ? AND json_extract(evidence, '$.kept') = 1", scope.projectId),
+    cycleIds: ids("SELECT id FROM cycles WHERE project_id = ?", scope.projectId),
+  };
+}
+
+// The runners' unlockTree, which is not exported: a run may leave folders without owner permissions; links are not followed.
+async function unlock(root: string): Promise<void> {
+  const info = await lstat(root).catch(() => null);
+  if (!info?.isDirectory()) return;
+  await chmod(root, 0o700).catch(() => undefined);
+  for (const name of await readdir(root).catch(() => [] as string[])) await unlock(join(root, name));
+}
+
+/**
+ * Removes the folders of deleted runs and cycles. Folder names come from validated ids, never from stored paths; `rm`
+ * removes links without following them. A failure is logged by id only and leaves the files for slice d's sweep.
+ */
+export async function removeOwnerFolders(c: { dataDir: string; runs: { confined: boolean } }, owners: { runIds: string[]; keptRunIds?: string[]; cycleIds: string[] }): Promise<void> {
+  const kept = new Set(owners.keptRunIds);
+  for (const id of kept) process.stderr.write(`artifacts: left-in-place ${id}\n`);
+  const folders = [
+    ...owners.runIds.filter((id) => RUN_ID.test(id)).flatMap((id) => [...(kept.has(id) ? [] : [artifactsDir(c.dataDir, id)]), join(c.dataDir, "evidence", "runs", id)]),
+    ...owners.cycleIds.filter((id) => UUID.test(id)).map((id) => join(c.dataDir, "evidence", "cycles", id)),
+  ];
+  for (const folder of folders) {
+    try {
+      if (c.runs.confined) await unlock(folder);
+      await rm(folder, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      process.stderr.write(`artifacts: remove-failed ${basename(folder)}\n`);
+    }
+  }
+}
+
+/**
+ * The static trace viewer of the run's own Playwright (ADR 0027): the suite's repository and working folder, as a run
+ * resolves the tool, then `playwright-core/lib/vite/traceViewer`. Null when any step is missing (internal to Playwright,
+ * so a later version may move it).
+ */
+export async function traceViewerDir(db: Db, runId: string): Promise<string | null> {
+  try {
+    const run = getRun(db, runId);
+    const suite = run.suiteId ? getSuite(db, run.suiteId) : null;
+    if (suite?.kind !== "playwright" || !suite.repositoryId) return null;
+    const tool = resolveTool("playwright", resolve(getRepository(db, suite.repositoryId).location, suite.workingDir));
+    if (!tool) return null;
+    const find = (from: string, name: string) => {
+      try {
+        return createRequire(from).resolve(name + "/package.json");
+      } catch {
+        return null;
+      }
+    };
+    // pnpm puts a package's dependencies beside its real folder only: @playwright/test -> playwright -> playwright-core.
+    const from = await realpath(tool);
+    const via = find(from, "playwright");
+    const core = find(from, "playwright-core") ?? (via && find(await realpath(via), "playwright-core"));
+    if (!core) return null;
+    const viewer = join(dirname(await realpath(core)), "lib", "vite", "traceViewer");
+    return (await lstat(join(viewer, "index.html")).catch(() => null))?.isFile() ? viewer : null;
+  } catch {
+    return null;
+  }
+}

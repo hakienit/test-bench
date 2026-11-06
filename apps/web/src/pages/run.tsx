@@ -30,12 +30,13 @@ import { ExportDialog } from "../export-dialog";
 import { shortcutsOn } from "../shell/shortcuts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
+import { Evidence, VisualDiffs } from "./run-evidence";
 import { href, navigate } from "../router";
 import { ago, CodeWarnings, duration, runTag, usePolling } from "../run-ui";
 
 const PAGE = 50;
 type Filter = "all" | "failed" | "flaky" | "passed" | "skipped" | "queued";
-const VIEWS = ["overview", "results", "errors", "log", "screenshots"] as const;
+const VIEWS = ["overview", "results", "errors", "log", "evidence"] as const;
 type View = (typeof VIEWS)[number];
 
 const typing = (target: EventTarget | null) =>
@@ -43,7 +44,7 @@ const typing = (target: EventTarget | null) =>
 
 /** Draft 1 frames (c) live and (d) finished: one page per run, a live view while it runs. */
 export function RunPage({ runId, query }: { runId: string; query?: URLSearchParams }) {
-  const { hosted, can } = useMe();
+  const { hosted, can, user } = useMe();
   const run = useResource(() => runsApi.run(runId), runId);
   const data = run.data;
   const live = data?.status === "queued" || data?.status === "running";
@@ -70,7 +71,10 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
   const [filter, setFilter] = useState<Filter>("all");
   // The tab comes from the URL, so an unknown one falls back rather than rendering an empty body.
   const tab = query?.get("tab");
-  const [view, setView] = useState<View>(VIEWS.find((known) => known === tab) ?? "overview");
+  const [chosen, setView] = useState<View>(VIEWS.find((known) => known === tab) ?? "overview");
+  // Evidence is for finished runs and internal members; the server refuses external accounts too.
+  const evidenceOn = !live && !(hosted && user?.kind === "external");
+  const view: View = chosen === "evidence" && !evidenceOn ? "overview" : chosen;
   const [follow, setFollow] = useState(true);
   const [failure, setFailure] = useState<string>();
   const [defect, setDefect] = useState<{ caseId: string; title: string; message: string | null } | null>(null);
@@ -172,7 +176,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
                 { id: "results", label: "Results" },
                 { id: "errors", label: data.failed ? `Errors ${data.failed}` : "Errors" },
                 { id: "log", label: "Log" },
-                ...(live ? [] : [{ id: "screenshots", label: "Screenshots" }]),
+                ...(evidenceOn ? [{ id: "evidence", label: "Evidence" }] : []),
               ]}
             />
           </div>
@@ -226,7 +230,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
         ))}
       {view === "errors" && <Errors run={data} live={live} focusCase={query?.get("case") ?? null} onRerun={rerun} onDefect={setDefect} />}
       {view === "log" && <Log events={events.data ?? []} follow={follow} onFollow={setFollow} />}
-      {view === "screenshots" && <Screenshots runId={runId} />}
+      {view === "evidence" && <Evidence key={runId} runId={runId} status={data.status} />}
 
       <DefectDialog projectId={data.projectId} runId={runId} item={defect} onClose={() => setDefect(null)} />
       <QuarantineDialog projectId={data.projectId} caseId={quarantine} onClose={() => setQuarantine(null)} onSaved={() => setGateVersion((value) => value + 1)} />
@@ -760,7 +764,7 @@ function Errors({
   const comparison = useResource(() => (live ? Promise.resolve(null) : testApi.compare(run.id)), run.id + run.status);
   const failed = useResource(() => runsApi.results(run.id, { status: "failed", limit: 500 }), run.id + run.status + "failed");
   const flaky = useResource(() => runsApi.results(run.id, { status: "flaky", limit: 200 }), run.id + run.status + "flaky");
-  const images = useResource(() => (live ? Promise.resolve([]) : runsApi.images(run.id)), run.id + run.status + "images");
+  const evidence = useResource(() => (live ? Promise.resolve(null) : runsApi.artifacts(run.id, { limit: 500 })), run.id + run.status + "evidence");
   const groups = comparison.data?.groups ?? [];
   const initial = Math.max(0, focusCase ? groups.findIndex((group) => group.cases.some((item) => item.caseId === focusCase)) : 0);
   const [chosen, setChosen] = useState<number | null>(null);
@@ -768,7 +772,9 @@ function Errors({
   const group = groups[index];
   const byCase = new Map((failed.data?.items ?? []).map((item) => [item.caseId, item]));
   const first = group ? byCase.get(group.cases[0]!.caseId) : undefined;
-  const shots = group ? (images.data ?? []).filter((image) => group.cases.some((item) => image.name.includes(item.caseId.replace(/-[A-F0-9]{6}$/, "")))) : [];
+  // Visual-diff files of the failed results in this group.
+  const seqs = new Set(group?.cases.map((item) => byCase.get(item.caseId)?.seq));
+  const shots = (evidence.data?.items ?? []).filter((item) => item.kind === "visual-diff" && item.resultSeq !== null && seqs.has(item.resultSeq));
 
   if (live)
     return (
@@ -877,9 +883,7 @@ function Errors({
           {shots.length > 0 && (
             <>
               <SectionLabel>Expected vs actual</SectionLabel>
-              {[...groupImages(shots)].slice(0, 3).map(([key, items]) => (
-                <ImageGroup key={key} runId={run.id} name={key} items={items} />
-              ))}
+              <VisualDiffs items={shots} max={3} />
             </>
           )}
           <div className="mt-1 flex flex-wrap gap-2">
@@ -898,91 +902,6 @@ function Errors({
           </div>
         </section>
       )}
-    </div>
-  );
-}
-
-type Image = { index: number; name: string; kind: string };
-
-/** Playwright writes name-expected.png, name-actual.png and name-diff.png for a failed comparison. */
-export function groupImages(images: Array<{ index: number; name: string }>) {
-  const groups = new Map<string, Image[]>();
-  for (const image of images) {
-    const match = /^(.*)-(expected|actual|diff)\.png$/.exec(image.name);
-    const key = match ? match[1]! : image.name;
-    groups.set(key, [...(groups.get(key) ?? []), { index: image.index, name: image.name, kind: match?.[2] ?? "screenshot" }]);
-  }
-  return groups;
-}
-
-const imageUrl = (runId: string, index: number) => `/api/v1/runs/${runId}/images/${index}`;
-
-/** Expected and actual stacked; the slider (or arrow keys) moves the edge between them (Draft 1). */
-function CompareImages({ runId, name, expected, actual }: { runId: string; name: string; expected: Image; actual: Image }) {
-  const [position, setPosition] = useState(50);
-  return (
-    <figure className="flex flex-col gap-1.5">
-      <div className="relative overflow-hidden rounded-lg border border-border">
-        <img src={imageUrl(runId, actual.index)} alt={"Actual screenshot " + name} className="block h-auto w-full max-w-full" />
-        <img
-          src={imageUrl(runId, expected.index)}
-          alt={"Expected screenshot " + name}
-          className="absolute inset-0 block h-full w-full object-cover object-left-top"
-          style={{ clipPath: `inset(0 ${100 - position}% 0 0)` }}
-        />
-        <span aria-hidden="true" className="absolute inset-y-0 w-0.5 bg-accent" style={{ left: position + "%" }} />
-      </div>
-      <label className="flex items-center gap-2.5 text-[11px] text-fg-muted">
-        Expected
-        <input
-          type="range"
-          min={0}
-          max={100}
-          value={position}
-          onChange={(event) => setPosition(Number(event.currentTarget.value))}
-          aria-valuetext={`${position}% expected, ${100 - position}% actual`}
-          className="flex-1 accent-[var(--tb-accent)]"
-        />
-        Actual
-      </label>
-    </figure>
-  );
-}
-
-function ImageGroup({ runId, name, items }: { runId: string; name: string; items: Image[] }) {
-  const expected = items.find((item) => item.kind === "expected");
-  const actual = items.find((item) => item.kind === "actual");
-  const rest = expected && actual ? items.filter((item) => item !== expected && item !== actual) : items;
-  return (
-    <div className="flex flex-col gap-2.5">
-      <span className="font-mono text-[11px] [overflow-wrap:anywhere] text-fg-muted">{name}</span>
-      {expected && actual && <CompareImages runId={runId} name={name} expected={expected} actual={actual} />}
-      {rest.length > 0 && (
-        <div className="grid gap-3 md:grid-cols-3">
-          {rest.map((item) => (
-            <figure key={item.index} className="flex flex-col gap-1">
-              <figcaption className="text-[11px] font-bold text-fg-muted capitalize">{item.kind}</figcaption>
-              <img src={imageUrl(runId, item.index)} alt={item.kind + " screenshot " + name} loading="lazy" className="h-auto max-w-full rounded-lg border border-border" />
-            </figure>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Screenshots({ runId }: { runId: string }) {
-  const images = useResource(() => runsApi.images(runId), runId);
-  const groups = groupImages(images.data ?? []);
-  if (!groups.size)
-    return <Panel>{images.loading ? <Loading /> : <EmptyState>This run left no screenshots.</EmptyState>}</Panel>;
-  return (
-    <div className="flex flex-col gap-3.5">
-      {[...groups].map(([key, items]) => (
-        <Panel key={key}>
-          <ImageGroup runId={runId} name={key} items={items} />
-        </Panel>
-      ))}
     </div>
   );
 }

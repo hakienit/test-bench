@@ -49,10 +49,9 @@ export interface Requirement {
 
 type Row = Record<string, string | number | null>;
 
-function toCase(db: Db, row: Row): TestCase {
-  const keys = db
-    .prepare("SELECT r.key FROM case_requirements cr JOIN requirements r ON r.id = cr.requirement_id WHERE cr.case_id = ? ORDER BY r.key")
-    .all(row.id as string) as Array<{ key: string }>;
+const REQUIREMENT_KEYS = "SELECT cr.case_id, r.key FROM case_requirements cr JOIN requirements r ON r.id = cr.requirement_id";
+
+function toCase(row: Row, keys: string[]): TestCase {
   return {
     id: row.id as string,
     projectId: row.project_id as string,
@@ -68,7 +67,7 @@ function toCase(db: Db, row: Row): TestCase {
     status: row.status as string,
     source: row.source as TestCase["source"],
     version: row.version as number,
-    requirementKeys: keys.map((item) => item.key),
+    requirementKeys: keys,
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
     updatedBy: (row.updated_by as string | null) ?? "",
@@ -154,15 +153,21 @@ export function listCases(
     where.push("(key LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\')");
     values.push(like, like);
   }
-  return (db.prepare("SELECT * FROM cases WHERE " + where.join(" AND ") + " ORDER BY folder, key").all(...values) as Row[]).map(
-    (row) => toCase(db, row),
-  );
+  const rows = db.prepare("SELECT * FROM cases WHERE " + where.join(" AND ") + " ORDER BY folder, key").all(...values) as Row[];
+  // One query for every listed case's requirement keys, not one per row.
+  const keys = new Map<string, string[]>();
+  for (const { case_id, key } of db
+    .prepare(REQUIREMENT_KEYS + " WHERE cr.case_id IN (SELECT id FROM cases WHERE " + where.join(" AND ") + ") ORDER BY r.key")
+    .all(...values) as Array<{ case_id: string; key: string }>)
+    keys.set(case_id, [...(keys.get(case_id) ?? []), key]);
+  return rows.map((row) => toCase(row, keys.get(row.id as string) ?? []));
 }
 
 export function getCase(db: Db, id: string): TestCase {
   const row = db.prepare("SELECT * FROM cases WHERE id = ?").get(id) as Row | undefined;
   if (!row) throw new NotFoundError("case");
-  return toCase(db, row);
+  const keys = db.prepare(REQUIREMENT_KEYS + " WHERE cr.case_id = ? ORDER BY r.key").all(id) as Array<{ key: string }>;
+  return toCase(row, keys.map((item) => item.key));
 }
 
 export function createCase(db: Db, projectId: string, input: Record<string, unknown>, source: TestCase["source"] = "manual"): TestCase {

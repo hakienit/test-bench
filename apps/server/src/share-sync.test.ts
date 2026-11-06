@@ -717,7 +717,7 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
       seeded["OLD-02"] = { id: two.id, version: 1 };
       for (const sql of [
         "DROP TABLE IF EXISTS repository_clones", "DROP TABLE IF EXISTS share_state", "DROP TABLE IF EXISTS share_folders", "DROP INDEX IF EXISTS cases_share",
-        "ALTER TABLE cases DROP COLUMN share_id", "ALTER TABLE cases DROP COLUMN updated_by", "ALTER TABLE case_versions DROP COLUMN author",
+        "ALTER TABLE cases DROP COLUMN share_id", "ALTER TABLE cases DROP COLUMN updated_by", "ALTER TABLE case_versions DROP COLUMN author", "DROP TABLE IF EXISTS artifacts", "ALTER TABLE runs DROP COLUMN evidence",
       ])
         try {
           db.exec(sql);

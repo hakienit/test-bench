@@ -161,7 +161,7 @@
         "Results",
         "Errors",
         "Log",
-        "Screenshots"
+        "Evidence"
       ],
       "buttons": [
         "More",
@@ -936,7 +936,7 @@
         "Results",
         "Errors",
         "Log",
-        "Screenshots"
+        "Evidence"
       ],
       "buttons": [
         "More",
@@ -1697,7 +1697,7 @@
         "Results",
         "Errors",
         "Log",
-        "Screenshots"
+        "Evidence"
       ],
       "buttons": [
         "More",
@@ -2342,7 +2342,7 @@
         "Results",
         "Errors",
         "Log",
-        "Screenshots"
+        "Evidence"
       ],
       "buttons": [
         "More",
@@ -2902,8 +2902,7 @@
         "Overview",
         "Results",
         "Errors",
-        "Log",
-        "Screenshots"
+        "Log"
       ],
       "buttons": [
         "More",

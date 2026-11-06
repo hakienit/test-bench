@@ -371,8 +371,9 @@ function main(options) {
       prepareRepo(B, A);
       const now = expectStatus(api("GET", `/api/v1/runs/${legacy.id}`, { cookie: B.cookie }), 200, "legacy run after");
       const items = results(legacy.id, B.cookie);
-      const images = expectStatus(api("GET", `/api/v1/runs/${legacy.id}/images`, { cookie: B.cookie }), 200, "legacy images after");
-      const picture = images.length ? api("GET", `/api/v1/runs/${legacy.id}/images/0`, { cookie: B.cookie }) : null;
+      // TB-059 (criterion 7): the older run's PNG files are registered on their first list; no file moves.
+      const images = expectStatus(api("GET", `/api/v1/runs/${legacy.id}/artifacts`, { cookie: B.cookie }), 200, "legacy artifacts after").items.filter((item) => item.kind === "screenshot" || item.kind === "visual-diff");
+      const picture = images.length ? api("GET", `/api/v1/artifacts/${images[0].id}`, { cookie: B.cookie }) : null;
       const events = expectStatus(api("GET", `/api/v1/runs/${legacy.id}/events`, { cookie: B.cookie }), 200, "legacy events after").length;
       note(
         "PRB21",
@@ -412,8 +413,8 @@ function main(options) {
       const problems = [];
       const events = expectStatus(api("GET", `/api/v1/runs/${a.run.id}/events`, { cookie: A.cookie }), 200, "events");
       if (!events.some((event) => event.code === "test-finished")) problems.push("no test-finished event");
-      const images = expectStatus(api("GET", `/api/v1/runs/${a.run.id}/images`, { cookie: A.cookie }), 200, "images");
-      const picture = images.length ? api("GET", `/api/v1/runs/${a.run.id}/images/0`, { cookie: A.cookie }) : null;
+      const images = expectStatus(api("GET", `/api/v1/runs/${a.run.id}/artifacts`, { cookie: A.cookie }), 200, "artifacts").items.filter((item) => item.kind === "screenshot" || item.kind === "visual-diff");
+      const picture = images.length ? api("GET", `/api/v1/artifacts/${images[0].id}`, { cookie: A.cookie }) : null;
       if (!picture || picture.status !== 200 || picture.raw.subarray(1, 4).toString() !== "PNG") problems.push("the artifact image does not come back");
       const everything = JSON.stringify([events, a.items, expectStatus(api("GET", `/api/v1/runs/${a.run.id}`, { cookie: A.cookie }), 200, "run")]);
       for (const [name, value] of [["PROBE_X", A.x], ["PROBE_FILE", A.file], ["PROBE_Y", A.y], ["other canary", B.canary], ["own canary", A.canary]])
@@ -699,7 +700,7 @@ function main(options) {
         const done = await waitRun(run.id, S.cookie, 420_000);
         const items = results(run.id, S.cookie);
         const ids = items.map((item) => item.caseId).sort();
-        const images = kind === "playwright" ? expectStatus(api("GET", `/api/v1/runs/${run.id}/images`, { cookie: S.cookie }), 200, "images").length : 0;
+        const images = kind === "playwright" ? expectStatus(api("GET", `/api/v1/runs/${run.id}/artifacts`, { cookie: S.cookie }), 200, "artifacts").items.filter((item) => item.kind === "screenshot" || item.kind === "visual-diff").length : 0;
         const detail = `${name} run ${run.id}: ${done.status}${done.errorCode ? "/" + done.errorCode : ""}, ${done.passed}/${done.total} passed, cases ${ids.join(",")}, ${images} image(s)`;
         note(`PRB15-${name}`, done.status === "passed" && JSON.stringify(ids) === JSON.stringify(want) && items.every((item) => item.status === "passed") && (kind !== "playwright" || images >= 1), detail);
       }

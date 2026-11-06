@@ -1,6 +1,6 @@
 // The server process (ADR 0016): started on the bundled Node, spoken to over Node's IPC channel.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 export interface Ready {
   /** `http://127.0.0.1:<port>`, no path. */
@@ -103,6 +103,18 @@ export class Server {
       void pick()
         .catch(() => null)
         .then((path) => this.child.connected && this.child.send({ type: "picked-folder", id: m.id, path }, () => undefined));
+    });
+  }
+
+  /**
+   * Answers the server's `open-trace` messages (ADR 0027): `viewer` is the viewer folder, `trace` the trace file, both
+   * absolute paths. `open` checks the files itself; nothing is sent back.
+   */
+  onOpenTrace(open: (viewer: string, trace: string) => void) {
+    this.child.on("message", (message) => {
+      const m = message as { type?: unknown; viewer?: unknown; trace?: unknown };
+      if (m?.type !== "open-trace" || typeof m.viewer !== "string" || typeof m.trace !== "string" || !isAbsolute(m.viewer) || !isAbsolute(m.trace)) return;
+      open(m.viewer, m.trace);
     });
   }
 

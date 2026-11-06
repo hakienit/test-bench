@@ -181,6 +181,9 @@ if (publicOrigin === undefined) {
 }
 // Local, started by the desktop shell: its native folder dialog over the IPC channel (TB-042).
 const picker = publicOrigin === undefined && process.send ? shellFolderPicker((message) => process.connected && (process.send!(message), true)) : null;
+// Local, started by the desktop shell: the shell opens a trace in the project's own viewer (ADR 0027); no answer comes back.
+const openTrace =
+  publicOrigin === undefined && process.send ? (viewer: string, trace: string) => process.connected && (process.send!({ type: "open-trace", viewer, trace }), true) : undefined;
 const agent = new AgentManager(db, vault, runs, dataDir);
 if (values["insecure-agent-scripts"]) {
   const dir = resolve(values["insecure-agent-scripts"]);
@@ -214,6 +217,7 @@ const { server, token, origin } = createBenchServer({
   gitHosts: publicOrigin ? gitHosts : [],
   sshAuthSock,
   pickFolder: picker ? () => picker.pick() : undefined,
+  openTrace,
 });
 
 server.on("error", () => fail(`Port ${port} is busy or unavailable.`, 5));

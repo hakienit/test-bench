@@ -2,6 +2,7 @@
 // and stops the server on quit. It imports no @test-bench package; the server runs in its own process.
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
@@ -12,6 +13,7 @@ import {
   keepTlsChecks, parseLoginEnv, pickedFolder, sameOrigin, serverEnvironment, sshAuthSockArgs, startFailure, stopConfirmation,
 } from "./logic.ts";
 import { IDLE, Server, type Ready } from "./server.ts";
+import { serveTrace } from "./trace.ts";
 import {
   check, type CheckReason, type CheckResult, clearFolder, download, encryptToken, fetchSums, loadSettings, markDownloaded, saveSettings, type Settings, sha256,
   storedToken, UpdateError, verify,
@@ -104,11 +106,11 @@ function closeQuits(window: BrowserWindow) {
   });
 }
 
-/** A window the page cannot steer: no new windows, no navigation away from `inside`; an http(s) target goes to the system browser. */
-function lock(window: BrowserWindow, inside: (url: string) => boolean) {
+/** A window the page cannot steer: no new windows, no navigation away from `inside`; an http(s) target goes to the system browser unless `external` is false. */
+function lock(window: BrowserWindow, inside: (url: string) => boolean, external = true) {
   const contents = window.webContents;
   const outside = (url: string) => {
-    const target = externalUrl(url);
+    const target = external ? externalUrl(url) : null;
     if (target) void shell.openExternal(target);
   };
   contents.setWindowOpenHandler(({ url }) => (outside(url), { action: "deny" }));
@@ -154,6 +156,41 @@ function showDashboard(info: Ready) {
     scheduleUpdates();
   });
   void window.loadURL(info.origin + "/");
+}
+
+let traces = 0;
+const traceWindows = new Set<BrowserWindow>();
+
+/**
+ * A run's trace in the project's own viewer (ADR 0027): its own in-memory session with no preload, no permission, no
+ * download and no request outside the listener's random prefix; the listener ends with the window.
+ */
+async function openTrace(viewer: string, trace: string) {
+  const page = await lstat(join(viewer, "index.html")).catch(() => null);
+  const file = await lstat(trace).catch(() => null);
+  if (stopping() || !page?.isFile() || !file?.isFile() || extname(trace).toLowerCase() !== ".zip") return;
+  const served = await serveTrace(viewer, trace).catch(() => null);
+  if (!served) return;
+  // No "persist:" prefix: the session lives in memory only.
+  const partition = "trace-" + ++traces;
+  const own = session.fromPartition(partition);
+  own.webRequest.onBeforeRequest((details, answer) =>
+    answer({ cancel: !(details.url.startsWith(served.prefix) || details.url.startsWith("blob:") || details.url.startsWith("data:")) }),
+  );
+  own.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+  own.setPermissionCheckHandler(() => false);
+  own.on("will-download", (event) => event.preventDefault());
+  const window = new BrowserWindow({ width: 1280, height: 860, title: "Trace", icon, webPreferences: { ...webPreferences, partition } });
+  traceWindows.add(window);
+  // A trace is untrusted content: its links open nothing, not even the system browser.
+  lock(window, (url) => url.startsWith(served.prefix), false);
+  window.on("page-title-updated", (event) => event.preventDefault());
+  window.on("closed", () => {
+    traceWindows.delete(window);
+    void served.close();
+  });
+  window.setMenuBarVisibility(false);
+  void window.loadURL(served.url);
 }
 
 function menu(): MenuItemConstructorOptions[] {
@@ -269,6 +306,7 @@ async function begin(passphrase?: string) {
 function opened(started: Server, info: Ready) {
   ready = info;
   started.onPickFolder(pickFolder);
+  started.onOpenTrace((viewer, trace) => void openTrace(viewer, trace));
   // The token goes into the window's session directly: never into an address, a log or an argument (criteria 3, 4).
   void session.defaultSession.cookies
     .set({ url: info.origin, name: "test_bench_session", value: info.token, path: "/", httpOnly: true, sameSite: "strict" })
@@ -301,7 +339,7 @@ function beforeQuit(event: Electron.Event) {
       // The launcher shows "stopping" (created first, so the app is never without a window); the other pages go: their
       // open connections would keep the server from closing. `asking` holds the quit meanwhile.
       show({ screen: "stopping" });
-      for (const window of [dashboard, updatesWindow]) window?.destroy();
+      for (const window of [dashboard, updatesWindow, ...traceWindows]) window?.destroy();
       dashboard = undefined;
       await server?.stop();
       quitting = true;

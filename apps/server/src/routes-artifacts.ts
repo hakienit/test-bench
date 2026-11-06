@@ -1,0 +1,73 @@
+import type { IncomingMessage } from "node:http";
+import { getArtifact, getCycle, getRun, InputError, listRunArtifacts, runEvidence } from "@test-bench/core";
+import { type ApiContext, FileStream, number, query, type Route } from "./api.ts";
+import { deleteArtifact, legacyScan, openArtifact, storeUpload, traceViewerDir } from "./artifacts.ts";
+import { HttpError } from "./http.ts";
+
+// Evidence (TB-059, ADR 0026). Reads are view-internal (access.ts); a delete checks that the artifact belongs to the run
+// or cycle of its path, since the access rule only checked that run's or cycle's project.
+
+const ID = "([0-9a-f-]{36})";
+const RUN = "(RUN-[0-9TZ]+-[A-F0-9]{8})";
+
+async function runArtifacts(c: ApiContext, runId: string, request: IncomingMessage) {
+  const run = getRun(c.db, runId);
+  // While a run is queued or running (hosted: until it left the slot) its files may still change: none are listed.
+  if (run.status === "queued" || run.status === "running" || c.runs.progress(runId)) return { total: 0, items: [], notStored: [], traceViewer: false };
+  if (!runEvidence(c.db, runId)) await legacyScan(c, runId);
+  const q = query(request);
+  return {
+    ...listRunArtifacts(c.db, runId, { limit: number(q.get("limit")), offset: number(q.get("offset")) }),
+    notStored: runEvidence(c.db, runId)?.notStored ?? [],
+    traceViewer: Boolean(c.openTrace),
+  };
+}
+
+export const artifactRoutes: Route[] = [
+  ["GET", new RegExp(`^/api/v1/runs/${RUN}/artifacts$`), (c, [id], r) => runArtifacts(c, id!, r)],
+  [
+    "GET",
+    new RegExp(`^/api/v1/artifacts/${ID}$`),
+    async (c, [id]) => {
+      const { artifact, handle, size } = await openArtifact(c, id!);
+      return new FileStream(handle, size, artifact.type, artifact.name, /^(image|video)\//.test(artifact.type));
+    },
+  ],
+  ["POST", new RegExp(`^/api/v1/cycles/${ID}/items/${ID}/artifacts$`), (c, [cycleId, caseId], r) => storeUpload(c, cycleId!, caseId!, r), 201],
+  [
+    "DELETE",
+    new RegExp(`^/api/v1/cycles/${ID}/artifacts/${ID}$`),
+    async (c, [cycleId, id]) => {
+      const artifact = getArtifact(c.db, id!);
+      if (artifact.cycleId !== cycleId || (artifact.source !== "manual" && artifact.source !== "auto")) throw new HttpError(404, "not-found");
+      if (getCycle(c.db, cycleId!).status === "closed") throw new InputError("cycle", "cycle-closed");
+      await deleteArtifact(c, artifact, { cycleId: cycleId! });
+    },
+    204,
+  ],
+  [
+    "DELETE",
+    new RegExp(`^/api/v1/runs/${RUN}/artifacts/${ID}$`),
+    async (c, [runId, id]) => {
+      const artifact = getArtifact(c.db, id!);
+      if (artifact.runId !== runId) throw new HttpError(404, "not-found");
+      await deleteArtifact(c, artifact, { runId: runId! });
+    },
+    204,
+  ],
+  [
+    "POST",
+    new RegExp(`^/api/v1/artifacts/${ID}/open$`),
+    // Local, started by the desktop shell only (ADR 0027): the shell opens the project's own viewer in its own window.
+    async (c, [id]) => {
+      if (!c.openTrace) throw new HttpError(404, "not-found");
+      const { artifact, handle, file } = await openArtifact(c, id!);
+      await handle.close();
+      if (artifact.kind !== "trace" || !artifact.runId) throw new HttpError(404, "not-found");
+      const viewer = await traceViewerDir(c.db, artifact.runId);
+      if (!viewer) throw new HttpError(409, "trace-viewer-unavailable");
+      if (!c.openTrace(viewer, file)) throw new HttpError(404, "not-found");
+    },
+    204,
+  ],
+];

@@ -46,6 +46,21 @@ test("redactor removes plain, URL-encoded and base64 forms", () => {
   assert.equal(redact(value), "x [secret] y [secret] [secret] ab");
 });
 
+test("redactor finds a CRLF value with LF ends, and a long base64 form with line breaks inside it", () => {
+  const crlf = "line one of a key\r\nline two of a key\r\n";
+  assert.equal(redactor([crlf])("a line one of a key\nline two of a key\n b"), "a [secret] b");
+  assert.equal(redactor([crlf])(Buffer.from(crlf.replaceAll("\r\n", "\n")).toString("base64")), "[secret]");
+  const wrapped = (secret: string, width: number) => Buffer.from(secret).toString("base64").match(new RegExp(`.{1,${width}}`, "g"))!.join("\n");
+  const secret = "s3cr3t/value+with=odd chars ".repeat(4);
+  for (const width of [64, 76]) assert.equal(redactor([secret])(`x ${wrapped(secret, width)} y`), "x [secret] y", String(width));
+  assert.equal(redactor([secret])("a b64 of something else:\nQUJD\nREVG"), "a b64 of something else:\nQUJD\nREVG", "line breaks do not join ordinary text");
+  // A 64 KB secret (the vault's largest), wrapped; two lines before and after it keep their own breaks.
+  const huge = "0123456789abcdef".repeat(4096);
+  assert.equal(redactor([huge])(`one\n\ntwo ${wrapped(huge, 76)}\n\nthree`), "one\n\ntwo [secret]\n\nthree");
+  assert.equal(redactor([huge, secret])(`${wrapped(huge, 64)}\n${wrapped(secret, 64)}`), "[secret]\n[secret]", "two secrets, one line apart");
+  assert.equal(redactor(["short"])(wrapped("short", 4)), wrapped("short", 4), "a short form is never matched across breaks");
+});
+
 test("resolveTool finds the project's own runners", () => {
   assert.ok(resolveTool("vitest", SAMPLE)?.endsWith("vitest.mjs"));
   assert.ok(resolveTool("playwright", SAMPLE)?.endsWith("cli.js"));

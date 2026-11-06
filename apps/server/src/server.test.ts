@@ -320,36 +320,47 @@ async function runWithImages(name: string) {
   return { run, folder };
 }
 
-test("TB-008 B3: a hosted image route answers a regular PNG of a finished run and 404 for an oversized file", async () => {
+// TB-059: the artifact routes replace the images routes; what the old tests proved stays proven here.
+const PNG_BYTES = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("png-bytes")]);
+
+test("TB-008 B3 / TB-059: a hosted run lists a regular PNG of a finished run and serves it; an oversized file is not listed and the run notes the size", async () => {
   const { run, folder } = await runWithImages("Shots");
-  await writeFile(join(folder, "a-ok.png"), "png-bytes");
-  // 32 MiB is the most the route serves.
+  await writeFile(join(folder, "a-ok.png"), PNG_BYTES);
+  // 10 MiB is the most a screenshot is stored at.
   const big = await open(join(folder, "b-big.png"), "w");
-  await big.truncate(32 * 1024 * 1024 + 1);
+  await big.write(PNG_BYTES);
+  await big.truncate(10 * 1024 * 1024 + 1);
   await big.close();
   updateRunStatus(db, run.id, "failed", "suite-failed");
   await withImageServer(false, async (get) => {
-    const ok = await get(`/api/v1/runs/${run.id}/images/0`);
+    const list = JSON.parse((await get(`/api/v1/runs/${run.id}/artifacts`)).body);
+    assert.deepEqual(list.items.map((item: { name: string }) => item.name), ["a-ok.png"], "the oversized file is left out");
+    assert.deepEqual(list.notStored, ["size"]);
+    const ok = await get(`/api/v1/artifacts/${list.items[0].id}`);
     assert.equal(ok.status, 200);
-    assert.equal(ok.body, "png-bytes");
-    assert.equal((await get(`/api/v1/runs/${run.id}/images/1`)).status, 404, "oversized file");
-    assert.equal((await get(`/api/v1/runs/${run.id}/images/3`)).status, 404);
+    assert.equal(ok.headers["content-length"], String(PNG_BYTES.length), "the file comes back whole");
+    assert.equal(ok.headers["content-type"], "image/png");
   });
 });
 
-test("TB-008 B3: a hosted image route answers 404 while the run is live; a local one lists it as before", async () => {
+test("TB-008 B3 / TB-059: a run that is still live lists no artifact, hosted or local; once it is over its files are listed", async () => {
   const { run, folder } = await runWithImages("Live shots");
-  await writeFile(join(folder, "a.png"), "png-bytes");
+  await writeFile(join(folder, "a.png"), PNG_BYTES);
+  const names = async (get: (path: string) => Promise<Reply>) => JSON.parse((await get(`/api/v1/runs/${run.id}/artifacts`)).body).items.map((item: { name: string }) => item.name);
   // A new RunManager marks runs it finds running as interrupted, so the status is set once the server is up.
   await withImageServer(false, async (get) => {
     updateRunStatus(db, run.id, "running");
-    assert.equal((await get(`/api/v1/runs/${run.id}/images/0`)).status, 404);
+    assert.deepEqual(await names(get), [], "hosted, running");
     updateRunStatus(db, run.id, "passed");
-    assert.equal((await get(`/api/v1/runs/${run.id}/images/0`)).status, 200);
+    assert.deepEqual(await names(get), ["a.png"]);
   });
+  const later = await runWithImages("Live shots local");
+  await writeFile(join(later.folder, "a.png"), PNG_BYTES);
   await withImageServer(true, async (get) => {
-    updateRunStatus(db, run.id, "running");
-    assert.equal((await get(`/api/v1/runs/${run.id}/images/0`)).status, 200, "local mode: unchanged");
+    updateRunStatus(db, later.run.id, "running");
+    assert.deepEqual(JSON.parse((await get(`/api/v1/runs/${later.run.id}/artifacts`)).body).items, [], "local, running: nothing is registered before the run ends");
+    updateRunStatus(db, later.run.id, "passed");
+    assert.deepEqual(JSON.parse((await get(`/api/v1/runs/${later.run.id}/artifacts`)).body).items.map((item: { name: string }) => item.name), ["a.png"]);
   });
 });
 

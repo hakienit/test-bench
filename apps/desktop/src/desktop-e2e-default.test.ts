@@ -142,7 +142,7 @@ test("AC8: with CI set the desktop config adds the html reporter and a repo-loca
 test("AC6: the config keeps the spec files, one worker and the timeouts, with CI set or not", async () => {
   for (const ci of ["true", undefined]) {
     const config = await loadConfig(ci);
-    assert.deepEqual(config.testMatch, ["desktop.spec.ts", "updates.spec.ts", "local-clone.spec.ts", "launcher-ui.spec.ts", "updates-ui.spec.ts"]);
+    assert.deepEqual(config.testMatch, ["desktop.spec.ts", "updates.spec.ts", "local-clone.spec.ts", "launcher-ui.spec.ts", "updates-ui.spec.ts", "trace.spec.ts"]);
     assert.equal(config.workers, 1);
     assert.equal(config.timeout, 180_000);
     assert.equal(config.expect.timeout, 30_000);

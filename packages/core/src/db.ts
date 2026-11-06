@@ -402,6 +402,41 @@ export const MIGRATIONS: readonly string[] = [
   `
   CREATE INDEX IF NOT EXISTS cycle_items_case ON cycle_items (case_id);
   `,
+  // Evidence (TB-059, ADR 0026): one row per file a run, a capture or a tester left; `path` is relative to the data
+  // directory. Kind and source are checked in code, so a later kind needs no migration. `runs.evidence` is null until
+  // the run's files are registered, then {"notStored": [...]} (and "kept": true when its container was not confirmed gone).
+  `
+  CREATE TABLE artifacts (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    run_id TEXT REFERENCES runs(id) ON DELETE CASCADE,
+    result_seq INTEGER,
+    cycle_id TEXT REFERENCES cycles(id) ON DELETE CASCADE,
+    case_id TEXT,
+    case_key TEXT,
+    case_version INTEGER,
+    step INTEGER,
+    test_title TEXT,
+    attempt INTEGER,
+    environment TEXT,
+    app_version TEXT,
+    test_commit TEXT,
+    group_key TEXT,
+    variant TEXT,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    created_by TEXT
+  );
+  CREATE INDEX artifacts_run ON artifacts (run_id, result_seq, attempt);
+  CREATE INDEX artifacts_cycle ON artifacts (cycle_id, case_id);
+  CREATE INDEX artifacts_project ON artifacts (project_id, created_at DESC);
+  ALTER TABLE runs ADD COLUMN evidence TEXT;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

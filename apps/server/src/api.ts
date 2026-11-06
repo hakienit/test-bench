@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { pipeline } from "node:stream/promises";
 import {
   createEnvironment,
   createSuite,
@@ -32,7 +33,6 @@ import {
   transaction,
   type User,
 } from "@test-bench/core";
-import { readContained } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
 import { authorize, visibleProjects } from "./access.ts";
 import { HttpError, json, readJson } from "./http.ts";
@@ -41,6 +41,8 @@ import type { AgentManager } from "./agent.ts";
 import { agentRoutes } from "./routes-agent.ts";
 import { dashboardRoutes } from "./routes-dashboard.ts";
 import { reportRoutes } from "./routes-reports.ts";
+import { artifactRoutes } from "./routes-artifacts.ts";
+import { ownerIds, removeOwnerFolders } from "./artifacts.ts";
 import { managementRoutes } from "./routes-management.ts";
 import {
   addRepository,
@@ -73,6 +75,8 @@ export interface ApiContext {
   sshAuthSock?: string;
   /** Local, started by the desktop shell: opens the native folder dialog; null when cancelled. */
   pickFolder?: () => Promise<string | null>;
+  /** Local, started by the desktop shell: asks it to open a trace in its viewer window (ADR 0027); false when the channel closed. */
+  openTrace?: (viewer: string, trace: string) => boolean;
 }
 
 /** A binary answer (run screenshots) instead of JSON. */
@@ -85,6 +89,8 @@ export class FileReply {
   }
 }
 
+const headerName = (filename: string) => filename.replace(/[^\w.-]+/g, "-");
+
 /** A generated download (exports and reports). */
 export class Download {
   readonly buffer: Buffer;
@@ -93,7 +99,23 @@ export class Download {
   constructor(buffer: Buffer, type: string, filename: string) {
     this.buffer = buffer;
     this.type = type;
-    this.filename = filename.replace(/[^\w.-]+/g, "-");
+    this.filename = headerName(filename);
+  }
+}
+
+/** A stored file streamed from an open handle (evidence): never buffered whole; `inline` only for images and videos. */
+export class FileStream {
+  readonly handle: FileHandle;
+  readonly size: number;
+  readonly type: string;
+  readonly filename: string;
+  readonly inline: boolean;
+  constructor(handle: FileHandle, size: number, type: string, filename: string, inline: boolean) {
+    this.handle = handle;
+    this.size = size;
+    this.type = type;
+    this.filename = headerName(filename);
+    this.inline = inline;
   }
 }
 
@@ -156,7 +178,6 @@ export type Handler = (
 ) => unknown | Promise<unknown>;
 
 const ID = "([0-9a-f-]{36})";
-const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
 const RUN = "(RUN-[0-9TZ]+-[A-F0-9]{8})";
 export type Route = [method: string, pattern: RegExp, handler: Handler, status?: number];
 
@@ -196,10 +217,12 @@ export const routes: Route[] = [
   [
     "DELETE",
     new RegExp(`^/api/v1/projects/${ID}$`),
-    (c, [id]) => {
+    async (c, [id]) => {
       // The queue knows jobs the rows do not show (an adopt keeps its state): any of them keeps the project.
       if (listRepositories(c.db, id!).some((repository) => c.runs.repositoryBusy(repository.id))) throw new InputError("project", "project-busy");
+      const owners = ownerIds(c.db, { projectId: id! });
       deleteProject(c.db, id!);
+      await removeOwnerFolders(c, owners);
     },
     204,
   ],
@@ -340,23 +363,6 @@ export const routes: Route[] = [
   ["POST", new RegExp(`^/api/v1/runs/${RUN}/rerun-failed$`), (c, [id]) => c.runs.rerunFailed(id!), 201],
   [
     "GET",
-    new RegExp(`^/api/v1/runs/${RUN}/images$`),
-    async (c, [id]) => (await c.runs.images(id!)).map(({ index, name, size }) => ({ index, name, size })),
-  ],
-  [
-    "GET",
-    new RegExp(`^/api/v1/runs/${RUN}/images/([0-9]{1,3})$`),
-    async (c, [id, index]) => {
-      const image = (await c.runs.images(id!))[Number(index)];
-      if (!image) throw new HttpError(404, "not-found");
-      // Hosted: a regular file inside the run's artifacts folder only (ADR 0005), never a link out of it.
-      const data = c.runs.confined ? await readContained(image.path, c.runs.artifactsDir(id!), MAX_IMAGE_BYTES) : await readFile(image.path);
-      if (!data) throw new HttpError(404, "not-found");
-      return new FileReply(data, "image/png");
-    },
-  ],
-  [
-    "GET",
     /^\/api\/v1\/audit$/,
     (c, _, r) => listAudit(c.db, Number(new URL(r.url ?? "", "http://x").searchParams.get("limit") ?? 100) || 100),
   ],
@@ -364,14 +370,26 @@ export const routes: Route[] = [
 
 export async function handleApi(context: ApiContext, request: IncomingMessage, response: ServerResponse, path: string) {
   let pathMatched = false;
-  for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes]) {
+  for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes]) {
     const match = pattern.exec(path);
     if (!match) continue;
     pathMatched = true;
     if (method !== request.method) continue;
     authorize(context, method, path);
     const result = await handler(context, match.slice(1), request);
-    if (result instanceof FileReply) {
+    if (result instanceof FileStream) {
+      response.writeHead(200, {
+        "Content-Type": result.type,
+        "Content-Length": result.size,
+        "Content-Disposition": `${result.inline ? "inline" : "attachment"}; filename="${result.filename}"`,
+      });
+      // Never more than the size just sent, even when the file grows meanwhile; the stream closes the handle.
+      if (result.size) await pipeline(result.handle.createReadStream({ start: 0, end: result.size - 1 }), response);
+      else {
+        await result.handle.close();
+        response.end();
+      }
+    } else if (result instanceof FileReply) {
       response.writeHead(200, { "Content-Type": result.type });
       response.end(result.buffer);
     } else if (result instanceof Download) {

@@ -80,7 +80,7 @@ test("add suites, run them, read results, rerun failed cases and see screenshots
   expect(html).toContain("SUM02");
   expect(html).not.toMatch(/<script/i);
 
-  // A Playwright suite: failed cases rerun on their own and screenshots show by index.
+  // A Playwright suite: failed cases rerun on their own and the Evidence tab lists the screenshot.
   await page.goto("/#/run");
   await page.getByRole("button", { name: "Add suite" }).click();
   const pw = page.getByRole("dialog", { name: "Add suite" });
@@ -91,7 +91,7 @@ test("add suites, run them, read results, rerun failed cases and see screenshots
   await pw.getByRole("button", { name: "Add suite" }).click();
   await runOnly(page, "UI");
   await expect(page.getByRole("button", { name: "Rerun failed (1)" }).first()).toBeVisible({ timeout: 90_000 });
-  await page.getByRole("radio", { name: "Screenshots" }).click();
+  await page.getByRole("radio", { name: "Evidence" }).click();
   await expect(page.getByRole("img", { name: /page\.png/ })).toBeVisible();
   await axe(page);
   await page.getByRole("button", { name: "Rerun failed (1)" }).first().click();

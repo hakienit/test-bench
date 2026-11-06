@@ -222,6 +222,14 @@ export const MESSAGES: Record<string, string> = {
   "unknown-field": "The request had a field Test Bench does not accept.",
   "picker-busy": "A folder dialog is already open.",
   "not-cloning": "This clone has already ended.",
+  // Evidence (TB-059).
+  "kind-invalid": "This kind of evidence cannot be uploaded.",
+  "empty-file": "The file is empty.",
+  "unsupported-type": "Only PNG, JPEG, WebP, GIF, PDF, TXT or LOG files can be attached.",
+  "too-many-files": "This item already holds 20 files.",
+  "item-quota-exceeded": "This item's evidence is full (50 MB).",
+  "cycle-quota-exceeded": "This cycle's evidence is full (100 MB).",
+  "trace-viewer-unavailable": "The trace viewer of this project's Playwright was not found; the trace is downloaded instead.",
   // The "Already on the VM" form: invalid-location reads differently where only /data/repos/<name> runs suites.
   "invalid-location-hosted": "On this instance use /data/repos/<name>.",
 };
@@ -362,8 +370,63 @@ export const runsApi = {
   events: (id: string, since = -1) => request<RunEvent[]>("GET", `/runs/${id}/events?since=${since}`),
   cancel: (id: string) => request<void>("POST", `/runs/${id}/cancel`, {}),
   rerunFailed: (id: string) => request<Run>("POST", `/runs/${id}/rerun-failed`, {}),
-  images: (id: string) => request<Array<{ index: number; name: string; size: number }>>("GET", `/runs/${id}/images`),
+  artifacts: (id: string, page: { limit?: number; offset?: number } = {}) =>
+    request<RunArtifacts>("GET", `/runs/${id}/artifacts` + params(page)),
+  /** 204; 409 `trace-viewer-unavailable` means the caller falls back to the download. */
+  openTrace: (artifactId: string) => request<void>("POST", `/artifacts/${artifactId}/open`),
 };
+
+export type ArtifactKind = "screenshot" | "video" | "trace" | "visual-diff" | "console-log" | "network-log" | "log" | "error" | "file";
+
+/** One stored file of evidence (TB-059); the server never sends its path. */
+export interface Artifact {
+  id: string;
+  projectId: string;
+  source: "run" | "auto" | "manual";
+  kind: ArtifactKind;
+  runId: string | null;
+  resultSeq: number | null;
+  cycleId: string | null;
+  caseId: string | null;
+  caseKey: string | null;
+  caseVersion: number | null;
+  step: number | null;
+  testTitle: string | null;
+  attempt: number | null;
+  environment: string | null;
+  appVersion: string | null;
+  testCommit: string | null;
+  group: string | null;
+  variant: "expected" | "actual" | "diff" | null;
+  name: string;
+  type: string;
+  size: number;
+  createdAt: string;
+  createdBy: string | null;
+}
+
+export interface RunArtifact extends Artifact {
+  resultStatus: "passed" | "flaky" | "failed" | "skipped" | null;
+}
+
+export interface RunArtifacts extends Page<RunArtifact> {
+  /** Why some files were left out, as the server names them. */
+  notStored: string[];
+  /** True only on a local server started by the desktop shell, which can open a trace. */
+  traceViewer: boolean;
+}
+
+export const artifactUrl = (id: string) => `/api/v1/artifacts/${id}`;
+
+/** A text artifact (a log, an error) as text; the server caps it at 2 MB. */
+export async function artifactText(id: string): Promise<string> {
+  const response = await fetch(artifactUrl(id), { credentials: "same-origin" });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new ApiError(response.status, data.error ?? "request-failed", data.field);
+  }
+  return response.text();
+}
 
 /** Why a run ended, in words; codes come from the server. */
 export const RUN_ERRORS: Record<string, string> = {

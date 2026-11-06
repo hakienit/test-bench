@@ -64,7 +64,8 @@ function render(state) {
     copyText = state.detail == null ? state.message : `${state.message}\n\n${state.detail}`;
     $("error-copied").textContent = "";
     $("error-retry").textContent = kind === "stopped" ? "Restart" : "Try again";
-    $("error-retry").hidden = typeof window.testBench.retry !== "function";
+    // A keystore mismatch fails the same way again; the advice says what to do instead.
+    $("error-retry").hidden = typeof window.testBench.retry !== "function" || kind === "keystore";
     show("error");
   } else if (state.screen === "stopping") {
     show("stopping");

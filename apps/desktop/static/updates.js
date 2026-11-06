@@ -194,6 +194,7 @@ function render(state) {
   heading.textContent = title;
   document.title = `${title} - Test Bench Updates`;
 
+  if (section !== "progress") watchStall(false);
   if (view.screen === "available") renderAvailable(state);
   else if (section === "progress") renderProgress(state);
   else if (view.screen === "no-installer") $("no-installer-page").hidden = !view.releasePage;

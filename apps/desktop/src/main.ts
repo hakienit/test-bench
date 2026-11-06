@@ -33,6 +33,8 @@ let ready: Ready | undefined;
 let starting = false;
 let asking = false;
 let quitting = false;
+// A quit has begun: the stop may still be waiting for the server, so state shows "stopping" before `quitting` is set.
+const stopping = () => quitting || state.screen === "stopping";
 /** Install confirmed: the server is being stopped on purpose, its end is no failure. */
 let replacing = false;
 
@@ -238,7 +240,7 @@ async function begin(passphrase?: string) {
     const env = serverEnvironment(process.env, process.platform, login.path);
     let port = await freePort(FIRST_PORT);
     for (;;) {
-      if (quitting) return;
+      if (stopping()) return;
       if (port === undefined) return show({ screen: "error", kind: "port", message: `Test Bench found no free port between ${FIRST_PORT} and ${LAST_PORT}.` });
       const args = ["--port", String(port)];
       if (dev.dataDir) args.push("--data-dir", dev.dataDir);
@@ -249,7 +251,7 @@ async function begin(passphrase?: string) {
       const started = new Server({ ...runtime(), args, env, cwd: homedir(), passphrase });
       server = started;
       const outcome = await started.outcome;
-      if (quitting) return;
+      if (stopping()) return;
       if (outcome.kind === "ready") return opened(started, outcome.ready);
       if (outcome.code === EXIT.portBusy) {
         port = await freePort(port + 1);

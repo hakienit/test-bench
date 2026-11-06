@@ -2,7 +2,7 @@
 
 What the automated tests cannot prove: the packaged build on a computer that has no Node, no pnpm and no development
 tools, the real OS keystore, the Dock/Start-menu environment and the look of the window. The automated part is
-`pnpm --filter @test-bench/desktop e2e` (criteria 1-11, 13, 14, 17-28, 31-35; 22 proves the runtime and the windows but not the
+`pnpm test:e2e:desktop` natively and the `desktop-e2e` job on Linux (criteria 1-11, 13, 14, 17-28, 31-35; 22 proves the runtime and the windows but not the
 Dock or taskbar; 23 is only in `apps/desktop/src/logic.test.ts` (the PATH rules) and here, because the shell asks the login shell for
 its PATH only when packaged; criterion 10 and 36 also in
 `packages/cli/src/start-lock.test.ts`; the text of criterion 30 in `apps/web/src/export-dialog.test.tsx`).
@@ -172,6 +172,20 @@ Build and file under test: record the installed build and the offered file (name
 ### U10. Proxy-only network (ADR 0020)
 The check and the download use Node's `fetch`, which ignores the system proxy and its certificates. On a network where the release host is reachable only through a proxy, the automatic check fails quietly (criterion 23) and a manual check says it cannot reach the release page. Record this once per site; the tester then installs the new version by hand from the release page (`docs/install.md`).
 
+## Not proven by the Linux CI run
+
+The `desktop-e2e` job runs both spec files on Linux under xvfb. It does not prove these; each is a manual step of this file or the
+opt-in run on a Mac.
+
+- Real OS keystore: manual step 12, 15, 16
+- Dock icon and taskbar: manual step 22
+- Gatekeeper quarantine: manual step U4
+- Installing from the dmg: manual step U4
+- Keychain prompt: manual step U8
+- `launch.ts` macOS-only branches (`realpath-tmpdir.mjs`, `environmentOf` and `executableOf` through `ps`): `pnpm test:e2e:desktop` on a Mac
+- `release-host.ts` macOS installer name and `HAS_INSTALLER` on darwin-arm64: `pnpm test:e2e:desktop` on a Mac
+- Packaged build on a computer without Node: manual step 1, U1
+
 ## Platform notes
 
 ### Linux: Electron sandbox
@@ -179,7 +193,7 @@ The check and the download use Node's `fetch`, which ignores the system proxy an
   (`kernel.apparmor_restrict_unprivileged_userns=1`): an unpackaged or AppImage build may stop with "The SUID sandbox helper binary was found, but is not configured correctly" or
   "No usable sandbox". Write down exactly what the build does on a clean Ubuntu LTS install: starts, or shows that message.
 - A build that needs `--no-sandbox` to start is a finding for the release, not a pass. Report it with the Ubuntu version and
-  `sysctl kernel.apparmor_restrict_unprivileged_userns`. (The automated tests use `TB_E2E_NO_SANDBOX=1` only in containers.)
+  `sysctl kernel.apparmor_restrict_unprivileged_userns`. (The automated tests use `TB_E2E_NO_SANDBOX=1` only in the `desktop-e2e` CI job.)
 - Also try a Fedora-family desktop (Q7): same steps 1, 16, 22, 23.
 
 ### macOS: keychain prompt

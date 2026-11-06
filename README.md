@@ -69,7 +69,8 @@ pnpm start                               # build the web app, start on http://12
 pnpm doctor                              # Node, SQLite, data directory and OS keystore status
 pnpm check                               # coupling guard, licences, third-party notices, typecheck, tests, build
 pnpm test:visual                         # Storybook build, axe (WCAG 2.2 AA) and screenshots, light and dark
-pnpm test:e2e                            # browser tests against a real server with a temporary data directory
+pnpm test:e2e                            # browser tests against a real server; skips the desktop suite (prints desktop e2e:)
+pnpm test:e2e:desktop                    # desktop (Electron) tests, natively, with windows; CI runs them in desktop-e2e on Linux under xvfb
 pnpm --filter @test-bench/ui storybook   # component docs on http://localhost:6006
 pnpm --filter @test-bench/web dev        # app shell
 pnpm brand                               # regenerate the app icons and favicon from brand/logo.svg

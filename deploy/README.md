@@ -714,9 +714,11 @@ pnpm check
 
 Put the exit code and the last lines in the ticket log. `pnpm check` runs the coupling guard, licences, notices,
 typecheck, tests and the web build; without `private/denylist.txt` or `TEST_BENCH_DENYLIST` the guard prints
-`generic checks only`, which is expected on the Mac. `pnpm test:e2e` is optional (it needs Playwright browsers
-for arm64; not verified). A failure on the Mac that passes in CI is a finding about the platform: report it, do
-not edit the test.
+`generic checks only`, which is expected on the Mac. `pnpm test:e2e` is optional (it runs the browser suites, which
+need Playwright browsers for arm64; not verified). It skips the desktop suite and prints a `desktop e2e:` line.
+`pnpm test:e2e:desktop` runs that suite natively on the Mac and opens Electron windows; CI job `desktop-e2e` runs it
+on every merge request on Linux under xvfb. A failure on the Mac that passes in CI is a finding about the platform:
+report it, do not edit the test.
 
 ### 3. Create the instance folder and secrets
 

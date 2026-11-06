@@ -751,7 +751,10 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 
 - Merge requests: `policy` (Conventional Commits without AI attribution, branch names, MR description)
   and `check` (coupling guard, licence allowlist, third-party notices, typecheck, unit and integration
-  tests, build). Hooks run the same checks locally.
+  tests, build); hooks run the same checks locally. Merge requests also run `desktop-e2e`, which no hook runs.
+- Desktop tests: the default `pnpm test:e2e` skips the Electron suite and prints a `desktop e2e:` line, so no window opens
+  on a developer's computer. `pnpm test:e2e:desktop` runs it natively on request; every merge request runs it in the
+  `desktop-e2e` job on Linux under xvfb. What only a person on each OS can check is in `apps/desktop/e2e/MANUAL.md`.
 - Browser tests: `pnpm test:e2e` against a real server with a temporary data directory; visual and
   accessibility tests: `pnpm test:visual` (manual on CI until a Linux baseline exists).
 - Security regression tests: canary secrets that must never appear in responses, exports, the audit log

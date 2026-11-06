@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { _electron as electron, expect, type ElectronApplication, type Page } from "@playwright/test";
+import { _electron as electron, expect, type ElectronApplication, type Locator, type Page } from "@playwright/test";
 
 // Helpers for the Electron end-to-end tests of the desktop shell (TB-030). The shell runs unpackaged with the
 // dev-only arguments of contract E, on a temporary data directory and a temporary Electron profile.
@@ -254,6 +254,17 @@ export async function requestQuit(app: ElectronApplication, how: "app" | "window
     }, how)
     // The process may end while this call is still answering.
     .catch(() => undefined);
+}
+
+/**
+ * Clicks a button whose action ends its own window or the app (Later, Skip this version, Quit). The page can close before
+ * Playwright gets the answer to the click (Linux, under load: "Target page, context or browser has been closed"); like
+ * `requestQuit`, this ignores that one error. The caller's next assertion proves the click had its effect.
+ */
+export async function clickClosing(target: Locator) {
+  await target.click().catch((error: Error) => {
+    if (!/Target page, context or browser has been closed/.test(error.message)) throw error;
+  });
 }
 
 export interface ProcessInfo {

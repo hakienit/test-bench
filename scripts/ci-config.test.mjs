@@ -589,9 +589,9 @@ test("TB-031 AC1: desktop-upload publishes with the tag it runs for and the dire
 });
 
 // Hosted switch: no hosted stack is deployed, so the default pipeline runs only check, visual (manual), policy
-// (merge requests) and the desktop jobs. The jobs above are checked with the switch on (ruleFor without ctx.hosted).
+// (merge requests), desktop-e2e (merge requests) and the desktop jobs. The jobs above are checked with the switch on (ruleFor without ctx.hosted).
 const hostedJobs = ["build-image", "deploy-dev", "deploy-staging", "deploy-production", "smoke-dev", "smoke-staging", "smoke-production"];
-const alwaysJobs = ["policy", "check", "visual", ...desktopJobs];
+const alwaysJobs = ["policy", "check", "visual", "desktop-e2e", ...desktopJobs];
 const hostedTemplates = [".deploy", ".smoke"];
 
 test("hosted switch: HOSTED_PIPELINE defaults to the string \"false\" at the top level", () => {
@@ -631,4 +631,68 @@ test("hosted switch: no job outside the hosted path needs a hosted job, and the 
   }
   for (const job of desktopBuilds) assert.deepEqual(needsOf(job), ["check"], job);
   assert.deepEqual(needsOf("desktop-upload").sort(), desktopBuilds);
+});
+
+// TB-039: the Electron suites run on every merge request on Linux under xvfb, with no secret and no way to be skipped.
+const e2eKeys = ["image", "variables", "script", "artifacts", "rules"];
+// The suite runs under `env -i`: appEnv copies the job environment into the app, so only these names are passed.
+const e2eAllowed = ["PATH", "HOME", "DISPLAY", "XAUTHORITY", "CI", "TB_E2E_NO_SANDBOX"];
+const e2eRun = () => itemsOf("desktop-e2e").at(-1);
+
+test("TB-039 AC8: desktop-e2e runs in merge request pipelines only, on success", () => {
+  assert.deepEqual(rulesOf("desktop-e2e"), [{ cond: '$CI_PIPELINE_SOURCE == "merge_request_event"', when: "on_success" }]);
+});
+
+test("TB-039 AC8: desktop-e2e has only the contract keys and is never allowed to fail", () => {
+  assert.deepEqual(keysOf("desktop-e2e"), e2eKeys);
+  assert.doesNotMatch(noComments(body("desktop-e2e")), /allow_failure|when: *manual|environment|<<:|(^|[\s[{,])[&*]\w/m);
+});
+
+test("TB-039 AC8: desktop-e2e keeps the report and results, also when the job fails", () => {
+  const section = noComments(body("desktop-e2e")).split(/^  artifacts:/m)[1].split(/\n(?=  \S)/)[0];
+  assert.match(section, /when: always/);
+  assert.match(section, /paths: \[apps\/desktop\/playwright-report\/, apps\/desktop\/test-results\/\]/);
+  assert.equal(artifactsOf("desktop-e2e").days, 14);
+});
+
+test("TB-039 AC5: desktop-e2e uses the image of check", () => {
+  const image = (job) => body(job).match(/^  image: (\S+)$/m)?.[1];
+  assert.ok(image("check"));
+  assert.equal(image("desktop-e2e"), image("check"));
+});
+
+test("TB-039 AC4: desktop-e2e installs without dependency scripts and runs only Electron's own install script", () => {
+  const installs = itemsOf("desktop-e2e").filter((i) => /\binstall\b|install\.js/.test(i) && !i.startsWith("apt-get"));
+  assert.deepEqual(installs, [
+    "pnpm install --frozen-lockfile --ignore-scripts",
+    "node apps/desktop/node_modules/electron/install.js",
+  ]);
+});
+
+test("TB-039 AC5: the last desktop-e2e step runs pnpm test:e2e:desktop under xvfb-run", () => {
+  assert.match(e2eRun(), /^xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" sh -c 'openbox >\/dev\/null 2>&1 & exec env -i /);
+  assert.match(e2eRun(), / pnpm test:e2e:desktop'$/);
+});
+
+test("TB-039 AC9: the suite runs under env -i and only the allowlisted names are passed", () => {
+  const m = e2eRun().match(/ & exec env -i((?: [A-Z0-9_]+=\S*)+) pnpm test:e2e:desktop'$/);
+  assert.ok(m, `no env -i before the suite: ${e2eRun()}`);
+  assert.deepEqual(m[1].trim().split(" ").map((a) => a.split("=")[0]), e2eAllowed);
+});
+
+test("TB-039 AC9: desktop-e2e names no CI/CD variable or credential, and sets only TB_E2E_NO_SANDBOX", () => {
+  assert.doesNotMatch(noComments(body("desktop-e2e")), /ACR_|_AZURE_|_VM_|GITLAB_TOKEN|TOKEN|SECRET|PASSWORD|CI_JOB_|CI_REGISTRY/);
+  assert.deepEqual(
+    [...ownVariables("desktop-e2e").matchAll(/^\s+(\w+):/gm)].map((m) => m[1]),
+    ["TB_E2E_NO_SANDBOX"],
+  );
+});
+
+test("TB-039 AC10: TB_E2E_NO_SANDBOX appears in .gitlab-ci.yml only inside desktop-e2e", () => {
+  for (const [job, b] of blocks) {
+    if (job === "desktop-e2e") continue;
+    assert.doesNotMatch(noComments(b), /TB_E2E_NO_SANDBOX/, job);
+  }
+  assert.doesNotMatch(noComments(parts[0]), /TB_E2E_NO_SANDBOX/);
+  assert.match(noComments(body("desktop-e2e")), /^    TB_E2E_NO_SANDBOX: "1"$/m);
 });

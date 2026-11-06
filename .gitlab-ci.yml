@@ -42,6 +42,32 @@ visual:
     - pnpm install --frozen-lockfile --ignore-scripts
     - pnpm test:visual
 
+# Desktop e2e (TB-039): the Electron suites of apps/desktop (desktop.spec.ts, updates.spec.ts) on every merge request, on
+# Linux under xvfb. Developer computers skip them in `pnpm test:e2e`; `pnpm test:e2e:desktop` is this same run, natively.
+# Only Electron's own install script runs: it downloads the binary and checks it against the electron package's checksums.
+# The job runs as root in a container, where Chromium's sandbox cannot start: TB_E2E_NO_SANDBOX=1 (set here only) adds
+# --no-sandbox. Node is the `check` image's: the unpackaged shell starts the server with the `node` on PATH.
+# The suite runs with an allowlisted environment (`env -i` plus the names it needs): the e2e fixtures (appEnv) copy the
+# whole job environment into Electron and the server, and the report and failure messages are job artifacts. An
+# allowlist keeps out the predefined secrets (job token, JWTs, registry passwords) and unprotected project variables.
+# Xvfb has no window manager (minimize and restore need one: openbox) and resets when its last client leaves (-noreset).
+desktop-e2e:
+  image: node:24.22.1
+  variables:
+    TB_E2E_NO_SANDBOX: "1"
+  script:
+    - corepack enable
+    - pnpm install --frozen-lockfile --ignore-scripts
+    - node apps/desktop/node_modules/electron/install.js
+    - apt-get update -qq && apt-get install -y -qq xvfb xauth openbox libgtk-3-0 libnss3 libgbm1 libasound2 libxss1 libxtst6 > /dev/null
+    - xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" sh -c 'openbox >/dev/null 2>&1 & exec env -i PATH="$PATH" HOME="$HOME" DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" CI="$CI" TB_E2E_NO_SANDBOX=1 pnpm test:e2e:desktop'
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths: [apps/desktop/playwright-report/, apps/desktop/test-results/]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
 # Release flow (docs/architecture.md, "CI/CD"): one image per commit, built once and run unchanged in
 # every environment. The default branch deploys to dev; a tag vX.Y.Z-rc.N offers staging; a tag vX.Y.Z
 # offers staging and production. Staging and production deploy by hand; production needs staging in the

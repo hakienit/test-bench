@@ -1167,22 +1167,34 @@ node scripts/desktop-release.mjs check --tag vX.Y.Z-rc.N
    uploads both and a two-line `SHA256SUMS.ci` (the CI half; testers never need it). It refuses a tag that is not
    protected. A failed job publishes nothing past what it uploaded; read its log. These three jobs need only
    `check` and do not depend on `HOSTED_PIPELINE`, so a tag pipeline builds the installers with the hosted path off.
-3. **On the Mac** (Apple silicon), in a clean checkout of the tag:
+3. **On the Mac** (Apple silicon), one command from any checkout of this repository (it may be dirty or on another
+   branch; it is never changed), with the version of the tag, without the `v`:
 
    ```sh
-   git fetch --tags origin
-   git checkout vX.Y.Z-rc.N
-   git status                                  # nothing to commit, no untracked file
    corepack enable                             # once, if pnpm is missing
-   read -rs GITLAB_TOKEN && export GITLAB_TOKEN  # paste the token; it is not echoed or kept in history
-   node scripts/desktop-release.mjs mac --tag vX.Y.Z-rc.N
+   pnpm release:mac X.Y.Z-rc.N                 # asks for the token, no echo
    ```
 
-   Do not run `pnpm install` yourself: the command runs `pnpm install --frozen-lockfile --ignore-scripts`, so no
+   `scripts/release-mac.mjs` refuses unless this is an Apple silicon Mac and the version is `X.Y.Z` or `X.Y.Z-rc.N`,
+   runs `git fetch --tags origin`, builds in a fresh detached worktree of the tag under the temp folder (removed at
+   the end, also on failure) and runs the tag's own `node scripts/desktop-release.mjs mac --tag vX.Y.Z-rc.N` there.
+   At the end it prints the three download links of the package `test-bench-desktop/<label>` (dmg, exe, deb) and of
+   `SHA256SUMS`; testers only download them. Without `GITLAB_TOKEN` in the shell it asks for the token with no echo;
+   `read -rs GITLAB_TOKEN && export GITLAB_TOKEN` before the command works too. The token goes only into the
+   environment of the release child: never a command line, a file, the output or the shell history.
+
+   **Before `v*` tags are protected** (the CI upload refuses an unprotected tag, so there is nothing to publish
+   to), `pnpm release:mac X.Y.Z-rc.N --local` needs no token and uploads nothing: it builds the dmg in the same
+   worktree (`pnpm install --frozen-lockfile --ignore-scripts`, then `desktop-package.mjs --installer --target
+   darwin-arm64` with the origin project as release source), copies it to `~/Downloads` and prints its path and
+   SHA-256. A local dmg has no `SHA256SUMS` and no release page.
+
+   Do not run `pnpm install` yourself: the release step runs `pnpm install --frozen-lockfile --ignore-scripts`, so no
    dependency script runs on the machine that holds the token (the build fetches the Electron binary itself and
    checks it). The token is a personal access token with the `api` scope and an expiry of 7 days or less. It lives in
-   that shell only: never in a file, a command line or the shell history. The script takes it out of its environment
-   before it starts git, the install or the build, so no child process sees it. The command refuses a dirty tree
+   that shell only: never in a file, a command line or the shell history. `desktop-release.mjs` takes it out of its
+   environment before it starts git, the install or the build, so no grandchild process sees it. The release step
+   refuses a dirty tree
    (untracked files count), a HEAD that is not the tag, a missing tag, a package without `SHA256SUMS.ci` yet, a
    package that already has `SHA256SUMS`, a package that holds any file besides the two installers and
    `SHA256SUMS.ci`, and a CI file that GitLab does not list as uploaded only by a pipeline of the tag's commit in
@@ -1195,8 +1207,9 @@ node scripts/desktop-release.mjs check --tag vX.Y.Z-rc.N
 5. **Notes**: write the not-verified list to a file outside the repository, for example `~/tb-notes.md`. A step that
    failed or did not run goes into the notes, or the release is not created. When every step passed, the file says
    so; `--notes` is always required.
-6. **Release** (same shell, same token, still in the clean checkout of the tag; it refuses otherwise, as the Mac step
-   does):
+6. **Release** (`pnpm release:mac` leaves no checkout of the tag behind, so this step still needs one: `git fetch
+   --tags origin`, `git checkout vX.Y.Z-rc.N`, a clean `git status`, and `GITLAB_TOKEN` in the shell as for the Mac
+   step; it refuses otherwise):
 
    ```sh
    node scripts/desktop-release.mjs release --tag vX.Y.Z-rc.N --notes ~/tb-notes.md

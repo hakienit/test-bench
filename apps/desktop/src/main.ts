@@ -22,6 +22,7 @@ import { aptCommand, due, installerSuffix, percent, type UpdatesState, validateR
 keepTlsChecks(process.env);
 const dev = devArgs(process.argv, app.isPackaged);
 const root = app.getAppPath();
+const icon = join(root, "static", "icon.png");
 const WINDOWS = process.platform === "win32";
 
 let launcher: BrowserWindow | undefined;
@@ -122,6 +123,7 @@ function showLauncher() {
     resizable: false,
     maximizable: false,
     title: "Test Bench",
+    icon,
     webPreferences: { ...webPreferences, preload: join(root, "preload.cjs") },
   });
   launcher = window;
@@ -134,7 +136,7 @@ function showLauncher() {
 }
 
 function showDashboard(info: Ready) {
-  const window = new BrowserWindow({ width: 1360, height: 900, minWidth: 900, minHeight: 600, show: false, title: "Test Bench", webPreferences });
+  const window = new BrowserWindow({ width: 1360, height: 900, minWidth: 900, minHeight: 600, show: false, title: "Test Bench", icon, webPreferences });
   dashboard = window;
   closeQuits(window);
   lock(window, (url) => sameOrigin(url, info.origin));
@@ -446,6 +448,7 @@ function showUpdates() {
     useContentSize: true,
     show: false,
     title: "Test Bench updates",
+    icon,
     webPreferences: { ...webPreferences, preload: join(root, "updates-preload.cjs") },
   });
   updatesWindow = window;

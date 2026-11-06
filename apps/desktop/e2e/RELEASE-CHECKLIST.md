@@ -110,3 +110,25 @@ File: `test-bench-<label>-linux-x64.deb`
 | 7. Upgrade from the previous release keeps data |  |  |  |  |  |
 | 8. Running app plus newer installer (Quit step) |  |  |  |  |  |
 | 9. Uninstall keeps data, reinstall shows the same projects |  |  |  |  |  |
+
+## App icon (TB-037)
+
+Run once per logo change and before a release that ships a changed icon. The automated tests (`scripts/brand.test.mjs`,
+`apps/desktop/src/window-icon.test.ts`, `apps/web/e2e/favicon.spec.ts`) prove the files match `brand/logo.svg`; this block
+proves what only a person or an installed OS can see. Fill a copy in the ticket log. Each row has the result (`pass`,
+`fail` or `not run`), who ran it, the build (installer file name and SHA-256, or the commit for the render checks), the
+date, and the screenshot file name. A row without a screenshot is `not run`.
+
+| Criterion | Check | Result | Who ran it | Build | Date | Screenshot |
+| --------- | ----- | ------ | ---------- | ----- | ---- | ---------- |
+| 3 | PM looks at the 1024 px render of `brand/logo.svg` beside draft 2: same teal rounded square, white T with rounded top bar, mint B sharing the T's stem area; a clear teal gap between the B and the T's top bar, no overlap. Record "same look, no overlap". |  |  |  |  |  |
+| 6 | The 16 px and 32 px renders on a Dock-size and a taskbar-size display: T and B are told apart. |  |  |  |  |  |
+| 10 macOS | Unpacked app: `plutil -p "Test Bench.app/Contents/Info.plist"` shows `CFBundleIconFile` and `Contents/Resources/` holds that `.icns`, the same file as `apps/desktop/build/icon.icns`. |  |  |  |  |  |
+| 10 Windows | Installer or unpacked `Test Bench.exe`: Explorer (Properties, details) shows the mark; the exe holds the icon resource (for example the icon list in Resource Hacker, or `rcedit` run on a copy). |  |  |  |  |  |
+| 10 Linux | `dpkg-deb -c <deb>` lists the PNG icon and a `.desktop` file; `dpkg-deb -x` it and `grep Icon=` in the `.desktop` file names that icon. |  |  |  |  |  |
+| 11 | macOS 14+, Apple silicon, installed app: Finder, the Dock and the dmg window show the mark, not the default Electron icon. |  |  |  |  |  |
+| 12 | Windows 11 x64, installed app: the taskbar, the Start menu and the installer file show the mark. |  |  |  |  |  |
+| 13 | Ubuntu LTS, installed app: the launcher and the window switcher show the mark. |  |  |  |  |  |
+
+Also look once at each of the three windows (launcher, dashboard, updates) on Windows and Linux: the title bar and the
+taskbar or switcher show the mark, not the default icon (criterion 14 is automated; this is the sight check).

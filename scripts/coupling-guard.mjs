@@ -16,7 +16,7 @@ export const GENERIC_PATTERNS = [
 // Generated and vendored folders are skipped at any depth.
 const SKIP_ANYWHERE = new Set(["node_modules", ".git", ".worktrees", "dist", "storybook-static", "test-results", "private"]);
 const SKIP_FILES = new Set(["coupling-guard.mjs", "coupling-guard.test.mjs", "pnpm-lock.yaml", "THIRD_PARTY_NOTICES.md"]);
-const TEXT = new Set([".mjs", ".js", ".cjs", ".ts", ".tsx", ".json", ".md", ".yml", ".yaml", ".css", ".html"]);
+const TEXT = new Set([".mjs", ".js", ".cjs", ".ts", ".tsx", ".json", ".md", ".yml", ".yaml", ".css", ".html", ".svg"]);
 
 /** One case-insensitive pattern per line; blank lines and # comments are ignored. */
 export function parseDenylist(text) {

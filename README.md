@@ -72,7 +72,11 @@ pnpm test:visual                         # Storybook build, axe (WCAG 2.2 AA) an
 pnpm test:e2e                            # browser tests against a real server with a temporary data directory
 pnpm --filter @test-bench/ui storybook   # component docs on http://localhost:6006
 pnpm --filter @test-bench/web dev        # app shell
+pnpm brand                               # regenerate the app icons and favicon from brand/logo.svg
 ```
+
+The app icon is drawn once in `brand/logo.svg` (ADR 0021). After editing it, run `pnpm brand` and commit the
+generated files; `pnpm check` fails while they differ from the drawing.
 
 Screenshot baselines live in `packages/ui/e2e/__screenshots__` per platform. After an intended visual
 change, run `pnpm --filter @test-bench/ui exec playwright test --update-snapshots` and review the images.

@@ -81,6 +81,7 @@ export async function launch(scratch: string, options: Options = {}): Promise<Se
   const env = appEnv(options.env);
   const dataDir = options.dataDir ?? (options.defaultDataDir ? defaultDataDirFor(env) : join(scratch, "data"));
   const app = await electron.launch({ executablePath: ELECTRON, args: appArgs(scratch, options), env });
+  launched.set(app, app.process());
   const output = { text: "" };
   for (const stream of [app.process().stdout, app.process().stderr]) stream?.on("data", (chunk) => (output.text += chunk));
   const session = {
@@ -98,8 +99,18 @@ export async function launch(scratch: string, options: Options = {}): Promise<Se
 /** Remember a process of a test (a suite process, an agent) so `cleanup` ends it even when the test failed early. */
 export const track = (pid: number) => extraPids.add(pid);
 
+// The app's process, captured at launch: `app.process()` throws once Playwright has closed the app (the app quit by itself).
+const launched = new WeakMap<ElectronApplication, ReturnType<ElectronApplication["process"]>>();
+
 export function exited(app: ElectronApplication): Promise<number | null> {
-  const child = app.process();
+  let child = launched.get(app);
+  // An app that did not come through `launch` and is already closed has exited.
+  if (!child)
+    try {
+      child = app.process();
+    } catch {
+      return Promise.resolve(null);
+    }
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(child.exitCode);
   return new Promise((done) => child.once("exit", (code) => done(code)));
 }

@@ -269,10 +269,11 @@ function opened(started: Server, info: Ready) {
     .then(() => showDashboard(info));
   started.onExit((code, stderr) => {
     if (quitting || replacing) return;
+    ready = undefined;
+    // The error screen first: destroying the last window emits window-all-closed at once, which would quit the app.
+    show({ ...startFailure(code, stderr), message: "Test Bench stopped unexpectedly. Quit and open it again." });
     dashboard?.destroy();
     dashboard = undefined;
-    ready = undefined;
-    show({ ...startFailure(code, stderr), message: "Test Bench stopped unexpectedly. Quit and open it again." });
   });
 }
 

@@ -670,12 +670,12 @@ test("TB-039 AC4: desktop-e2e installs without dependency scripts and runs only 
 });
 
 test("TB-039 AC5: the last desktop-e2e step runs pnpm test:e2e:desktop under xvfb-run", () => {
-  assert.match(e2eRun(), /^xvfb-run -a -s "-screen 0 1920x1080x24" /);
+  assert.match(e2eRun(), /^xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" sh -c 'openbox >\/dev\/null 2>&1 & exec env -i /);
   assert.match(e2eRun(), / pnpm test:e2e:desktop'$/);
 });
 
 test("TB-039 AC9: the suite runs under env -i and only the allowlisted names are passed", () => {
-  const m = e2eRun().match(/ sh -c 'exec env -i((?: [A-Z0-9_]+=\S*)+) pnpm test:e2e:desktop'$/);
+  const m = e2eRun().match(/ & exec env -i((?: [A-Z0-9_]+=\S*)+) pnpm test:e2e:desktop'$/);
   assert.ok(m, `no env -i before the suite: ${e2eRun()}`);
   assert.deepEqual(m[1].trim().split(" ").map((a) => a.split("=")[0]), e2eAllowed);
 });

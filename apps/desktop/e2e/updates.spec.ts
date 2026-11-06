@@ -12,6 +12,7 @@ import {
   appArgs,
   appEnv,
   cleanup,
+  clickClosing,
   dashboard,
   dialogs,
   ELECTRON,
@@ -578,7 +579,7 @@ test("AC19: Later closes the window and it does not open again; the menu names t
   newRelease();
   writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo() });
   const { session, win } = await toAvailable();
-  await button(win, "Later").click();
+  await clickClosing(button(win, "Later"));
   await expect.poll(() => updatesWindows(session.app), { message: "the window closes" }).toBe(0);
   await expectQuiet(session, new RegExp(`^Update available: ${NEW.replaceAll(".", "\\.")}$`));
   expect(session.app.process().exitCode, "the app stays open").toBeNull();
@@ -604,7 +605,7 @@ test("AC20 and AC21: a skipped version is not announced after a restart; a highe
   newRelease();
   writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo() });
   const first = (await toAvailable()).session;
-  await button(await updatesWindow(first.app), "Skip this version").click();
+  await clickClosing(button(await updatesWindow(first.app), "Skip this version"));
   await expect.poll(() => readSettings(first.userData).skipped).toBe(NEW);
   await expect.poll(() => updatesWindows(first.app)).toBe(0);
 

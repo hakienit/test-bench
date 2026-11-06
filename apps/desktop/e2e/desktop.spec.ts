@@ -13,6 +13,7 @@ import {
   appEnv,
   activeTree,
   cleanup,
+  clickClosing,
   dashboard,
   defaultDataDirFor,
   dialogs,
@@ -75,7 +76,7 @@ async function expectErrorScreen(session: Session, cause: RegExp, others = 0) {
   const quit = page.getByRole("button", { name: "Quit" });
   await expect(quit).toBeVisible();
   const done = exitWithin(session.app);
-  await quit.click();
+  await clickClosing(quit);
   await done;
   expect(await serverProcesses(session.dataDir), "the app left no server of its own").toHaveLength(others);
 }

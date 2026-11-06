@@ -191,7 +191,7 @@ export function gitlab({ api, project, header, token, fetch }) {
   if (!token) throw new Error("No GitLab token: set GITLAB_TOKEN in this shell only (CI uses CI_JOB_TOKEN).");
   const base = `${api}/projects/${project}`;
   const request = async (method, path, { body, json, missing } = {}) => {
-    const headers = { [header]: token };
+    const headers = { [header]: header === "Authorization" ? `Bearer ${token}` : token };
     if (json) headers["Content-Type"] = "application/json";
     const url = `${base}${path}`;
     let response = await fetch(url, { method, headers, body: json ? JSON.stringify(json) : body, redirect: "manual" });
@@ -303,7 +303,7 @@ async function mac({ tag }, { env, token, fetch, git, build, pnpm, root, platfor
   const commit = cleanCheckout(git, tag);
   readVersions(root, tag);
   const origin = originApi(env, git);
-  const api = gitlab({ ...origin, header: "PRIVATE-TOKEN", token, fetch });
+  const api = gitlab({ ...origin, header: "Authorization", token, fetch });
   const projectId = await api.projectId();
   const sums = async () => {
     const bytes = await api.get(label, CI_SUMS);
@@ -335,7 +335,7 @@ async function release({ tag, notes }, { env, token, fetch, git, root, log }) {
   if (!notesText.trim()) throw new Error(`${notes} is empty; list what was not verified, or say every checklist step passed.`);
   const commit = cleanCheckout(git, tag);
   readVersions(root, tag);
-  const api = gitlab({ ...originApi(env, git), header: "PRIVATE-TOKEN", token, fetch });
+  const api = gitlab({ ...originApi(env, git), header: "Authorization", token, fetch });
   if (await api.request("GET", `/releases/${encodeURIComponent(tag)}`, { missing: true })) {
     throw new Error(`A release for ${tag} already exists.`);
   }

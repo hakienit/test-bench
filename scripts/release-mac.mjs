@@ -12,9 +12,9 @@
 //   --local  no token, no upload: builds the dmg of an existing tag and copies it to ~/Downloads
 // Builds run from fresh detached worktrees under the OS temp folder, so the PM's own checkout (dirty, on another branch)
 // is never read or changed; they are removed at the end, also on failure. Node built-ins only (plus the helpers of the
-// sibling scripts, which use built-ins too), so it runs before any `pnpm install`. The token is asked with no echo, lives
-// in this process, and reaches only the headers of the GitLab requests and the environment of the mac and release
-// children: never argv, a file or output.
+// sibling scripts, which use built-ins too), so it runs before any `pnpm install`. The token (GITLAB_TOKEN, else the one
+// glab stores for the host, else asked with no echo) lives in this process, and reaches only the headers of the GitLab
+// requests and the environment of the mac and release children: never argv, a file or output.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -206,6 +206,12 @@ function askToken() {
   });
 }
 
+// The token `glab auth login` stored for this host (config or keyring), or "" when glab is missing or not logged in.
+function glabToken(host) {
+  const result = spawnSync("glab", ["config", "get", "token", "--host", host], { env: cleanEnv(process.env), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  return result.status === 0 ? result.stdout.trim() : "";
+}
+
 // The answer line; the caller decides what it means (default no).
 async function prompt(question) {
   if (!process.stdin.isTTY) throw new Error("No terminal to confirm on; pass --yes to run without asking.");
@@ -248,7 +254,7 @@ function runGit(args, cwd = ROOT) {
 // The seam for tests: platform, environment, git, children, network, clock, prompts and folders are injected.
 export async function run(argv, deps = {}) {
   const ctx = {
-    env: process.env, platform: `${process.platform}-${process.arch}`, git: runGit, exec, askToken, prompt, fetch: globalThis.fetch,
+    env: process.env, platform: `${process.platform}-${process.arch}`, git: runGit, exec, askToken, glabToken, prompt, fetch: globalThis.fetch,
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)), now: Date.now, today: () => new Date().toISOString().slice(0, 10),
     log: console.log, home: homedir(), makeDir: () => mkdtempSync(join(tmpdir(), "test-bench-release-")), ...deps,
   };
@@ -307,8 +313,13 @@ export async function run(argv, deps = {}) {
       if (++wrong >= 3) throw new Error("Not confirmed after three answers; nothing was changed.");
     }
   }
-  const token = opts.local ? undefined : (ctx.env.GITLAB_TOKEN || await ctx.askToken());
+  const token = opts.local ? undefined : (ctx.env.GITLAB_TOKEN || fromGlab() || await ctx.askToken());
   const source = `${apiUrl}/projects/${project}`;
+  function fromGlab() {
+    const found = ctx.glabToken(new URL(apiUrl).host);
+    if (found) ctx.log("Using the GitLab token glab stores for this host.");
+    return found;
+  }
 
   const made = new Map(); // folder -> true when it is a worktree
   const drop = (dir) => {
@@ -353,7 +364,7 @@ export async function run(argv, deps = {}) {
   }
 
   async function publish() {
-    const api = gitlab({ api: apiUrl, project, header: "PRIVATE-TOKEN", token, fetch: ctx.fetch });
+    const api = gitlab({ api: apiUrl, project, header: "Authorization", token, fetch: ctx.fetch });
     const tokenEnv = { ...env, GITLAB_TOKEN: token };
     const node = process.execPath;
     const getRelease = async () => (await api.request("GET", `/releases/${encodeURIComponent(tag)}`, { missing: true }))?.json() ?? null;

@@ -1202,8 +1202,10 @@ lists the macOS, Windows and Linux installers and `SHA256SUMS`, so installed app
    apps/desktop/e2e/RELEASE-CHECKLIST.md: not yet run for this version.` An rc is marked pre-release. It then prints
    the release page and the four download links (Mac, Windows, Linux, `SHA256SUMS`).
 
-The token (a personal access token with the `api` scope, expiry 7 days or less, Maintainer if the project requires it)
-is `GITLAB_TOKEN` from the shell or asked, with no echo, after the question is answered. It goes only into the
+The token needs the `api` scope (Maintainer if the project requires it). It is `GITLAB_TOKEN` from the shell, else the
+token glab stores for the GitLab host (after `glab auth login --hostname <host>` once), else asked, with no echo, after
+the question is answered; it is sent as `Authorization: Bearer`, which takes personal and OAuth tokens. A personal
+access token made for one release should expire in 7 days or less. It goes only into the
 request headers of this process and the environment of the mac and release children: never a command line, a file,
 the output or the shell history; git and every other child get none. Do not run `pnpm install` first: the mac step
 runs `pnpm install --frozen-lockfile --ignore-scripts`, so no dependency script runs on the machine that holds the token.

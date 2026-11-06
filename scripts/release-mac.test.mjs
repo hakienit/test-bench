@@ -241,6 +241,7 @@ function harness(overrides = {}) {
     },
     log: (line) => calls.log.push(line),
     askToken: async () => TOKEN,
+    glabToken: () => "",
     prompt: async (question) => {
       calls.prompts.push(question);
       if (state.answers.length === 0) assert.fail(`asked again: ${question}`);
@@ -261,7 +262,7 @@ function assertNoToken(h) {
   for (const call of h.calls.exec) {
     if (!call.args.includes("mac") && !call.args.includes("release")) assert.equal(call.options.env.GITLAB_TOKEN, undefined, execLine(call));
   }
-  for (const call of h.calls.fetch) assert.equal(call.init.headers["PRIVATE-TOKEN"], TOKEN);
+  for (const call of h.calls.fetch) assert.equal(call.init.headers.Authorization, `Bearer ${TOKEN}`);
 }
 
 test("no version, new tag: next version is confirmed, bumped on main, tagged, awaited, built, released, links printed", async () => {
@@ -499,6 +500,20 @@ test("the token is asked only after the question is answered, and read from GITL
   await run(["0.1.0", "--yes"], env.deps);
   assertNoToken(env);
   done(env);
+});
+
+test("without GITLAB_TOKEN the token glab stores for the origin host is used without asking", async () => {
+  const h = harness({ merged: RCS });
+  const hosts = [];
+  h.deps.glabToken = (host) => {
+    hosts.push(host);
+    return TOKEN;
+  };
+  h.deps.askToken = async () => assert.fail("asked although glab has a token");
+  await run(["0.1.0", "--yes"], h.deps);
+  assert.deepEqual(hosts, [new URL(h.calls.fetch[0].url).host]);
+  for (const call of h.calls.fetch) assert.equal(call.init.headers.Authorization, `Bearer ${TOKEN}`);
+  done(h);
 });
 
 test("--local: no question, no token, no push; the dmg of an existing tag is copied to Downloads with its SHA-256", async () => {

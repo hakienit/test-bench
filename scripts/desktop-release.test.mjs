@@ -233,7 +233,7 @@ test("AC3, AC7: mac builds the dmg, uploads it and a SHA256SUMS that keeps the C
     assert.deepEqual(gitlab.calls.filter((c) => c.method === "PUT").map((c) => c.url.split("/").at(-1)), [names.dmg, "SHA256SUMS"]);
     for (const call of gitlab.calls) {
       assert.match(call.url, /^https:\/\/gitlab\.example\.test\/api\/v4\/projects\/group%2Ftest-bench(\/|$)/);
-      assert.deepEqual(call.headers, { "PRIVATE-TOKEN": "glpat-secret-value" });
+      assert.deepEqual(call.headers, { Authorization: "Bearer glpat-secret-value" });
     }
     // Once SHA256SUMS is there, a second run refuses before installing or building.
     await assert.rejects(run(["mac", "--tag", "v0.1.0"], { env, fetch: gitlab.fetch, git: cleanGit, build, pnpm, root, platform: "darwin-arm64", log: noLog }), {
@@ -315,7 +315,7 @@ test("GITLAB_TOKEN leaves process.env before git or the desktop build starts; re
     assert.ok(seen.length > 2);
     assert.deepEqual(new Set(seen), new Set([undefined]));
     assert.equal("GITLAB_TOKEN" in process.env, false);
-    for (const call of gitlab.calls) assert.equal(call.headers["PRIVATE-TOKEN"], token);
+    for (const call of gitlab.calls) assert.equal(call.headers.Authorization, `Bearer ${token}`);
   } finally {
     if (saved === undefined) delete process.env.GITLAB_TOKEN;
     else process.env.GITLAB_TOKEN = saved;
@@ -549,7 +549,7 @@ test("a download redirect goes to https storage with no token; http, PUT and POS
     }
     for (const call of ok.seen.filter((c) => !ok.storage().includes(c))) {
       assert.equal(call.redirect, "manual");
-      assert.equal(call.headers["PRIVATE-TOKEN"], token);
+      assert.equal(call.headers.Authorization, `Bearer ${token}`);
     }
     assert.equal(inner.calls.filter((c) => c.method === "POST").length, 1);
 

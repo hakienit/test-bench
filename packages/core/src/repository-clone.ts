@@ -17,7 +17,7 @@ export interface RepositoryClone {
   state: CloneState;
   reason: string | null;
   cleanup: CloneCleanup | null;
-  /** `<dev>:<inode>` of the target folder at the write step; cleanup touches only that folder. */
+  /** `<dev>:<inode>:<birthtime in ns>` of the target folder at the write step (older rows: `<dev>:<inode>`); cleanup touches only that folder. */
   folderId: string | null;
   checkedOutBranch: string | null;
   commit: string | null;

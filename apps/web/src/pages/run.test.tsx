@@ -92,12 +92,26 @@ describe("RunPage refusal reason", () => {
     expect(text).not.toMatch(/\bAI\b|Workbench/);
   });
 
-  it("TB-003 AC58: a run that ends repository-not-ready says the code was not on the VM and points to the Repositories tab", async () => {
-    stubRun("R3", "repository-not-ready", "error");
+  it("TB-003 AC58: hosted: a run that ends repository-not-ready says the code was not on the VM and points to the Repositories tab", async () => {
+    stubRun("R3", "repository-not-ready", "error", {}, true);
     renderRun("R3");
     const reason = await screen.findByText(/not on the VM when the run started/);
     expect(reason.textContent).toContain("being copied from GitLab");
     expect(reason.textContent).toContain("Repositories tab");
+    expect(reason.textContent).not.toContain("repository-not-ready");
+  });
+
+  it("TB-044 F1: local: a run that ends repository-not-ready names the clone, points to the Repositories tab and never mentions the VM", async () => {
+    stubRun("R3L", "repository-not-ready", "error");
+    renderRun("R3L");
+    // The first paint is local whatever the instance is: wait until /me has answered, or this proves nothing.
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/me"))).toBe(true));
+    await act(async () => {
+      for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+    });
+    const reason = await screen.findByText(/still cloning, or its clone failed or was cancelled/);
+    expect(reason.textContent).toContain("Repositories tab");
+    expect(reason.textContent).not.toMatch(/\bVM\b|GitLab/);
     expect(reason.textContent).not.toContain("repository-not-ready");
   });
 });

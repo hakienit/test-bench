@@ -154,6 +154,8 @@ export class AgentManager {
     if (definition.capability === "write") {
       const suite = getSuite(this.db, String(input.suiteId));
       if (suite.projectId !== projectId || !suite.repositoryId) throw new InputError("suiteId", "suite-needs-repository");
+      // The worktree is added at once, below: not while a clone, update or job of the repository writes in its folder (TB-044).
+      if (this.runs.repositoryBusy(suite.repositoryId)) throw new HttpError(409, "repository-busy");
       suiteId = suite.id;
       repositoryId = suite.repositoryId;
       baseBranch = typeof input.baseBranch === "string" && input.baseBranch ? text(input.baseBranch, "baseBranch", 200) : getRepository(this.db, repositoryId).defaultBranch;

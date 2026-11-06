@@ -237,8 +237,15 @@ if (process.send) {
   process.on("message", (message: { type?: unknown } | null) => {
     if (message?.type === "shutdown") shutdown();
     else if (message?.type === "picked-folder") void picker?.answer(message as { id?: unknown; path?: unknown });
-    else if (message?.type === "status" && !stopping && process.connected)
-      process.send!({ type: "status", runs: names("runs", "label", runs.pending().slice(0, 20)), jobs: names("agent_jobs", "title", agent.running()) });
+    // Also answered while stopping: the shell asks then whether a merge still runs, and waits for it (TB-044).
+    else if (message?.type === "status" && process.connected)
+      process.send!({
+        type: "status",
+        runs: names("runs", "label", runs.pending().slice(0, 20)),
+        jobs: names("agent_jobs", "title", agent.running()),
+        localGit: runs.localGit(),
+        merging: runs.merging(),
+      });
   });
   // The shell is gone (quit or crash): nothing may outlive it.
   process.on("disconnect", () => {

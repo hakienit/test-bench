@@ -4,12 +4,17 @@ import { CONTROL, safeEnvironment } from "@test-bench/core";
 import { type ProcessResult, runProcess } from "@test-bench/runners";
 
 // The local git runner (TB-042, ADR 0022): the user's own git, configuration, ssh and agent, without a shell, with stdin
-// closed and in its own process group. Everything that would run another command is turned off on the command line
-// only; nothing is written to the user's or the clone's configuration. Output is parsed here and never stored or logged.
+// closed and in its own process group. What would run another command is turned off on the command line, never in a
+// configuration file (nothing is written to the user's or the clone's); that is hooks, fsmonitor, LFS filters,
+// submodules, credential helpers, signature checks and every transport but ssh. It is not everything: a filter driver
+// other than LFS, `core.sshCommand` and a `ProxyCommand` from the user's own configuration, or a filter driver from the
+// clone's `.git/config` (code run from the folder can write it), still run as the same user. Accepted (ADR 0022).
+// Output is parsed here and never stored or logged.
 
 /**
- * Before every git call: hooks, fsmonitor, LFS filters, submodules, credential helpers and every transport but ssh off;
- * no automatic stash before a merge, and no automatic gc or maintenance (they detach from the process group).
+ * Before every git call: hooks, fsmonitor, LFS filters, submodules, credential helpers, signature checks and every
+ * transport but ssh off; no automatic stash before a merge, and no automatic gc or maintenance (they detach from the
+ * process group). `merge.verifySignatures=false` keeps a `gpg.program` from any configuration from ever being called.
  */
 export const HARDENING = [
   "-c", "core.hooksPath=" + devNull,
@@ -22,6 +27,7 @@ export const HARDENING = [
   "-c", "filter.lfs.required=false",
   "-c", "filter.lfs.clean=",
   "-c", "merge.autoStash=false",
+  "-c", "merge.verifySignatures=false",
   "-c", "gc.auto=0",
   "-c", "maintenance.auto=false",
   "-c", "credential.helper=",
@@ -166,8 +172,8 @@ export function classify(stderr: string[], fallback = "clone-failed"): string {
   return REASONS.find(([pattern]) => pattern.test(text))?.[1] ?? fallback;
 }
 
-/** "Receiving objects 42%" from one progress segment of git's stderr; null for any other line. */
+/** "Receiving objects 42%" from one progress segment of git's stderr, at most 40 characters; null for any other line. */
 export function progressOf(segment: string): string | null {
   const match = /^(?:remote: )?([A-Za-z][A-Za-z ]*?):\s+(\d{1,3})%/.exec(segment);
-  return match ? `${match[1]} ${match[2]}%` : null;
+  return match ? `${match[1]} ${match[2]}%`.slice(0, 40) : null;
 }

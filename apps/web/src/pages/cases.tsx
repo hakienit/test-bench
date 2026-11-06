@@ -391,6 +391,7 @@ function CaseDrawer({
   onDeleted: () => void;
 }) {
   const suites = useResource(() => runsApi.suites(projectId), projectId + "-suites");
+  const { hosted } = useMe();
   const [message, setMessage] = useState<{ ok: boolean; text: string; runId?: string }>();
   const [deleting, setDeleting] = useState(false);
   useEffect(() => setMessage(undefined), [openKey]);
@@ -521,7 +522,7 @@ function CaseDrawer({
                 onPress={() =>
                   runsApi.start(suite!.id, { caseIds: [entry.key] }).then(
                     (run) => setMessage({ ok: true, text: `Queued ${run.label}.`, runId: run.id }),
-                    (error) => setMessage({ ok: false, text: errorMessage(error) }),
+                    (error) => setMessage({ ok: false, text: errorMessage(error, hosted) }),
                   )
                 }
               >

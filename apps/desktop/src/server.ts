@@ -12,7 +12,14 @@ export interface Ready {
 export interface Status {
   runs: string[];
   jobs: string[];
+  /** Local clones and updates, running or queued (TB-044). */
+  localGit: number;
+  /** A fast-forward merge runs: a stop waits for it instead of killing it. */
+  merging: boolean;
 }
+
+/** Nothing active: before the server is ready, after it ended, and with no server. */
+export const IDLE: Status = { runs: [], jobs: [], localGit: 0, merging: false };
 
 /** The server ended before it was ready; `stderr` is the tail of what it wrote. */
 export type Outcome = { kind: "ready"; ready: Ready } | { kind: "ended"; code: number | null; stderr: string };
@@ -30,6 +37,8 @@ export interface StartOptions {
 }
 
 const STOP_TIMEOUT_MS = 45_000;
+// The server's MERGE_TIMEOUT_MS (5 minutes, apps/server/src/local-git.ts) plus a margin for its own kill and clean-up.
+const MERGE_WAIT_MS = 5 * 60_000 + 30_000;
 const STATUS_TIMEOUT_MS = 5_000;
 
 function isReady(message: unknown): message is { type: "ready" } & Ready {
@@ -102,7 +111,7 @@ export class Server {
    * server does not answer in time or the message cannot be sent (the caller then asks, TB-030 F5).
    */
   status(timeoutMs = STATUS_TIMEOUT_MS): Promise<Status | undefined> {
-    if (!this.isReady || this.ended || !this.child.connected) return Promise.resolve({ runs: [], jobs: [] });
+    if (!this.isReady || this.ended || !this.child.connected) return Promise.resolve(IDLE);
     return new Promise((done) => {
       const finish = (status: Status | undefined) => {
         clearTimeout(timer);
@@ -110,10 +119,10 @@ export class Server {
         done(status);
       };
       const listen = (message: unknown) => {
-        const m = message as { type?: unknown; runs?: unknown; jobs?: unknown };
+        const m = message as { type?: unknown; runs?: unknown; jobs?: unknown; localGit?: unknown; merging?: unknown };
         if (m?.type !== "status") return;
         const names = (value: unknown) => (Array.isArray(value) ? value.filter((name): name is string => typeof name === "string") : []);
-        finish({ runs: names(m.runs), jobs: names(m.jobs) });
+        finish({ runs: names(m.runs), jobs: names(m.jobs), localGit: Number.isSafeInteger(m.localGit) && (m.localGit as number) > 0 ? (m.localGit as number) : 0, merging: m.merging === true });
       };
       const timer = setTimeout(() => finish(undefined), timeoutMs);
       this.child.on("message", listen);
@@ -121,16 +130,28 @@ export class Server {
     });
   }
 
-  /** Asks the server to cancel its work and end (it also ends alone when this channel closes); kills the tree if it does not. */
-  async stop(): Promise<void> {
+  /** True when the process ended within `ms`. */
+  private async endsWithin(ms: number): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<void>((done) => (timer = setTimeout(done, Math.max(0, ms))));
+    await Promise.race([this.gone, late]);
+    clearTimeout(timer);
+    return this.ended;
+  }
+
+  /**
+   * Asks the server to cancel its work and end (it also ends alone when this channel closes); kills the tree if it does
+   * not within `graceMs`. A fast-forward merge is never killed (TB-044, ADR 0022): when the server still runs at the
+   * deadline and says a merge is running, it gets until `mergeMs` after the stop began, the merge's own limit plus a margin.
+   * The question is asked then, not before, so a merge that started after the quit was confirmed is covered too.
+   */
+  async stop(graceMs = STOP_TIMEOUT_MS, mergeMs = MERGE_WAIT_MS): Promise<void> {
     if (this.ended) return;
+    const began = Date.now();
     // Before it is ready there is no work to cancel and nothing listens for the message.
     if (this.isReady && this.child.connected) this.child.send({ type: "shutdown" }, () => undefined);
     else killTree(this.child);
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<void>((done) => (timer = setTimeout(done, STOP_TIMEOUT_MS)));
-    await Promise.race([this.gone, late]);
-    clearTimeout(timer);
+    if (!(await this.endsWithin(graceMs)) && (await this.status())?.merging) await this.endsWithin(mergeMs - (Date.now() - began));
     if (!this.ended) {
       killTree(this.child);
       await this.gone;

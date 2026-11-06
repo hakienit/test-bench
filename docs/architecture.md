@@ -334,7 +334,10 @@ second clone of the same folder gets `409 folder-in-use`), and answers `cloning`
 run slot: `git ls-remote` first (access, host key, branch; nothing on disk yet), then `git clone`, then `rev-parse` for
 the branch and commit; without a branch, the checked-out branch becomes the repository's default branch. Progress
 lives in memory and is shown while the row is `cloning`. A failure or cancel removes what the clone wrote; a server
-stopped mid-clone marks it `failed: interrupted` and cleans at the next start. git runs with the user's own
+stopped mid-clone marks it `failed: interrupted` and, at the next start, removes only a folder the clone created
+itself and that still has the recorded device, inode and birthtime (a folder the user chose is left as it is; TB-044).
+A branch the repository's branch rule refuses is rejected (`400 invalid-branch`); a remote default branch it
+refuses ends the clone `failed: unsupported-branch`. git runs with the user's own
 configuration, hooks, fsmonitor, LFS filters, submodules and every transport but ssh turned off on the command line,
 and `BatchMode=yes`, so no call waits for input. Nothing is installed after a clone. Deleting the repository keeps the
 folder. Audit: `repository.clone` with the outcome.
@@ -346,7 +349,10 @@ clone. The update reads the branch and the tracked changes first and skips (`upd
 `folder-missing`, `timeout`, `interrupted`, `update-failed`) without touching the folder; otherwise `git fetch` from
 the stored address and `git merge --ff-only` end `up-to-date`. The run starts on what is on disk either way and
 records the commit, branch and any reason in `runs.code` (`local`: host, branch, default branch). Nothing is installed
-after an update. Audit: `repository.update` with the outcome. Hand-made folders start no git process.
+after an update. Audit: `repository.update` with the outcome. Hand-made folders start no git process. The server's
+status reply to the desktop shell counts this local git work and reports a running merge: the quit dialog lists it, and
+the shell waits for a merge (up to its 5-minute limit plus 30 seconds) instead of killing it after 45 seconds (TB-044).
+An AI write job on a repository with local git work is refused `409 repository-busy`.
 
 ### CI ingest
 
@@ -507,7 +513,7 @@ the account may do; the server checks every call regardless.
 | Test tools | Child processes get only the variables and secrets of their suite; output is redacted. Hosted: each run executes in its own container (ADR 0005): uid 1000, no capability, its own PID and network namespace, only its repository, its own scratch and artifact folders and its repository's own Playwright browsers mounted. It cannot read the vault passphrase, the admin password, the database, backups or other projects' folders, cannot see the server's processes, cannot reach the server's or Caddy's loopback ports, the `pdf` socket, the instance metadata endpoint or Azure's host endpoint (168.63.129.16). It reaches every other address the VM reaches (the VM itself and Caddy's published 80 and 443 included, as any client could), may write into its own repository checkout, and leaves nothing behind for the next run. Its short root start stage gets a constant environment and blocks the two addresses; the suite's variables and secrets reach the command only after the drop to uid 1000, from a 0600 file in the run's scratch folder; without the confinement check the run ends `confinement-failed`. The server reads files a run could have written only as regular files whose real path, checked on the open descriptor, is inside the run's folder or the repository |
 | Run launcher (hosted) | The `runner` service alone holds the Docker socket: uid 1000 with the socket's group, no capability, no network, read-only; accepts two request types from `app` over a Unix socket, `POST /run` and `POST /job` (closed operation set, exact keys per operation, commands built from fixed paths, never an argument list from `app`), plus the read-only `GET /repositories` and `GET /repositories/<name>` (an untrusted `.git/config` is read through `readContained` and parsed fail-closed) and `GET /idle[?run=<id>]`, which answers 200 only once the Engine confirmed that request's containers removed (ADR 0012); refuses new containers while a removal is unconfirmed; builds each container from a fixed template, mounts only subpaths of the data volume, and prepares repositories and browsers in the same kind of container (`docker compose exec runner`); no project code runs in `app` |
 | GitLab tokens (hosted) | ADR 0007: sent only to hosts in `--git-hosts`; decrypted only for a fetch and handed over in the job's 0600 `run.env`; only the network git calls of the fetch container get it, as a host-scoped header; that container mounts no checkout and runs no project code. `/data/git/<folder>` is never mounted into run, install or browser containers, and only read-only into the checkout container, so a `.git` a run plants is never read. Output is redacted before it is stored |
-| GitLab clone (local) | ADR 0022: the user's own git, `~/.ssh` and agent; Test Bench reads, passes on and stores no credential. Only the clone's git children get the agent socket (`--ssh-auth-sock`), never suites or agents; `BatchMode=yes` and `GIT_TERMINAL_PROMPT=0`, stdin closed; hooks, fsmonitor, LFS filters, submodules, credential helpers and every transport but ssh off on the command line; never `push`. Routes absent on hosted instances |
+| GitLab clone (local) | ADR 0022: the user's own git, `~/.ssh` and agent; Test Bench reads, passes on and stores no credential. Only the clone's git children get the agent socket (`--ssh-auth-sock`), never suites or agents; `BatchMode=yes` and `GIT_TERMINAL_PROMPT=0`, stdin closed; hooks, fsmonitor, LFS filters, submodules, credential helpers, signature checks (`merge.verifySignatures=false`) and every transport but ssh off on the command line; never `push`. A `.git/config` of the same user can still name filter drivers, `core.sshCommand` or a `ProxyCommand` (accepted). Routes absent on hosted instances |
 | Uploaded files | Parsed in a permission-restricted worker with limits |
 | PDF printing (hosted) | Chromium sandbox on, in the separate `pdf` container: no network, data or secrets, no capability except `SYS_CHROOT` (unusable by uid 1000), read-only; `app` reaches its socket over a read-only mount; `app` keeps Docker's default seccomp |
 | AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates |

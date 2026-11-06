@@ -20,8 +20,9 @@ const ended = (reason: string): Outcome => ({ state: SKIPPED.has(reason) ? "upda
  * Fetches the default branch from the address stored at clone time and fast-forwards the folder to it, or records why
  * not. Nothing happens for a repository without a clone that ended with a commit. An abort before the merge ends
  * `update-failed: interrupted`; the merge itself only stops at its own limit, so a checkout is never cut off half-way.
+ * `merging(true)` is called when the merge starts and `merging(false)` when it ended, however it ended (TB-044).
  */
-export async function localUpdateJob(input: { db: Db; repositoryId: string; sshAuthSock?: string }, signal: AbortSignal): Promise<void> {
+export async function localUpdateJob(input: { db: Db; repositoryId: string; sshAuthSock?: string; merging?: (on: boolean) => void }, signal: AbortSignal): Promise<void> {
   const { db, repositoryId } = input;
   const clone = getRepositoryClone(db, repositoryId);
   if (!clone?.commit) return;
@@ -87,7 +88,9 @@ export async function localUpdateJob(input: { db: Db; repositoryId: string; sshA
     if (behind.exitCode !== 0) return ended("update-failed");
 
     const steady = { ...options, signal: new AbortController().signal };
-    const merged = await run([...git, ...gitArgs.fastForward(remote)], { ...steady, timeoutMs: MERGE_TIMEOUT_MS });
+    // The shell and the server's own stop wait for this flag instead of killing the merge (TB-044).
+    input.merging?.(true);
+    const merged = await run([...git, ...gitArgs.fastForward(remote)], { ...steady, timeoutMs: MERGE_TIMEOUT_MS }).finally(() => input.merging?.(false));
     if (merged.timedOut) return ended("timeout");
     // Files in the way (changed since the status, or untracked ones the new commit adds): git refuses, nothing moves.
     if (merged.exitCode !== 0) return ended(classify(merged.stderr, "update-failed"));

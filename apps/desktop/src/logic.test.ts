@@ -101,6 +101,20 @@ test("the quit confirmation names every active run and job", () => {
   assert.equal(activeWork({ runs: ["Nightly", "Smoke"], jobs: ["Draft cases"] }), "Test run: Nightly\nTest run: Smoke\nAI job: Draft cases");
 });
 
+test("TB-044 B1: a quit or install while a clone or update of a repository is running or waiting is confirmed, and names how many", () => {
+  assert.equal(activeWork({ runs: [], jobs: [], localGit: 0 }), "", "none counts as nothing");
+  const text = activeWork({ runs: ["Nightly"], jobs: [], localGit: 2 });
+  assert.ok(text.startsWith("Test run: Nightly\n"), text);
+  assert.match(text.split("\n")[1]!, /clone or update.*\b2\b/i, "the count of local git work is named");
+  for (const action of ["quit", "install"] as const) {
+    const ask = stopConfirmation({ runs: [], jobs: [], localGit: 1 }, action);
+    assert.ok(ask, action + ": local git work alone is work");
+    assert.match(ask.detail, /clone or update/i);
+    assert.deepEqual(ask.buttons.length, 2, "stop or keep running");
+    assert.equal(stopConfirmation({ runs: [], jobs: [], localGit: 0 }, action), null, action + ": nothing active, nothing asked");
+  }
+});
+
 test("quit and install ask when work is active or the status could not be read, never when nothing is active", () => {
   assert.equal(stopConfirmation({ runs: [], jobs: [] }, "quit"), null);
   assert.equal(stopConfirmation({ runs: [], jobs: [] }, "install"), null);

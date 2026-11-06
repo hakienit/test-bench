@@ -11,7 +11,7 @@ import {
   debugRequested, devArgs, EXIT, externalUrl, FIRST_PORT, LAST_PORT, type LauncherState, LOGIN_ENV_SCRIPT, MIN_PASSPHRASE,
   keepTlsChecks, parseLoginEnv, pickedFolder, sameOrigin, serverEnvironment, sshAuthSockArgs, startFailure, stopConfirmation,
 } from "./logic.ts";
-import { Server, type Ready } from "./server.ts";
+import { IDLE, Server, type Ready } from "./server.ts";
 import {
   check, type CheckReason, type CheckResult, clearFolder, download, encryptToken, fetchSums, loadSettings, markDownloaded, saveSettings, type Settings, sha256,
   storedToken, UpdateError, verify,
@@ -304,7 +304,7 @@ function beforeQuit(event: Electron.Event) {
 
 /** Asks before a quit or an install stops the server: when work is active or the status cannot be read. */
 async function confirmStop(action: "quit" | "install"): Promise<boolean> {
-  const ask = stopConfirmation(server ? await server.status() : { runs: [], jobs: [] }, action);
+  const ask = stopConfirmation(server ? await server.status() : IDLE, action);
   if (!ask) return true;
   const parent = (action === "install" ? [updatesWindow, dashboard] : [dashboard, launcher, updatesWindow]).find((window) => window && !window.isDestroyed());
   const { response } = parent ? await dialog.showMessageBox(parent, ask) : await dialog.showMessageBox(ask);
@@ -526,7 +526,7 @@ async function automaticCheck() {
     if (found.kind !== "found" || found.label === settings.skipped || announced.has(found.label) || busy()) return;
     offer = found;
     releasePage = found.releasePage;
-    const status = server ? await server.status() : { runs: [], jobs: [] };
+    const status = server ? await server.status() : IDLE;
     if (busy() || offer !== found) return;
     if (!status || status.runs.length > 0 || status.jobs.length > 0) {
       // Work is active or unknown: the menu names the version, no window (AC10).

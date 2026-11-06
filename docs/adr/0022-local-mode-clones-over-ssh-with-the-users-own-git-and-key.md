@@ -94,6 +94,29 @@ Adds detail within the decision above; nothing in it changes.
   stop kills the update until the merge starts. The merge itself is never interrupted by a cancel (only by its own
   5-minute limit), so a checkout is not cut off half-way.
 
+## Amendment (2026-11-06, TB-044): recovery, branch rule, quitting
+Narrows and adds detail within the decisions above; the decision itself does not change.
+- **Recovery removes less.** At start, an interrupted clone is marked `failed: interrupted` as before, but the folder
+  is removed only when the clone job created it (`cleanup` `remove-folder`) and it is still the recorded folder:
+  `folderIdentity` is `dev:ino:birthtimeNs`, and all three must match (an inode alone can be re-used by a new folder).
+  A folder the user chose (`empty-folder`), an older two-part identity and a birthtime of 0 (a file system that keeps
+  none) are left alone, contents included. A failure or cancel during a running job keeps the earlier rule
+  (`empty-folder` removes its entries), since the job is still the one that wrote them.
+- **Hardening added to every call:** `-c merge.verifySignatures=false`, so a `gpg.program` from any configuration is
+  never called. A `.git/config` written by the same user can still name a filter driver, `core.sshCommand` or a
+  `ProxyCommand`: accepted, the same user's code already runs.
+- **Branch rule.** A branch typed for a clone that the repository branch rule refuses is rejected before anything is
+  created (`400 invalid-branch`, field `branch`). A remote default branch the rule refuses (clone without a branch)
+  ends the clone `failed` with `unsupported-branch`, instead of leaving a default branch of `main` that no update
+  would follow.
+- **Quitting.** The server's `status` reply to the shell also carries `localGit` (clones and updates in the queues)
+  and `merging` (a fast-forward merge is running). The desktop quit dialog lists the local git work with runs and jobs.
+  A running merge is not killed after the usual 45 seconds: the shell waits for it up to its 5-minute limit plus 30
+  seconds, then stops the server. A reply without the new fields reads as none.
+- **AI write jobs.** A job that writes to a repository with a clone, update or job queued or running
+  (`runs.repositoryBusy`, local git work included) is refused with `409 repository-busy`, like a run, because its
+  worktree is added at once in the repository's folder.
+
 ## Alternatives
 - Reuse `repository_git` for local clones: it has the state columns and `gitReady`, but `token_version` and
   `token_sealed` are NOT NULL (a fake empty credential per row, or a table rebuild of hosted data), and every hosted

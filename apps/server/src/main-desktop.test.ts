@@ -91,7 +91,7 @@ test("ready carries origin, token and version over IPC only; shutdown exits 0 an
   server.child.send({ type: "unknown" });
   server.child.send("not an object");
   server.child.send({ type: "status" });
-  assert.deepEqual(await server.next("status"), { type: "status", runs: [], jobs: [] }, "unknown messages are ignored");
+  assert.deepEqual(await server.next("status"), { type: "status", runs: [], jobs: [], localGit: 0, merging: false }, "unknown messages are ignored; nothing is active");
 
   server.child.send({ type: "shutdown" });
   server.child.send({ type: "shutdown" });
@@ -148,7 +148,7 @@ test("status names the active and queued runs and the running AI job; shutdown c
   const pid = Number(await waitFor(() => readFile(pidFile, "utf8").catch(() => "")));
 
   server.child.send({ type: "status" });
-  assert.deepEqual(await server.next("status"), { type: "status", runs: ["Slow · A", "Slow · B"], jobs: ["Checkout cases"] });
+  assert.deepEqual(await server.next("status"), { type: "status", runs: ["Slow · A", "Slow · B"], jobs: ["Checkout cases"], localGit: 0, merging: false });
 
   server.child.send({ type: "shutdown" });
   assert.equal(await server.exit, 0, server.stderr());

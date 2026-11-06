@@ -97,7 +97,7 @@ test("AC48, AC13, AC16: keyboard only, every field is labelled, refusals of the 
 
   // The preview names the folder the clone would create.
   await parent.fill(join(root, "parent"));
-  await expect(dialog.getByRole("status")).toHaveText("Test Bench creates " + join(root, "parent") + "/web");
+  await expect(dialog.getByRole("status")).toHaveText("Test Bench creates " + join(root, "parent", "web"));
 
   // AC48: Escape closes the form; nothing was created.
   await page.keyboard.press("Escape");

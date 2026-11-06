@@ -89,7 +89,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
   const rerun = () =>
     runsApi.rerunFailed(runId).then(
       (next) => navigate("runs/" + next.id),
-      (error) => setFailure(errorMessage(error)),
+      (error) => setFailure(errorMessage(error, hosted)),
     );
 
   // f failed, x flaky, a all; l toggles Follow; Ctrl+Enter on Errors reruns the failures.

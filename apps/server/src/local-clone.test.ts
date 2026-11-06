@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { access, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { devNull, tmpdir } from "node:os";
-import { delimiter, join, relative, sep } from "node:path";
+import { basename, delimiter, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -20,11 +20,33 @@ import { createBenchServer } from "./server.ts";
 // (nokey.test, unknown.test, ...). Nothing here touches the network, the real SSH agent or the real ~/.ssh.
 // Not covered here: AC2/3/4 texts, AC37, AC44-48 (the screen: apps/web, apps/desktop/e2e); AC43 and AC42 "runs behave as
 // before" are the existing run tests; AC24 "names git's current phase" is read from git's real progress output.
+//
+// Windows (TB-044): the same tests run there. A command is a `<name>.cmd` that findCommand reads like an npm shim
+// (`"%dp0%\<name>.cjs"`) and the node script itself. git for Windows puts its own /usr/bin and then `%HOME%/bin` ahead of
+// PATH for the `ssh` it starts, so the fake ssh git runs is `<home>/bin/ssh`, a sh script that starts the node script.
+// There is no SIGTERM: a stop is the `shutdown` message over IPC; a hard kill is `taskkill /T /F`.
 
 const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
 const TOKEN = "clone-token-0123456789abcdef";
 const COOKIE = "test_bench_session=" + TOKEN;
 const POSIX = process.platform !== "win32";
+// A folder link: a junction on Windows (a symlink needs Developer Mode there), a directory symlink elsewhere.
+const dirLink = POSIX ? "dir" : "junction";
+// A path for a git config value or an sh script, where a backslash is an escape.
+const fwd = (path: string) => path.replace(/\\/g, "/");
+// The system variables a Windows process needs (the server's safe set carries them); they are not what the environment checks look at.
+const SYSTEM_KEYS = ["SystemRoot", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"];
+const systemEnv = (): Record<string, string> =>
+  POSIX ? {} : Object.fromEntries(["SystemRoot", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP"].flatMap((key) => (process.env[key] ? [[key, process.env[key]!]] : [])));
+/** Ends a process and what it started: a process group outside Windows, `taskkill /T` on it. */
+function killTree(pid: number) {
+  try {
+    if (POSIX) process.kill(-pid, "SIGKILL");
+    else execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
+  } catch {
+    // already gone
+  }
+}
 // Canaries: none of them may reach a git or ssh child, a response, an audit entry, the log or the database.
 const CANARY_TOKEN = "glpat-canary-clone-5e1f77aa90";
 const CANARY_PASSPHRASE = "passphrase-canary-clone-33b7c2";
@@ -44,6 +66,8 @@ let lfsMarker = "";
 let installMarker = "";
 let realGit = "";
 let counter = 0;
+// False on a file system that keeps no birthtime: start-up recovery then removes no folder, as nothing proves it is the job's.
+let birthtimes = true;
 const children = new Set<ChildProcess>();
 
 interface Reply {
@@ -86,20 +110,25 @@ async function freePort(): Promise<number> {
 
 const SHEBANG = `#!${process.execPath}\n`;
 
-/** Records its argv and environment, then runs the real git. `broken`: `--version` fails, as a damaged install would. */
+/**
+ * Records its argv and environment, then runs the real git. `broken`: `--version` fails, as a damaged install would.
+ * While `flag-merge-hold` exists a fast-forward merge waits here for `release-merge`, so a test can see one run (B1).
+ */
 const gitShim = (broken: boolean) =>
-  SHEBANG +
   `const fs = require("node:fs"), cp = require("node:child_process");
 const argv = process.argv.slice(2);
 fs.writeFileSync(${JSON.stringify(logs)} + "/git-" + process.hrtime.bigint().toString().padStart(24, "0") + "-" + process.pid + ".json", JSON.stringify({ kind: "git", argv, env: process.env }));
 if ((${broken} || fs.existsSync(${JSON.stringify(join(base, "flag-git-broken"))})) && argv[0] === "--version") process.exit(3);
+if (argv.includes("merge") && argv.includes("--ff-only") && fs.existsSync(${JSON.stringify(join(base, "flag-merge-hold"))})) {
+  fs.writeFileSync(${JSON.stringify(logs)} + "/held-merge", String(process.pid));
+  while (!fs.existsSync(${JSON.stringify(logs)} + "/release-merge")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+}
 const result = cp.spawnSync(${JSON.stringify(realGit)}, argv, { stdio: "inherit" });
 process.exit(result.status ?? 1);
 `;
 
 /** A command Test Bench must never run (AC34): it leaves a file and fails. */
 const tripwire = (name: string) =>
-  SHEBANG +
   `require("node:fs").writeFileSync(${JSON.stringify(logs)} + "/tripwire-${name}-" + process.pid + ".json", JSON.stringify({ kind: "tripwire", argv: process.argv.slice(2), env: process.env }));
 process.exit(1);
 `;
@@ -110,7 +139,6 @@ process.exit(1);
  * `release-<host>`), list (the ls-remote connection waits). Every other host serves the fixture repositories.
  */
 const fakeSsh = () =>
-  SHEBANG +
   `const fs = require("node:fs"), path = require("node:path"), cp = require("node:child_process");
 const LOGS = ${JSON.stringify(logs)}, ROOT = ${JSON.stringify(remote)}, REAL = ${JSON.stringify(realGit)};
 const argv = process.argv.slice(2);
@@ -171,7 +199,11 @@ const record = (host) => fs.writeFileSync(path.join(LOGS, "ssh-" + stamp + "-" +
 
 async function makeBin(dir: string, options: { git?: boolean | "broken"; ssh?: boolean } = {}): Promise<string> {
   await mkdir(dir, { recursive: true });
-  const put = (name: string, source: string) => writeFile(join(dir, name), source, { mode: 0o755 });
+  const put = async (name: string, source: string) => {
+    if (POSIX) return writeFile(join(dir, name), SHEBANG + source, { mode: 0o755 });
+    await writeFile(join(dir, name + ".cjs"), source);
+    await writeFile(join(dir, name + ".cmd"), `@ECHO off\r\nSET dp0=%~dp0\r\n"%dp0%\\${name}.cjs" %*\r\n`);
+  };
   if (options.git !== false) await put("git", gitShim(options.git === "broken"));
   if (options.ssh !== false) await put("ssh", fakeSsh());
   for (const name of ["ssh-add", "ssh-keygen", "glab", "git-credential-test", "npm", "pnpm", "yarn", "npx", "corepack"]) await put(name, tripwire(name));
@@ -183,7 +215,7 @@ function git(cwd: string, ...args: string[]): string {
     cwd,
     encoding: "utf8",
     // A clean build environment: the server's HOME config (hooks, filters) must not touch fixture building.
-    env: { PATH: process.env.PATH ?? "", HOME: join(base, "build-home"), GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.test" },
+    env: { PATH: process.env.PATH ?? "", HOME: join(base, "build-home"), ...systemEnv(), GIT_CONFIG_GLOBAL: join(base, "empty.gitconfig"), GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.test" },
   }).trim();
 }
 
@@ -211,7 +243,7 @@ async function buildFixtures(): Promise<void> {
   const app = await workTree("app", "main", {
     "README.md": "# app\n",
     // Lifecycle scripts that would leave a marker if anything installed dependencies (AC38).
-    "package.json": JSON.stringify({ name: "app", version: "1.0.0", scripts: { postinstall: `node -e "require('fs').writeFileSync('${installMarker}','x')"`, prepare: `node -e "require('fs').writeFileSync('${installMarker}','x')"` } }, null, 2),
+    "package.json": JSON.stringify({ name: "app", version: "1.0.0", scripts: { postinstall: `node -e "require('fs').writeFileSync('${fwd(installMarker)}','x')"`, prepare: `node -e "require('fs').writeFileSync('${fwd(installMarker)}','x')"` } }, null, 2),
     ".gitattributes": "*.bin filter=lfs diff=lfs merge=lfs -text\n",
     "assets/big.bin": "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n",
   });
@@ -261,8 +293,12 @@ function subcommand(argv: string[]): string {
   }
   return "";
 }
-// macOS adds this one to any process that links CoreFoundation; it is not Test Bench's.
-const envKeys = (env: Record<string, string>) => Object.keys(env).filter((key) => key !== "__CF_USER_TEXT_ENCODING").sort();
+// macOS adds this one to any process that links CoreFoundation; it is not Test Bench's. On Windows the server's safe set
+// carries the system variables a process there needs; the checks are about everything else.
+const envKeys = (env: Record<string, string>) =>
+  Object.keys(env)
+    .filter((key) => key !== "__CF_USER_TEXT_ENCODING" && (POSIX || !SYSTEM_KEYS.some((system) => system.toLowerCase() === key.toLowerCase())))
+    .sort();
 const clearLogs = async () => {
   for (const file of await readdir(logs)) await rm(join(logs, file), { force: true });
 };
@@ -290,6 +326,11 @@ class Rig {
     this.ipc = ipc;
   }
 
+  /** The IPC channel carries the stop on Windows, where there is no SIGTERM; see `restartable`. */
+  get stopsOverIpc() {
+    return !POSIX && this.ipc;
+  }
+
   /** `seed` prepares the data directory before the server opens it. */
   async start(seed?: (db: Db) => void): Promise<this> {
     if (!this.dataDir) {
@@ -308,7 +349,7 @@ class Rig {
     const key = this.restartable ? "--passphrase-stdin" : "--insecure-memory-key";
     const child = spawn(process.execPath, [MAIN, "--port", String(this.port), "--data-dir", this.dataDir, key, "--insecure-token", TOKEN, ...this.args], {
       stdio,
-      env: { PATH: this.path, HOME: home, TMPDIR: tmpdir(), GITLAB_TOKEN: CANARY_TOKEN, GITHUB_TOKEN: CANARY_TOKEN, SSH_PASSPHRASE: CANARY_PASSPHRASE, SSH_AUTH_SOCK: CANARY_SOCK, GIT_ASKPASS: "/canary/askpass", SSH_ASKPASS: "/canary/askpass" },
+      env: { PATH: this.path, HOME: home, TMPDIR: tmpdir(), ...systemEnv(), GITLAB_TOKEN: CANARY_TOKEN, GITHUB_TOKEN: CANARY_TOKEN, SSH_PASSPHRASE: CANARY_PASSPHRASE, SSH_AUTH_SOCK: CANARY_SOCK, GIT_ASKPASS: "/canary/askpass", SSH_ASKPASS: "/canary/askpass" },
     });
     this.child = child;
     children.add(child);
@@ -334,13 +375,29 @@ class Rig {
     await ended;
   }
 
-  /** SIGTERM: the server's own shutdown; resolves with its exit code. */
+  /** SIGTERM (a `shutdown` message over IPC on Windows): the server's own shutdown; resolves with its exit code. */
   async terminate(): Promise<number | null> {
     const child = this.child!;
     this.child = null;
     const ended = new Promise<number | null>((done) => child.once("exit", done));
-    child.kill("SIGTERM");
+    if (this.stopsOverIpc) child.send({ type: "shutdown" });
+    else child.kill("SIGTERM");
     return ended;
+  }
+
+  /** Asks over IPC (a rig started with `ipc`) for the shell's status message and returns the answer. */
+  async status(): Promise<{ runs: string[]; jobs: string[]; localGit: number; merging: boolean }> {
+    const child = this.child!;
+    const answer = new Promise<any>((done) => {
+      const listen = (message: Record<string, unknown>) => {
+        if (message.type !== "status") return;
+        child.off("message", listen);
+        done(message);
+      };
+      child.on("message", listen);
+    });
+    child.send({ type: "status" });
+    return Promise.race([answer, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("no status message from " + this.label)), 15_000).unref())]);
   }
 
   async call(method: string, path: string, body?: unknown, cookie = COOKIE): Promise<Reply> {
@@ -410,8 +467,10 @@ class Rig {
 
 async function rig(label: string, options: { bin?: { git?: boolean | "broken"; ssh?: boolean }; full?: boolean; args?: string[]; ipc?: boolean; restartable?: boolean } = {}): Promise<Rig> {
   const bin = await makeBin(join(base, "bin-" + label), options.bin);
-  const path = options.full === false ? bin : [bin, "/usr/bin", "/bin"].join(delimiter);
-  const made = new Rig(label, path, options.args, options.ipc);
+  const system = POSIX ? ["/usr/bin", "/bin"] : [join(process.env.SystemRoot ?? "C:\\Windows", "System32"), process.env.SystemRoot ?? "C:\\Windows"];
+  const path = options.full === false ? bin : [bin, ...system].join(delimiter);
+  // A stop that must end with exit code 0 is SIGTERM outside Windows and an IPC message there.
+  const made = new Rig(label, path, options.args, options.ipc || (!POSIX && options.restartable === true));
   made.restartable = options.restartable === true;
   return made;
 }
@@ -436,7 +495,6 @@ async function knownHosts() {
 // ---------------------------------------------------------------- setup and teardown
 
 before(async () => {
-  if (!POSIX) return;
   base = await realpath(await mkdtemp(join(tmpdir(), "tb-clone-")));
   logs = join(base, "logs");
   remote = join(base, "remote");
@@ -444,20 +502,33 @@ before(async () => {
   hooksMarker = join(base, "hook-ran");
   lfsMarker = join(base, "lfs-smudge-ran");
   installMarker = join(base, "install-ran");
-  const found = (process.env.PATH ?? "").split(delimiter).map((dir) => join(dir, "git")).find((candidate) => execFileSyncOk(candidate));
+  birthtimes = (await lstat(base, { bigint: true })).birthtimeNs !== 0n;
+  const found = (process.env.PATH ?? "")
+    .split(delimiter)
+    .map((dir) => join(dir, POSIX ? "git" : "git.exe"))
+    .find((candidate) => execFileSyncOk(candidate));
   assert.ok(found, "a real git is needed on PATH");
   realGit = found;
   await mkdir(logs, { recursive: true });
   await mkdir(join(base, "build-home"), { recursive: true });
+  // An empty file, not the null device: git for Windows cannot open it as a config file.
+  await writeFile(join(base, "empty.gitconfig"), "");
   await mkdir(join(home, ".ssh"), { recursive: true });
   await mkdir(join(base, "hooks"), { recursive: true });
   await writeFile(join(home, ".ssh", "known_hosts"), "known.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKnownHostKeyForTheTestsOnly\n");
   // The user's own configuration: a global hook, an LFS filter that would write a marker, and a core.sshCommand of their own.
-  await writeFile(join(base, "hooks", "post-checkout"), `#!/bin/sh\necho ran > "${hooksMarker}"\n`, { mode: 0o755 });
+  // Paths in git config and in sh scripts use forward slashes (Windows). No line-break conversion: files are compared as written.
+  await writeFile(join(base, "hooks", "post-checkout"), `#!/bin/sh\necho ran > "${fwd(hooksMarker)}"\n`, { mode: 0o755 });
   await writeFile(
     join(home, ".gitconfig"),
-    `[core]\n\thooksPath = ${join(base, "hooks")}\n\tsshCommand = ssh -o Compression=no\n[filter "lfs"]\n\tsmudge = "sh -c 'echo ran >> ${lfsMarker}; cat' --"\n\trequired = true\n`,
+    `[core]\n\thooksPath = ${fwd(join(base, "hooks"))}\n\tsshCommand = ssh -o Compression=no\n\tautocrlf = false\n[filter "lfs"]\n\tsmudge = "sh -c 'echo ran >> ${fwd(lfsMarker)}; cat' --"\n\trequired = true\n`,
   );
+  if (!POSIX) {
+    // The ssh git runs itself: git for Windows looks in %HOME%/bin before PATH (and before its own /usr/bin).
+    await mkdir(join(home, "bin"), { recursive: true });
+    await writeFile(join(home, "bin", "ssh.cjs"), fakeSsh());
+    await writeFile(join(home, "bin", "ssh"), `#!/bin/sh\nexec "${fwd(process.execPath)}" "${fwd(join(home, "bin", "ssh.cjs"))}" "$@"\n`);
+  }
   await buildFixtures();
   main = await (await rig("main")).start();
 });
@@ -472,22 +543,24 @@ function execFileSyncOk(path: string): boolean {
 }
 
 after(async () => {
-  if (!POSIX) return;
   // A held ssh (a crash test's orphan) would wait for ever.
   for (const file of await readdir(logs).catch(() => [] as string[]))
     if (file.startsWith("held-"))
       try {
-        process.kill(Number(await readFile(join(logs, file), "utf8")), "SIGKILL");
+        const held = Number(await readFile(join(logs, file), "utf8"));
+        if (POSIX) process.kill(held, "SIGKILL");
+        else killTree(held);
       } catch {
         // already gone
       }
-  for (const child of children) child.kill("SIGKILL");
+  for (const child of children) if (POSIX) child.kill("SIGKILL"); else killTree(child.pid!);
   await new Promise((done) => setTimeout(done, 200));
-  await rm(base, { recursive: true, force: true });
+  // Windows keeps a folder busy for a moment after the last process in it ended.
+  await rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 });
 
-/** `test` that skips on Windows (the shims are POSIX scripts); a clone can take a while on a loaded machine. */
-const ac = (name: string, run: () => Promise<void>, timeout = 120_000) => test(name, { skip: !POSIX && "POSIX shims", timeout }, run);
+/** A clone can take a while on a loaded machine. */
+const ac = (name: string, run: () => Promise<void>, timeout = 120_000) => test(name, { timeout }, run);
 
 // ================================================================ setup check and warnings
 
@@ -751,7 +824,9 @@ ac("AC17: a parent that does not exist, is a file or cannot be written answers 4
     [join(parent, "not-there"), "parent-not-found"],
     [file, "parent-not-folder"],
   ];
-  if (process.getuid?.() !== 0) {
+  // A folder nobody can write: only where modes mean something and the account is not root.
+  const canLock = POSIX && process.getuid?.() !== 0;
+  if (canLock) {
     const locked = join(parent, "locked");
     await mkdir(locked);
     await chmod(locked, 0o555);
@@ -766,7 +841,7 @@ ac("AC17: a parent that does not exist, is a file or cannot be written answers 4
     await chmod(join(parent, "locked"), 0o755).catch(() => undefined);
   }
   assert.deepEqual(await main.repositories(pid), []);
-  assert.deepEqual(await names(parent), ["a-file", ...(process.getuid?.() !== 0 ? ["locked"] : [])], "nothing created");
+  assert.deepEqual(await names(parent), ["a-file", ...(canLock ? ["locked"] : [])], "nothing created");
 });
 
 ac("AC18: a target that holds anything, a .git or is a file answers 409 folder-not-empty and nothing changes", async () => {
@@ -778,7 +853,7 @@ ac("AC18: a target that holds anything, a .git or is a file answers 409 folder-n
     ["is a file", (path) => writeFile(path, "a file")],
     ["is a link to an empty folder", async (path) => {
       await mkdir(join(parent, "elsewhere"), { recursive: true });
-      await symlink(join(parent, "elsewhere"), path);
+      await symlink(join(parent, "elsewhere"), path, dirLink);
     }],
   ];
   for (const [label, prepare] of targets) {
@@ -821,8 +896,8 @@ ac("AC21: a target inside Test Bench's data directory answers 400 on parent", as
   const inside = join(main.dataDir, "inside-" + counter++);
   await mkdir(inside);
   const link = join(base, "link-to-data-" + counter++);
-  await symlink(main.dataDir, link);
-  const named = main.dataDir.split("/").pop()!;
+  await symlink(main.dataDir, link, dirLink);
+  const named = basename(main.dataDir);
   const attempts: Array<[string, string]> = [
     [main.dataDir, "git@ok.test:group/app.git"],
     [inside, "git@ok.test:group/app.git"],
@@ -1045,21 +1120,17 @@ ac("AC32: a crash mid-clone leaves failed/interrupted after the restart, and the
   await until("both clones to be held", async () => (await exists(join(logs, "held-hold.test"))) && (await exists(join(logs, "held-hold2.test"))));
   // Git has made its .git in both folders; kill the server, then what it left behind (a reboot would too).
   await r.kill();
-  for (const entry of (await gits()).filter((c) => subcommand(c.argv) === "clone"))
-    try {
-      process.kill(-Number(/-(\d+)\.json$/.exec(entry.file)![1]), "SIGKILL");
-    } catch {
-      // already gone
-    }
+  for (const entry of (await gits()).filter((c) => subcommand(c.argv) === "clone")) killTree(Number(/-(\d+)\.json$/.exec(entry.file)![1]));
   for (const folder of [first.parent, second.parent]) assert.ok(await exists(join(folder, "app", ".git")), "the partial clone is on disk");
   await r.start();
   for (const [id, pid] of [[one.body.id, first.pid], [two.body.id, second.pid]] as const) {
     const row = (await r.repositories(pid)).find((x) => x.id === id);
     assert.deepEqual([row.clone.state, row.clone.reason], ["failed", "interrupted"], JSON.stringify(row.clone));
   }
-  await until("the created folder to be removed", async () => !(await exists(join(first.parent, "app"))));
-  await until("the pre-existing folder to be empty again", async () => (await names(join(second.parent, "app"))).length === 0);
-  assert.ok(await exists(join(second.parent, "app")), "the folder that was there stays");
+  if (birthtimes) await until("the created folder to be removed", async () => !(await exists(join(first.parent, "app"))));
+  // TB-044 B3: hours or days may have passed, so a folder that was the user's keeps what git had written into it; only
+  // an interrupted run that is still going (not this one: the server was killed) empties such a folder.
+  assert.ok(await exists(join(second.parent, "app", ".git")), "the folder that was there is left as the crash left it");
 });
 
 // ================================================================ no credential in Test Bench (AC33-AC36)
@@ -1242,9 +1313,13 @@ ac("AC36: responses, audit entries and the server log hold no key, passphrase or
 
 // ================================================================ safety (AC38-AC41)
 
-/** The same clone, run by plain git with the user's configuration: proves the marker would appear if Test Bench did not harden. */
+/**
+ * The same clone, run by plain git with the user's configuration: proves the marker would appear if Test Bench did not
+ * harden. The system configuration is left out of the controls: git for Windows installs a real git-lfs filter in it, which
+ * would try to download the fixture's pointer file and fail before the user's own filter could run.
+ */
 function plainClone(target: string) {
-  execFileSync(realGit, ["clone", "-q", bare("app"), target], { env: { PATH: process.env.PATH ?? "", HOME: home }, stdio: "ignore" });
+  execFileSync(realGit, ["clone", "-q", bare("app"), target], { env: { PATH: process.env.PATH ?? "", HOME: home, ...systemEnv(), GIT_CONFIG_NOSYSTEM: "1" }, stdio: "ignore" });
 }
 
 ac("AC38: no install script ran and no dependency folder exists after the clone", async () => {
@@ -1446,7 +1521,7 @@ function remoteOf(name: string, work: string): Remote {
 /** A fresh bare repository on `main` with a few tracked files; with `runner` also the fake test runner. */
 async function remoteRepo(options: { runner?: boolean } = {}): Promise<Remote> {
   const name = "upd-" + remoteCount++;
-  const script = `node -e "require('fs').writeFileSync('${installMarker}','x')"`;
+  const script = `node -e "require('fs').writeFileSync('${fwd(installMarker)}','x')"`;
   const files: Record<string, string> = {
     "README.md": "# " + name + "\n",
     "VERSION": "1\n",
@@ -1892,7 +1967,7 @@ ac("TB-043 AC14: an update that changes a lockfile and package.json runs no inst
   const remote = await remoteRepo({ runner: false });
   const c = await clonedRepo(r, remote);
   await r.terminate();
-  const script = `node -e "require('fs').writeFileSync('${installMarker}','x')"`;
+  const script = `node -e "require('fs').writeFileSync('${fwd(installMarker)}','x')"`;
   const tip = await remote.push({
     "package-lock.json": '{"lockfileVersion":3}\n',
     "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
@@ -1914,11 +1989,11 @@ ac("TB-043 AC14: an update that changes a lockfile and package.json runs no inst
 ac("TB-043 AC15: a hook in the user's own git configuration or in the clone does not run during the update", async () => {
   const globalHook = join(base, "hooks", "post-merge");
   const cloneMarker = join(base, "clone-hook-ran");
-  const hook = (marker: string) => `#!/bin/sh\necho ran > "${marker}"\n`;
+  const hook = (marker: string) => `#!/bin/sh\necho ran > "${fwd(marker)}"\n`;
   await writeFile(globalHook, hook(hooksMarker), { mode: 0o755 });
   try {
     // Controls: plain git runs both hooks on the same fast-forward, so this test can fail.
-    const plain = (cwd: string, ...args: string[]) => execFileSync(realGit, args, { cwd, env: { PATH: process.env.PATH ?? "", HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
+    const plain = (cwd: string, ...args: string[]) => execFileSync(realGit, args, { cwd, env: { PATH: process.env.PATH ?? "", HOME: home, ...systemEnv(), GIT_CONFIG_NOSYSTEM: "1" }, stdio: ["ignore", "ignore", "pipe"] });
     const control = await remoteRepo();
     const own = join(base, "control-update-" + counter++);
     plain(base, "clone", "-q", bare(control.name), own);
@@ -1931,7 +2006,7 @@ ac("TB-043 AC15: a hook in the user's own git configuration or in the clone does
     await rm(hooksMarker);
     await control.push({ "added2.txt": "new\n" });
     plain(own, "fetch", "-q");
-    plain(own, "-c", "core.hooksPath=" + join(own, ".git", "hooks"), "merge", "-q", "--ff-only", "origin/main");
+    plain(own, "-c", "core.hooksPath=" + fwd(join(own, ".git", "hooks")), "merge", "-q", "--ff-only", "origin/main");
     assert.ok(await exists(cloneMarker), "control: the clone's own hook runs under plain git");
     await rm(cloneMarker);
     // The update.
@@ -1956,7 +2031,7 @@ ac("TB-043 AC16: after an update a submodule folder is unchanged and an LFS file
   // Control: plain git runs the user's smudge filter when the incoming commit changes the LFS file.
   const control = await remoteWithSubmoduleAndLfs();
   const own = join(base, "control-lfs-update-" + counter++);
-  const plain = (cwd: string, ...args: string[]) => execFileSync(realGit, args, { cwd, env: { PATH: process.env.PATH ?? "", HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
+  const plain = (cwd: string, ...args: string[]) => execFileSync(realGit, args, { cwd, env: { PATH: process.env.PATH ?? "", HOME: home, ...systemEnv(), GIT_CONFIG_NOSYSTEM: "1" }, stdio: ["ignore", "ignore", "pipe"] });
   plain(base, "clone", "-q", bare(control.name), own);
   await rm(lfsMarker, { force: true });
   await control.push({ "assets/big.bin": pointer });
@@ -2204,12 +2279,7 @@ ac("TB-043 AC20: an update that a hard kill interrupted writes exactly one repos
     heldPid = Number(await until("the update at start to hold its fetch", () => readFile(join(logs, "held-hang.test"), "utf8").catch(() => "")));
     assert.equal((await rowOf(c)).clone.state, "updating");
     await r.kill();
-    for (const entry of (await gits()).filter((call) => subcommand(call.argv) === "fetch"))
-      try {
-        process.kill(-Number(/-(\d+)\.json$/.exec(entry.file)![1]), "SIGKILL");
-      } catch {
-        // already gone
-      }
+    for (const entry of (await gits()).filter((call) => subcommand(call.argv) === "fetch")) killTree(Number(/-(\d+)\.json$/.exec(entry.file)![1]));
     try {
       process.kill(heldPid, "SIGKILL");
     } catch {
@@ -2224,4 +2294,148 @@ ac("TB-043 AC20: an update that a hard kill interrupted writes exactly one repos
   assert.equal(entries.filter((entry) => entry.outcome === "interrupted").length, 1, JSON.stringify(entries));
   assert.equal(entries[0].repository, row.name, "the entry names the repository");
   assert.deepEqual(entries.map((entry) => entry.outcome), ["interrupted", row.clone.state === "up-to-date" ? "up-to-date" : row.clone.reason], "the interrupted one, then the restart's own update: " + JSON.stringify(entries));
+});
+
+// ================================================================ TB-044: the release review's findings
+
+ac("TB-044 B1: the status the shell reads counts a running clone and a running or waiting update, and says when a merge runs; a stop does not cut the merge off", async () => {
+  const r = await (await rig("status", { restartable: true, ipc: true })).start();
+  assert.deepEqual(await r.status(), { type: "status", runs: [], jobs: [], localGit: 0, merging: false }, "idle");
+
+  // A clone that runs.
+  await clearLogs();
+  const first = await setup(r);
+  const cloning = await r.clone(first.pid, request(first.parent, { url: "git@hold.test:group/app.git" }));
+  assert.equal(cloning.status, 201, cloning.text);
+  await until("hold.test to hold the clone", () => exists(join(logs, "held-hold.test")));
+  const during = await r.status();
+  assert.deepEqual([during.localGit, during.merging], [1, false], "one clone runs");
+  await r.call("POST", `/repositories/${cloning.body.id}/clone/cancel`);
+  assert.equal((await r.settle(first.pid, cloning.body.id)).clone.state, "cancelled");
+  await until("the count to fall back to 0", async () => (await r.status()).localGit === 0);
+
+  // An update that runs, and the update of a run that waits behind it in the same repository's queue.
+  const slow = await clonedRepo(r, await remoteRepo(), "hang.test");
+  await r.terminate();
+  await clearLogs();
+  await writeFile(flag("hang"), "x");
+  let run = "";
+  try {
+    await r.start();
+    await until("the update at start to hold its fetch", () => exists(join(logs, "held-hang.test")));
+    const one = await r.status();
+    assert.deepEqual([one.localGit, one.merging], [1, false], "one update runs; it is not a merge");
+    run = await startRun(slow);
+    await until("the run's update to wait behind it", async () => (await r.status()).localGit === 2);
+  } finally {
+    await release("hang.test");
+    await rm(flag("hang"), { force: true });
+  }
+  await runEnded(slow, run);
+  await until("the count to fall back to 0", async () => (await r.status()).localGit === 0);
+
+  // A merge that runs: a stop waits for it. The shim holds the merge until `release-merge`.
+  const remote = await remoteRepo();
+  const merge = await clonedRepo(r, remote);
+  await r.terminate();
+  const tip = await remote.push({ "added.txt": "new\n", VERSION: "2\n" });
+  await clearLogs();
+  await writeFile(flag("merge-hold"), "x");
+  let exited: Promise<number | null> | undefined;
+  try {
+    await r.start();
+    await until("the merge to be held", () => exists(join(logs, "held-merge")));
+    const merging = await r.status();
+    assert.deepEqual([merging.localGit, merging.merging], [1, true], "a merge runs");
+    const child = r.child!;
+    exited = new Promise((done) => child.once("exit", done));
+    child.send({ type: "shutdown" });
+    // The stop is under way, the merge is not cut off: the server still answers and still says it merges.
+    const stopping = await r.status();
+    assert.equal(stopping.merging, true, "still merging while it stops");
+    assert.equal(child.exitCode, null, "the server did not end under the merge");
+    assert.equal(child.signalCode, null);
+  } finally {
+    await rm(flag("merge-hold"), { force: true });
+    await release("merge");
+  }
+  assert.equal(await exited, 0, "the server ended by itself once the merge was done");
+  r.child = null;
+  // The outcome was recorded by the server that stopped, not by the next start's update.
+  const recorded = r.sqlite((db) => db.prepare("SELECT state, reason, commit_id FROM repository_clones WHERE repository_id = ?").get(merge.id) as { state: string; reason: string | null; commit_id: string });
+  assert.deepEqual([recorded.state, recorded.reason, recorded.commit_id], ["up-to-date", null, tip], "the merge finished and was recorded");
+  assert.equal(headOf(merge), tip);
+  assert.equal(await readFile(join(merge.dir, "added.txt"), "utf8"), "new\n");
+  assert.equal(await exists(join(merge.dir, ".git", "index.lock")), false, "no half-finished checkout");
+  assert.equal(git(merge.dir, "status", "--porcelain"), "");
+}, 240_000);
+
+ac("TB-044 B2: a branch the repository rule refuses answers 400 invalid-branch before any git process; one at the limit is accepted", async () => {
+  const { pid, parent } = await setup();
+  await clearLogs();
+  for (const branch of ["feature+x", "tính-năng", "b".repeat(201), "a'b", "x=y", "é"]) {
+    const reply = await main.clone(pid, request(parent, { branch }));
+    assert.deepEqual([reply.status, reply.body], [400, { error: "invalid-branch", field: "branch" }], branch.slice(0, 20));
+  }
+  assert.deepEqual(await main.repositories(pid), [], "no row");
+  assert.deepEqual(await names(parent), [], "nothing on disk");
+  assert.deepEqual(await gits(), [], "refused before any git process, not even the version check");
+  // At the limit and with the characters the rule allows: accepted; the branch is not on the remote, so it ends there.
+  for (const branch of ["b".repeat(200), "release/1.2_rc-3"]) {
+    const own = join(parent, "ok-" + counter++);
+    await mkdir(own);
+    const accepted = await main.clone(pid, request(own, { branch }));
+    assert.equal(accepted.status, 201, branch.slice(0, 20) + " " + accepted.text);
+    const row = await main.settle(pid, accepted.body.id);
+    assert.deepEqual([row.clone.state, row.clone.reason], ["failed", "branch-not-found"], branch.slice(0, 20));
+  }
+});
+
+ac("TB-044 B2: with no branch entered, a remote default branch the repository rule refuses ends failed unsupported-branch with nothing written, never cloned with the default 'main'", async () => {
+  for (const [label, branch] of [["plus", "feature+x"], ["accent", "tính-năng"]] as const) {
+    const tree = await workTree(label, branch, { "a.txt": "x\n" });
+    git(tree, "add", "-A");
+    git(tree, "commit", "-q", "-m", "first");
+    git(base, "clone", "-q", "--bare", tree, bare(label));
+    for (const existing of [false, true]) {
+      const { pid, parent } = await setup();
+      if (existing) await mkdir(join(parent, label));
+      const reply = await main.clone(pid, request(parent, { url: `git@ok.test:group/${label}.git` }));
+      assert.equal(reply.status, 201, reply.text);
+      const row = await main.settle(pid, reply.body.id);
+      assert.deepEqual([row.clone.state, row.clone.reason], ["failed", "unsupported-branch"], `${branch} ${JSON.stringify(row.clone)}`);
+      assert.equal(row.clone.checkedOutBranch, null, "nothing was checked out");
+      assert.deepEqual(await names(parent), existing ? [label] : [], branch + ": nothing written");
+      if (existing) assert.deepEqual(await names(join(parent, label)), [], "the folder that was there is still empty");
+    }
+  }
+  // A default branch the rule accepts still becomes the repository's own (AC26).
+  const { pid, parent } = await setup();
+  const ok = await main.settle(pid, (await main.clone(pid, request(parent, { url: "git@ok.test:group/trunk.git" }))).body.id);
+  assert.deepEqual([ok.clone.state, ok.defaultBranch], ["cloned", "trunk"]);
+});
+
+ac("TB-044 B3: a folder made by hand where an interrupted clone had been is not removed at the next start; the one the job made is", async () => {
+  const r = await (await rig("replaced", { restartable: true })).start();
+  await clearLogs();
+  const mine = await setup(r);
+  const control = await setup(r);
+  const one = await r.clone(mine.pid, request(mine.parent, { url: "git@hold.test:group/app.git" }));
+  const two = await r.clone(control.pid, request(control.parent, { url: "git@hold2.test:group/app.git" }));
+  assert.deepEqual([one.status, two.status], [201, 201]);
+  await until("both clones to be held", async () => (await exists(join(logs, "held-hold.test"))) && (await exists(join(logs, "held-hold2.test"))));
+  await r.kill();
+  for (const entry of (await gits()).filter((c) => subcommand(c.argv) === "clone")) killTree(Number(/-(\d+)\.json$/.exec(entry.file)![1]));
+  // While the app was down the user removed the half-made clone and cloned again by hand, into the same path.
+  const target = join(mine.parent, "app");
+  await rm(target, { recursive: true, maxRetries: 20, retryDelay: 100 });
+  await mkdir(join(target, ".git"), { recursive: true });
+  await writeFile(join(target, "mine.txt"), "the user's own clone");
+  await r.start();
+  for (const [id, pid] of [[one.body.id, mine.pid], [two.body.id, control.pid]] as const) {
+    const row = (await r.repositories(pid)).find((x) => x.id === id);
+    assert.deepEqual([row.clone.state, row.clone.reason], ["failed", "interrupted"], JSON.stringify(row.clone));
+  }
+  if (birthtimes) await until("the folder the job made to be removed", async () => !(await exists(join(control.parent, "app"))));
+  assert.deepEqual(await names(target), [".git", "mine.txt"], "the hand-made folder keeps everything");
 });

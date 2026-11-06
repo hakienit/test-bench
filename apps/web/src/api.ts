@@ -204,7 +204,7 @@ export const MESSAGES: Record<string, string> = {
   "folder-in-use": "This folder is used by another repository or holds other code. Choose another folder.",
   "token-required": "A new address or token user name needs a new token.",
   "repository-busy": "A job for this repository is already running or waiting.",
-  "repository-not-ready": "The repository's code is not on the VM yet. Check its state on the project's Repositories tab.",
+  "repository-not-ready": "The repository is still cloning, or its clone failed or was cancelled. Check it on the Repositories tab.",
   "runner-unavailable": "The runner service is not available. Ask an admin to check it.",
   // Local clone from GitLab over SSH (TB-042).
   "git-not-found": "Git is not installed or not on your PATH. Install Git, then try again.",
@@ -225,8 +225,13 @@ export const MESSAGES: Record<string, string> = {
   "invalid-location-hosted": "On this instance use /data/repos/<name>.",
 };
 
-export function errorMessage(error: unknown): string {
-  if (error instanceof ApiError) return MESSAGES[error.message] ?? "The request failed (" + error.message + ").";
+/** Hosted overrides of MESSAGES, read only when `errorMessage(error, true)` is called, as `HOSTED_RUN_ERRORS` overrides `RUN_ERRORS`. */
+export const HOSTED_MESSAGES: Record<string, string> = {
+  "repository-not-ready": "The repository's code is not on the VM yet. Check its state on the project's Repositories tab.",
+};
+
+export function errorMessage(error: unknown, hosted = false): string {
+  if (error instanceof ApiError) return (hosted ? HOSTED_MESSAGES[error.message] : undefined) ?? MESSAGES[error.message] ?? "The request failed (" + error.message + ").";
   return "The server cannot be reached.";
 }
 
@@ -382,7 +387,7 @@ export const RUN_ERRORS: Record<string, string> = {
   "repository-not-allowed":
     "The repository was refused. Check its state on the project's Repositories tab: \"Missing on the VM: connect it\" means its code is not on the VM. On this instance it must be a real folder directly under /data/repos, used by no other project. If the state looks right, ask whoever operates the VM.",
   "repository-not-ready":
-    "The repository's code was not on the VM when the run started (it was being copied from GitLab, or the copy failed). Check its state on the project's Repositories tab.",
+    "The repository was not ready when the run started: it was still cloning, or its clone failed or was cancelled. Check it on the Repositories tab.",
   "confinement-failed": "The run could not be isolated, so the suite was not started. Ask an admin to check the runner service.",
 };
 
@@ -391,6 +396,8 @@ export const HOSTED_RUN_ERRORS: Record<string, string> = {
   "runner-failed": "The test tool stopped before running tests. Open the Log tab to see why.",
   "tool-not-installed": "The test tool is not installed in the repository. Check its dependencies on the project's Repositories tab.",
   "repository-not-local": "The repository's code is not on the VM as a folder yet. Check its state on the project's Repositories tab.",
+  "repository-not-ready":
+    "The repository's code was not on the VM when the run started (it was being copied from GitLab, or the copy failed). Check its state on the project's Repositories tab.",
   "out-of-memory":
     "The run used more memory than this instance allows and was stopped. Try fewer parallel workers in the suite's test configuration, or ask whoever operates the VM to raise TB_RUN_MEMORY.",
 };

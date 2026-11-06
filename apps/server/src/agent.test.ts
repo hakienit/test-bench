@@ -29,6 +29,7 @@ import {
 } from "@test-bench/core";
 import { MemoryProvider, Vault } from "@test-bench/vault";
 import { AgentManager } from "./agent.ts";
+import { HttpError } from "./http.ts";
 import { RunManager } from "./runs.ts";
 
 const SAMPLE = resolve(dirname(fileURLToPath(import.meta.url)), "../../../examples/sample-project");
@@ -398,6 +399,54 @@ test("stop cancels every running agent", async () => {
     agent.providerSource = original;
     await agent.providers(true);
   }
+});
+
+test("TB-044 B4: a write job is refused 409 repository-busy while a clone or an update of its repository runs, before any job row or worktree; text jobs and a free repository are not affected", async () => {
+  const [aiCase] = listCases(db, projectId);
+  const worktrees = join(base, "data", "worktrees");
+  const existing = await readdir(worktrees).catch(() => []);
+  const rows = () => (db.prepare("SELECT COUNT(*) AS n FROM agent_jobs").get() as { n: number }).n;
+  const busy = (e: unknown) => e instanceof HttpError && e.status === 409 && e.message === "repository-busy";
+  const refused = async () => {
+    const before = rows();
+    for (const scenario of ["automate-cases", "fix-tests"]) await assert.rejects(agent.start(projectId, { scenario, suiteId, caseIds: [aiCase!.id] }), busy, scenario);
+    assert.equal(rows(), before, "no job row is left");
+    assert.deepEqual(await readdir(worktrees).catch(() => []), existing, "no worktree was added");
+  };
+
+  // A local clone of the repository runs.
+  let endClone!: () => void;
+  runs.startClone(repositoryId, () => new Promise<void>((done) => (endClone = done)));
+  try {
+    assert.equal(runs.repositoryBusy(repositoryId), true);
+    await refused();
+    const text = await agent.start(projectId, { scenario: "coverage-gaps" });
+    assert.equal((await settled(text.id)).status, "review", "a text job writes nothing in the folder");
+  } finally {
+    endClone();
+    await runs.whenIdle();
+  }
+
+  // The update of a local clone runs (a start-up update or a run's).
+  const original = runs.localUpdate;
+  let endUpdate!: () => void;
+  runs.localUpdate = () => new Promise<void>((done) => (endUpdate = done));
+  const update = runs.updateClone(repositoryId);
+  try {
+    assert.equal(runs.repositoryBusy(repositoryId), true);
+    await refused();
+  } finally {
+    endUpdate();
+    await update;
+    runs.localUpdate = original;
+    await runs.whenIdle();
+  }
+
+  // Free again: the same request starts a job.
+  assert.equal(runs.repositoryBusy(repositoryId), false);
+  const job = await agent.start(projectId, { scenario: "automate-cases", title: "After the clone", suiteId, caseIds: [aiCase!.id] });
+  assert.equal((await settled(job.id)).status, "review");
+  await agent.reject(job.id);
 });
 
 test("AC10: triage history counts the later of two tied oldest runs", async () => {

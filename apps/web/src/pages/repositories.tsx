@@ -179,7 +179,8 @@ export function HostedRepositories({
     try {
       await action();
     } catch (error) {
-      setFailure(errorMessage(error));
+      // HostedRepositories renders only on a hosted instance (project.tsx), so its errors use the hosted wording.
+      setFailure(errorMessage(error, true));
     }
     reload();
   };

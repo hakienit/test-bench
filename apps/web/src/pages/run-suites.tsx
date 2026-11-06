@@ -43,7 +43,7 @@ export function RunSuitesPage() {
 type Check = { tone: "passed" | "flaky" | "failed"; text: string };
 
 function Launcher({ projectId }: { projectId: string }) {
-  const { can } = useMe();
+  const { can, hosted } = useMe();
   const suites = useResource(() => runsApi.suites(projectId), projectId);
   const dashboard = useResource(() => dashboardApi.dashboard(projectId), projectId);
   const environments = useResource(() => api.environments(projectId), projectId);
@@ -94,7 +94,7 @@ function Launcher({ projectId }: { projectId: string }) {
             retries: retries === "tool" || suite.kind === "lighthouse" ? undefined : Number(retries),
           }));
       } catch (error) {
-        failures.push(suite.name + ": " + errorMessage(error));
+        failures.push(suite.name + ": " + errorMessage(error, hosted));
       }
     }
     setOutcome({ started, failures });

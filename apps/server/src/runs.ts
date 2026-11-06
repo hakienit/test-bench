@@ -114,9 +114,12 @@ export class RunManager {
    * clone's progress in memory only.
    */
   private local = new Map<string, LocalWork[]>();
+  /** Fast-forward merges running now (one per repository at most): a stop never cuts one off, so the shell waits for it (TB-044). */
+  private merges = 0;
   private readonly confinement: { socket?: string; required?: boolean; gitHosts?: readonly string[]; sshAuthSock?: string };
   /** The update of a local clone (TB-043); tests put a stand-in here. */
-  localUpdate = (repositoryId: string, signal: AbortSignal) => localUpdateJob({ db: this.db, repositoryId, sshAuthSock: this.confinement.sshAuthSock }, signal);
+  localUpdate = (repositoryId: string, signal: AbortSignal) =>
+    localUpdateJob({ db: this.db, repositoryId, sshAuthSock: this.confinement.sshAuthSock, merging: (on) => (this.merges += on ? 1 : -1) }, signal);
 
   /**
    * `socket`: the hosted launcher's (`--run-socket`, ADR 0005); every run executes in its own container.
@@ -152,6 +155,18 @@ export class RunManager {
   /** The active run, then the queued ones in order: everything a shutdown would cancel. */
   pending(): string[] {
     return [...(this.active ? [this.active.runId] : []), ...this.queued()];
+  }
+
+  /** Local clones and updates, running or queued (TB-044): what the desktop shell names before a quit. */
+  localGit(): number {
+    let count = 0;
+    for (const queue of this.local.values()) count += queue.length;
+    return count;
+  }
+
+  /** True while a fast-forward merge runs; a stop waits for it (ADR 0022). */
+  merging(): boolean {
+    return this.merges > 0;
   }
 
   /** Resolves when no run, repository job or local git work is active and every queue is empty (tests and shutdown). */

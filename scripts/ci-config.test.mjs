@@ -82,6 +82,7 @@ const ruleFor = (job, ctx) => {
     const tag = cond.match(/^\$CI_COMMIT_TAG =~ \/(.+)\/$/);
     if (tag) return Boolean(ctx.tag) && new RegExp(tag[1]).test(ctx.tag);
     if (cond === "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH") return ctx.defaultBranch === true;
+    if (cond === '$CI_PIPELINE_SOURCE == "merge_request_event"') return ctx.mr === true;
     return assert.fail(`${job}: unsupported condition: ${cond}`);
   });
   return rule && rule.when !== "never" ? rule : undefined;
@@ -589,7 +590,7 @@ test("TB-031 AC1: desktop-upload publishes with the tag it runs for and the dire
 });
 
 // Hosted switch: no hosted stack is deployed, so the default pipeline runs only check, visual (manual), policy
-// (merge requests), desktop-e2e (merge requests) and the desktop jobs. The jobs above are checked with the switch on (ruleFor without ctx.hosted).
+// (merge requests), desktop-e2e (merge requests, default branch) and the desktop jobs. The jobs above are checked with the switch on (ruleFor without ctx.hosted).
 const hostedJobs = ["build-image", "deploy-dev", "deploy-staging", "deploy-production", "smoke-dev", "smoke-staging", "smoke-production"];
 const alwaysJobs = ["policy", "check", "visual", "desktop-e2e", ...desktopJobs];
 const hostedTemplates = [".deploy", ".smoke"];
@@ -633,14 +634,19 @@ test("hosted switch: no job outside the hosted path needs a hosted job, and the 
   assert.deepEqual(needsOf("desktop-upload").sort(), desktopBuilds);
 });
 
-// TB-039: the Electron suites run on every merge request on Linux under xvfb, with no secret and no way to be skipped.
+// TB-039: the Electron suites run on every merge request and default-branch pipeline on Linux under xvfb, with no secret and no way to be skipped.
 const e2eKeys = ["image", "variables", "script", "artifacts", "rules"];
 // The suite runs under `env -i`: appEnv copies the job environment into the app, so only these names are passed.
 const e2eAllowed = ["PATH", "HOME", "DISPLAY", "XAUTHORITY", "CI", "TB_E2E_NO_SANDBOX"];
 const e2eRun = () => itemsOf("desktop-e2e").at(-1);
 
-test("TB-039 AC8: desktop-e2e runs in merge request pipelines only, on success", () => {
-  assert.deepEqual(rulesOf("desktop-e2e"), [{ cond: '$CI_PIPELINE_SOURCE == "merge_request_event"', when: "on_success" }]);
+test("TB-044 D1: desktop-e2e runs in merge request and default-branch pipelines, on success, never for a tag", () => {
+  assert.deepEqual(rulesOf("desktop-e2e"), [
+    { cond: '$CI_PIPELINE_SOURCE == "merge_request_event"', when: "on_success" },
+    { cond: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH", when: "on_success" },
+  ]);
+  assert.equal(ruleFor("desktop-e2e", defaultBranchCtx)?.when, "on_success");
+  for (const tag of ["v1.2.3", "v1.2.3-rc.1"]) assert.equal(ruleFor("desktop-e2e", tagCtx(tag)), undefined, tag);
 });
 
 test("TB-039 AC8: desktop-e2e has only the contract keys and is never allowed to fail", () => {
@@ -665,8 +671,15 @@ test("TB-039 AC4: desktop-e2e installs without dependency scripts and runs only 
   const installs = itemsOf("desktop-e2e").filter((i) => /\binstall\b|install\.js/.test(i) && !i.startsWith("apt-get"));
   assert.deepEqual(installs, [
     "pnpm install --frozen-lockfile --ignore-scripts",
-    "node apps/desktop/node_modules/electron/install.js",
+    'env -i PATH="$PATH" HOME="$HOME" node apps/desktop/node_modules/electron/install.js',
   ]);
+});
+
+test("TB-044 D1: Electron's install script runs under env -i with only PATH and HOME", () => {
+  const step = itemsOf("desktop-e2e").find((i) => i.includes("electron/install.js"));
+  const m = step.match(/^env -i((?: [A-Z0-9_]+="?\$\w+"?)+) node apps\/desktop\/node_modules\/electron\/install\.js$/);
+  assert.ok(m, `no env -i before install.js: ${step}`);
+  assert.deepEqual(m[1].trim().split(" ").map((a) => a.split("=")[0]), ["PATH", "HOME"]);
 });
 
 test("TB-039 AC5: the last desktop-e2e step runs pnpm test:e2e:desktop under xvfb-run", () => {

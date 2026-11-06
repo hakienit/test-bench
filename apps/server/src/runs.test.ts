@@ -445,6 +445,50 @@ test("TB-043 AC12: updates of one repository run one at a time in arrival order;
   await manager.whenIdle();
 });
 
+test("TB-044 B1: localGit() counts the clones and updates that run or wait, in every repository, and falls back to 0; merging() is false while none merges", async () => {
+  const manager = new RunManager(db, vault, join(base, "data"));
+  const one = createRepository(db, projectId, { name: "count-one", location: SAMPLE + "-count-one" }).id;
+  const two = createRepository(db, projectId, { name: "count-two", location: SAMPLE + "-count-two" }).id;
+  assert.equal(manager.localGit(), 0);
+  assert.equal(manager.merging(), false);
+  const ends: Array<() => void> = [];
+  const hold = () => new Promise<void>((done) => ends.push(done));
+  manager.localUpdate = () => hold();
+  manager.startClone(one, () => hold());
+  assert.equal(manager.localGit(), 1, "a running clone");
+  const waiting = manager.updateClone(one);
+  assert.equal(manager.localGit(), 2, "an update waiting behind it counts too");
+  const elsewhere = manager.updateClone(two);
+  assert.equal(manager.localGit(), 3, "another repository's update runs beside it");
+  assert.equal(manager.merging(), false, "none of these is a merge");
+  ends[0]!();
+  await until(() => manager.localGit() === 2, "the clone to end");
+  assert.equal(manager.repositoryBusy(one), true, "the update behind it now runs");
+  while (ends.length < 3) await new Promise((done) => setImmediate(done));
+  ends[1]!();
+  ends[2]!();
+  await Promise.all([waiting, elsewhere]);
+  assert.equal(manager.localGit(), 0);
+  // An aborted waiting update leaves the count at once.
+  manager.startClone(one, (signal) => new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true })));
+  const dropped = new AbortController();
+  const queued = manager.updateClone(one, dropped.signal);
+  assert.equal(manager.localGit(), 2);
+  dropped.abort();
+  await queued;
+  assert.equal(manager.localGit(), 1);
+  await manager.stop();
+  assert.equal(manager.localGit(), 0, "a stop ends them all");
+});
+
+async function until(read: () => boolean, what: string, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!read()) {
+    if (Date.now() > end) assert.fail("timed out waiting for " + what);
+    await new Promise((done) => setTimeout(done, 10));
+  }
+}
+
 test("TB-043: an aborted waiting update never runs and resolves at once; a running one gets the abort; stop() interrupts and whenIdle() waits", async () => {
   const manager = new RunManager(db, vault, join(base, "data"));
   const repository = createRepository(db, projectId, { name: "update-abort", location: SAMPLE + "-abort" }).id;

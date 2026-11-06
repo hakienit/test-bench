@@ -133,15 +133,16 @@ export function startFailure(code: number | null, stderr: string): Extract<Launc
 }
 
 /** The confirmation shown when a quit would stop work: what is active, by name. */
-export function activeWork(status: { runs: string[]; jobs: string[] }): string {
-  return [...status.runs.map((name) => `Test run: ${name}`), ...status.jobs.map((name) => `AI job: ${name}`)].join("\n");
+export function activeWork(status: { runs: string[]; jobs: string[]; localGit?: number }): string {
+  const git = status.localGit ? [`Repository clone or update: ${status.localGit}`] : [];
+  return [...status.runs.map((name) => `Test run: ${name}`), ...status.jobs.map((name) => `AI job: ${name}`), ...git].join("\n");
 }
 
 /**
  * The dialog before a quit or an install stops the server, or null when nothing is active. A status that could not
  * be read (undefined) asks too: it is never taken as "nothing active" (TB-030 F5, TB-033 AC42).
  */
-export function stopConfirmation(status: { runs: string[]; jobs: string[] } | undefined, action: "quit" | "install") {
+export function stopConfirmation(status: { runs: string[]; jobs: string[]; localGit?: number } | undefined, action: "quit" | "install") {
   const work = status ? activeWork(status) : "";
   if (status && !work) return null;
   const verb = action === "quit" ? "quit" : "install now";

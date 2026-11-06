@@ -42,9 +42,14 @@ visual:
     - pnpm install --frozen-lockfile --ignore-scripts
     - pnpm test:visual
 
-# Desktop e2e (TB-039): the Electron suites of apps/desktop (desktop.spec.ts, updates.spec.ts) on every merge request, on
-# Linux under xvfb. Developer computers skip them in `pnpm test:e2e`; `pnpm test:e2e:desktop` is this same run, natively.
+# Desktop e2e (TB-039): the Electron suites of apps/desktop (desktop.spec.ts, updates.spec.ts) on every merge request and
+# on every default-branch pipeline (work also lands on main by direct push), on Linux under xvfb. Not in tag pipelines
+# (CI_COMMIT_BRANCH is unset there; the tag pipeline stays lean). Developer computers skip them in `pnpm test:e2e`;
+# `pnpm test:e2e:desktop` is this same run, natively.
 # Only Electron's own install script runs: it downloads the binary and checks it against the electron package's checksums.
+# It also runs under `env -i PATH HOME`: it needs only those (HOME for the ~/.cache/electron download cache), and the job
+# environment holds the job token and JWTs. A proxy or mirror (HTTPS_PROXY, ELECTRON_MIRROR) is not passed: add the name
+# to the allowlist here and in scripts/ci-config.test.mjs if a runner ever needs one.
 # The job runs as root in a container, where Chromium's sandbox cannot start: TB_E2E_NO_SANDBOX=1 (set here only) adds
 # --no-sandbox. Node is the `check` image's: the unpackaged shell starts the server with the `node` on PATH.
 # The suite runs with an allowlisted environment (`env -i` plus the names it needs): the e2e fixtures (appEnv) copy the
@@ -58,7 +63,7 @@ desktop-e2e:
   script:
     - corepack enable
     - pnpm install --frozen-lockfile --ignore-scripts
-    - node apps/desktop/node_modules/electron/install.js
+    - env -i PATH="$PATH" HOME="$HOME" node apps/desktop/node_modules/electron/install.js
     - apt-get update -qq && apt-get install -y -qq xvfb xauth openbox libgtk-3-0 libnss3 libgbm1 libasound2 libxss1 libxtst6 > /dev/null
     - xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" sh -c 'openbox >/dev/null 2>&1 & exec env -i PATH="$PATH" HOME="$HOME" DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" CI="$CI" TB_E2E_NO_SANDBOX=1 pnpm test:e2e:desktop'
   artifacts:
@@ -67,6 +72,7 @@ desktop-e2e:
     paths: [apps/desktop/playwright-report/, apps/desktop/test-results/]
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 # Release flow (docs/architecture.md, "CI/CD"): one image per commit, built once and run unchanged in
 # every environment. The default branch deploys to dev; a tag vX.Y.Z-rc.N offers staging; a tag vX.Y.Z

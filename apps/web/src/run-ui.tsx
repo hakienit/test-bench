@@ -83,6 +83,7 @@ export const CLONE_REASONS: Record<string, string> = {
   "host-key-changed": "The key of {host} differs from the one this computer trusts. Do not continue until a GitLab admin confirms the change.",
   "repository-not-found": "GitLab found no project at this address that your key can read. The project may not exist, or your key has no access to it.",
   "branch-not-found": "The branch does not exist in GitLab.",
+  "unsupported-branch": "The repository's default branch has a name Test Bench cannot use. Clone again and choose a branch.",
   "network-failed": "{host} could not be reached from this computer.",
   "folder-not-empty": "The folder was filled by something else before the clone could start. Choose an empty folder.",
   timeout: "Cloning took longer than 30 minutes and was stopped.",

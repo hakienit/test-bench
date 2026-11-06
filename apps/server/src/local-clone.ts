@@ -72,10 +72,13 @@ export async function absentOrEmpty(target: string): Promise<boolean> {
   return !found || (found.isDirectory() && private_(found) && (await readdir(target)).length === 0);
 }
 
-/** `<dev>:<inode>` of a real folder, or null: the identity cleanup checks before it touches anything. */
+/**
+ * `<dev>:<inode>:<birthtime in ns>` of a real folder, or null: the identity cleanup checks before it touches anything.
+ * An inode alone can be re-used by a new folder; the birthtime tells them apart. A file system that keeps none says 0.
+ */
 async function folderIdentity(target: string): Promise<string | null> {
   const found = await lstat(target, { bigint: true }).catch(() => null);
-  return found?.isDirectory() ? `${found.dev}:${found.ino}` : null;
+  return found?.isDirectory() ? `${found.dev}:${found.ino}:${found.birthtimeNs}` : null;
 }
 
 /** Waits until the process groups are gone, up to the SIGKILL deadline of runProcess (5 s) and a margin. */
@@ -102,6 +105,8 @@ export const cloneRepository = localOnly(async (c, [projectId], request) => {
   const name = text(input.name, "name", 80);
   const address = sshAddress(input.url);
   const branch = gitBranch(input.branch);
+  // The repository's own rule is stricter than git's: a branch it refuses would leave the default branch "main", never updated.
+  if (branch !== null && repositoryBranch(branch) === null) throw new InputError("branch", "invalid-branch");
   const parent = resolve(parentFolder(input.parent));
   getProject(c.db, projectId!);
   const setup = await probeSetup();
@@ -173,6 +178,10 @@ export async function cloneJob(job: CloneJob, signal: AbortSignal, progress: (te
     if (listed.timedOut) return "network-failed";
     if (listed.exitCode !== 0) return classify(listed.stderr);
     if (branch && !listed.stdout.some((line) => line.split("\t")[1] === "refs/heads/" + branch)) return "branch-not-found";
+    // No branch asked: the remote's default becomes the repository's, so a name the repository rule refuses ends the job
+    // before anything is written. The same check after the clone covers a remote that named none.
+    const symref = branch === null ? listed.stdout.map((line) => /^ref: refs\/heads\/(.+)\tHEAD$/.exec(line)?.[1]).find(Boolean) : undefined;
+    if (symref && !repositoryBranch(symref)) return "unsupported-branch";
 
     // Write step: a folder filled by someone else since the request is refused, never cleaned.
     const present = await lstat(target).then(() => true, (error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? false : Promise.reject(error)));
@@ -210,6 +219,7 @@ export async function cloneJob(job: CloneJob, signal: AbortSignal, progress: (te
     const checkedOut = named.exitCode === 0 ? named.stdout[0]?.trim() : undefined;
     const commit = id.exitCode === 0 ? id.stdout[0]?.trim() : undefined;
     if (!checkedOut || !commit || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) return "clone-failed";
+    if (branch === null && !repositoryBranch(checkedOut)) return "unsupported-branch";
     head = { branch: checkedOut, commit };
     return null;
   };
@@ -245,24 +255,30 @@ export async function cloneJob(job: CloneJob, signal: AbortSignal, progress: (te
 /**
  * Undoes what a clone wrote at `target`, the row's location and nothing else: `remove-folder` removes the folder it
  * created, `empty-folder` the entries of a folder that was empty before. Only while `target` is still the folder
- * recorded at the write step (`folderId`): a missing target, a link, a file or a folder put there since (a clone by
- * hand while Test Bench was down) is left alone. Links inside are removed, never followed.
+ * recorded at the write step (`folderId`: device, inode and birthtime): a missing target, a link, a file or a folder
+ * put there since (a clone by hand while Test Bench was down) is left alone. Links inside are removed, never followed.
+ * `atStart` (recovery after a stop, TB-044): hours or days have passed, so only a folder the job created is removed,
+ * and only with a recorded birthtime that is not 0; a folder that was the user's keeps its contents.
+ * An id of two parts (an older row) compares device and inode only, so at start it never removes.
  */
-export async function cleanClone(target: string, cleanup: CloneCleanup | null, folderId: string | null) {
+export async function cleanClone(target: string, cleanup: CloneCleanup | null, folderId: string | null, atStart = false) {
   if (!cleanup || !folderId || !isAbsolute(target)) return;
-  if ((await folderIdentity(target)) !== folderId) return;
+  const recorded = folderId.split(":");
+  if (atStart && (cleanup !== "remove-folder" || !/^[1-9]\d*$/.test(recorded[2] ?? ""))) return;
+  if ((await folderIdentity(target))?.split(":").slice(0, recorded.length).join(":") !== folderId) return;
   if (cleanup === "remove-folder") return rm(target, { recursive: true, force: true });
   for (const entry of await readdir(target)) await rm(join(target, entry), { recursive: true, force: true });
 }
 
 /**
- * Server start, local mode: clones that were running end `failed: interrupted`, their folders cleaned meanwhile; updates
- * that were running end `update-failed: interrupted` (TB-043), with nothing to clean.
+ * Server start, local mode: clones that were running end `failed: interrupted`; updates that were running end
+ * `update-failed: interrupted` (TB-043), with nothing to clean. Only a folder the job created and that still has the
+ * recorded device, inode and birthtime is removed; everything else stays (see `cleanClone`, `atStart`).
  */
 export function recoverClones(db: Db): Promise<void> {
   const rows = markClonesInterrupted(db);
   for (const row of rows) auditClone(db, row.repositoryId, "interrupted", row.action);
-  return Promise.all(rows.map((row) => cleanClone(row.location, row.cleanup, row.folderId).catch(() => {}))).then(() => {});
+  return Promise.all(rows.map((row) => cleanClone(row.location, row.cleanup, row.folderId, true).catch(() => {}))).then(() => {});
 }
 
 /**

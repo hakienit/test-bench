@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -21,14 +21,92 @@ process.on("message", (m) => {
 test("a ready server's status is its answer, and undefined when it does not answer in time", async () => {
   const answering = fake(`{ type: "status", runs: ["Nightly"], jobs: [] }`);
   assert.equal((await answering.outcome).kind, "ready");
-  assert.deepEqual(await answering.status(), { runs: ["Nightly"], jobs: [] });
+  assert.deepEqual(await answering.status(), { runs: ["Nightly"], jobs: [], localGit: 0, merging: false }, "an older answer without the TB-044 fields reads as none");
   await answering.stop();
-  assert.deepEqual(await answering.status(), { runs: [], jobs: [] }, "after the end: nothing active");
+  assert.deepEqual(await answering.status(), { runs: [], jobs: [], localGit: 0, merging: false }, "after the end: nothing active");
 
   const silent = fake(null);
   await silent.outcome;
   assert.equal(await silent.status(100), undefined);
   await silent.stop();
+});
+
+test("TB-044 B1: the status carries the count of local clones and updates and whether a merge runs; anything else reads as none", async () => {
+  const busy = fake(`{ type: "status", runs: [], jobs: [], localGit: 3, merging: true }`);
+  await busy.outcome;
+  assert.deepEqual(await busy.status(), { runs: [], jobs: [], localGit: 3, merging: true });
+  await busy.stop();
+  for (const [localGit, merging] of [["2", "yes"], [-1, 1], [1.5, null], [null, "true"]] as const) {
+    const odd = fake(`{ type: "status", runs: [], jobs: [], localGit: ${JSON.stringify(localGit)}, merging: ${JSON.stringify(merging)} }`);
+    await odd.outcome;
+    assert.deepEqual(await odd.status(), { runs: [], jobs: [], localGit: 0, merging: false }, JSON.stringify([localGit, merging]));
+    await odd.stop();
+  }
+});
+
+/**
+ * A stand-in server for the stop: on `shutdown` it ends once the file `done` exists (a merge finishing), or never. It
+ * logs each message it gets and answers status with `merging` until `done` exists.
+ */
+function stopping(merging: boolean) {
+  const dir = mkdtempSync(join(tmpdir(), "tb-stop-"));
+  const done = join(dir, "done");
+  const log = join(dir, "log");
+  const script = join(dir, "server.mjs");
+  writeFileSync(script, `
+import { appendFileSync, existsSync } from "node:fs";
+process.send({ type: "ready", origin: "http://127.0.0.1:1", token: "t", version: "0.1.0" });
+process.on("message", (m) => {
+  appendFileSync(${JSON.stringify(log)}, m.type + "\\n");
+  if (m.type === "shutdown" && ${merging}) setInterval(() => existsSync(${JSON.stringify(done)}) && process.exit(0), 20);
+  if (m.type === "status") process.send({ type: "status", runs: [], jobs: [], localGit: 1, merging: ${merging} && !existsSync(${JSON.stringify(done)}) });
+});
+`);
+  const server = new Server({ node: process.execPath, nodeArgs: [], script, args: [], env: {}, cwd: tmpdir() });
+  const lines = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+  return { server, done, lines };
+}
+
+async function until(what: string, read: () => boolean, ms = 15_000) {
+  const end = Date.now() + ms;
+  while (!read()) {
+    if (Date.now() > end) assert.fail("timed out waiting for " + what);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+test("TB-044 B1: a stop that finds a merge running waits for it instead of killing it, and the server ends by itself", async () => {
+  const { server, done, lines } = stopping(true);
+  await server.outcome;
+  const stopped = server.stop(150, 20_000);
+  // The shell asks only at its own deadline; this answer arrives after it.
+  await until("the shell to ask whether a merge runs", () => lines().filter((line) => line === "status").length >= 1);
+  assert.equal(server.child.exitCode, null, "the server is still running: the merge was not cut off");
+  assert.equal(server.child.signalCode, null);
+  writeFileSync(done, "");
+  await stopped;
+  assert.equal(server.child.exitCode, 0, "it ended on its own, not killed");
+});
+
+test("TB-044 B1: a stop that finds no merge running kills a server that does not end within its deadline", async () => {
+  const { server, lines } = stopping(false);
+  await server.outcome;
+  const began = Date.now();
+  await server.stop(150, 20_000);
+  assert.notEqual(server.child.exitCode, 0, "killed, not ended by itself");
+  assert.ok(Date.now() - began < 15_000, "it did not wait for the merge limit");
+  assert.ok(lines().includes("shutdown"));
+});
+
+test("TB-044 B1: a merge that never ends is killed at the merge limit, not before", async () => {
+  const { server } = stopping(true);
+  await server.outcome;
+  const began = Date.now();
+  await server.stop(100, 900);
+  const waited = Date.now() - began;
+  assert.notEqual(server.child.exitCode, 0, "killed at the limit");
+  assert.ok(waited >= 800, `waited ${waited} ms: the merge got its time`);
+  assert.ok(waited < 15_000, `waited ${waited} ms`);
 });
 
 test("a pick-folder request is answered with the picked path or null, for its own id", async () => {

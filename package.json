@@ -10,6 +10,7 @@
   "scripts": {
     "prepare": "simple-git-hooks",
     "guard": "node scripts/coupling-guard.mjs",
+    "brand": "node scripts/brand.mjs",
     "licences": "node scripts/licence-check.mjs",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "node --test \"scripts/*.test.mjs\" && pnpm -r --no-bail --if-present test",

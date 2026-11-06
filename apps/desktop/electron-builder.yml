@@ -44,12 +44,14 @@ mac:
   identity: "-"
   hardenedRuntime: false
   notarize: false
+  icon: build/icon.icns
 dmg:
   artifactName: test-bench-${env.TB_VERSION_LABEL}-macos-arm64.${ext}
 win:
   target:
     - target: nsis
       arch: [x64]
+  icon: build/icon.ico
 # Per user, no admin prompt. The data directory and the keystore entry stay on uninstall (TB-031 AC22).
 # Version info and the icon are written with rcedit: on a Linux runner that needs Wine (the CI image).
 nsis:
@@ -66,6 +68,7 @@ linux:
   executableName: test-bench
   maintainer: Test Bench maintainers
   category: Development
+  icon: static/icon.png
 deb:
   packageName: test-bench
   artifactName: test-bench-${env.TB_VERSION_LABEL}-linux-x64.${ext}

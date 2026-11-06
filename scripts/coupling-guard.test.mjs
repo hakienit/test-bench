@@ -76,3 +76,26 @@ test("parseDenylist skips blanks and comments and ignores case", () => {
   assert.equal(patterns.length, 1);
   assert.ok(patterns[0].test("FOO bar"));
 });
+
+test("TB-037 AC18: an SVG is scanned, so a denylisted name in brand/logo.svg fails the guard", async () => {
+  const root = await mkdtemp(join(tmpdir(), "coupling-guard-"));
+  try {
+    await mkdir(join(root, "scripts"));
+    await mkdir(join(root, "brand"));
+    await copyFile(fileURLToPath(new URL("coupling-guard.mjs", import.meta.url)), join(root, "scripts", "coupling-guard.mjs"));
+    const run = () =>
+      spawnSync(process.execPath, [join(root, "scripts", "coupling-guard.mjs")], {
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, CI: "true", TEST_BENCH_DENYLIST: "acme corp" },
+        encoding: "utf8",
+      });
+    await writeFile(join(root, "brand", "logo.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"></svg>\n');
+    assert.equal(run().status, 0);
+    await writeFile(join(root, "brand", "logo.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">\n<!-- Acme Corp -->\n</svg>\n');
+    const result = run();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /coupling: brand\/logo\.svg:2/);
+    assert.deepEqual(await findCoupling(root, [/acme corp/i]), ["brand/logo.svg:2"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

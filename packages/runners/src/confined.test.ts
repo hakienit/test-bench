@@ -385,7 +385,24 @@ test("TB-011 AC24: with no idleTimeoutMs, the wait for /idle really uses IDLE_TI
 });
 
 test("TB-020 AC10: the only race: out-of-memory arrives and the timer fires before the stream ends: the result keeps out-of-memory (the kill came first)", async () => {
-  handle = (_request, response) => ndjson(response, { error: "out-of-memory" });
-  const result = await runJob(jobOptions({ timeoutMs: 300 }));
-  assert.deepEqual([result.refused, result.timedOut], ["out-of-memory", true]);
+  // The timer is fake and fired by hand once the app has read the error, and the stream stays open: no wall clock decides the order
+  // (at 300 ms a loaded machine fired the real timer before the error was read). A line sent after the error shows the app got there.
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    handle = (_request, response) => ndjson(response, { error: "out-of-memory" }, { s: "stdout", d: "after the error\n" });
+    const lines: string[] = [];
+    const result = await runJob(
+      jobOptions({
+        timeoutMs: 300,
+        onLine: (line) => {
+          lines.push(line);
+          setImmediate(() => mock.timers.tick(300));
+        },
+      }),
+    );
+    assert.deepEqual(lines, ["after the error"], "the error was read before the timer fired");
+    assert.deepEqual([result.refused, result.timedOut], ["out-of-memory", true]);
+  } finally {
+    mock.timers.reset();
+  }
 });

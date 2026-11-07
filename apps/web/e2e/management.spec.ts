@@ -65,6 +65,8 @@ test("cases, requirements, a keyboard-driven manual cycle and an ingested run wi
   const list = page.getByRole("list", { name: "Cases in this cycle" });
   // g then s opens Settings; the s must not also record Skip on the open case (once the page has re-rendered).
   await page.locator("body").press("p");
+  // Step 1 of 2 is marked but not saved yet, so leaving asks first (TB-051 AC23); this test leaves on purpose.
+  page.once("dialog", (dialog) => void dialog.accept());
   await page.locator("body").press("g");
   await page.locator("body").press("s");
   await expect(page).toHaveURL(/#\/settings/);
@@ -75,8 +77,9 @@ test("cases, requirements, a keyboard-driven manual cycle and an ingested run wi
   await page.locator("body").press("p");
   await page.locator("body").press("p");
   await expect(list.getByRole("button").first()).toContainText("pass");
+  // TB-051: F on the last step waits in its Actual box; Esc leaves the box and saves the case.
   await page.locator("body").press("f");
-  await page.locator("body").press("Enter");
+  await page.keyboard.press("Escape");
   await expect(list.getByRole("button").nth(1)).toContainText("fail");
   await expect(page.getByText("2 / 2 done")).toBeVisible();
   await axe(page);

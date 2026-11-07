@@ -236,7 +236,7 @@ export const testApi = {
   createPlan: (projectId: string, input: Input) => request<Plan>("POST", `/projects/${projectId}/plans`, input),
   cycles: (projectId: string) => request<Cycle[]>("GET", `/projects/${projectId}/cycles`),
   createCycle: (projectId: string, input: Input) => request<Cycle>("POST", `/projects/${projectId}/cycles`, input),
-  cycle: (id: string) => request<Cycle & { items: CycleItem[] }>("GET", `/cycles/${id}`),
+  cycle: (id: string) => request<Cycle & { items: CycleItem[]; trackerConfigured: boolean }>("GET", `/cycles/${id}`),
   record: (id: string, results: Array<{ caseId: string; status: ItemStatus; note?: string; defectKey?: string | null; steps?: StepResult[] }>) =>
     request<Cycle>("POST", `/cycles/${id}/results`, { results }),
   closeCycle: (id: string) => request<Cycle>("POST", `/cycles/${id}/close`, {}),

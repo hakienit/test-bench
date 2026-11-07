@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Button, Dialog, EmptyState, ErrorBlock, LinkButton, Loading, Panel } from "@test-bench/ui";
 import { ApiError, errorMessage } from "./api";
 import { useMe } from "./me-context";
@@ -58,6 +58,13 @@ export function FormDialog({
 }) {
   const { errors, setErrors, busy, submit } = useFormSubmit(onSubmit, () => onOpenChange(false));
   const formId = "form-" + title.replace(/\W+/g, "-").toLowerCase();
+
+  // The submit button is disabled while the request runs, which drops the focus to <body>; after an error it
+  // goes back to the button so that Esc and Tab still reach the dialog.
+  useEffect(() => {
+    if (busy || !Object.keys(errors).length) return;
+    if (!document.activeElement || document.activeElement === document.body) document.querySelector<HTMLElement>(`button[form="${formId}"]`)?.focus();
+  }, [busy, errors]);
 
   return (
     <Dialog

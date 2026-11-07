@@ -98,6 +98,18 @@ describe("App shell", () => {
     expect(sheet.textContent).toContain("Pass the current step");
     expect(sheet.textContent).not.toContain("Go to Overview");
   });
+
+  it("AC19: the Manual QC sheet lists P F B S, A, D, Esc, N, Shift+N, j, k and Enter", async () => {
+    location.hash = "#/manual/cycle-1";
+    await renderApp();
+    await userEvent.keyboard("?");
+    const sheet = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
+    const keys = [...sheet.querySelectorAll("kbd")].map((key) => key.textContent);
+    for (const key of ["P", "F", "B", "S", "A", "D", "Esc", "N", "Shift", "j", "k", "Enter"]) expect(keys, `key ${key}`).toContain(key);
+    expect(sheet.textContent).toMatch(/pass (the )?remaining/i);
+    expect(sheet.textContent).toMatch(/defect/i);
+    expect(sheet.textContent).toMatch(/leave (a|the) text box/i);
+  });
 });
 
 const PROJECT = { id: "11111111-1111-4111-8111-111111111111", name: "Shop", description: "", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };

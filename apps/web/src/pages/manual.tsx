@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Bug, CheckCheck, Download, Lock, Plus } from "lucide-react";
 import {
   Badge,
@@ -29,7 +29,7 @@ import { ExportDialog } from "../export-dialog";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { useProject } from "../project-context";
-import { href, navigate } from "../router";
+import { href, navigate, setLeaveGuard } from "../router";
 import { ago } from "../run-ui";
 import { goPending, shortcutsOn } from "../shell/shortcuts";
 import { LineBlock } from "./step-table";
@@ -72,7 +72,7 @@ function Glyph({ status, current }: { status: ItemStatus; current?: boolean }) {
 
 export function ManualPage({ cycleId }: { cycleId?: string }) {
   const { projectId } = useProject();
-  if (cycleId) return <CyclePage cycleId={cycleId} />;
+  if (cycleId) return <CyclePage key={cycleId} cycleId={cycleId} />;
   if (!projectId)
     return (
       <>
@@ -255,7 +255,7 @@ function ProjectCycles({ projectId }: { projectId: string }) {
   );
 }
 
-interface Draft {
+export interface Draft {
   steps: StepResult[];
   note: string;
   defect: string;
@@ -263,27 +263,95 @@ interface Draft {
   status: ItemStatus | null;
 }
 
-const blankSteps = (item: CycleItem) =>
+const EMPTY_DRAFT: Draft = { steps: [], note: "", defect: "", status: null };
+const LEAVE = "You have unsaved marks in this cycle. Leave anyway? They will be lost.";
+
+export const blankSteps = (item: CycleItem) =>
   item.case.steps.map((_, index) => item.stepResults[index] ?? { status: "untested" as ItemStatus, actual: "" });
+
+export const freshDraft = (item: CycleItem): Draft => ({ steps: blankSteps(item), note: item.note, defect: item.defectKey ?? "", status: null });
+
+/** True when the draft holds a mark or text that the saved item does not. */
+export function isUnsaved(item: CycleItem, draft: Draft): boolean {
+  const saved = freshDraft(item);
+  return (
+    draft.note !== saved.note ||
+    draft.defect !== saved.defect ||
+    (draft.status !== null && draft.status !== item.status) ||
+    draft.steps.some((step, at) => step.status !== saved.steps[at]?.status || step.actual !== saved.steps[at]?.actual)
+  );
+}
+
+/** The next untested case after `from` in `direction`, wrapping round; -1 when no other case is untested. */
+export function nextUntested(statuses: ItemStatus[], from: number, direction = 1) {
+  for (let offset = 1; offset <= statuses.length; offset++) {
+    const position = (from + direction * offset + statuses.length) % statuses.length;
+    if (statuses[position] === "untested" && position !== from) return position;
+  }
+  return -1;
+}
+
+/** The step to continue with after marking `from`: the next untested one below it, else stay. */
+export const nextStep = (steps: StepResult[], from: number) => {
+  const at = steps.findIndex((step, position) => position > from && step.status === "untested");
+  return at === -1 ? from : at;
+};
+
+/** Prefill of the defect dialog: a title cut to 250 and a text cut to 20,000 characters (the server's limits). */
+export function defectDraft(item: CycleItem, results: StepResult[], note: string, failedAt: number | null) {
+  const { key, title, steps } = item.case;
+  const lines = [`Case: ${key} (${title})`];
+  if (failedAt !== null) {
+    lines.push("", "Steps:");
+    steps.slice(0, failedAt + 1).forEach((step, at) => lines.push(`${at + 1}. ${step.action}`, `   Expected: ${step.expected}`));
+    lines.push("", `Actual: ${results[failedAt]?.actual || "(not typed)"}`);
+  }
+  if (note) lines.push("", `Note: ${note}`);
+  const head = failedAt === null ? `[${key}] ${title}` : `[${key}] step ${failedAt + 1}: ${steps[failedAt]!.action}`;
+  return { title: head.slice(0, 250), description: lines.join("\n").slice(0, 20000) };
+}
+
+type Advance = "stay" | "auto" | "next";
 
 /** Draft 1 frame (g): one case at a time, step by step, keyboard first. */
 function CyclePage({ cycleId }: { cycleId: string }) {
   const cycle = useResource(() => testApi.cycle(cycleId), cycleId);
   const [index, setIndex] = useState(0);
-  const [step, setStep] = useState(0);
-  const [draft, setDraft] = useState<Draft>({ steps: [], note: "", defect: "", status: null });
+  const [stepState, setStepState] = useState<{ key: string; step: number }>();
+  // One draft per case, in memory only: marks and text survive switching cases and are gone after a reload of the tab.
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [onlyLeft, setOnlyLeft] = useState(false);
   const [failure, setFailure] = useState<string>();
-  const [issue, setIssue] = useState<string | null>(null);
+  const [defect, setDefect] = useState<{ caseId: string; caseKey: string; title: string; description: string; draft: Draft } | null>(null);
+  const [noTracker, setNoTracker] = useState<string>();
+  const [announcement, setAnnouncement] = useState("");
   const [exporting, setExporting] = useState(false);
   const [closing, setClosing] = useState(false);
   const { can } = useMe();
   const placed = useRef(false);
   const listRef = useRef<HTMLOListElement>(null);
+  const runner = useRef<HTMLElement>(null);
+  /** Last step failed with F: the case is saved when the Actual box is left. */
+  const pending = useRef(false);
+  /** True while a save is in flight; a second press must not record twice. */
+  const saving = useRef(false);
+  /** Set while a key moves the focus into an Actual box, so that the box does not take over as the current step. */
+  const skipStep = useRef(false);
+  /** Cases saved since the last reload; their drafts go once the saved item is back. */
+  const savedIds = useRef(new Set<string>());
   const items = cycle.data?.items ?? [];
   const current: CycleItem | undefined = items[index];
   const closed = cycle.data?.status === "closed";
+  const draft = current ? (drafts[current.caseId] ?? freshDraft(current)) : EMPTY_DRAFT;
+  const setDraft = (value: Draft) => current && setDrafts((all) => ({ ...all, [current.caseId]: value }));
+  const unsavedIds = new Set(items.filter((item) => drafts[item.caseId] && isUnsaved(item, drafts[item.caseId]!)).map((item) => item.caseId));
+  const unsaved = unsavedIds.size;
+  // The current step belongs to one case and save; a new case or a saved one starts on its first open step. Derived
+  // in render, not set in an effect, so that a key pressed right after a switch never acts on the old case's step.
+  const stepKey = current ? current.caseId + ":" + current.executedAt : "";
+  const step = stepState?.key === stepKey ? stepState.step : Math.max(draft.steps.findIndex((item) => item.status === "untested"), 0);
+  const setStep = (value: number) => setStepState({ key: stepKey, step: value });
 
   // Open on the first untested case once the cycle loads.
   useEffect(() => {
@@ -295,72 +363,161 @@ function CyclePage({ cycleId }: { cycleId: string }) {
 
   useEffect(() => {
     if (!current) return;
-    const steps = blankSteps(current);
-    setDraft({ steps, note: current.note, defect: current.defectKey ?? "", status: null });
-    const firstOpen = steps.findIndex((item) => item.status === "untested");
-    setStep(firstOpen === -1 ? 0 : firstOpen);
     setFailure(undefined);
+    setNoTracker(undefined);
+    pending.current = false;
   }, [current?.caseId, current?.executedAt]);
+
+  useEffect(() => {
+    if (!savedIds.current.size) return;
+    const gone = savedIds.current;
+    savedIds.current = new Set();
+    setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !gone.has(id))));
+  }, [cycle.data]);
+
+  // Closing the tab or following a link away asks first, but only while marks or text are unsaved.
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    addEventListener("beforeunload", warn);
+    // The router asks this before it leaves the page (links, navigate, back); false keeps the cycle and its drafts.
+    setLeaveGuard(() => confirm(LEAVE));
+    return () => {
+      removeEventListener("beforeunload", warn);
+      setLeaveGuard(null);
+    };
+  }, [unsaved > 0]);
 
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
   }, [index]);
 
-  const nextUntested = (from: number, direction = 1) => {
-    for (let offset = 1; offset <= items.length; offset++) {
-      const position = (from + direction * offset + items.length) % items.length;
-      if (items[position]!.status === "untested" && position !== from) return position;
-    }
-    return -1;
-  };
-  const next = current ? nextUntested(index) : -1;
+  const statuses = items.map((item) => item.status);
+  const next = current ? nextUntested(statuses, index) : -1;
   const statusOf = (value: Draft) => (current && current.case.steps.length ? caseStatus(value.steps, current.case.steps.length) : (value.status ?? current?.status ?? "untested"));
 
-  const save = async (value: Draft, advance: boolean) => {
-    if (!current) return;
+  // "stay" keeps the case open; "auto" opens the next untested case when auto-advance is on; "next" is Save & next.
+  const save = async (value: Draft, advance: Advance = "stay") => {
+    if (!current || saving.current) return;
+    saving.current = true;
     try {
       await testApi.record(cycleId, [
         { caseId: current.caseId, status: statusOf(value), note: value.note, defectKey: value.defect || null, steps: current.case.steps.length ? value.steps : undefined },
       ]);
       setFailure(undefined);
+      pending.current = false;
+      savedIds.current.add(current.caseId);
       cycle.reload();
-      if (advance && autoAdvance && next !== -1) setIndex(next);
-      else if (advance && index < items.length - 1) setIndex(index + 1);
+      if (advance !== "stay") {
+        if (autoAdvance && next !== -1) setIndex(next);
+        else if (advance === "next" && index < items.length - 1) setIndex(index + 1);
+      }
     } catch (error) {
+      // The case stays current with every mark and text.
       setFailure(errorMessage(error));
+    } finally {
+      saving.current = false;
     }
   };
-  const setStepStatus = (position: number, status: ItemStatus) => {
+  // The case key makes each text differ from the last, so a repeated mark is still read out.
+  const announce = (position: number, status: ItemStatus, steps: StepResult[]) =>
+    setAnnouncement(`${current?.case.key} step ${position + 1} ${status}, ${steps.filter((item) => item.status !== "untested").length} of ${steps.length}`);
+  const apply = (position: number, status: ItemStatus) => {
     const steps = draft.steps.map((item, at) => (at === position ? { ...item, status } : item));
     const value = { ...draft, steps };
     setDraft(value);
-    if (position < steps.length - 1) setStep(position + 1);
+    setStep(nextStep(steps, position));
+    announce(position, status, steps);
     return value;
+  };
+  /** Focus a box of the case; the step the keys act on stays where it is. */
+  const focusBox = (name: string) => {
+    skipStep.current = true;
+    runner.current?.querySelector<HTMLInputElement>(`[name="${name}"]`)?.focus();
+    skipStep.current = false;
   };
   const mark = (status: ItemStatus) => {
     if (!current || closed) return;
-    if (!current.case.steps.length) return void save({ ...draft, status }, true);
-    const value = setStepStatus(step, status);
-    // The last step, or a failure with auto-advance on, finishes the case.
-    if (step === draft.steps.length - 1 && autoAdvance) void save(value, true);
+    pending.current = false;
+    if (!current.case.steps.length) {
+      const value = { ...draft, status };
+      setDraft(value);
+      return void save(value, "auto");
+    }
+    const value = apply(step, status);
+    if (status === "failed") focusBox("actual-" + step);
+    // Marking the last open step finishes the case; a failure waits until its Actual box is left.
+    if (value.steps.every((item) => item.status !== "untested")) {
+      if (status === "failed") pending.current = true;
+      else void save(value, "auto");
+    }
+  };
+  const passRemaining = () => {
+    if (!current || closed) return;
+    pending.current = false;
+    if (!current.case.steps.length) return mark("passed");
+    const steps = draft.steps.map((item) => (item.status === "untested" ? { ...item, status: "passed" as ItemStatus } : item));
+    const value = { ...draft, steps };
+    setDraft(value);
+    setAnnouncement(`Remaining steps passed, ${steps.length} of ${steps.length}`);
+    void save(value, "auto");
+  };
+  // D: fail the step (when none failed yet) and open the defect dialog; without a tracker or the right, fail only.
+  const failWithDefect = () => {
+    if (!current || !cycle.data || closed) return;
+    if (!can(cycle.data.projectId, "defects.write")) return mark("failed");
+    pending.current = false;
+    const stepped = current.case.steps.length > 0;
+    let at = stepped ? draft.steps.findIndex((item) => item.status === "failed") : -1;
+    let value = draft;
+    if (at === -1) {
+      at = step;
+      value = stepped ? apply(step, "failed") : { ...draft, status: "failed" as ItemStatus };
+      if (!stepped) setDraft(value);
+    }
+    if (cycle.data.trackerConfigured === false) {
+      setNoTracker(current.caseId);
+      return void focusBox("defect");
+    }
+    setDefect({ caseId: current.caseId, caseKey: current.case.key, draft: value, ...defectDraft(current, value.steps, value.note, stepped ? at : null) });
   };
 
-  // P F B S U set the current step (or case); Enter saves and advances; N / Shift+N next or previous untested.
-  useEffect(() => {
+  // P F B S U set the current step (or case); A passes the rest; D fails with a defect; Enter saves and advances;
+  // N / Shift+N next or previous untested; Esc (or Enter after a last failed step) leaves a text box.
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (closed || event.repeat || event.ctrlKey || event.metaKey || event.altKey || document.querySelector("[role=dialog]")) return;
+      if (typing(event.target)) {
+        // Esc or Enter that ends an IME composition (Telex, CJK) must not leave the box with half a word.
+        if (event.isComposing || event.keyCode === 229) return;
+        const box = event.target as HTMLElement;
+        if ((event.key === "Escape" || (event.key === "Enter" && pending.current && box.tagName === "INPUT")) && runner.current?.contains(box)) {
+          event.preventDefault();
+          box.blur();
+          runner.current.focus();
+          if (pending.current) void save(draft, "auto");
+        }
+        return;
+      }
       // defaultPrevented: the global handler already used this key (g then s navigates, it is not Skip).
-      if (closed || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || typing(event.target) || document.querySelector("[role=dialog]") || goPending() || !shortcutsOn()) return;
+      if (event.defaultPrevented || goPending() || !shortcutsOn()) return;
       const key = event.key.toLowerCase();
       if (KEYS[key] && !event.shiftKey) {
         event.preventDefault();
         mark(KEYS[key]!);
+      } else if (key === "a" && !event.shiftKey) {
+        event.preventDefault();
+        passRemaining();
+      } else if (key === "d" && !event.shiftKey) {
+        event.preventDefault();
+        failWithDefect();
       } else if (key === "enter") {
         if ((event.target as HTMLElement).closest("button, a")) return;
         event.preventDefault();
-        void save(draft, true);
+        void save(draft, "next");
       } else if (key === "n") {
         event.preventDefault();
-        const target = nextUntested(index, event.shiftKey ? -1 : 1);
+        const target = nextUntested(statuses, index, event.shiftKey ? -1 : 1);
         if (target !== -1) setIndex(target);
       } else if (key === "j") {
         event.preventDefault();
@@ -387,13 +544,13 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const done = all - counts.untested;
   const failedStep = draft.steps.findIndex((item) => item.status === "failed");
   const shown = items.map((item, position) => ({ item, position })).filter(({ item, position }) => !onlyLeft || item.status === "untested" || position === index);
-  const issueText =
-    current && failedStep !== -1
-      ? `[${current.case.key} · step ${failedStep + 1}] ${current.case.steps[failedStep]!.action}. Actual: ${draft.steps[failedStep]!.actual || "(not typed)"}. Expected: ${current.case.steps[failedStep]!.expected}.`
-      : null;
 
   return (
     <>
+      {/* Always mounted so that a screen reader hears each change. */}
+      <p aria-live="polite" aria-atomic="true" className="sr-only">
+        {announcement}
+      </p>
       <PageHeader
         title={data?.name ?? "Cycle"}
         description={data && [data.tester, closed ? "closed" : "open", "created " + ago(data.createdAt)].filter(Boolean).join(" · ")}
@@ -423,6 +580,9 @@ function CyclePage({ cycleId }: { cycleId: string }) {
               ["B", "blocked"],
               ["S", "skip"],
               ["U", "untested"],
+              ["A", "pass remaining"],
+              ["D", "fail & defect"],
+              ["Esc", "leave a text box"],
               ["Enter", "save"],
               ["N", "next untested"],
               ["?", "all keys"],
@@ -461,6 +621,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
           <span className="text-xs text-fg-muted">
             {counts.passed} pass · {counts.failed} fail · {counts.blocked} blocked · {counts.skipped} skipped · {counts.untested} untested
           </span>
+          {unsaved > 0 && <Badge tone="warning">{unsaved} unsaved</Badge>}
         </div>
       )}
 
@@ -509,6 +670,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                   >
                     <Glyph status={item.status} current={position === index} />
                     <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{item.case.key}</span>
+                    {unsavedIds.has(item.caseId) && <span className="text-[11px] font-semibold text-warning-fg">unsaved</span>}
                     <span className="text-[11px] text-fg-muted">{position === index ? (item.status === "untested" ? "current" : "current · " + ITEM[item.status][1]) : position === next ? "→ next untested" : ITEM[item.status][1]}</span>
                   </button>
                 </li>
@@ -517,7 +679,12 @@ function CyclePage({ cycleId }: { cycleId: string }) {
           </Panel>
 
           {current && (
-            <section aria-label={"Case " + current.case.key} className="flex flex-col gap-2.5 rounded-xl border border-border bg-surface px-4 py-3.5">
+            <section
+              ref={runner}
+              tabIndex={-1}
+              aria-label={"Case " + current.case.key}
+              className="flex flex-col gap-2.5 rounded-xl border border-border bg-surface px-4 py-3.5 outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
                   <span className="font-mono text-[11px] text-fg-muted">
@@ -585,11 +752,13 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                                 result.actual || "—"
                               ) : (
                                 <TextField
+                                  name={"actual-" + position}
                                   label={`Actual result, step ${position + 1}`}
                                   hideLabel
+                                  help={false}
                                   placeholder="Actual…"
                                   value={result.actual}
-                                  onFocus={() => setStep(position)}
+                                  onFocus={() => skipStep.current || setStep(position)}
                                   onChange={(actual) => setDraft({ ...draft, steps: draft.steps.map((entry, at) => (at === position ? { ...entry, actual } : entry)) })}
                                 />
                               )}
@@ -598,7 +767,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                               <SegmentedControl
                                 label={`Status, step ${position + 1}`}
                                 value={result.status === "untested" ? "" : result.status}
-                                onChange={(status) => (setStep(position), setStepStatus(position, status as ItemStatus))}
+                                onChange={(status) => apply(position, status as ItemStatus)}
                                 items={(["passed", "failed", "blocked", "skipped"] as const).map((status) => ({ id: status, label: ITEM[status][2] }))}
                               />
                             </td>
@@ -613,31 +782,32 @@ function CyclePage({ cycleId }: { cycleId: string }) {
               )}
               <LineBlock title="Postconditions" lines={current.case.postconditions} />
               <div className="grid gap-2.5 md:grid-cols-[1fr_12rem]">
-                <TextField label="Note" multiline rows={2} value={draft.note} onChange={(note) => setDraft({ ...draft, note })} isDisabled={closed} />
-                <TextField label="Defect" placeholder="PROJ-123" value={draft.defect} onChange={(defect) => setDraft({ ...draft, defect })} isDisabled={closed} />
+                <TextField name="note" label="Note" multiline rows={2} value={draft.note} onChange={(note) => setDraft({ ...draft, note })} isDisabled={closed} />
+                <TextField
+                  name="defect"
+                  label="Defect"
+                  placeholder="PROJ-123"
+                  spellCheck="false"
+                  value={draft.defect}
+                  onChange={(defect) => setDraft({ ...draft, defect })}
+                  isDisabled={closed}
+                  description={noTracker === current.caseId ? "No tracker configured: type a defect key" : undefined}
+                />
               </div>
               {failure && (
-                <ErrorBlock onRetry={() => void save(draft, false)}>Not saved: {failure}</ErrorBlock>
+                <ErrorBlock onRetry={() => void save(draft)}>Not saved: {failure}</ErrorBlock>
               )}
               {!closed && (
                 <div className="mt-1 flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="danger-outline"
-                    onPress={() => {
-                      const value = current.case.steps.length && failedStep === -1 ? setStepStatus(step, "failed") : { ...draft, status: "failed" as ItemStatus };
-                      void save(value, false);
-                      setIssue(current.caseId);
-                    }}
-                  >
-                    <Bug aria-hidden="true" />
-                    Fail &amp; create issue ↗
-                  </Button>
+                  {data && can(data.projectId, "defects.write") && (
+                    <Button variant="danger-outline" onPress={failWithDefect}>
+                      <Bug aria-hidden="true" />
+                      Fail &amp; create defect (D) ↗
+                    </Button>
+                  )}
                   {current.case.steps.length > 0 && (
-                    <Button
-                      variant="secondary"
-                      onPress={() => setDraft({ ...draft, steps: draft.steps.map((item) => (item.status === "untested" ? { ...item, status: "passed" } : item)) })}
-                    >
-                      Pass remaining steps
+                    <Button variant="secondary" onPress={passRemaining}>
+                      Pass remaining &amp; save (A)
                     </Button>
                   )}
                   <MenuTrigger>
@@ -647,14 +817,18 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                     </Button>
                     <Menu
                       aria-label="Mark this and the cases below"
-                      onAction={(key) =>
+                      onAction={(key) => {
+                        const rest = items.slice(index).filter((item) => item.status === "untested");
                         void testApi
                           .record(
                             cycleId,
-                            items.slice(index).filter((item) => item.status === "untested").map((item) => ({ caseId: item.caseId, status: key as ItemStatus, note: item.note, defectKey: item.defectKey })),
+                            rest.map((item) => ({ caseId: item.caseId, status: key as ItemStatus, note: item.note, defectKey: item.defectKey })),
                           )
-                          .then(cycle.reload, (error) => setFailure(errorMessage(error)))
-                      }
+                          .then(
+                            () => (rest.forEach((item) => savedIds.current.add(item.caseId)), cycle.reload()),
+                            (error) => setFailure(errorMessage(error)),
+                          );
+                      }}
                     >
                       {(["blocked", "skipped", "passed"] as const).map((status) => (
                         <MenuItem key={status} id={status}>
@@ -664,15 +838,9 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                     </Menu>
                   </MenuTrigger>
                   <span className="flex-1" />
-                  <Button onPress={() => void save(draft, true)}>
+                  <Button onPress={() => void save(draft, "next")}>
                     Save &amp; next (Enter){next !== -1 && autoAdvance ? " → " + items[next]!.case.key : ""}
                   </Button>
-                </div>
-              )}
-              {issueText && (
-                <div className="rounded-xl border border-border bg-canvas px-3 py-2.5">
-                  <SectionLabel>Issue draft, prefilled from step {failedStep + 1}</SectionLabel>
-                  <p className="mt-1 font-mono text-[11px] leading-relaxed">{issueText}</p>
                 </div>
               )}
               {current.executedAt && <p className="text-[11px] text-fg-muted">Last saved {formatTime(current.executedAt)}</p>}
@@ -689,55 +857,56 @@ function CyclePage({ cycleId }: { cycleId: string }) {
         onConfirm={() => testApi.closeCycle(cycleId).then(cycle.reload)}
       />
       {exporting && <ExportDialog kind="cycle" path={`/cycles/${cycleId}/report`} subject={data?.name} isOpen onOpenChange={setExporting} />}
-      <IssueDialog
+      <DefectDialog
         projectId={data?.projectId ?? ""}
-        item={issue && current?.caseId === issue ? current : null}
-        text={issueText}
-        onClose={() => setIssue(null)}
-        onSaved={(key) => current && void save({ ...draft, defect: key, status: "failed" }, false)}
+        value={defect}
+        onClose={() => {
+          setDefect(null);
+          // The dialog gives focus back to where it came from; if that is gone, the runner takes it.
+          setTimeout(() => document.activeElement === document.body && runner.current?.focus(), 50);
+        }}
+        onCreated={(key) => {
+          // Nothing is saved before the issue exists; the marks and the new key are saved together.
+          if (!defect) return;
+          const value = { ...defect.draft, defect: key };
+          setDrafts((all) => ({ ...all, [defect.caseId]: value }));
+          void save(value, "auto");
+        }}
       />
     </>
   );
 }
 
-function IssueDialog({
+/** The prefilled defect: created in the project's tracker only on submit; cancelling saves nothing. */
+function DefectDialog({
   projectId,
-  item,
-  text,
+  value,
   onClose,
-  onSaved,
+  onCreated,
 }: {
   projectId: string;
-  item: CycleItem | null;
-  text: string | null;
+  value: { caseKey: string; title: string; description: string } | null;
   onClose: () => void;
-  onSaved: (key: string) => void;
+  onCreated: (key: string) => void;
 }) {
   return (
     <FormDialog
-      key={item?.caseId ?? "none"}
-      title={"Issue for " + (item?.case.key ?? "")}
-      submitLabel="Save issue"
-      isOpen={item !== null}
+      key={value?.caseKey ?? "none"}
+      title="Create defect"
+      submitLabel="Create defect"
+      isOpen={value !== null}
       onOpenChange={(open) => !open && onClose()}
       onSubmit={async (values) => {
-        if (!item) return;
-        const defect = values.key
-          ? await testApi.linkDefect(projectId, { key: values.key, url: values.url || undefined, title: values.title, caseKey: item.case.key })
-          : await testApi.createDefect(projectId, { title: values.title, description: values.description, caseKey: item.case.key });
-        onSaved(defect.key);
+        if (!value) return;
+        const defect = await testApi.createDefect(projectId, { title: values.title, description: values.description, caseKey: value.caseKey });
+        onCreated(defect.key);
       }}
     >
       {(errors) =>
-        item && (
+        value && (
           <>
-            <TextField name="title" label="Title" defaultValue={item.case.key + " fails: " + item.case.title} isInvalid={!!errors.title} errorMessage={errors.title} />
-            <TextField name="description" label="Description" multiline rows={5} defaultValue={text ?? item.case.key + ": " + item.case.title} />
-            <p className="text-xs text-fg-muted">Leave the key empty to open the issue in the project's tracker, or enter an existing issue to link it.</p>
-            <div className="grid grid-cols-2 gap-3">
-              <TextField name="key" label="Existing issue key" placeholder="PROJ-123" isInvalid={!!errors.key} errorMessage={errors.key} />
-              <TextField name="url" label="Issue link" isInvalid={!!errors.url} errorMessage={errors.url} />
-            </div>
+            <TextField name="title" label="Title" help={false} defaultValue={value.title} isInvalid={!!errors.title} errorMessage={errors.title} />
+            <TextField name="description" label="Description" help={false} multiline rows={10} defaultValue={value.description} isInvalid={!!errors.description} errorMessage={errors.description} />
           </>
         )
       }

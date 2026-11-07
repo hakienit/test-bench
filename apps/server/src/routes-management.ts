@@ -187,7 +187,14 @@ export const managementRoutes: Route[] = [
     },
     201,
   ],
-  ["GET", new RegExp(`^/api/v1/cycles/${ID}$`), (c, [id]) => ({ ...getCycle(c.db, id!), items: cycleItems(c.db, id!) })],
+  [
+    "GET",
+    new RegExp(`^/api/v1/cycles/${ID}$`),
+    (c, [id]) => {
+      const cycle = getCycle(c.db, id!);
+      return { ...cycle, items: cycleItems(c.db, id!), trackerConfigured: getTracker(c.db, cycle.projectId) !== null };
+    },
+  ],
   [
     "POST",
     new RegExp(`^/api/v1/cycles/${ID}/results$`),

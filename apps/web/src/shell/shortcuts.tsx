@@ -74,13 +74,15 @@ export function pageKeys(location: Location): { title: string; keys: Keys; only?
         [["B"], "Blocked"],
         [["S"], "Skip"],
         [["U"], "Untested"],
+        [["A"], "Pass the remaining steps and save"],
+        [["D"], "Fail the step and create a defect"],
         [["Enter"], "Save and go to the next case"],
         [["N"], "Next untested case"],
         [["Shift", "N"], "Previous untested case"],
         [["j"], "Next case"],
         [["k"], "Previous case"],
         [["?"], "This list"],
-        [["Esc"], "Close the topmost overlay"],
+        [["Esc"], "Leave a text box, or close the topmost overlay"],
       ],
     };
   if (section === "runs" && id)

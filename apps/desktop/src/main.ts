@@ -35,6 +35,8 @@ let ready: Ready | undefined;
 let starting = false;
 let asking = false;
 let quitting = false;
+/** The dashboard is being closed on purpose so its beforeunload can ask; the close and the last-window quit must not restart a quit. */
+let leaving = false;
 // A quit has begun: the stop may still be waiting for the server, so state shows "stopping" before `quitting` is set.
 const stopping = () => quitting || state.screen === "stopping";
 /** Install confirmed: the server is being stopped on purpose, its end is no failure. */
@@ -100,7 +102,7 @@ function show(next: LauncherState) {
 /** Closing a window quits the app, on every system. */
 function closeQuits(window: BrowserWindow) {
   window.on("close", (event) => {
-    if (quitting) return;
+    if (quitting || leaving) return;
     event.preventDefault();
     app.quit();
   });
@@ -326,11 +328,13 @@ function opened(started: Server, info: Ready) {
 function beforeQuit(event: Electron.Event) {
   if (quitting) return;
   event.preventDefault();
-  if (asking) return;
+  if (asking || leaving) return;
   asking = true;
   void (async () => {
     try {
       if (!(await confirmStop("quit"))) return;
+      // After the stop is confirmed (a refusal must keep the dashboard) and before anything is torn down: Stay cancels the whole quit.
+      if (!(await leaveDashboard())) return;
       // A running download ends with the app and its partial file is deleted; nothing asks for it (AC32).
       if (view.screen === "downloading") {
         downloading?.controller.abort();
@@ -339,7 +343,7 @@ function beforeQuit(event: Electron.Event) {
       // The launcher shows "stopping" (created first, so the app is never without a window); the other pages go: their
       // open connections would keep the server from closing. `asking` holds the quit meanwhile.
       show({ screen: "stopping" });
-      for (const window of [dashboard, updatesWindow, ...traceWindows]) window?.destroy();
+      for (const window of [dashboard, updatesWindow, ...traceWindows]) if (window && !window.isDestroyed()) window.destroy();
       dashboard = undefined;
       await server?.stop();
       quitting = true;
@@ -348,6 +352,37 @@ function beforeQuit(event: Electron.Event) {
     }
     if (quitting) app.quit();
   })();
+}
+
+/**
+ * destroy() skips beforeunload, so the dashboard is closed instead and its page may object (unsaved manual-cycle marks).
+ * The page's objection becomes a Leave / Stay question; false means Stay and the window is still open. The page gets no preload.
+ */
+async function leaveDashboard(): Promise<boolean> {
+  const window = dashboard;
+  if (!window || window.isDestroyed()) return true;
+  leaving = true;
+  try {
+    return await new Promise<boolean>((resolve) => {
+      window.once("closed", () => resolve(true));
+      window.webContents.once("will-prevent-unload", (event) => {
+        const answer = dialog.showMessageBoxSync(window, {
+          type: "warning",
+          title: "Test Bench",
+          message: "You have unsaved results in a manual cycle. Leave anyway?",
+          buttons: ["Leave", "Stay"],
+          defaultId: 1,
+          cancelId: 1,
+        });
+        if (answer === 0) event.preventDefault();
+        else resolve(false);
+      });
+      window.close();
+    });
+  } finally {
+    // Later than the last-window quit that the close raises.
+    setImmediate(() => (leaving = false));
+  }
 }
 
 /** Asks before a quit or an install stops the server: when work is active or the status cannot be read. */
@@ -678,8 +713,9 @@ async function install() {
       return setView({ screen: "failed", step: "verify", version, reason: "mismatch" });
     }
     if (!(await confirmStop("install"))) return;
+    if (!(await leaveDashboard())) return;
     replacing = true;
-    for (const window of [dashboard, launcher]) window?.destroy();
+    for (const window of [dashboard, launcher]) if (window && !window.isDestroyed()) window.destroy();
     dashboard = launcher = undefined;
     await server?.stop();
     // Hashed again: the confirmation can stay open for any length of time. The pages and server are gone now,

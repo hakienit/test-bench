@@ -240,8 +240,8 @@
         "Close cycle",
         "▸L01current",
         "○L02→ next untested",
-        "Fail & create issue ↗",
-        "Pass remaining steps",
+        "Fail & create defect (D) ↗",
+        "Pass remaining & save (A)",
         "Mark remaining cases…",
         "Save & next (Enter) → L02"
       ],
@@ -1016,8 +1016,8 @@
         "Close cycle",
         "▸L01current",
         "○L02→ next untested",
-        "Fail & create issue ↗",
-        "Pass remaining steps",
+        "Fail & create defect (D) ↗",
+        "Pass remaining & save (A)",
         "Mark remaining cases…",
         "Save & next (Enter) → L02"
       ],
@@ -1778,8 +1778,8 @@
         "Close cycle",
         "▸L01current",
         "○L02→ next untested",
-        "Fail & create issue ↗",
-        "Pass remaining steps",
+        "Fail & create defect (D) ↗",
+        "Pass remaining & save (A)",
         "Mark remaining cases…",
         "Save & next (Enter) → L02"
       ],
@@ -2412,8 +2412,7 @@
         "Report…",
         "▸L01current",
         "○L02→ next untested",
-        "Fail & create issue ↗",
-        "Pass remaining steps",
+        "Pass remaining & save (A)",
         "Mark remaining cases…",
         "Save & next (Enter) → L02"
       ],
@@ -2973,8 +2972,7 @@
         "Report…",
         "▸L01current",
         "○L02→ next untested",
-        "Fail & create issue ↗",
-        "Pass remaining steps",
+        "Pass remaining & save (A)",
         "Mark remaining cases…",
         "Save & next (Enter) → L02"
       ],

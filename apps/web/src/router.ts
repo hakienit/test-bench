@@ -27,10 +27,25 @@ export function navigate(path: string, query?: Record<string, string | undefined
   location.hash = href(path, query);
 }
 
+let leaveGuard: (() => boolean) | null = null;
+/** A page with unsaved work sets a guard; it returns false to stay. Every hash change, link or `navigate` goes through it. */
+export function setLeaveGuard(guard: (() => boolean) | null) {
+  leaveGuard = guard;
+}
+
 export function useLocation() {
   const [current, setCurrent] = useState(readLocation);
   useEffect(() => {
-    const onHash = () => setCurrent(readLocation());
+    let shown = location.hash;
+    const onHash = () => {
+      if (location.hash !== shown && leaveGuard && !leaveGuard()) {
+        // Declined: put the old address back; the page was never replaced.
+        location.hash = shown;
+        return;
+      }
+      shown = location.hash;
+      setCurrent(readLocation());
+    };
     addEventListener("hashchange", onHash);
     return () => removeEventListener("hashchange", onHash);
   }, []);

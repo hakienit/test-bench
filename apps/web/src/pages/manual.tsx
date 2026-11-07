@@ -32,6 +32,7 @@ import { useProject } from "../project-context";
 import { href, navigate } from "../router";
 import { ago } from "../run-ui";
 import { goPending, shortcutsOn } from "../shell/shortcuts";
+import { LineBlock } from "./step-table";
 
 const ITEM: Record<ItemStatus, [BadgeTone, string, string]> = {
   untested: ["neutral", "untested", "○"],
@@ -530,16 +531,14 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                   <Badge tone={ITEM[statusOf(draft)][0]}>{ITEM[statusOf(draft)][1]}</Badge>
                 )}
               </div>
-              {current.case.preconditions.length > 0 && (
+              {current.case.objective && (
                 <div className="text-xs">
-                  <SectionLabel>Precondition</SectionLabel>
-                  <ul className="mt-1 list-disc pl-4">
-                    {current.case.preconditions.map((line) => (
-                      <li key={line}>{line}</li>
-                    ))}
-                  </ul>
+                  <SectionLabel>Objective</SectionLabel>
+                  <p className="mt-1 whitespace-pre-line [overflow-wrap:anywhere]">{current.case.objective}</p>
                 </div>
               )}
+              <LineBlock title="Precondition" lines={current.case.preconditions} />
+              <LineBlock title="Test data" lines={current.case.testData} />
               {current.case.steps.length > 0 ? (
                 <ScrollArea label="Steps, expected and actual">
                   {/* Below md each step stacks (Step, Expected, Actual, Status) so the result buttons need no sideways scroll; the roles keep the table semantics when display changes. */}
@@ -575,8 +574,11 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                             onClick={() => setStep(position)}
                             className={cx("align-top max-md:grid max-md:grid-cols-[2rem_minmax(0,1fr)] max-md:border-b max-md:border-border max-md:py-1", position === step && !closed && "bg-info-subtle")}
                           >
-                            <td role="cell" className="border-b border-border px-2.5 py-2 max-md:col-start-1 max-md:row-span-4 max-md:border-b-0 max-md:py-1">{position + 1}</td>
-                            <td role="cell" className={cx(cell, "py-2 max-md:before:content-['Step']")}>{item.action}</td>
+                            <td role="cell" className="border-b border-border px-2.5 py-2 max-md:col-start-1 max-md:row-span-4 max-md:border-b-0 max-md:py-1">{item.number}</td>
+                            <td role="cell" className={cx(cell, "py-2 max-md:before:content-['Step']")}>
+                              {item.action}
+                              {item.data && <span className="block text-fg-muted">Test data: {item.data}</span>}
+                            </td>
                             <td role="cell" className={cx(cell, "py-2 text-fg-muted max-md:before:content-['Expected']")}>{item.expected}</td>
                             <td role="cell" className={cx(cell, "py-1.5 max-md:before:content-['Actual']", result.status === "failed" && "text-danger-fg")}>
                               {closed ? (
@@ -609,6 +611,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
               ) : (
                 <p className="text-xs text-fg-muted">This case has no steps; P, F, B or S records the whole case.</p>
               )}
+              <LineBlock title="Postconditions" lines={current.case.postconditions} />
               <div className="grid gap-2.5 md:grid-cols-[1fr_12rem]">
                 <TextField label="Note" multiline rows={2} value={draft.note} onChange={(note) => setDraft({ ...draft, note })} isDisabled={closed} />
                 <TextField label="Defect" placeholder="PROJ-123" value={draft.defect} onChange={(defect) => setDraft({ ...draft, defect })} isDisabled={closed} />

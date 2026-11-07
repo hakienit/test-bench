@@ -16,7 +16,7 @@ test("cases, requirements, a keyboard-driven manual cycle and an ingested run wi
   await page.getByRole("button", { name: "Add requirement" }).click();
   const requirement = page.getByRole("dialog", { name: "Add requirement" });
   await requirement.getByRole("textbox", { name: "Key" }).fill("FRD-1");
-  await requirement.getByRole("textbox", { name: "Title" }).fill("Sign in");
+  await requirement.getByRole("textbox", { name: "Title", exact: true }).fill("Sign in");
   await requirement.getByRole("button", { name: "Add requirement" }).click();
   await expect(page.getByRole("rowheader", { name: "FRD-1" })).toBeVisible();
 
@@ -24,8 +24,13 @@ test("cases, requirements, a keyboard-driven manual cycle and an ingested run wi
   await page.getByRole("button", { name: "New case" }).first().click();
   const editor = page.getByRole("dialog", { name: "New case" });
   await editor.getByRole("textbox", { name: "Key" }).fill("L01");
-  await editor.getByRole("textbox", { name: "Title" }).fill("Sign in with SSO");
-  await editor.getByRole("textbox", { name: "Steps" }).fill("Open the app => The sign-in page shows\nSign in => The workspace opens");
+  await editor.getByRole("textbox", { name: "Title", exact: true }).fill("Sign in with SSO");
+  // TB-050: the steps are a table of rows (the "action => expected" textarea is gone).
+  for (const [number, action, expected] of [[1, "Open the app", "The sign-in page shows"], [2, "Sign in", "The workspace opens"]] as const) {
+    await editor.getByRole("button", { name: "Add step" }).click();
+    await editor.getByRole("textbox", { name: `Action, step ${number}` }).fill(action);
+    await editor.getByRole("textbox", { name: `Expected, step ${number}` }).fill(expected);
+  }
   await editor.getByRole("textbox", { name: "Requirements" }).fill("FRD-1");
   await editor.getByRole("textbox", { name: "Owner" }).fill("QC lead");
   await editor.getByRole("button", { name: "Create case" }).click();

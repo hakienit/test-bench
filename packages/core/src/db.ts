@@ -437,6 +437,17 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX artifacts_project ON artifacts (project_id, created_at DESC);
   ALTER TABLE runs ADD COLUMN evidence TEXT;
   `,
+  // Case template v2 (TB-050, ADR 0028/0029): lists are JSON like `preconditions`; values are checked in code. Constant
+  // defaults, so SQLite rewrites no row and `version`/`updated_at` stay. `automation` is the link JSON or null.
+  `
+  ALTER TABLE cases ADD COLUMN objective TEXT NOT NULL DEFAULT '';
+  ALTER TABLE cases ADD COLUMN test_data TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE cases ADD COLUMN postconditions TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE cases ADD COLUMN risk_keys TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE cases ADD COLUMN execution_type TEXT NOT NULL DEFAULT 'manual';
+  ALTER TABLE cases ADD COLUMN estimate_minutes INTEGER;
+  ALTER TABLE cases ADD COLUMN automation TEXT;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

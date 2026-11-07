@@ -5,7 +5,7 @@ export function runImportWorker(
   format: string,
   input: Buffer,
   options?: { timeoutMs?: number },
-): Promise<{ ok: true; result: { schemaVersion: 1; cases: CanonicalCase[] } } | { ok: false; code: string; message?: string }>;
+): Promise<{ ok: true; result: { schemaVersion: 1 | 2; cases: CanonicalCase[] } } | { ok: false; code: string; message?: string }>;
 export function runSandboxed(
   script: string,
   args: string[],

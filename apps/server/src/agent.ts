@@ -68,7 +68,8 @@ function caseKeys(db: Db, ids: unknown): Array<{ id: string; key: string; title:
   if (!Array.isArray(ids) || !ids.length || ids.length > 50) throw new InputError("caseIds", "invalid");
   return ids.map((id) => {
     const item = getCase(db, String(id));
-    return { id: item.id, key: item.key, title: item.title, steps: item.steps };
+    // Step data stays out of prompts until a credential rule exists (TB-050c).
+    return { id: item.id, key: item.key, title: item.title, steps: item.steps.map(({ action, expected }) => ({ action, expected })) };
   });
 }
 
@@ -218,7 +219,12 @@ export class AgentManager {
       case "coverage-gaps":
         return gapsPrompt({
           requirements: listRequirements(db, job.projectId).map(({ key, title }) => ({ key, title })),
-          cases: listCases(db, job.projectId).map(({ key, title, requirementKeys, steps }) => ({ key, title, requirementKeys, steps })),
+          cases: listCases(db, job.projectId).map(({ key, title, requirementKeys, steps }) => ({
+            key,
+            title,
+            requirementKeys,
+            steps: steps.map(({ action, expected }) => ({ action, expected })),
+          })),
         });
       case "triage-failures": {
         const run = getRun(db, String(input.runId));
@@ -355,7 +361,8 @@ export class AgentManager {
     for (const index of chosen) {
       const proposal = proposals[index]!;
       try {
-        created.push(createCase(this.db, job.projectId, { ...proposal, status: "ready" }, "ai").key);
+        // Model output never sets how a case runs or its automation link (TB-050).
+        created.push(createCase(this.db, job.projectId, { ...proposal, status: "ready", executionType: "manual", automation: null }, "ai").key);
       } catch (error) {
         failed.push({ key: String(proposal.key), code: error instanceof InputError ? error.code : "invalid" });
       }

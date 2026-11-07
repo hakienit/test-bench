@@ -58,6 +58,16 @@ export const HELP_TEXTS = {
   "integrations.tracker.userSecret": "The name of the secret that holds the e-mail of the Jira account that owns the API token.",
   "integrations.token.name": "A label for the pipeline that will use this token, so you can tell tokens apart and revoke one.",
   "members.add.username": "The username of an existing account. An admin creates accounts in Settings.",
+  "case.objective": "What this case proves, in one paragraph. A reviewer or an automated test reads it to know what a pass means.",
+  "case.testData": "The inputs this case uses, one per line: accounts by name, files, datasets. Use only values that are safe to share. Never type passwords or tokens.",
+  "case.postconditions": "The state the system is left in, and what to clean up, one per line. The next tester starts from here.",
+  "case.riskKeys": "IDs of the risks this case covers, comma-separated, next to the requirements it covers. They are free text; no risk list is kept.",
+  "case.executionType": "How this case runs today. Automation candidate means it should be automated later; Automated needs the spec file and test title below.",
+  "case.estimate": "How many minutes a tester needs to run this case by hand, from 1 to 1440. Optional; it helps plan a cycle.",
+  "case.automation.specFile": "The file that holds the automated test for this case, as a path inside its repository, for example tests/login.spec.ts.",
+  "case.automation.testTitle": "The title of the automated test. Start it with the case key so results can be matched to this case.",
+  "case.automation.commit": "Optional. The commit the automated test was written on: 7 to 40 hexadecimal characters.",
+  "case.automation.forVersion": "The case version the automated test was written for. When the case moves on, the case view says the automation may be out of date.",
   "members.add.role": "The role decides what this person may change in the project. Every role can view the project.",
 } as const satisfies Record<string, string>;
 

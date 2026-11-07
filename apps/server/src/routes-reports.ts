@@ -23,6 +23,7 @@ import {
 import { type ApiContext, Download, isoDate, query, type Route } from "./api.ts";
 import { HttpError } from "./http.ts";
 import { buildReportData } from "./report-data.ts";
+import { withoutLink } from "./routes-management.ts";
 
 const ID = "([0-9a-f-]{36})";
 const RUN = "(RUN-[0-9TZ]+-[A-F0-9]{8})";
@@ -54,7 +55,8 @@ async function exportReport(c: ApiContext, target: Target, params: URLSearchPara
 
   // Data-only formats keep their existing shapes: run results as rows, cases in the import format.
   if (target.kind === "cases" && (format === "xlsx" || format === "csv" || format === "json")) {
-    const file = await exportCases(format, canonicalCases(listCases(c.db, target.projectId)));
+    // External accounts get no automation link (ADR 0029): null in JSON, an empty automation_json cell.
+    const file = await exportCases(format, canonicalCases(listCases(c.db, target.projectId).map((item) => withoutLink(c, item))));
     return new Download(file.buffer, file.type, filename);
   }
   if (target.kind === "run" && (format === "csv" || format === "json")) {

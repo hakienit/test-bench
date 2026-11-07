@@ -4,7 +4,7 @@ import { lstat, mkdir, open, opendir, realpath, rename, rm, stat, writeFile } fr
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { audit } from "./audit.ts";
-import { CASE_KEY, caseFields, caseInCycle, deleteCaseRow, getCase, linkRequirements, requirementFields, type TestCase } from "./cases.ts";
+import { type AutomationLink, CASE_KEY, caseFields, caseInCycle, deleteCaseRow, getCase, linkRequirements, requirementFields, type TestCase } from "./cases.ts";
 import { type Db, getMeta, setMeta, transaction } from "./db.ts";
 import { createProject, getProject, NotFoundError, type Project } from "./projects.ts";
 import { InputError, text } from "./validate.ts";
@@ -41,6 +41,8 @@ export interface ShareStatus {
 
 const SHARE_FORMAT = "test-bench.share.v1";
 const CASE_FORMAT = "test-bench.case.v1";
+// Written only when a template v2 field is not default (ADR 0030); a reader takes both.
+const CASE_FORMAT_V2 = "test-bench.case.v2";
 const REQUIREMENT_FORMAT = "test-bench.requirement.v1";
 const MANIFEST = "test-bench.json";
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -58,7 +60,8 @@ const CASE_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 const UUID_START = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const REQUIREMENT_NAME = /^[0-9a-f]{32}\.json$/;
 
-type Content = ReturnType<typeof caseFields>;
+/** A case's fields as read from a file; history entries never hold a link. */
+type Content = Omit<ReturnType<typeof caseFields>, "automation"> & { automation: AutomationLink | null };
 type Requirement = { key: string; title: string; url: string | null };
 type Detail = { reason?: string; by?: string; at?: string; key?: string };
 type State = { base: string | null; state: string; detail: Detail };
@@ -112,9 +115,15 @@ export function suggestTesterName(): string {
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
-/** The shared fields in file order; requirement keys sorted so both sides hash the same. */
-function content(data: object): Content {
+const V1_FIELDS = 11;
+
+/**
+ * The shared fields in file order; requirement keys sorted so both sides hash the same. A template v2 field (step data too)
+ * only when not default, so a default case keeps today's v1 file and hash (ADR 0030).
+ */
+function content(data: object) {
   const value = data as Partial<Content>;
+  const link = value.automation;
   return {
     key: value.key!,
     title: value.title!,
@@ -123,14 +132,32 @@ function content(data: object): Content {
     priority: value.priority!,
     owner: value.owner ?? "",
     preconditions: value.preconditions ?? [],
-    steps: (value.steps ?? []).map((step) => ({ action: step.action, expected: step.expected })),
+    steps: (value.steps ?? []).map((step) =>
+      step.data ? { action: step.action, expected: step.expected, data: step.data } : { action: step.action, expected: step.expected },
+    ),
     tags: value.tags ?? [],
     status: value.status!,
     requirementKeys: [...(value.requirementKeys ?? [])].sort(),
+    ...(value.objective ? { objective: value.objective } : {}),
+    ...(value.testData?.length ? { testData: value.testData } : {}),
+    ...(value.postconditions?.length ? { postconditions: value.postconditions } : {}),
+    ...(value.riskKeys?.length ? { riskKeys: value.riskKeys } : {}),
+    ...(value.executionType && value.executionType !== "manual" ? { executionType: value.executionType } : {}),
+    ...(value.estimateMinutes != null ? { estimateMinutes: value.estimateMinutes } : {}),
+    ...(link ? { automation: { specFile: link.specFile, testTitle: link.testTitle, commit: link.commit ?? null, forVersion: link.forVersion } } : {}),
   };
 }
 
+/** True when the content needs the v2 file: a field beyond the 11 of v1, or step data. */
+const isV2 = (value: ReturnType<typeof content>) => Object.keys(value).length > V1_FIELDS || value.steps.some((step) => "data" in step);
+/** The sync hash: covers the automation link (ADR 0030). */
 const caseHash = (data: object) => sha256(JSON.stringify(content(data)));
+/** The version comparison: the link is not versioned content (ADR 0029). */
+const versionHash = (data: object) => caseHash({ ...data, automation: null });
+const linkJson = (data: object) => {
+  const link = content(data).automation;
+  return link ? JSON.stringify(link) : null;
+};
 const requirementHash = (data: Requirement) => sha256(JSON.stringify({ key: data.key, title: data.title, url: data.url }));
 const caseFile = (shareId: string) => `cases/${shareId}.json`;
 const requirementFile = (key: string) => `requirements/${sha256(key).slice(0, 32)}.json`;
@@ -181,22 +208,30 @@ function iso(value: unknown, field: string): string {
   return value;
 }
 
-function parseCase(file: Record<string, unknown>): RemoteCase {
+/** A v1 file holds no template v2 field (ADR 0030): any it carries is ignored, step data included. */
+function withoutV2(data: Record<string, unknown>): Record<string, unknown> {
+  const { objective, testData, postconditions, riskKeys, executionType, estimateMinutes, automation, steps, ...rest } = data;
+  return { ...rest, steps: Array.isArray(steps) ? steps.map((step) => (step && typeof step === "object" ? { ...step, data: undefined } : step)) : steps };
+}
+
+function parseCase(file: Record<string, unknown>, v1 = false): RemoteCase {
   const by = text(file.updatedBy ?? "", "updatedBy", 80, false);
   const at = iso(file.updatedAt, "updatedAt");
   if (file.deleted === true) return { deleted: true, key: text(file.key, "key", 40), by, at };
-  const data = caseFields(file);
+  const data = caseFields(v1 ? withoutV2(file) : file);
+  // The writer always pins the link; a file without forVersion is not ours.
+  if (data.automation && data.automation.forVersion === undefined) throw new InputError("automation", "invalid");
   const raw = file.history ?? [];
   if (!Array.isArray(raw) || raw.length > MAX_HISTORY) throw new InputError("history", "invalid");
   const history = raw.map((entry: Record<string, unknown> | null) => {
     try {
-      return { at: iso(entry?.at, "history"), author: text(entry?.author ?? "", "history", 80, false), data: caseFields((entry?.data ?? {}) as Record<string, unknown>) };
+      return { at: iso(entry?.at, "history"), author: text(entry?.author ?? "", "history", 80, false), data: caseFields(((v1 ? withoutV2((entry?.data ?? {}) as Record<string, unknown>) : entry?.data) ?? {}) as Record<string, unknown>, { snapshot: true }) as Content };
     } catch (error) {
       if (error instanceof InputError) throw new InputError("history", error.code);
       throw error;
     }
   });
-  return { deleted: false, data, by, at, history };
+  return { deleted: false, data: data as Content, by, at, history };
 }
 
 function parseRequirement(file: Record<string, unknown>): RemoteRequirement {
@@ -272,7 +307,7 @@ async function readItem(folder: string, file: string, charge?: (size: number) =>
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return { reason: "unknown-file" };
   try {
-    if (isCase) return value.format === CASE_FORMAT && value.id === name.slice(0, -5) ? { item: parseCase(value) } : { reason: "unknown-file" };
+    if (isCase) return (value.format === CASE_FORMAT || value.format === CASE_FORMAT_V2) && value.id === name.slice(0, -5) ? { item: parseCase(value, value.format === CASE_FORMAT) } : { reason: "unknown-file" };
     if (value.format !== REQUIREMENT_FORMAT) return { reason: "unknown-file" };
     const item = parseRequirement(value);
     return requirementFile(item.deleted ? item.key : item.data.key) === file ? { item } : { reason: "unknown-file" };
@@ -368,7 +403,9 @@ function caseBody(db: Db, item: TestCase, shareId: string): string {
     .map((row) => ({ version: row.version, at: row.created_at, author: row.author, data: content(JSON.parse(row.data)) }));
   // A case saved before a tester name existed is attributed to the tester who shares it (AC7).
   const updatedBy = item.updatedBy || (getTesterName(db) ?? "");
-  return serialize({ format: CASE_FORMAT, id: shareId, ...content(item), updatedBy, updatedAt: item.updatedAt, history });
+  const body = content(item);
+  const format = isV2(body) || history.some((entry) => isV2(entry.data)) ? CASE_FORMAT_V2 : CASE_FORMAT;
+  return serialize({ format, id: shareId, ...body, updatedBy, updatedAt: item.updatedAt, history });
 }
 
 // --- Local state ---
@@ -445,17 +482,19 @@ function tombstone(format: string, id: string | null, detail: Detail) {
  */
 function importHistory(db: Db, caseId: string, history: Live["history"]) {
   const rows = db.prepare("SELECT data FROM case_versions WHERE case_id = ?").all(caseId) as Array<{ data: string }>;
-  const known = new Set(rows.map((row) => caseHash(JSON.parse(row.data))));
+  const known = new Set(rows.map((row) => versionHash(JSON.parse(row.data))));
   let version = (db.prepare("SELECT MAX(version) AS v FROM case_versions WHERE case_id = ?").get(caseId) as { v: number | null }).v ?? 0;
   for (const entry of [...history].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) {
-    const id = caseHash(entry.data);
+    const id = versionHash(entry.data);
     if (known.has(id)) continue;
     known.add(id);
     version += 1;
+    // A snapshot never holds the link (ADR 0029).
+    const { automation: _, ...data } = entry.data;
     db.prepare("INSERT INTO case_versions (case_id, version, data, created_at, author) VALUES (?, ?, ?, ?, ?)").run(
       caseId,
       version,
-      JSON.stringify({ ...entry.data, version, updatedAt: entry.at, updatedBy: entry.author }),
+      JSON.stringify({ ...data, version, updatedAt: entry.at, updatedBy: entry.author }),
       entry.at,
       entry.author,
     );
@@ -466,19 +505,19 @@ function importHistory(db: Db, caseId: string, history: Live["history"]) {
  * Adds a version unless both the highest-numbered and the newest version hold `data`, so the case's number and the top
  * of the history (listed by time) show the current content; sets cases.version to the highest. True when added.
  */
-function ensureVersion(db: Db, caseId: string, data: Content, at: string, author: string): boolean {
+function ensureVersion(db: Db, caseId: string, data: object, at: string, author: string): boolean {
   const top = (order: string) =>
     db.prepare(`SELECT version, data FROM case_versions WHERE case_id = ? ORDER BY ${order} LIMIT 1`).get(caseId) as { version: number; data: string } | undefined;
   const [last, newest] = [top("version DESC"), top("created_at DESC, version DESC")];
   let version = last?.version ?? 0;
-  const hash = caseHash(data);
-  const added = !last || !newest || caseHash(JSON.parse(last.data)) !== hash || caseHash(JSON.parse(newest.data)) !== hash;
+  const hash = versionHash(data);
+  const added = !last || !newest || versionHash(JSON.parse(last.data)) !== hash || versionHash(JSON.parse(newest.data)) !== hash;
   if (added) {
     version += 1;
     db.prepare("INSERT INTO case_versions (case_id, version, data, created_at, author) VALUES (?, ?, ?, ?, ?)").run(
       caseId,
       version,
-      JSON.stringify({ ...content(data), version, updatedAt: at, updatedBy: author }),
+      JSON.stringify({ ...content({ ...data, automation: null }), version, updatedAt: at, updatedBy: author }),
       at,
       author,
     );
@@ -491,15 +530,52 @@ function ensureVersion(db: Db, caseId: string, data: Content, at: string, author
 function applyRemote(db: Db, projectId: string, shareId: string, caseId: string | null, data: Content, history: Live["history"], at: string, by: string): string {
   return transaction(db, () => {
     const id = caseId ?? randomUUID();
-    const values = [data.key, data.title, data.folder, data.category, data.priority, data.owner, JSON.stringify(data.preconditions), JSON.stringify(data.steps), JSON.stringify(data.tags), data.status];
+    const current = caseId ? getCase(db, caseId) : null;
+    const link = linkJson(data);
+    const linkChanged = !!current && linkJson(current) !== link;
+    const linkAudit = () =>
+      audit(db, "case.automation", id, { projectId, key: data.key, version: getCase(db, id).version, linked: !!link, source: "share", by });
+    // forVersion is install-local (ADR 0029): a synced link ahead of the local version is lowered to it.
+    const clampLink = () => {
+      if (!data.automation || data.automation.forVersion <= getCase(db, id).version) return;
+      db.prepare("UPDATE cases SET automation = ? WHERE id = ?").run(JSON.stringify({ ...JSON.parse(link!), forVersion: getCase(db, id).version }), id);
+    };
+    if (current && versionHash(current) === versionHash(data)) {
+      // Only the link changed (ADR 0029, 0030): no version, updatedAt and updatedBy unchanged; the history still merges.
+      db.prepare("UPDATE cases SET automation = ? WHERE id = ?").run(link, id);
+      importHistory(db, id, history);
+      ensureVersion(db, id, data, at, by);
+      clampLink();
+      if (linkChanged) linkAudit();
+      return id;
+    }
+    const values = [
+      data.key,
+      data.title,
+      data.folder,
+      data.category,
+      data.priority,
+      data.owner,
+      JSON.stringify(data.preconditions),
+      JSON.stringify(data.steps),
+      JSON.stringify(data.tags),
+      data.status,
+      data.objective,
+      JSON.stringify(data.testData),
+      JSON.stringify(data.postconditions),
+      JSON.stringify(data.riskKeys),
+      data.executionType,
+      data.estimateMinutes,
+      link,
+    ];
     try {
       if (caseId)
         db.prepare(
-          "UPDATE cases SET key = ?, title = ?, folder = ?, category = ?, priority = ?, owner = ?, preconditions = ?, steps = ?, tags = ?, status = ?, updated_at = ?, updated_by = ? WHERE id = ?",
+          "UPDATE cases SET key = ?, title = ?, folder = ?, category = ?, priority = ?, owner = ?, preconditions = ?, steps = ?, tags = ?, status = ?, objective = ?, test_data = ?, postconditions = ?, risk_keys = ?, execution_type = ?, estimate_minutes = ?, automation = ?, updated_at = ?, updated_by = ? WHERE id = ?",
         ).run(...values, at, by, id);
       else
         db.prepare(
-          "INSERT INTO cases (key, title, folder, category, priority, owner, preconditions, steps, tags, status, updated_at, updated_by, id, share_id, project_id, source, version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'import', 0, ?)",
+          "INSERT INTO cases (key, title, folder, category, priority, owner, preconditions, steps, tags, status, objective, test_data, postconditions, risk_keys, execution_type, estimate_minutes, automation, updated_at, updated_by, id, share_id, project_id, source, version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'import', 0, ?)",
         ).run(...values, at, by, id, shareId, projectId, history.reduce((first, entry) => (entry.at < first ? entry.at : first), at));
     } catch (error) {
       if (error instanceof Error && /UNIQUE constraint/.test(error.message)) throw new InputError("key", "taken");
@@ -508,7 +584,9 @@ function applyRemote(db: Db, projectId: string, shareId: string, caseId: string 
     linkRequirements(db, projectId, id, data.requirementKeys);
     importHistory(db, id, history);
     ensureVersion(db, id, data, at, by);
+    clampLink();
     audit(db, caseId ? "case.update" : "case.create", id, { projectId, key: data.key, source: "share", by });
+    if (linkChanged) linkAudit();
     return id;
   });
 }
@@ -753,6 +831,12 @@ function localHashes(db: Db, projectId: string): Map<string, string> {
         steps: JSON.parse(row.steps!),
         tags: JSON.parse(row.tags!),
         requirementKeys: keys.get(row.id!) ?? [],
+        testData: JSON.parse(row.test_data!),
+        postconditions: JSON.parse(row.postconditions!),
+        riskKeys: JSON.parse(row.risk_keys!),
+        executionType: row.execution_type,
+        estimateMinutes: row.estimate_minutes,
+        automation: row.automation ? JSON.parse(row.automation) : null,
       }),
     ]),
   );
@@ -988,7 +1072,7 @@ export async function resolveShare(db: Db, projectId: string, input: { shareId: 
         transaction(db, () => {
           importHistory(db, local.id, live.history);
           const at = now();
-          if (ensureVersion(db, local.id, content(local), at, tester)) db.prepare("UPDATE cases SET updated_at = ?, updated_by = ? WHERE id = ?").run(at, tester, local.id);
+          if (ensureVersion(db, local.id, local, at, tester)) db.prepare("UPDATE cases SET updated_at = ?, updated_by = ? WHERE id = ?").run(at, tester, local.id);
         });
       await writeCase(db, projectId, folder.path, getCase(db, local.id), shareId);
       return;

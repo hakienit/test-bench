@@ -17,6 +17,17 @@ test("ingest stores a JUnit file and mcp serves it read-only over stdio", async 
     const db = openDb(dataDir);
     const project = createProject(db, { name: "Shop" });
     createCase(db, project.id, { key: "A01", title: "Checkout works", steps: [{ action: "Pay", expected: "Paid" }] });
+    createCase(db, project.id, {
+      key: "B01",
+      title: "Paying works",
+      objective: "Prove that paying works",
+      testData: ["card 4242"],
+      postconditions: ["Order stays paid"],
+      riskKeys: ["RISK-1"],
+      executionType: "automation_candidate",
+      estimateMinutes: 10,
+      steps: [{ action: "Pay", expected: "Paid", data: "card 4242" }, { action: "Check", expected: "Receipt shown" }],
+    });
     db.close();
     const report = join(base, "junit.xml");
     await writeFile(report, '<testsuite><testcase name="A01 checkout" time="1"/><testcase name="A02 refund"><failure message="500"/></testcase></testsuite>');
@@ -45,6 +56,15 @@ test("ingest stores a JUnit file and mcp serves it read-only over stdio", async 
     assert.equal(run.label, "Nightly");
     const detail = await send({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "get_run", arguments: { runId: run.id } } });
     assert.equal(JSON.parse(detail.result.content[0].text).failed[0].caseId, "A02");
+    // TB-050: get_case carries the template fields and numbered steps with data (local only, so the link is included).
+    const found = await send({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "get_case", arguments: { project: "Shop", key: "B01" } } });
+    const full = JSON.parse(found.result.content[0].text);
+    assert.equal(full.objective, "Prove that paying works");
+    assert.deepEqual([full.testData, full.postconditions, full.riskKeys, full.executionType, full.estimateMinutes], [["card 4242"], ["Order stays paid"], ["RISK-1"], "automation_candidate", 10]);
+    assert.deepEqual(full.steps.map((item: { number: number; action: string; data: string }) => [item.number, item.action, item.data]), [[1, "Pay", "card 4242"], [2, "Check", ""]]);
+    assert.equal(full.automation, null);
+    const old = JSON.parse((await send({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "get_case", arguments: { project: "Shop", key: "A01" } } })).result.content[0].text);
+    assert.deepEqual([old.objective, old.testData, old.executionType, old.estimateMinutes, old.automation], ["", [], "manual", null, null]);
     const missing = await send({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "get_case", arguments: { project: "Shop", key: "Z99" } } });
     assert.equal(missing.result.isError, true);
     // Valid JSON that is not a request gets an error answer and the server keeps serving.

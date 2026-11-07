@@ -1,24 +1,23 @@
 import { useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Badge, Button, Cell, Column, Panel, Row, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
-import { type Step, type TestCase, testApi, type TraceCase } from "../api-testing";
+import { ApiError } from "../api";
+import { EXECUTION_TYPES, type ExecutionType, type TestCase, testApi, type TraceCase } from "../api-testing";
 import { FormDialog, formatTime, list, LoadState } from "../components";
 import { useResource } from "../hooks";
+import { helpText } from "../help-texts";
 import { StatusBadge } from "../run-ui";
+import { newRow, rowIncomplete, type StepRow, StepTable } from "./step-table";
 
-/** "action => expected" per line. */
-export function parseSteps(text: string): Step[] {
-  return text
+/** One entry per line. */
+const lines = (value: string | undefined) =>
+  (value ?? "")
     .split("\n")
     .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const [action, ...rest] = line.split("=>");
-      return { action: action!.trim(), expected: rest.join("=>").trim() };
-    });
-}
+    .filter(Boolean);
 
-export const formatSteps = (steps: Step[]) => steps.map((step) => step.action + " => " + step.expected).join("\n");
+/** A whole number as a number; anything else as typed, so the server refuses it with its field. */
+const wholeNumber = (value: string | undefined) => (/^\d+$/.test((value ?? "").trim()) ? Number(value) : (value ?? "").trim());
 
 export function CaseDialog({
   projectId,
@@ -33,6 +32,13 @@ export function CaseDialog({
 }) {
   const item = value === "new" ? null : value;
   const versions = useResource(() => (item ? testApi.versions(item.id) : Promise.resolve([])), item?.id ?? "new");
+  const [rows, setRows] = useState<StepRow[]>(() => (item?.steps ?? []).map(newRow));
+  const [execution, setExecution] = useState<ExecutionType>(item?.executionType ?? "manual");
+  const [specFile, setSpecFile] = useState(item?.automation?.specFile ?? "");
+  const [testTitle, setTestTitle] = useState(item?.automation?.testTitle ?? "");
+  // Set by the first failed save: from then on rows and fields that need a value show their error as the user types.
+  const [tried, setTried] = useState(false);
+  const isAutomated = execution === "automated";
   return (
     <FormDialog
       title={item ? item.key + " · v" + item.version : "New case"}
@@ -40,6 +46,20 @@ export function CaseDialog({
       isOpen={value !== null}
       onOpenChange={(open) => !open && onClose()}
       onSubmit={async (values) => {
+        if (rows.some(rowIncomplete) || (isAutomated && (!specFile.trim() || !testTitle.trim()))) {
+          setTried(true);
+          // Wait for the marked fields to render, then put the cursor on the first one.
+          setTimeout(() => document.querySelector<HTMLElement>('[role="dialog"] [aria-invalid="true"]')?.focus(), 0);
+          throw new ApiError(400, "case-form-invalid");
+        }
+        const commit = (values.commit ?? "").trim();
+        const forVersion = (values.forVersion ?? "").trim();
+        // The whole group empty means no link; "written for version" alone is not a link.
+        const automation =
+          specFile.trim() || testTitle.trim() || commit
+            ? { specFile, testTitle, commit: commit || null, ...(forVersion ? { forVersion: wholeNumber(forVersion) } : {}) }
+            : null;
+        const estimate = (values.estimateMinutes ?? "").trim();
         const input = {
           key: values.key,
           title: values.title,
@@ -48,10 +68,17 @@ export function CaseDialog({
           owner: values.owner ?? "",
           category: values.category,
           status: values.status,
-          preconditions: (values.preconditions ?? "").split("\n").map((line) => line.trim()).filter(Boolean),
-          steps: parseSteps(values.steps ?? ""),
+          objective: values.objective ?? "",
+          preconditions: lines(values.preconditions),
+          testData: lines(values.testData),
+          steps: rows.map(({ action, data, expected }) => ({ action, data, expected })),
+          postconditions: lines(values.postconditions),
           tags: list(values.tags),
           requirementKeys: list(values.requirementKeys),
+          riskKeys: list(values.riskKeys),
+          executionType: execution,
+          estimateMinutes: estimate ? wholeNumber(estimate) : null,
+          automation,
         };
         if (item) await testApi.updateCase(item.id, input);
         else await testApi.createCase(projectId, input);
@@ -81,16 +108,40 @@ export function CaseDialog({
             <Select name="status" label="Status" items={["draft", "ready", "deprecated"].map((id) => ({ id, label: id }))} defaultSelectedKey={item?.status ?? "ready"} />
             <TextField name="owner" label="Owner" placeholder="Who looks after this case" defaultValue={item?.owner} isInvalid={!!errors.owner} errorMessage={errors.owner} />
           </div>
+          <TextField
+            name="objective"
+            label="Objective"
+            help={helpText("case.objective")}
+            description="What this case proves. Up to 1000 characters."
+            multiline
+            rows={2}
+            defaultValue={item?.objective}
+            isInvalid={!!errors.objective}
+            errorMessage={errors.objective}
+          />
           <TextField name="preconditions" label="Preconditions" description="One per line." multiline rows={2} defaultValue={item?.preconditions.join("\n")} />
           <TextField
-            name="steps"
-            label="Steps"
-            description="One per line: action => expected result."
+            name="testData"
+            label="Test data"
+            help={helpText("case.testData")}
+            description="One per line. Do not type passwords or tokens."
             multiline
-            rows={5}
-            defaultValue={item ? formatSteps(item.steps) : ""}
-            isInvalid={!!errors.steps}
-            errorMessage={errors.steps}
+            rows={2}
+            defaultValue={item?.testData.join("\n")}
+            isInvalid={!!errors.testData}
+            errorMessage={errors.testData}
+          />
+          <StepTable rows={rows} onChange={setRows} showErrors={tried} error={errors.steps} />
+          <TextField
+            name="postconditions"
+            label="Postconditions"
+            help={helpText("case.postconditions")}
+            description="One per line: the end state and what to clean up."
+            multiline
+            rows={2}
+            defaultValue={item?.postconditions.join("\n")}
+            isInvalid={!!errors.postconditions}
+            errorMessage={errors.postconditions}
           />
           <div className="grid grid-cols-2 gap-3">
             <TextField name="tags" label="Tags" description="Comma-separated." defaultValue={item?.tags.join(", ")} />
@@ -102,7 +153,88 @@ export function CaseDialog({
               isInvalid={!!errors.requirementKeys}
               errorMessage={errors.requirementKeys}
             />
+            <TextField
+              name="riskKeys"
+              label="Risks"
+              help={helpText("case.riskKeys")}
+              description="Risk IDs, comma-separated."
+              spellCheck="false"
+              defaultValue={item?.riskKeys.join(", ")}
+              isInvalid={!!errors.riskKeys}
+              errorMessage={errors.riskKeys}
+            />
           </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Select
+              name="executionType"
+              label="Execution type"
+              help={helpText("case.executionType")}
+              items={EXECUTION_TYPES}
+              selectedKey={execution}
+              onSelectionChange={(key) => setExecution(String(key) as ExecutionType)}
+              isInvalid={!!errors.executionType}
+              errorMessage={errors.executionType}
+            />
+            <TextField
+              name="estimateMinutes"
+              label="Estimate in minutes"
+              help={helpText("case.estimate")}
+              placeholder="15"
+              inputMode="numeric"
+              defaultValue={item?.estimateMinutes?.toString() ?? ""}
+              isInvalid={!!errors.estimateMinutes}
+              errorMessage={errors.estimateMinutes}
+            />
+          </div>
+          <fieldset name="automation" className="flex min-w-0 flex-col gap-3">
+            <legend className="mb-1.5 text-xs font-semibold text-fg">Automation</legend>
+            <p className="text-xs text-fg-muted">The automated test that covers this case. Leave all empty when there is none.</p>
+            <div className="grid grid-cols-2 gap-3">
+              <TextField
+                name="specFile"
+                label="Spec file"
+                help={helpText("case.automation.specFile")}
+                placeholder="tests/login.spec.ts"
+                spellCheck="false"
+                value={specFile}
+                onChange={setSpecFile}
+                isInvalid={tried && isAutomated && !specFile.trim()}
+                errorMessage="Enter the spec file of the automated test."
+              />
+              <TextField
+                name="testTitle"
+                label="Test title"
+                help={helpText("case.automation.testTitle")}
+                placeholder="LOGIN-01 locked user cannot sign in"
+                spellCheck="false"
+                value={testTitle}
+                onChange={setTestTitle}
+                isInvalid={tried && isAutomated && !testTitle.trim()}
+                errorMessage="Enter the title of the automated test."
+              />
+              <TextField
+                name="commit"
+                label="Commit"
+                help={helpText("case.automation.commit")}
+                placeholder="3f2a9c1"
+                spellCheck="false"
+                defaultValue={item?.automation?.commit ?? ""}
+              />
+              <TextField
+                name="forVersion"
+                label="Written for version"
+                help={helpText("case.automation.forVersion")}
+                placeholder="1"
+                inputMode="numeric"
+                defaultValue={item?.automation?.forVersion?.toString() ?? ""}
+              />
+            </div>
+            {errors.automation && (
+              <p role="alert" className="text-xs text-danger-fg">
+                {errors.automation}
+              </p>
+            )}
+          </fieldset>
           {item && versions.data && versions.data.length > 1 && (
             <details className="text-sm">
               <summary className="cursor-pointer font-semibold text-fg">History ({versions.data.length} versions)</summary>

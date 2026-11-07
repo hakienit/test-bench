@@ -1,4 +1,4 @@
-import { CASE_HEADERS, type CanonicalCase, rowsFromCases } from "../import/case-model.mjs";
+import { CASE_HEADERS, CASE_HEADERS_V1, type CanonicalCase, rowsFromCases } from "../import/case-model.mjs";
 import { runImportWorker } from "../import/worker-process.mjs";
 
 export { sandboxDeadlineMs, useTestDeadline } from "../import/worker-process.mjs";
@@ -99,20 +99,31 @@ const SAMPLE: CanonicalCase = {
   category: "authentication",
   priority: "high",
   preconditions: ["A test account is available"],
-  steps: [{ action: "Sign in with the test account", expected: "The workspace opens" }],
+  steps: [{ action: "Sign in with the test account", expected: "The workspace opens", data: "Account: test user" }],
   tags: ["smoke"],
+  owner: "QA team",
+  status: "ready",
+  // Empty: a requirement key must already exist in the project the template is imported into.
+  requirementKeys: [],
+  riskKeys: ["RISK-1"],
+  objective: "A registered user reaches the workspace",
+  testData: ["A test account from the team vault"],
+  postconditions: ["The user is signed in"],
+  executionType: "automated",
+  estimateMinutes: 5,
+  automation: { specFile: "e2e/login.spec.ts", testTitle: "LOGIN-01 signs in", commit: null, forVersion: 1 },
 };
 
 /** An importable example in each format; PDF and DOCX hold the JSON text. */
 export function caseTemplate(format: ExportFormat): Promise<FileOutput> {
-  const canonical = { schemaVersion: 1, cases: [SAMPLE] };
+  const canonical = { schemaVersion: 2, cases: [SAMPLE] };
   return output(format, "Cases", canonical, rowsFromCases([SAMPLE]), JSON.stringify(canonical, null, 2).split("\n"));
 }
 
 /** Cases in the import format, so an export can be edited and imported again. */
 export function exportCases(format: ExportFormat, cases: CanonicalCase[]): Promise<FileOutput> {
   // Cases come from the database, already valid; the import limits (case count, size) do not apply to an export.
-  const canonical = { schemaVersion: 1, cases };
+  const canonical = { schemaVersion: 2, cases };
   const lines = cases.flatMap((item) => [
     `${item.id} · ${item.title} [${item.priority}, ${item.category}]`,
     ...item.steps.map((step, index) => `  ${index + 1}. ${step.action} → ${step.expected}`),
@@ -156,4 +167,4 @@ export function runReport(format: ExportFormat, project: string, runs: ReportRun
   return output(format, "Report", { schemaVersion: 1, project, generatedAt, runs }, rows, lines);
 }
 
-export { CASE_HEADERS };
+export { CASE_HEADERS, CASE_HEADERS_V1 };

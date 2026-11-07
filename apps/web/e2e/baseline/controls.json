@@ -277,6 +277,7 @@
         "New case",
         "Last result: Any",
         "Type: Any",
+        "Execution: Any",
         "Owner: Any"
       ],
       "links": [
@@ -1052,6 +1053,7 @@
         "New case",
         "Last result: Any",
         "Type: Any",
+        "Execution: Any",
         "Owner: Any"
       ],
       "links": [
@@ -1813,6 +1815,7 @@
         "New case",
         "Last result: Any",
         "Type: Any",
+        "Execution: Any",
         "Owner: Any"
       ],
       "links": [
@@ -2441,6 +2444,7 @@
         "Copy agent brief",
         "Last result: Any",
         "Type: Any",
+        "Execution: Any",
         "Owner: Any"
       ],
       "links": [
@@ -3001,6 +3005,7 @@
         "Copy agent brief",
         "Last result: Any",
         "Type: Any",
+        "Execution: Any",
         "Owner: Any"
       ],
       "links": [

@@ -1,7 +1,7 @@
 import { useRef, useState, type DragEvent } from "react";
 import { Download, FileUp } from "lucide-react";
 import { Button, EmptyState, PageHeader, Panel, SectionLabel } from "@test-bench/ui";
-import { errorMessage } from "../api";
+import { ApiError, errorMessage } from "../api";
 import { testApi } from "../api-testing";
 import { NoProject } from "../components";
 import { ExportDialog } from "../export-dialog";
@@ -11,7 +11,7 @@ import { href } from "../router";
 
 const FORMATS = [
   ["json", "JSON", "The full case format; best for scripts and agents."],
-  ["csv", "CSV", "One row per step; edit in any spreadsheet."],
+  ["csv", "CSV", "One row per case, 18 columns; steps and lists are JSON cells. Edit in any spreadsheet."],
   ["xlsx", "XLSX", "One visible sheet named Cases, no formulas or macros."],
   ["pdf", "PDF", "Read from the text of a case document."],
   ["docx", "DOCX", "Read from a Word case document without links or embeds."],
@@ -19,6 +19,37 @@ const FORMATS = [
 
 /** Empty templates come in the formats the importer reads as tables. */
 const TEMPLATE_FORMATS: string[] = ["json", "csv", "xlsx"];
+
+/** Labels for the case fields an import error names (API field names, ADR 0030). */
+const FIELD_LABELS: Record<string, string> = {
+  key: "case ID",
+  title: "title",
+  folder: "folder",
+  category: "category",
+  priority: "priority",
+  owner: "owner",
+  status: "status",
+  preconditions: "preconditions",
+  steps: "steps",
+  tags: "tags",
+  requirementKeys: "requirement links",
+  riskKeys: "risk keys",
+  objective: "objective",
+  testData: "test data",
+  postconditions: "postconditions",
+  executionType: "execution type",
+  estimateMinutes: "estimate minutes",
+  automation: "automation link",
+};
+
+/** A domain error names its case and field as "KEY.field" and carries no values; other errors name neither. */
+function importMessage(error: unknown): string {
+  const field = error instanceof ApiError ? error.field : undefined;
+  const dot = field?.lastIndexOf(".") ?? -1;
+  if (!field || dot < 0) return errorMessage(error);
+  const label = FIELD_LABELS[field.slice(dot + 1)];
+  return `Case ${field.slice(0, dot)}${label ? ", " + label : ""}: ${errorMessage(error)}`;
+}
 
 function download(url: string) {
   Object.assign(document.createElement("a"), { href: url, download: "" }).click();
@@ -44,7 +75,7 @@ export function ImportPage() {
       const counts = await testApi.importCases(projectId, format, file);
       setResult({ ok: true, text: `Imported ${file.name}: ${counts.created} new, ${counts.updated} updated, ${counts.unchanged} unchanged.` });
     } catch (error) {
-      setResult({ ok: false, text: `${file.name}: ${errorMessage(error)}` });
+      setResult({ ok: false, text: `${file.name}: ${importMessage(error)}` });
     } finally {
       setReading(null);
     }

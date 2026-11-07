@@ -62,6 +62,13 @@ const ID = "([0-9a-f-]{36})";
 const RUN = "(RUN-[0-9TZ]+-[A-F0-9]{8})";
 const KEY = "([A-Za-z0-9-]{1,60})";
 
+/** External accounts never receive a case's automation link (ADR 0029): every route returning a case to one goes through this. */
+export function withoutLink<T extends { automation?: unknown }>(c: ApiContext, item: T): T | Omit<T, "automation"> {
+  if (c.user?.kind !== "external") return item;
+  const { automation: _, ...rest } = item;
+  return rest;
+}
+
 function format(value: string | null): ExportFormat {
   if (!value || !(EXPORT_FORMATS as readonly string[]).includes(value)) throw new InputError("format", "invalid");
   return value as ExportFormat;
@@ -80,7 +87,8 @@ export const managementRoutes: Route[] = [
         status: q.get("status") ?? undefined,
         priority: q.get("priority") ?? undefined,
         tag: q.get("tag") ?? undefined,
-      });
+        executionType: q.get("executionType") ?? undefined,
+      }).map((item) => withoutLink(c, item));
     },
   ],
   [
@@ -93,7 +101,7 @@ export const managementRoutes: Route[] = [
     },
     201,
   ],
-  ["GET", new RegExp(`^/api/v1/cases/${ID}$`), (c, [id]) => getCase(c.db, id!)],
+  ["GET", new RegExp(`^/api/v1/cases/${ID}$`), (c, [id]) => withoutLink(c, getCase(c.db, id!))],
   [
     "PATCH",
     new RegExp(`^/api/v1/cases/${ID}$`),

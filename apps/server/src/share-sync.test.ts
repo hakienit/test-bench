@@ -718,6 +718,8 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
       for (const sql of [
         "DROP TABLE IF EXISTS repository_clones", "DROP TABLE IF EXISTS share_state", "DROP TABLE IF EXISTS share_folders", "DROP INDEX IF EXISTS cases_share",
         "ALTER TABLE cases DROP COLUMN share_id", "ALTER TABLE cases DROP COLUMN updated_by", "ALTER TABLE case_versions DROP COLUMN author", "DROP TABLE IF EXISTS artifacts", "ALTER TABLE runs DROP COLUMN evidence",
+        // TB-050: the seven template columns of migration 15.
+        ...["objective", "test_data", "postconditions", "risk_keys", "execution_type", "estimate_minutes", "automation"].map((name) => `ALTER TABLE cases DROP COLUMN ${name}`),
       ])
         try {
           db.exec(sql);
@@ -774,7 +776,7 @@ test("AC11: a teammate's change arrives as a new version whose history entry nam
   const item = await byKey(bob, b, "P-01");
   assert.equal(item.id, before.id);
   assert.equal(item.title, "Alice changed it");
-  assert.deepEqual(item.steps, [{ action: "New step", expected: "New result" }]);
+  assert.deepEqual(item.steps, [{ number: 1, action: "New step", expected: "New result", data: "" }]); // TB-050: steps are read numbered, with data
   assert.equal(item.version, before.version + 1);
   assert.equal(item.updatedBy, "Alice");
   const versions = await versionsOf(bob, item.id);

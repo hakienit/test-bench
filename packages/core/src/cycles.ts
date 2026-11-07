@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { audit } from "./audit.ts";
-import { type TestCase, listCases } from "./cases.ts";
+import { caseDefaults, type TestCase, listCases } from "./cases.ts";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
 import { getEnvironment, getProject, NotFoundError } from "./projects.ts";
@@ -45,7 +45,8 @@ export interface CycleItem {
   executedAt: string | null;
   /** One entry per step the tester reached; the case status is still set on its own. */
   stepResults: StepResult[];
-  case: Pick<TestCase, "key" | "title" | "folder" | "priority" | "preconditions" | "steps" | "version">;
+  /** Read from the pinned version; never holds the automation link. */
+  case: Pick<TestCase, "key" | "title" | "folder" | "priority" | "preconditions" | "steps" | "version" | "objective" | "testData" | "postconditions">;
 }
 
 type Row = Record<string, string | number | null>;
@@ -169,6 +170,7 @@ export function cycleItems(db: Db, cycleId: string): CycleItem[] {
     .all(cycleId) as Row[];
   return rows.map((row) => {
     const data = JSON.parse(row.data as string);
+    const { objective, testData, postconditions, steps } = caseDefaults(data);
     return {
       caseId: row.case_id as string,
       seq: row.seq as number,
@@ -184,8 +186,11 @@ export function cycleItems(db: Db, cycleId: string): CycleItem[] {
         folder: data.folder,
         priority: data.priority,
         preconditions: data.preconditions,
-        steps: data.steps,
+        steps,
         version: row.case_version as number,
+        objective,
+        testData,
+        postconditions,
       },
     };
   });

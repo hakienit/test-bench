@@ -18,7 +18,7 @@ import {
   TextField,
 } from "@test-bench/ui";
 import { dashboardApi, errorMessage, runsApi, type CatalogEntry } from "../api";
-import { type ShareItem, type TestCase, testApi } from "../api-testing";
+import { EXECUTION_TYPES, type ShareItem, type TestCase, testApi } from "../api-testing";
 import { ConfirmDialog, LoadState, NoProject } from "../components";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
@@ -27,6 +27,7 @@ import { href, type Location, navigate } from "../router";
 import { ago, runTag } from "../run-ui";
 import { CaseDialog, Requirements, TraceabilityView } from "./case-forms";
 import { OfflineBanner, useShareStatus } from "./share";
+import { LineBlock } from "./step-table";
 
 const SHOWN = 200;
 const VIEWS: Record<string, { label: string; match: (entry: CatalogEntry) => boolean }> = {
@@ -107,6 +108,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
   const view = query.get("view") ?? "";
   const folder = query.get("module") ?? "";
   const type = query.get("type") ?? "";
+  const execution = query.get("execution") ?? "";
   const owner = query.get("owner");
   const open = query.get("case");
   const set = (updates: Record<string, string | undefined>) =>
@@ -136,6 +138,8 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
       (!view || VIEWS[view]?.match(entry)) &&
       (!folder || module(entry) === folder) &&
       (!type || TYPES[type]?.(entry)) &&
+      // Entries without a case (automated-only) have no execution type and drop out.
+      (!execution || byKey.get(entry.key)?.executionType === execution) &&
       // "-" in the URL means cases without an owner (empty values are dropped from the hash).
       (owner === null || entry.owner === (owner === "-" ? "" : owner)) &&
       (!q ||
@@ -143,7 +147,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
         entry.title.toLowerCase().includes(q) ||
         byKey.get(entry.key)?.steps.some((step) => (step.action + " " + step.expected).toLowerCase().includes(q))),
   );
-  useEffect(() => setShown(SHOWN), [view, folder, type, q]);
+  useEffect(() => setShown(SHOWN), [view, folder, type, execution, q]);
   const entry = open ? all.find((item) => item.key === open) : undefined;
 
   const copyBrief = () =>
@@ -251,6 +255,15 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
               ]}
               selectedKey={type || "any"}
               onSelectionChange={(key) => set({ type: key === "any" ? undefined : String(key) })}
+            />
+            <Select
+              label="Execution type"
+              hideLabel
+              help={false}
+              className="max-sm:min-w-32 max-sm:flex-1 sm:w-56"
+              items={[{ id: "any", label: "Execution: Any" }, ...EXECUTION_TYPES.map((item) => ({ id: item.id, label: "Execution: " + item.label }))]}
+              selectedKey={execution || "any"}
+              onSelectionChange={(key) => set({ execution: key === "any" ? undefined : String(key) })}
             />
             <Select
               label="Owner"
@@ -447,6 +460,24 @@ function CaseDrawer({
                     <dd>{item.updatedBy}</dd>
                   </>
                 )}
+                <dt className="text-fg-muted">Execution</dt>
+                <dd>
+                  {EXECUTION_TYPES.find((type) => type.id === item.executionType)?.label ?? item.executionType}
+                  {item.estimateMinutes ? ` · ${item.estimateMinutes} min` : ""}
+                </dd>
+                {item.automation && (
+                  <>
+                    <dt className="text-fg-muted">Automation</dt>
+                    <dd className="[overflow-wrap:anywhere]">
+                      <span className="font-mono text-[11px]">{item.automation.specFile}</span>
+                      <span className="block">{item.automation.testTitle}</span>
+                      {item.automation.commit && <span className="block font-mono text-[11px] text-fg-muted">{item.automation.commit}</span>}
+                      {item.automation.forVersion < item.version && (
+                        <span className="block text-warning-fg">{`Automation written for v${item.automation.forVersion}, case is v${item.version}`}</span>
+                      )}
+                    </dd>
+                  </>
+                )}
               </>
             )}
             {entry.file && (
@@ -461,7 +492,19 @@ function CaseDrawer({
                 <dd>{item.requirementKeys.join(", ")}</dd>
               </>
             ) : null}
+            {item?.riskKeys.length ? (
+              <>
+                <dt className="text-fg-muted">Risks</dt>
+                <dd>{item.riskKeys.join(", ")}</dd>
+              </>
+            ) : null}
           </dl>
+          {item?.objective ? (
+            <>
+              <SectionLabel>Objective</SectionLabel>
+              <p className="whitespace-pre-line [overflow-wrap:anywhere]">{item.objective}</p>
+            </>
+          ) : null}
           {item?.preconditions.length ? (
             <>
               <SectionLabel>Precondition</SectionLabel>
@@ -472,16 +515,18 @@ function CaseDrawer({
               </ul>
             </>
           ) : null}
+          {item && <LineBlock title="Test data" lines={item.testData} />}
           <SectionLabel>Steps</SectionLabel>
           {item?.steps.length ? (
             <ol>
-              {item.steps.map((step, index) => (
-                <li key={index} className="flex items-start gap-2.5 py-1.5">
+              {item.steps.map((step) => (
+                <li key={step.number} className="flex items-start gap-2.5 py-1.5">
                   <span aria-hidden="true" className="inline-grid size-5 shrink-0 place-items-center rounded-full bg-surface-muted text-[11px] font-extrabold text-fg-muted">
-                    {index + 1}
+                    {step.number}
                   </span>
-                  <span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">
                     <b>{step.action}</b>
+                    {step.data && <span className="block text-fg-muted">Test data: {step.data}</span>}
                     <span className="block text-fg-muted">Expected: {step.expected}</span>
                   </span>
                 </li>
@@ -490,6 +535,7 @@ function CaseDrawer({
           ) : (
             <p className="text-fg-muted">{entry.source === "auto" ? "Automated only: the steps live in the spec file." : "No steps written yet."}</p>
           )}
+          {item && <LineBlock title="Postconditions" lines={item.postconditions} />}
           <SectionLabel>Last 10 runs · oldest → newest</SectionLabel>
           {entry.history.length ? (
             <>

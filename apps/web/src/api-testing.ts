@@ -1,8 +1,28 @@
 import { ApiError, type Input, MESSAGES, params, type Project, request } from "./api";
 
 export interface Step {
+  /** 1-based position in the case version; the server adds it. */
+  number: number;
   action: string;
   expected: string;
+  /** Test data for this step; "" when none. */
+  data: string;
+}
+
+export type ExecutionType = "manual" | "automation_candidate" | "automated";
+
+export const EXECUTION_TYPES: Array<{ id: ExecutionType; label: string }> = [
+  { id: "manual", label: "Manual" },
+  { id: "automation_candidate", label: "Automation candidate" },
+  { id: "automated", label: "Automated" },
+];
+
+export interface CaseAutomation {
+  specFile: string;
+  testTitle: string;
+  commit: string | null;
+  /** The case version the automated test was written for. */
+  forVersion: number;
 }
 
 export interface TestCase {
@@ -21,6 +41,14 @@ export interface TestCase {
   source: "manual" | "import" | "ai";
   version: number;
   requirementKeys: string[];
+  objective: string;
+  testData: string[];
+  postconditions: string[];
+  riskKeys: string[];
+  executionType: ExecutionType;
+  estimateMinutes: number | null;
+  /** Absent for external accounts (hosted): the link names repositories and commits. */
+  automation?: CaseAutomation | null;
   updatedAt: string;
   /** Tester name of the last change; "" when unknown. */
   updatedBy: string;
@@ -91,7 +119,17 @@ export interface CycleItem {
   defectKey: string | null;
   executedAt: string | null;
   stepResults: StepResult[];
-  case: { key: string; title: string; folder: string; priority: string; preconditions: string[]; steps: Step[] };
+  case: {
+    key: string;
+    title: string;
+    folder: string;
+    priority: string;
+    preconditions: string[];
+    objective: string;
+    testData: string[];
+    postconditions: string[];
+    steps: Step[];
+  };
 }
 
 export interface StepResult {
@@ -226,6 +264,9 @@ export const testApi = {
 Object.assign(MESSAGES, {
   "invalid-case-key": "Use an ID like L01, AC02 or LOGIN-01, matching the test title's prefix.",
   "unknown-requirement": "Add the requirement first on the Requirements tab.",
+  "automation-link-required": "An automated case needs a spec file and a test title. Fill both, or choose another execution type.",
+  // Client-made: the case form found fields to fix before sending anything.
+  "case-form-invalid": "Fix the fields marked below, then save again.",
   "no-cases": "No case matches; add cases or change the filter.",
   "cycle-closed": "The cycle is closed.",
   "not-in-cycle": "The case is not part of this cycle.",
@@ -246,6 +287,25 @@ Object.assign(MESSAGES, {
   "import-zip-invalid": "The file is damaged, encrypted or not an Office file.",
   "import-timeout": "The file took too long to read.",
   "import-format-invalid": "Choose a JSON, CSV, XLSX, PDF or DOCX file.",
+  "import-env-blocked": "The import worker could not start safely. Ask an admin to check the server.",
+  "import-parse-failed": "The file could not be safely read.",
+  "import-json-invalid": "The file is not valid UTF-8 JSON.",
+  "import-json-depth": "The JSON is nested too deeply.",
+  "import-json-size": "The cases are too large once read (2 MiB at most).",
+  "import-canonical-size": "The cases are too large once read (2 MiB at most).",
+  "import-field-too-long": "A field is longer than 10,000 characters.",
+  "import-row-count": "A table needs a header row and at most 500 cases.",
+  "import-column-count": "A table may have at most 64 columns.",
+  "import-zip-entry-count": "The Office file has too many parts to read.",
+  "import-zip-expanded-size": "The Office file expands to more than 40 MiB.",
+  "import-zip-ratio": "The Office file is compressed too far to be safe.",
+  "import-docx-size": "The Word text is larger than 2 MiB.",
+  "import-docx-structure": "The Word file has more than 1,000 paragraphs and table rows.",
+  "import-pdf-size": "The PDF text is larger than 2 MiB.",
+  "import-pdf-pages": "The PDF has more than 20 pages.",
+  "import-pdf-encrypted": "Encrypted PDFs are not supported.",
+  "import-pdf-active-content": "PDFs with JavaScript or embedded files are refused.",
+  "import-pdf-invalid": "The PDF could not be read. Encrypted files and password prompts are not supported.",
   "share-folder-unavailable": "The folder does not exist or cannot be written.",
   "share-folder-invalid": "Choose a folder outside Test Bench's data folder that no other project here uses.",
   "share-folder-not-set": "Set a shared folder first.",

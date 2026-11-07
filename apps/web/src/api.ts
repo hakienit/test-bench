@@ -11,8 +11,13 @@ export interface Environment {
   id: string;
   projectId: string;
   name: string;
-  baseUrl: string;
-  allowedOrigins: string[];
+  /** The four fields below are absent for hosted external accounts, who get id and name only. */
+  baseUrl?: string;
+  allowedOrigins?: string[];
+  /** Runs on it need the environment's ID as confirmation and AI jobs never reach it (TB-052). */
+  production?: boolean;
+  /** Read once before each Playwright run to record the app version; null when not set. */
+  versionUrl?: string | null;
 }
 
 export interface Repository {
@@ -147,6 +152,7 @@ export const api = {
   exportProject: (id: string) => request<unknown>("GET", `/projects/${id}/export`),
   environments: (id: string) => request<Environment[]>("GET", `/projects/${id}/environments`),
   createEnvironment: (id: string, input: Input) => request<Environment>("POST", `/projects/${id}/environments`, input),
+  updateEnvironment: (id: string, input: Input) => request<Environment>("PATCH", `/environments/${id}`, input),
   deleteEnvironment: (id: string) => request<void>("DELETE", `/environments/${id}`),
   repositories: (id: string) => request<Repository[]>("GET", `/projects/${id}/repositories`),
   createRepository: (id: string, input: Input) => request<Repository>("POST", `/projects/${id}/repositories`, input),
@@ -167,6 +173,8 @@ export const api = {
   setSecret: (id: string, input: Input) => request<SecretInfo>("PUT", `/projects/${id}/secrets`, input),
   deleteSecret: (id: string) => request<void>("DELETE", `/secrets/${id}`),
   audit: () => request<AuditEntry[]>("GET", "/audit?limit=200"),
+  /** The newest finished run's numbered steps for a case; `result` is null when no run has recorded any. */
+  caseAutomated: (caseId: string) => request<{ result: AutomatedResult | null }>("GET", `/cases/${caseId}/automated`),
 };
 
 export const MESSAGES: Record<string, string> = {
@@ -232,6 +240,13 @@ export const MESSAGES: Record<string, string> = {
   "trace-viewer-unavailable": "The trace viewer of this project's Playwright was not found; the trace is downloaded instead.",
   // The "Already on the VM" form: invalid-location reads differently where only /data/repos/<name> runs suites.
   "invalid-location-hosted": "On this instance use /data/repos/<name>.",
+  // Environments and runs (TB-052). `origin-not-allowed` here is the version URL's; a run that ends with it reads RUN_ERRORS.
+  "origin-not-allowed": "The version URL must use one of the allowed origins.",
+  "production-confirmation-required": "This environment is marked production. Type its name to confirm the run.",
+  "production-blocked-for-ai": "AI jobs never run on a production environment.",
+  "environment-missing": "The environment was deleted before the run started.",
+  "no-matching-tests": "No test matched the requested case keys.",
+  "config-invalid": "The test configuration could not be loaded. Run the test tool in a terminal to see why.",
 };
 
 /** Hosted overrides of MESSAGES, read only when `errorMessage(error, true)` is called, as `HOSTED_RUN_ERRORS` overrides `RUN_ERRORS`. */
@@ -298,9 +313,37 @@ export interface Run {
   flaky: number;
   durationMs: number;
   options?: { workers?: number; retries?: number };
+  /** Null for a run made before TB-052. */
+  record?: RunRecord | null;
   progress?: { completed: number; total: number | null; currentCaseId: string | null; passed: number; failed: number; flaky: number } | null;
   queuePosition?: number;
   code?: RunCode;
+}
+
+/** What a run ran on (TB-052). `null` means not recorded; a key that is absent is hidden from this account. */
+export interface RunRecord {
+  environment?: { id: string; name: string; baseUrl: string; production: boolean } | { name: string } | null;
+  appVersion?: { version: string | null; commit: string | null } | "unknown" | "not-exposed" | null;
+  testCommit?: { sha: string; dirty: boolean | null } | "unknown" | null;
+  notFound?: string[];
+}
+
+export interface ResultStep {
+  number: number;
+  title: string;
+  status: "passed" | "failed" | "skipped";
+  durationMs: number;
+  error?: string;
+}
+
+export interface AutomatedResult {
+  runId: string;
+  runLabel: string;
+  finishedAt: string | null;
+  environment: string | null;
+  status: "passed" | "failed" | "skipped";
+  caseVersion: number | null;
+  steps: ResultStep[];
 }
 
 export interface Result {
@@ -314,6 +357,10 @@ export interface Result {
   flaky: boolean;
   errorCode: string | null;
   message: string | null;
+  caseKey?: string | null;
+  caseVersion?: number | null;
+  /** Null: not recorded; empty: a Playwright test without numbered steps. */
+  steps?: ResultStep[] | null;
 }
 
 export interface Page<T> {
@@ -369,7 +416,9 @@ export const runsApi = {
     request<Page<Result>>("GET", `/runs/${id}/results` + params(filters)),
   events: (id: string, since = -1) => request<RunEvent[]>("GET", `/runs/${id}/events?since=${since}`),
   cancel: (id: string) => request<void>("POST", `/runs/${id}/cancel`, {}),
-  rerunFailed: (id: string) => request<Run>("POST", `/runs/${id}/rerun-failed`, {}),
+  /** `confirmProduction` is the ID of the environment the previous run used, sent after the name was typed. */
+  rerunFailed: (id: string, confirmProduction?: string) =>
+    request<Run>("POST", `/runs/${id}/rerun-failed`, confirmProduction ? { confirmProduction } : {}),
   artifacts: (id: string, page: { limit?: number; offset?: number } = {}) =>
     request<RunArtifacts>("GET", `/runs/${id}/artifacts` + params(page)),
   /** 204; 409 `trace-viewer-unavailable` means the caller falls back to the download. */
@@ -453,6 +502,11 @@ export const RUN_ERRORS: Record<string, string> = {
   "repository-not-ready":
     "The repository was not ready when the run started: it was still cloning, or its clone failed or was cancelled. Check it on the Repositories tab.",
   "confinement-failed": "The run could not be isolated, so the suite was not started. Ask an admin to check the runner service.",
+  "environment-missing": "The environment was deleted before the run started. Choose another one and run again.",
+  "production-confirmation-required": "The environment became production while the run waited. Start it again and type the environment's name to confirm.",
+  "production-blocked-for-ai": "AI jobs never run on a production environment. Choose another environment for the suite.",
+  "no-matching-tests": "No test matched the requested case keys. Check that the test titles start with the case key.",
+  "config-invalid": "The test configuration could not be loaded. Run the test tool in a terminal to see why.",
 };
 
 /** Hosted overrides of RUN_ERRORS where the local advice points to a terminal or a local folder. */

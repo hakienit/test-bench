@@ -3,9 +3,11 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   appendEvent,
   audit,
+  caseAtRunStart,
   cloneView,
   createRun,
   type Db,
+  type Environment,
   getEnvironment,
   getRepository,
   getRepositoryClone,
@@ -21,8 +23,10 @@ import {
   runCode,
   type RunOptions,
   runOptions,
+  type RunRecord,
   saveResults,
   setRunCode,
+  setRunRecord,
   transaction,
   updateRunStatus,
 } from "@test-bench/core";
@@ -32,6 +36,7 @@ import { listPng, registerRun } from "./artifacts.ts";
 import { HttpError } from "./http.ts";
 import { localUpdateJob } from "./local-update.ts";
 import { abortedBeforeInstall, installJob, JOB_TIMEOUT_MS, type Job, updateJob } from "./repositories.ts";
+import { notFoundKeys, testCommitOf } from "./run-record.ts";
 
 export const MAX_QUEUE = 20;
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
@@ -57,6 +62,10 @@ export function optionArgs(kind: string, options: RunOptions): string[] {
 
 /** Thrown before a run starts; the run ends with this code. */
 class Refusal extends Error {}
+
+/** The environment as a run records it (ADR 0036): kept when the environment is renamed or deleted later. */
+const snapshot = (environment: Environment | null): RunRecord["environment"] =>
+  environment && { id: environment.id, name: environment.name, baseUrl: environment.baseUrl, production: environment.production };
 
 /** A hosted repository's clone, adopt or install sequence (TB-003); `dropped` records why it never ran. */
 interface RepositoryJob {
@@ -270,13 +279,18 @@ export class RunManager {
     label?: string;
     /** Workers and retries from the run plan, validated by runOptions. */
     options?: { workers?: unknown; retries?: unknown };
+    /** A person's explicit yes to a run on a production environment: that environment's id (ADR 0034); never enough for an AI run. */
+    confirmProduction?: string;
   }): Run {
     const suite = getSuite(this.db, input.suiteId);
     const target = suite.targets.find((item) => item.id === (input.target ?? suite.targets[0]!.id));
     if (!target) throw new InputError("target", "invalid");
     const environmentId = input.environmentId === undefined ? suite.environmentId : input.environmentId;
-    if (environmentId && getEnvironment(this.db, environmentId).projectId !== suite.projectId)
-      throw new InputError("environmentId", "invalid");
+    const environment = environmentId ? getEnvironment(this.db, environmentId) : null;
+    if (environment && environment.projectId !== suite.projectId) throw new InputError("environmentId", "invalid");
+    // ADR 0034, every run kind: an AI run (only AgentManager sets a worktree) never reaches production, confirmed or not.
+    if (environment?.production && input.worktree) throw new HttpError(409, "production-blocked-for-ai");
+    if (environment?.production && input.confirmProduction !== environment.id) throw new HttpError(409, "production-confirmation-required");
     if (this.queue.length >= MAX_QUEUE) throw new InputError("queue", "queue-full");
     if (!input.worktree && !repositoryReady(this.db, suite.repositoryId)) throw new HttpError(409, "repository-not-ready");
     if (input.worktree && !resolve(input.worktree).startsWith(join(this.dataDir, "worktrees") + sep))
@@ -292,6 +306,8 @@ export class RunManager {
         caseFilter: input.caseFilter ?? null,
         rerunOf: input.rerunOf ?? null,
         options: runOptions(input.options ?? {}),
+        // The environment at queue time tells the turn's guard whether production was confirmed.
+        record: { environment: snapshot(environment), appVersion: null, testCommit: null, notFound: [] },
       });
       // Hosted, on a GitLab-connected repository: the run updates its code in its turn (TB-004, ADR 0008).
       if (this.confinement.socket && !input.worktree && suite.repositoryId && getRepositoryGit(this.db, suite.repositoryId))
@@ -304,7 +320,14 @@ export class RunManager {
   }
 
   /** A run of chosen cases only (Draft 1 "Run this case"); their title IDs become one Playwright --grep. */
-  runCases(input: { suiteId: string; caseIds: unknown; target?: string; environmentId?: string | null; options?: { workers?: unknown; retries?: unknown } }): Run {
+  runCases(input: {
+    suiteId: string;
+    caseIds: unknown;
+    target?: string;
+    environmentId?: string | null;
+    options?: { workers?: unknown; retries?: unknown };
+    confirmProduction?: string;
+  }): Run {
     const suite = getSuite(this.db, input.suiteId);
     if (suite.kind !== "playwright") throw new InputError("run", "rerun-not-supported");
     const ids = Array.isArray(input.caseIds) ? input.caseIds : [];
@@ -318,12 +341,13 @@ export class RunManager {
       environmentId: input.environmentId,
       caseFilter: unique,
       options: input.options,
+      confirmProduction: input.confirmProduction,
       label: suite.name + " · " + (unique.length === 1 ? unique[0] : unique.length + " cases"),
     });
   }
 
   /** A new run of only the failed cases; their title IDs become one Playwright --grep. */
-  rerunFailed(runId: string): Run {
+  rerunFailed(runId: string, input: { confirmProduction?: string } = {}): Run {
     const previous = getRun(this.db, runId);
     if (!previous.suiteId || getSuite(this.db, previous.suiteId).kind !== "playwright")
       throw new InputError("run", "rerun-not-supported");
@@ -342,6 +366,7 @@ export class RunManager {
       environmentId: previous.environmentId,
       caseFilter: ids.slice(0, 200),
       rerunOf: runId,
+      confirmProduction: input.confirmProduction,
     });
   }
 
@@ -399,6 +424,21 @@ export class RunManager {
     try {
       updateRunStatus(this.db, runId, "running");
       const run = getRun(this.db, runId);
+      // ADR 0034, again at the run's turn and before anything else: the environment may be gone or production now.
+      const record: RunRecord = run.record ?? { environment: null, appVersion: null, testCommit: null, notFound: [] };
+      // Read again after the run's own update and install (they take minutes), right before the run starts.
+      const turnEnvironment = () => {
+        const environmentId = getRun(this.db, runId).environmentId;
+        const current = environmentId ? getEnvironment(this.db, environmentId) : null;
+        if (record.environment && !current) throw new Refusal("environment-missing");
+        if (current?.production && run.worktree) throw new Refusal("production-blocked-for-ai");
+        if (current?.production && !record.environment?.production) throw new Refusal("production-confirmation-required");
+        return current;
+      };
+      let environment = turnEnvironment();
+      record.environment = snapshot(environment);
+      const keep = () => setRunRecord(this.db, runId, record);
+      keep();
       const suite = getSuite(this.db, run.suiteId!);
       const target = suite.targets.find((item) => item.id === run.target) ?? suite.targets[0]!;
       const socket = this.confinement.socket;
@@ -439,6 +479,8 @@ export class RunManager {
       const cwd = resolve(root, suite.workingDir);
       const rel = relative(root, cwd);
       if (rel.startsWith("..") || isAbsolute(rel)) throw new Refusal("working-dir-outside-repository");
+      record.testCommit = await testCommitOf({ db: this.db, confined: Boolean(socket), repositoryId: repository.id, root, runCode: runCode(this.db, runId), signal: controller.signal });
+      keep();
 
       // The checked-in script must still be what the suite was set up for.
       if (suite.scriptPin) {
@@ -450,7 +492,9 @@ export class RunManager {
 
       // Checked before any secret is decrypted: an unreachable launcher never gets a run.
       if (socket && !(await runnerReady(socket))) throw new Refusal("runner-unavailable");
-      const environment = run.environmentId ? getEnvironment(this.db, run.environmentId) : null;
+      // The last await before the run starts: the environment may have turned production during the update or install.
+      environment = turnEnvironment();
+      record.environment = snapshot(environment);
       const secrets = this.vault.resolve(suite.projectId, environment?.id ?? null, suite.secretNames);
       const missing = suite.secretNames.filter((name) => !secrets.has(name));
       if (missing.length) throw new Refusal("secret-missing");
@@ -473,7 +517,10 @@ export class RunManager {
         suite: suite.name,
         target: target.id,
         secrets: [...secrets.keys()].join(","),
+        ...(environment?.production ? { production: true } : {}),
       });
+      // Read by the run's own Playwright process before its tests (ADR 0035), only from an allowed origin.
+      const versionUrl = environment?.versionUrl && environment.allowedOrigins.includes(new URL(environment.versionUrl).origin) ? environment.versionUrl : null;
 
       const outcome = await executeRun({
         kind: suite.kind,
@@ -487,7 +534,14 @@ export class RunManager {
         timeoutMs: suite.timeoutMinutes * 60_000,
         signal: controller.signal,
         confinement: socket ? { socket, runId, repository: root } : undefined,
+        environment: suite.kind === "playwright" && environment ? { name: environment.name, baseUrl: environment.baseUrl, versionUrl } : undefined,
         onEvent: (event: ProgressEvent) => {
+          // The record's lines, not progress: neither goes to run_events.
+          if (event.code === "app-version") {
+            record.appVersion = event.unknown ? "unknown" : { version: event.version ?? null, commit: event.commit ?? null };
+            return keep();
+          }
+          if (event.code === "config-invalid") return;
           const progress = this.active!.progress;
           if (event.total !== undefined && event.total !== null) progress.total = event.total;
           if (event.code === "test-started") progress.currentCaseId = event.caseId ?? null;
@@ -501,10 +555,21 @@ export class RunManager {
         },
       });
       secrets.clear();
-      saveResults(this.db, runId, outcome.results);
+      if (suite.kind === "playwright" && outcome.errorCode !== "config-invalid" && record.appVersion === null) record.appVersion = versionUrl ? "unknown" : "not-exposed";
+      record.notFound = notFoundKeys(run.caseFilter, outcome.results);
+      keep();
+      // Every requested key matched nothing: the run says so instead of "runner-failed" (Playwright found no test).
+      const none = run.caseFilter !== null && !outcome.results.length && (outcome.status === "passed" || outcome.errorCode === "runner-failed");
+      // Case key and its version at run start (ADR 0036), looked up once per case ID.
+      const known = new Map<string, ReturnType<typeof caseAtRunStart>>();
+      const results = outcome.results.map((result) => {
+        if (!known.has(result.caseId)) known.set(result.caseId, caseAtRunStart(this.db, run.projectId, result.caseId, run.startedAt));
+        return { ...result, ...known.get(result.caseId)!, steps: result.steps ?? null };
+      });
+      saveResults(this.db, runId, results);
       // Before the final status, so a hosted list stays empty until the files are registered; never changes the outcome.
       await registerRun({ db: this.db, dataDir: this.dataDir }, runId, outcome).catch(() => process.stderr.write(`runner: evidence-failed ${runId}\n`));
-      updateRunStatus(this.db, runId, outcome.status, outcome.errorCode);
+      updateRunStatus(this.db, runId, none ? "error" : outcome.status, none ? "no-matching-tests" : outcome.errorCode);
     } catch (error) {
       updateRunStatus(this.db, runId, "error", error instanceof Refusal ? error.message : "runner-failed");
     }

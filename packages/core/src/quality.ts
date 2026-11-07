@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { audit } from "./audit.ts";
 import type { Db } from "./db.ts";
 import { getProject, NotFoundError } from "./projects.ts";
-import { allResults, createRun, getRun, type Result, type Run, saveResults, updateRunStatus } from "./runs.ts";
+import { allResults, createRun, getRun, type NewResult, type Result, type Run, saveResults, updateRunStatus } from "./runs.ts";
 import { httpUrl, InputError, multilineText, secretName, text } from "./validate.ts";
 
 type Row = Record<string, string | number | null>;
@@ -333,7 +333,7 @@ export function projectForToken(db: Db, token: string): string | null {
 export function ingestResults(
   db: Db,
   projectId: string,
-  input: { label: string; suiteId?: string | null; results: Array<Omit<Result, "seq">>; durationMs?: number },
+  input: { label: string; suiteId?: string | null; results: NewResult[]; durationMs?: number },
 ): Run {
   getProject(db, projectId);
   if (input.suiteId) {

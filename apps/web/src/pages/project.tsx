@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Download, GitBranch, KeyRound, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import { Download, GitBranch, KeyRound, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import {
   Badge,
   Button,
@@ -12,6 +12,7 @@ import {
   PageHeader,
   Row,
   Select,
+  Switch,
   Tab,
   Table,
   TableBody,
@@ -65,6 +66,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   const defaultTab = shown.find((key) => key && key === requestedTab) || undefined;
   const [dialog, setDialog] = useState<"environment" | "repository" | "clone" | "secret" | null>(null);
   const [secretTarget, setSecretTarget] = useState<SecretInfo | null>(null);
+  const [environmentTarget, setEnvironmentTarget] = useState<Environment | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [delivery, setDelivery] = useState<Repository | null>(null);
   // Local: a clone or an update runs on the server; read it again every 2 s until it ends.
@@ -143,7 +145,13 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         <TabPanel id="environments" className="flex flex-col gap-4">
           {manage && (
             <div>
-              <Button size="sm" onPress={() => setDialog("environment")}>
+              <Button
+                size="sm"
+                onPress={() => {
+                  setEnvironmentTarget(null);
+                  setDialog("environment");
+                }}
+              >
                 <Plus aria-hidden="true" />
                 Add environment
               </Button>
@@ -161,6 +169,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
                 <Column isRowHeader>Name</Column>
                 <Column>Base URL</Column>
                 <Column>Allowed origins</Column>
+                <Column>Production</Column>
                 <Column>
                   <span className="sr-only">Actions</span>
                 </Column>
@@ -169,18 +178,35 @@ export function ProjectPage({ projectId }: { projectId: string }) {
                 {(env) => (
                   <Row id={env.id}>
                     <Cell className="font-semibold">{env.name}</Cell>
-                    <Cell className="[overflow-wrap:anywhere]">{env.baseUrl}</Cell>
-                    <Cell className="text-fg-muted">{env.allowedOrigins.join(", ")}</Cell>
-                    <Cell className="text-right">
+                    <Cell className="[overflow-wrap:anywhere]">
+                      {env.baseUrl}
+                      {env.versionUrl && <span className="block text-xs text-fg-muted">Version URL: {env.versionUrl}</span>}
+                    </Cell>
+                    <Cell className="text-fg-muted">{env.allowedOrigins?.join(", ")}</Cell>
+                    <Cell>{env.production === undefined ? <span className="text-fg-muted">—</span> : env.production ? <Badge tone="warning">Production</Badge> : <span className="text-fg-muted">No</span>}</Cell>
+                    <Cell className="text-right whitespace-nowrap">
                       {manage && (
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={"Delete environment " + env.name}
-                          onPress={() => setPending({ kind: "environment", item: env })}
-                        >
-                          <Trash2 aria-hidden="true" />
-                        </Button>
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={"Edit environment " + env.name}
+                            onPress={() => {
+                              setEnvironmentTarget(env);
+                              setDialog("environment");
+                            }}
+                          >
+                            <Pencil aria-hidden="true" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={"Delete environment " + env.name}
+                            onPress={() => setPending({ kind: "environment", item: env })}
+                          >
+                            <Trash2 aria-hidden="true" />
+                          </Button>
+                        </>
                       )}
                     </Cell>
                   </Row>
@@ -356,44 +382,17 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         )}
       </Tabs>
 
-      <FormDialog
-        title="Add environment"
-        submitLabel="Add environment"
+      <EnvironmentDialog
+        key={environmentTarget?.id ?? "new"}
+        target={environmentTarget}
         isOpen={dialog === "environment"}
         onOpenChange={(open) => setDialog(open ? "environment" : null)}
-        onSubmit={async (values) => {
-          await api.createEnvironment(projectId, {
-            name: values.name,
-            baseUrl: values.baseUrl,
-            allowedOrigins: list(values.allowedOrigins),
-          });
+        onSave={async (input) => {
+          if (environmentTarget) await api.updateEnvironment(environmentTarget.id, input);
+          else await api.createEnvironment(projectId, input);
           environments.reload();
         }}
-      >
-        {(errors) => (
-          <>
-            <TextField name="name" label="Name" help={helpText("project.environment.name")} placeholder="staging" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
-            <TextField
-              name="baseUrl"
-              label="Base URL"
-              help={helpText("project.environment.baseUrl")}
-              placeholder="https://staging.example.com"
-              isInvalid={!!errors.baseUrl}
-              errorMessage={errors.baseUrl}
-            />
-            <TextField
-              name="allowedOrigins"
-              label="Other allowed origins"
-              help={helpText("project.environment.origins")}
-              description="Live runs refuse any other target. One per line; the base URL's origin is always allowed."
-              multiline
-              rows={3}
-              isInvalid={!!errors.allowedOrigins}
-              errorMessage={errors.allowedOrigins}
-            />
-          </>
-        )}
-      </FormDialog>
+      />
 
       {hosted && (
         <AddRepositoryDialog
@@ -501,6 +500,84 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         }}
       />
     </>
+  );
+}
+
+/** Add or edit an environment: its URLs, the production flag (TB-052) and the URL that reports the app version. */
+function EnvironmentDialog({
+  target,
+  isOpen,
+  onOpenChange,
+  onSave,
+}: {
+  target: Environment | null;
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSave: (input: Record<string, unknown>) => Promise<void>;
+}) {
+  // The server stores the base URL's origin first; the field lists the others only.
+  const baseOrigin = target?.baseUrl ? new URL(target.baseUrl).origin : "";
+  return (
+    <FormDialog
+      title={target ? "Edit environment " + target.name : "Add environment"}
+      submitLabel={target ? "Save environment" : "Add environment"}
+      isOpen={isOpen}
+      onOpenChange={onOpenChange}
+      onSubmit={async (values) => {
+        await onSave({
+          name: values.name,
+          baseUrl: values.baseUrl,
+          allowedOrigins: list(values.allowedOrigins),
+          // An unchecked switch sends no value; a checked one sends "on".
+          production: values.production !== undefined,
+          versionUrl: values.versionUrl?.trim() || null,
+        });
+      }}
+    >
+      {(errors) => (
+        <>
+          <TextField name="name" label="Name" help={helpText("project.environment.name")} placeholder="staging" autoFocus defaultValue={target?.name} isInvalid={!!errors.name} errorMessage={errors.name} />
+          <TextField
+            name="baseUrl"
+            label="Base URL"
+            help={helpText("project.environment.baseUrl")}
+            placeholder="https://staging.example.com"
+            defaultValue={target?.baseUrl}
+            isInvalid={!!errors.baseUrl}
+            errorMessage={errors.baseUrl}
+          />
+          <TextField
+            name="allowedOrigins"
+            label="Other allowed origins"
+            help={helpText("project.environment.origins")}
+            description="Live runs refuse any other target. One per line; the base URL's origin is always allowed."
+            multiline
+            rows={3}
+            defaultValue={target?.allowedOrigins?.filter((origin) => origin !== baseOrigin).join("\n")}
+            isInvalid={!!errors.allowedOrigins}
+            errorMessage={errors.allowedOrigins}
+          />
+          <Switch name="production" help={helpText("project.environment.production")} defaultSelected={target?.production}>
+            Production
+          </Switch>
+          <TextField
+            name="versionUrl"
+            label="Version URL"
+            help={helpText("project.environment.versionUrl")}
+            description="Optional. Read once before each run; no secrets in this URL."
+            placeholder="https://staging.example.com/version"
+            defaultValue={target?.versionUrl ?? undefined}
+            isInvalid={!!errors.versionUrl}
+            errorMessage={errors.versionUrl}
+          />
+          {errors.production && (
+            <p role="alert" className="text-sm text-danger-fg">
+              {errors.production}
+            </p>
+          )}
+        </>
+      )}
+    </FormDialog>
   );
 }
 

@@ -31,6 +31,24 @@ export interface Run {
   durationMs: number;
   /** Run plan settings passed to the test tool. */
   options: RunOptions;
+  /** What the run ran on and with (TB-052, ADR 0036); null for runs made before it. */
+  record: RunRecord | null;
+}
+
+/**
+ * A run's traceability record: the environment as used (kept when it is renamed or deleted), the app version the
+ * environment reported, the test code commit and the requested case keys that matched no test (sorted).
+ * `appVersion` null: not recorded (not Playwright, or the run ended before its config loaded); `testCommit` null: not reached.
+ */
+export interface RunRecord {
+  environment: { id: string; name: string; baseUrl: string; production: boolean } | null;
+  appVersion: { version: string | null; commit: string | null } | "unknown" | "not-exposed" | null;
+  testCommit: { sha: string; dirty: boolean | null } | "unknown" | null;
+  notFound: string[];
+}
+
+export function setRunRecord(db: Db, id: string, record: RunRecord) {
+  db.prepare("UPDATE runs SET record = ? WHERE id = ?").run(JSON.stringify(record), id);
 }
 
 export interface RunOptions {
@@ -63,7 +81,24 @@ export interface Result {
   flaky: boolean;
   errorCode: string | null;
   message: string | null;
+  /** The case key and its version at run start (TB-052); null when the title names no case key or the case has no version then. */
+  caseKey: string | null;
+  caseVersion: number | null;
+  /** The test's numbered `N.` steps, last attempt; null when not recorded or not Playwright, [] when it has none. */
+  steps: ResultStep[] | null;
 }
+
+export interface ResultStep {
+  number: number;
+  title: string;
+  status: "passed" | "failed" | "skipped";
+  durationMs: number;
+  /** Failed steps only: redacted, at most 2,000 characters. */
+  error?: string;
+}
+
+/** A result as saved: the traceability fields are optional (ingest and legacy results have none). */
+export type NewResult = Omit<Result, "seq" | "caseKey" | "caseVersion" | "steps"> & Partial<Pick<Result, "caseKey" | "caseVersion" | "steps">>;
 
 /**
  * The code a hosted run on a GitLab-connected repository used (TB-004, ADR 0008). `phase` follows the run's turn;
@@ -121,6 +156,7 @@ const run = (row: Row): Run => ({
   flaky: row.flaky as number,
   durationMs: row.duration_ms as number,
   options: JSON.parse((row.options as string | null) ?? "{}") as RunOptions,
+  record: row.record ? (JSON.parse(row.record as string) as RunRecord) : null,
 });
 
 /** RUN-<UTC timestamp>-<8 hex>: sortable and readable in folder names. */
@@ -144,11 +180,12 @@ export function createRun(
     createdAt?: string;
     worktree?: string | null;
     options?: RunOptions;
+    record?: RunRecord | null;
   },
 ): Run {
   const id = input.id ?? newRunId();
   db.prepare(
-    "INSERT INTO runs (id, project_id, suite_id, label, target, environment_id, status, rerun_of, case_filter, source, created_at, worktree, options) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO runs (id, project_id, suite_id, label, target, environment_id, status, rerun_of, case_filter, source, created_at, worktree, options, record) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
     id,
     input.projectId,
@@ -163,6 +200,7 @@ export function createRun(
     input.createdAt ?? new Date().toISOString(),
     input.worktree ?? null,
     JSON.stringify(input.options ?? {}),
+    input.record ? JSON.stringify(input.record) : null,
   );
   return getRun(db, id);
 }
@@ -208,14 +246,17 @@ export function updateRunStatus(db: Db, id: string, status: RunStatus, errorCode
 }
 
 /** Stores the final results and summary in one transaction. */
-export function saveResults(db: Db, id: string, results: Omit<Result, "seq">[]) {
+export function saveResults(db: Db, id: string, results: NewResult[]) {
   transaction(db, () => {
     db.prepare("DELETE FROM results WHERE run_id = ?").run(id);
     const insert = db.prepare(
-      "INSERT INTO results (run_id, seq, case_id, title, file, status, duration_ms, retries, flaky, error_code, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO results (run_id, seq, case_id, title, file, status, duration_ms, retries, flaky, error_code, message, case_key, case_version, steps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     results.forEach((item, seq) =>
-      insert.run(id, seq, item.caseId, item.title, item.file, item.status, item.durationMs, item.retries, item.flaky ? 1 : 0, item.errorCode, item.message),
+      insert.run(
+        id, seq, item.caseId, item.title, item.file, item.status, item.durationMs, item.retries, item.flaky ? 1 : 0, item.errorCode, item.message,
+        item.caseKey ?? null, item.caseVersion ?? null, item.steps ? JSON.stringify(item.steps) : null,
+      ),
     );
     const count = (status: string) => results.filter((item) => item.status === status).length;
     db.prepare("UPDATE runs SET total = ?, passed = ?, failed = ?, skipped = ?, flaky = ? WHERE id = ?").run(
@@ -265,6 +306,9 @@ export function listResults(
       flaky: row.flaky === 1,
       errorCode: row.error_code as string | null,
       message: row.message as string | null,
+      caseKey: (row.case_key as string | null) ?? null,
+      caseVersion: (row.case_version as number | null) ?? null,
+      steps: row.steps ? (JSON.parse(row.steps as string) as ResultStep[]) : null,
     })),
   };
 }
@@ -277,6 +321,33 @@ export function allResults(db: Db, runId: string, status?: string) {
     items.push(...page.items);
     if (items.length >= page.total || !page.items.length) return items;
   }
+}
+
+/**
+ * The case page's automated result (TB-052): of the case's project, the newest finished run's result whose case key is
+ * the case's and that has at least one step; the environment is the record's name.
+ */
+export function latestAutomatedResult(db: Db, caseId: string) {
+  const item = db.prepare("SELECT project_id, key FROM cases WHERE id = ?").get(caseId) as { project_id: string; key: string } | undefined;
+  if (!item) throw new NotFoundError("case");
+  const row = db
+    .prepare(
+      `SELECT r.run_id, r.status, r.case_version, r.steps, runs.label, runs.finished_at, json_extract(runs.record, '$.environment.name') AS environment
+         FROM results r JOIN runs ON runs.id = r.run_id
+        WHERE r.case_key = ? AND runs.project_id = ? AND runs.finished_at IS NOT NULL AND r.steps IS NOT NULL AND r.steps <> '[]'
+        ORDER BY runs.created_at DESC, runs.rowid DESC, r.seq LIMIT 1`,
+    )
+    .get(item.key, item.project_id) as Row | undefined;
+  if (!row) return null;
+  return {
+    runId: row.run_id as string,
+    runLabel: row.label as string,
+    finishedAt: row.finished_at as string | null,
+    environment: (row.environment as string | null) ?? null,
+    status: row.status as Result["status"],
+    caseVersion: (row.case_version as number | null) ?? null,
+    steps: JSON.parse(row.steps as string) as ResultStep[],
+  };
 }
 
 /** Keeps the newest MAX_RUN_EVENTS events of a run. */

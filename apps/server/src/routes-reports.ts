@@ -20,7 +20,7 @@ import {
   reportSheets,
   workbook,
 } from "@test-bench/reports";
-import { type ApiContext, Download, isoDate, query, type Route } from "./api.ts";
+import { type ApiContext, Download, isoDate, query, type Route, shownRun, shownSteps } from "./api.ts";
 import { HttpError } from "./http.ts";
 import { buildReportData } from "./report-data.ts";
 import { withoutLink } from "./routes-management.ts";
@@ -61,7 +61,7 @@ async function exportReport(c: ApiContext, target: Target, params: URLSearchPara
   }
   if (target.kind === "run" && (format === "csv" || format === "json")) {
     const run = getRun(c.db, target.runId!);
-    const file = await runReport(format, getProject(c.db, run.projectId).name, [{ ...run, results: allResults(c.db, run.id) }]);
+    const file = await runReport(format, getProject(c.db, run.projectId).name, [{ ...shownRun(c, run), results: shownSteps(c, allResults(c.db, run.id)) }]);
     return new Download(file.buffer, file.type, filename);
   }
 
@@ -74,6 +74,8 @@ async function exportReport(c: ApiContext, target: Target, params: URLSearchPara
     to: isoDate(params.get("to"), "to"),
     release,
     author,
+    shownRecord: (run) => shownRun(c, run).record,
+    shownResults: (results) => shownSteps(c, results),
   });
   let buffer: Buffer;
   if (format === "html") buffer = Buffer.from(renderHtml(target.kind, style, data), "utf8");

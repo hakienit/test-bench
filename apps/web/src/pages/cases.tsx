@@ -25,6 +25,8 @@ import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href, type Location, navigate } from "../router";
 import { ago, runTag } from "../run-ui";
+import { environmentName, needsConfirmation, ProductionConfirm } from "../production-confirm";
+import { AutomatedSummary, StepStatus, storedSteps, useCaseAutomated } from "./case-automated";
 import { CaseDialog, Requirements, TraceabilityView } from "./case-forms";
 import { OfflineBanner, useShareStatus } from "./share";
 import { LineBlock } from "./step-table";
@@ -411,11 +413,16 @@ function CaseDrawer({
   const { hosted, can } = useMe();
   const [message, setMessage] = useState<{ ok: boolean; text: string; runId?: string }>();
   const [deleting, setDeleting] = useState(false);
+  // The production environment of the suite whose name must be typed before the case runs.
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const automated = useCaseAutomated(item?.id);
+  const automatedSteps = storedSteps(automated.data);
   useEffect(() => setMessage(undefined), [openKey]);
   const suite = entry && suites.data?.find((candidate) => candidate.kind === "playwright" && candidate.name === entry.suite);
   const runnable = suite && /^[A-Z][A-Z0-9]{0,9}(?:-[A-Z0-9]{1,12}){0,2}[a-z]?$/.test(entry!.key);
   const [tone, word] = entry ? lastResult(entry) : (["neutral", ""] as [BadgeTone, string]);
   const flips = entry?.flips ?? 0;
+  const queued = (run: { id: string; label: string }) => setMessage({ ok: true, text: `Queued ${run.label}.`, runId: run.id });
 
   return (
     <Dialog title={openKey ?? "Case"} placement="drawer" isOpen={isOpen} onOpenChange={(value) => !value && onClose()}>
@@ -529,12 +536,14 @@ function CaseDrawer({
                     {step.data && <span className="block text-fg-muted">Test data: {step.data}</span>}
                     <span className="block text-fg-muted">Expected: {step.expected}</span>
                   </span>
+                  <StepStatus step={automatedSteps.get(step.number)} />
                 </li>
               ))}
             </ol>
           ) : (
             <p className="text-fg-muted">{entry.source === "auto" ? "Automated only: the steps live in the spec file." : "No steps written yet."}</p>
           )}
+          <AutomatedSummary result={automated.data} error={automated.error} version={item?.version} stepNumbers={item?.steps.map((step) => step.number) ?? []} />
           {item && <LineBlock title="Postconditions" lines={item.postconditions} />}
           <SectionLabel>Last 10 runs · oldest → newest</SectionLabel>
           {entry.history.length ? (
@@ -570,10 +579,13 @@ function CaseDrawer({
             {runnable && can(projectId, "runs.start") && (
               <Button
                 onPress={() =>
-                  runsApi.start(suite!.id, { caseIds: [entry.key] }).then(
-                    (run) => setMessage({ ok: true, text: `Queued ${run.label}.`, runId: run.id }),
-                    (error) => setMessage({ ok: false, text: errorMessage(error, hosted) }),
-                  )
+                  runsApi.start(suite!.id, { caseIds: [entry.key] }).then(queued, async (error) => {
+                    // A production environment answers 409; ask for its name, then start again with the confirmation.
+                    // The 409 carries no ID: the retry confirms with the suite's environment.
+                    const name = needsConfirmation(error) ? await environmentName(projectId, suite!.environmentId) : null;
+                    if (name === null) setMessage({ ok: false, text: errorMessage(error, hosted) });
+                    else setConfirming(name);
+                  })
                 }
               >
                 <Play aria-hidden="true" />
@@ -605,6 +617,13 @@ function CaseDrawer({
               </Button>
             )}
           </div>
+          <ProductionConfirm
+            environment={confirming}
+            title="Run on production?"
+            confirmLabel="Run this case"
+            onConfirm={() => runsApi.start(suite!.id, { caseIds: [entry.key], confirmProduction: suite!.environmentId ?? undefined }).then(queued)}
+            onClose={() => setConfirming(null)}
+          />
           <ConfirmDialog
             title={"Delete " + entry.key + "?"}
             body="Its versions are deleted too. A case that is in a cycle cannot be deleted; mark it deprecated instead."

@@ -85,6 +85,8 @@ const EXPECTED: Record<string, string> = {
   "DELETE cycles/:id/artifacts/:id": "manual.execute",
   "GET artifacts/:id": "view-internal",
   "POST artifacts/:id/open": "view-internal",
+  // TB-052 AC43 (052a part): the case page's automated steps need no new rule line; reading is `view`.
+  "GET cases/:id/automated": "view",
 };
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {

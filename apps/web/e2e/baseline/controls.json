@@ -618,6 +618,7 @@
       "buttons": [
         "Project actions",
         "Add environment",
+        "Edit environment staging",
         "Delete environment staging"
       ],
       "links": []
@@ -1392,6 +1393,7 @@
       "buttons": [
         "Project actions",
         "Add environment",
+        "Edit environment staging",
         "Delete environment staging"
       ],
       "links": []

@@ -21,6 +21,7 @@ export {
   parseCtrf,
   parseLighthouseManifest,
   type ProgressEvent,
+  type ResultStep,
   sanitizeEvent,
 } from "./results.ts";
 export { MAX_REPORT_BYTES, parseJunit, parseResultFile } from "./junit.ts";

@@ -22,11 +22,16 @@ import {
   listRuns,
   previousRun,
   projectDashboard,
+  type Result,
   type Run,
+  type RunRecord,
   runGate,
   traceability,
 } from "@test-bench/core";
 import type { FailureCategory, HistoryMark, ReportData, ReportKind, ReportRun, RunDetail } from "@test-bench/reports";
+
+/** A run record as an account may read it: an external account has the environment name only and no version or commit. */
+type ShownRecord = Omit<Partial<RunRecord>, "environment"> & { environment?: Partial<NonNullable<RunRecord["environment"]>> | null };
 
 export interface ReportRequest {
   projectId: string;
@@ -39,6 +44,10 @@ export interface ReportRequest {
   release?: string | null;
   author?: string | null;
   now?: Date;
+  /** The run record as the exporting account may read it (shownRun); without it the record is shown as stored. */
+  shownRecord?: (run: Run) => ShownRecord | null;
+  /** The run's results as the exporting account may read them (step error text is withheld from external accounts). */
+  shownResults?: (results: Result[]) => Result[];
 }
 
 const baseKey = (caseId: string) => caseId.replace(/-[A-F0-9]{6}$/, "");
@@ -98,15 +107,38 @@ function triageCategories(db: Db, projectId: string): Map<string, FailureCategor
   return map;
 }
 
-function runDetail(db: Db, runId: string): RunDetail {
+/** Display text of the recorded app version and test commit; undefined: the account may not read it. */
+function versionText(value: ShownRecord["appVersion"]) {
+  if (value === undefined) return null;
+  if (value === null) return "not recorded";
+  if (value === "not-exposed") return "not exposed";
+  if (value === "unknown") return value;
+  return [value.version, value.commit && `(${value.commit})`].filter(Boolean).join(" ") || "unknown";
+}
+
+function commitText(value: ShownRecord["testCommit"]) {
+  if (value === undefined) return null;
+  if (value === null) return "not recorded";
+  return value === "unknown" ? value : value.sha + (value.dirty ? " (uncommitted changes)" : "");
+}
+
+function runDetail(db: Db, runId: string, shownRecord: ReportRequest["shownRecord"], shownResults: ReportRequest["shownResults"]): RunDetail {
   const run = getRun(db, runId);
-  const results = allResults(db, runId);
+  const record = shownRecord ? shownRecord(run) : run.record;
+  const results = shownResults ? shownResults(allResults(db, runId)) : allResults(db, runId);
   const previous = previousRun(db, run);
   const comparison = compareRun(db, runId);
   const gate = run.status === "failed" || run.status === "passed" ? runGate(db, runId) : null;
   return {
     ...toRun(db, run),
-    results: results.map((x) => ({ caseId: x.caseId, title: x.title, status: x.status, flaky: x.flaky, retries: x.retries, durationMs: x.durationMs, message: x.message ?? x.errorCode })),
+    // The environment as the run used it, kept when it is renamed or deleted; runs before TB-052 have none.
+    environment: record?.environment?.name ?? environmentName(db, run.environmentId),
+    baseUrl: record?.environment?.baseUrl ?? null,
+    production: record?.environment?.production ?? null,
+    appVersion: record ? versionText(record.appVersion) : "not recorded",
+    testCommit: record ? commitText(record.testCommit) : "not recorded",
+    notFound: record?.notFound ?? [],
+    results: results.map((x) => ({ caseId: x.caseId, title: x.title, status: x.status, flaky: x.flaky, retries: x.retries, durationMs: x.durationMs, message: x.message ?? x.errorCode, caseKey: x.caseKey, caseVersion: x.caseVersion, steps: x.steps })),
     previous: previous ? { passed: previous.passed, total: previous.total } : null,
     newFailures: comparison.newFailures.map((x) => x.caseId),
     recovered: comparison.recovered.map((x) => x.caseId),
@@ -262,7 +294,7 @@ export function buildReportData(db: Db, request: ReportRequest): ReportData {
       })
     : [];
 
-  const run = request.runId ? runDetail(db, request.runId) : null;
+  const run = request.runId ? runDetail(db, request.runId, request.shownRecord, request.shownResults) : null;
   if (run) {
     const previous = previousRun(db, getRun(db, run.id));
     const before = new Map(previous ? allResults(db, previous.id).map((x) => [x.caseId, x.durationMs]) : []);

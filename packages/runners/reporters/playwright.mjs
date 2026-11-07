@@ -5,6 +5,9 @@ const FAILED = new Set(["failed", "timedOut", "interrupted"]);
 const MAX_ERROR = 16 * 1024;
 // The runner reads the report up to 20 MB: error texts stop at 8 MB so the results always fit.
 const MAX_ERRORS = 8 * 1024 * 1024;
+// A test.step titled "N. ..." is the case's step N (ADR 0036); the runner bounds and checks them again.
+const NUMBERED = /^(\d{1,3})\.\s+(.+)$/;
+const MAX_STEPS = 100;
 
 const outcome = (status) => (FAILED.has(status) ? "failed" : status === "skipped" ? "skipped" : "passed");
 
@@ -31,6 +34,15 @@ function attachments(list) {
     .slice(0, 20);
 }
 
+/** A numbered test.step with no test.step around it; pw:api and expect calls inside it fail it through their error. */
+function numbered(step) {
+  if (step.category !== "test.step") return null;
+  for (let parent = step.parent; parent; parent = parent.parent) if (parent.category === "test.step") return null;
+  const match = NUMBERED.exec(step.title ?? "");
+  const number = match ? Number(match[1]) : 0;
+  return number >= 1 && number <= 500 ? { number, title: sanitizeTitle(match[2]) ?? "untitled" } : null;
+}
+
 function errorCode(status) {
   if (status === "timedOut") return "test-timeout";
   if (status === "interrupted") return "test-interrupted";
@@ -46,6 +58,8 @@ export default class TestBenchPlaywrightReporter {
   ids = new Map();
   last = new Map();
   attempts = new Map();
+  /** Per attempt (Playwright's result object): its numbered steps in the order they began. */
+  steps = new WeakMap();
   errorBytes = 0;
 
   onBegin(_config, suite) {
@@ -72,6 +86,28 @@ export default class TestBenchPlaywrightReporter {
 
   onTestBegin(test, result) {
     emit({ code: "test-started", ...this.details(test), attempt: (result.retry ?? 0) + 1 });
+  }
+
+  onStepBegin(_test, result, step) {
+    const found = numbered(step);
+    if (!found) return;
+    const list = this.steps.get(result) ?? [];
+    this.steps.set(result, list);
+    // A step still open when the test ends was reached and did not finish: failed.
+    if (list.length < MAX_STEPS) list.push({ step, number: found.number, title: found.title, status: "failed", durationMs: 0 });
+  }
+
+  onStepEnd(_test, result, step) {
+    const entry = this.steps.get(result)?.find((item) => item.step === step);
+    if (!entry) return;
+    entry.durationMs = Math.max(0, Math.round(step.duration ?? 0));
+    if (step.error) {
+      const error = typeof step.error.message === "string" ? step.error.message.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").slice(0, MAX_ERROR) : "";
+      if (error && this.errorBytes + error.length <= MAX_ERRORS) {
+        this.errorBytes += error.length;
+        entry.error = error;
+      }
+    } else entry.status = step.annotations?.some((item) => item.type === "skip") ? "skipped" : "passed";
   }
 
   onTestEnd(test, result) {
@@ -109,7 +145,13 @@ export default class TestBenchPlaywrightReporter {
         retries: result.retry ?? 0,
         flaky: status === "passed" && (result.retry ?? 0) > 0,
         message: status === "failed" ? sanitizeMessage(result.error?.message) : undefined,
-        extra: { caseId: this.ids.get(test.id), errorCode: errorCode(result.status), attempts: this.attempts.get(test.id) ?? [] },
+        extra: {
+          caseId: this.ids.get(test.id),
+          errorCode: errorCode(result.status),
+          attempts: this.attempts.get(test.id) ?? [],
+          // The last attempt's steps: the one the result's status comes from.
+          steps: (this.steps.get(result) ?? []).map(({ step: _step, ...item }) => item),
+        },
       };
     });
     writeCtrf("playwright", tests, this.start, Date.now());

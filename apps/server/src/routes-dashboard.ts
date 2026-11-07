@@ -1,6 +1,6 @@
 import { catalog, getProject, InputError, getRun, isFlaky, neverRun, projectDashboard, projectSummary, type Run, search } from "@test-bench/core";
 import { visibleProjects } from "./access.ts";
-import { query, type Route } from "./api.ts";
+import { query, type Route, shownRun } from "./api.ts";
 
 const ID = "([0-9a-f-]{36})";
 
@@ -39,8 +39,8 @@ export const dashboardRoutes: Route[] = [
       const row = c.db.prepare("SELECT id FROM runs WHERE status = 'running' ORDER BY started_at DESC LIMIT 1").get() as { id: string } | undefined;
       const active = row ? getRun(c.db, row.id) : null;
       return {
-        active: active && shown(active) ? { ...active, progress: c.runs.progress(active.id) } : null,
-        queued: c.runs.queued().map((id) => getRun(c.db, id)).filter(shown),
+        active: active && shown(active) ? { ...shownRun(c, active), progress: c.runs.progress(active.id) } : null,
+        queued: c.runs.queued().map((id) => getRun(c.db, id)).filter(shown).map((run) => shownRun(c, run)),
       };
     },
   ],

@@ -12,6 +12,18 @@ export interface CaseResult {
   message: string | null;
   /** Every attempt of a Playwright test (TB-059); left out by the other tools. */
   attempts?: Attempt[];
+  /** Numbered test.steps of the last attempt (TB-052, ADR 0036): [] for a Playwright test without them; left out by the other tools. */
+  steps?: ResultStep[];
+}
+
+/** A test.step titled "N. ...": the case's step N. */
+export interface ResultStep {
+  number: number;
+  title: string;
+  status: CaseStatus;
+  durationMs: number;
+  /** Failed steps only: the redacted error message, at most 2000 characters. */
+  error?: string;
 }
 
 /** One try of a test. Attachment paths are relative to the run's artifacts folder; the server still checks every one. */
@@ -34,9 +46,13 @@ export interface ProgressEvent {
   total?: number | null;
   attempt?: number;
   retrying?: boolean;
+  /** app-version (ADR 0035): what the version URL reported, or unknown. */
+  version?: string;
+  commit?: string;
+  unknown?: boolean;
 }
 
-const EVENT_CODES = new Set(["runner-started", "tests-collected", "test-started", "test-finished"]);
+const EVENT_CODES = new Set(["runner-started", "tests-collected", "test-started", "test-finished", "config-invalid", "app-version"]);
 const CASE_ID = /^(?:[A-Z]{1,8}\d{2}[a-z]?|[A-Z][A-Z0-9]{0,9}(?:-[A-Z0-9]{1,12}){1,2}|CASE-[A-F0-9]{12})(?:-[A-F0-9]{6})?$/;
 export const ERROR_CODES = new Set(["assertion-failed", "test-timeout", "test-interrupted"]);
 
@@ -50,6 +66,14 @@ export function sanitizeEvent(raw: unknown): ProgressEvent | null {
   if (!raw || typeof raw !== "object") return null;
   const event = raw as Record<string, unknown>;
   if (typeof event.code !== "string" || !EVENT_CODES.has(event.code)) return null;
+  // Never a message: the reason stays in the redacted log.
+  if (event.code === "config-invalid") return { code: event.code };
+  if (event.code === "app-version") {
+    // The wrapper cuts values to 100 characters; a longer one did not come from it and is dropped.
+    const value = (raw: unknown) => (typeof raw === "string" && raw.length <= 100 ? text(raw, 100)?.trim() || undefined : undefined);
+    const [version, commit] = [value(event.version), value(event.commit)];
+    return version || commit ? { code: event.code, ...(version ? { version } : {}), ...(commit ? { commit } : {}) } : { code: event.code, unknown: true };
+  }
   const caseId = typeof event.caseId === "string" && CASE_ID.test(event.caseId) ? event.caseId : undefined;
   return {
     code: event.code,
@@ -100,6 +124,28 @@ function attempts(value: unknown): Attempt[] | undefined {
   });
 }
 
+const MAX_STEP_ERROR = 2000;
+
+/** Numbered steps as the Playwright reporter wrote them; the report was redacted before this cut. */
+function steps(value: unknown): ResultStep[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.slice(0, 100).flatMap((raw): ResultStep[] => {
+    const item = (raw ?? {}) as Record<string, unknown>;
+    const { number, status } = item;
+    if (typeof number !== "number" || !Number.isInteger(number) || number < 1 || number > 500) return [];
+    if (status !== "passed" && status !== "failed" && status !== "skipped") return [];
+    const title = text(item.title, 240);
+    if (!title) return [];
+    const step: ResultStep = { number, title, status, durationMs: count(item.durationMs) ?? 0 };
+    const error =
+      status === "failed" && typeof item.error === "string"
+        ? item.error.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "").slice(0, MAX_STEP_ERROR)
+        : "";
+    if (error.trim()) step.error = error;
+    return [step];
+  });
+}
+
 /** Reads a CTRF report (ours or any tool's) into case results. Unknown statuses count as skipped. */
 export function parseCtrf(source: unknown): CaseResult[] {
   const tests = (source as { results?: { tests?: unknown } })?.results?.tests;
@@ -110,8 +156,10 @@ export function parseCtrf(source: unknown): CaseResult[] {
     const status: CaseStatus = raw.status === "passed" || raw.status === "failed" ? raw.status : "skipped";
     const errorCode = ERROR_CODES.has(extra.errorCode as string) ? (extra.errorCode as string) : status === "failed" ? "assertion-failed" : null;
     const tries = attempts(extra.attempts);
+    const numbered = steps(extra.steps);
     return {
       ...(tries ? { attempts: tries } : {}),
+      ...(numbered ? { steps: numbered } : {}),
       caseId: typeof extra.caseId === "string" && CASE_ID.test(extra.caseId) ? extra.caseId : "CASE-" + String(index).padStart(12, "0"),
       title: text(raw.name, 240) ?? "unknown",
       file: text(raw.filePath, 500) ?? null,

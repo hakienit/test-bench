@@ -56,8 +56,37 @@ export interface ReportRun {
   target: string | null;
 }
 
+/** A numbered step of an automated test, as the run recorded it (errors of failed steps are redacted already). */
+export interface ResultStep {
+  number: number;
+  title: string;
+  status: string;
+  durationMs: number;
+  error?: string;
+}
+
 export interface RunDetail extends ReportRun {
-  results: Array<{ caseId: string; title: string; status: string; flaky: boolean; retries: number; durationMs: number; message: string | null }>;
+  /** The run record as the account exporting may read it (TB-052): null where it is withheld or the run has none. */
+  baseUrl: string | null;
+  production: boolean | null;
+  /** Display text: the version, "unknown", "not exposed" or "not recorded"; null when withheld from the account. */
+  appVersion: string | null;
+  /** Display text: the commit, plus " (uncommitted changes)", "unknown" or "not recorded"; null when withheld from the account. */
+  testCommit: string | null;
+  /** Requested case keys that matched no test. */
+  notFound: string[];
+  results: Array<{
+    caseId: string;
+    title: string;
+    status: string;
+    flaky: boolean;
+    retries: number;
+    durationMs: number;
+    message: string | null;
+    caseKey?: string | null;
+    caseVersion?: number | null;
+    steps?: ResultStep[] | null;
+  }>;
   previous: { passed: number; total: number } | null;
   newFailures: string[];
   recovered: string[];

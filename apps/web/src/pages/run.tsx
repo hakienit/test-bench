@@ -30,7 +30,9 @@ import { ExportDialog } from "../export-dialog";
 import { shortcutsOn } from "../shell/shortcuts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
+import { environmentName, needsConfirmation, ProductionConfirm } from "../production-confirm";
 import { Evidence, VisualDiffs } from "./run-evidence";
+import { RunRecordPanel, StepList } from "./run-record";
 import { href, navigate } from "../router";
 import { ago, CodeWarnings, duration, runTag, usePolling } from "../run-ui";
 
@@ -90,11 +92,20 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
     if (!VIEWS.find((known) => known === tab) && data.failed > 0) setView("errors");
   }, [data?.status]);
 
+  // A rerun on a production environment answers 409; the box asks for the name, then asks again with the confirmation.
+  const [confirming, setConfirming] = useState<string | null>(null);
   const rerun = () =>
     runsApi.rerunFailed(runId).then(
       (next) => navigate("runs/" + next.id),
-      (error) => setFailure(errorMessage(error, hosted)),
+      async (error) => {
+        // The retry confirms with the ID of the previous run's environment; the 409 carries none.
+        if (!needsConfirmation(error) || !data?.environmentId) return setFailure(errorMessage(error, hosted));
+        const name = (await environmentName(data.projectId, data.environmentId)) ?? (data.record?.environment && "name" in data.record.environment ? data.record.environment.name : null);
+        if (name === null) setFailure(errorMessage(error, hosted));
+        else setConfirming(name);
+      },
     );
+  const rerunConfirmed = () => runsApi.rerunFailed(runId, data?.environmentId ?? undefined).then((next) => navigate("runs/" + next.id));
 
   // f failed, x flaky, a all; l toggles Follow; Ctrl+Enter on Errors reruns the failures.
   useEffect(() => {
@@ -209,6 +220,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
           <div className="grid min-h-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
             <LiveCases events={events.data ?? []} filter={filter} queued={counts.queued} />
             <div className="flex flex-col gap-3">
+              <RunRecordPanel record={data.record} />
               <Layers run={data} events={events.data ?? []} />
               <Log events={events.data ?? []} follow={follow} onFollow={setFollow} compact />
             </div>
@@ -217,6 +229,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
           <div className="grid min-h-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
             <Results run={data} filter={filter} compact onDefect={setDefect} onQuarantine={setQuarantine} />
             <div className="flex flex-col gap-3">
+              <RunRecordPanel record={data.record} />
               <Layers run={data} events={events.data ?? []} />
               <Changes runId={runId} />
             </div>
@@ -232,6 +245,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
       {view === "log" && <Log events={events.data ?? []} follow={follow} onFollow={setFollow} />}
       {view === "evidence" && <Evidence key={runId} runId={runId} status={data.status} />}
 
+      <ProductionConfirm environment={confirming} title="Rerun on production?" confirmLabel="Rerun failed" onConfirm={rerunConfirmed} onClose={() => setConfirming(null)} />
       <DefectDialog projectId={data.projectId} runId={runId} item={defect} onClose={() => setDefect(null)} />
       <QuarantineDialog projectId={data.projectId} caseId={quarantine} onClose={() => setQuarantine(null)} onSaved={() => setGateVersion((value) => value + 1)} />
     </>
@@ -312,6 +326,7 @@ function Header({
             </Badge>
           )}
           {run.source === "legacy" && <Badge>Imported</Badge>}
+          {run.record?.environment && "production" in run.record.environment && run.record.environment.production && <Badge tone="warning">Production</Badge>}
           {gate.data && run.status === "failed" && (
             <Badge tone={gate.data.passed ? "success" : "danger"}>
               {gate.data.passed ? "Gate passes with quarantine" : `Gate: ${gate.data.blockingFailures} blocking`}
@@ -673,6 +688,7 @@ function Results({
                         passed on retry {item.retries}
                       </div>
                     )}
+                    {item.steps?.length ? <StepList steps={item.steps} /> : null}
                   </td>
                   <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">{item.durationMs ? duration(item.durationMs) : "—"}</td>
                   <td className="border-b border-border px-2.5 py-1 text-right">

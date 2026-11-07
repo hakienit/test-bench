@@ -18,6 +18,10 @@ export interface Environment {
   name: string;
   baseUrl: string;
   allowedOrigins: string[];
+  /** Runs on it need an explicit confirmation; AI runs never reach it (ADR 0034). */
+  production: boolean;
+  /** Read once by a Playwright run before its tests for the app version (TB-052); on an allowed origin. */
+  versionUrl: string | null;
 }
 
 export interface Repository {
@@ -47,6 +51,8 @@ const environment = (row: Row): Environment => ({
   name: row.name!,
   baseUrl: row.base_url!,
   allowedOrigins: JSON.parse(row.allowed_origins!),
+  production: (row.production as unknown) === 1,
+  versionUrl: row.version_url ?? null,
 });
 
 const repository = (row: Row): Repository => ({
@@ -143,11 +149,22 @@ function environmentFields(input: Record<string, unknown>) {
   const allowed = origins(input.allowedOrigins ?? [], "allowedOrigins");
   // The base URL's own origin is always allowed; other origins must be listed explicitly.
   const origin = new URL(baseUrl).origin;
-  return {
-    name: text(input.name, "name", 40),
-    baseUrl,
-    allowedOrigins: allowed.includes(origin) ? allowed : [origin, ...allowed],
-  };
+  const allowedOrigins = allowed.includes(origin) ? allowed : [origin, ...allowed];
+  const name = text(input.name, "name", 40);
+  const production = input.production ?? false;
+  if (typeof production !== "boolean") throw new InputError("production", "invalid");
+  let versionUrl: string | null = null;
+  if (input.versionUrl !== undefined && input.versionUrl !== null) {
+    if (typeof input.versionUrl !== "string" || input.versionUrl.length > 2000) throw new InputError("versionUrl", "invalid");
+    try {
+      versionUrl = httpUrl(input.versionUrl, "versionUrl");
+    } catch {
+      throw new InputError("versionUrl", "invalid");
+    }
+    // Checked on the merged origins, so removing the origin a version URL uses is refused too.
+    if (!allowedOrigins.includes(new URL(versionUrl).origin)) throw new InputError("versionUrl", "origin-not-allowed");
+  }
+  return { name, baseUrl, allowedOrigins, production, versionUrl };
 }
 
 export function createEnvironment(db: Db, projectId: string, input: Record<string, unknown>): Environment {
@@ -158,12 +175,12 @@ export function createEnvironment(db: Db, projectId: string, input: Record<strin
     () =>
       db
         .prepare(
-          "INSERT INTO environments (id, project_id, name, base_url, allowed_origins, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO environments (id, project_id, name, base_url, allowed_origins, production, version_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(id, projectId, fields.name, fields.baseUrl, JSON.stringify(fields.allowedOrigins), new Date().toISOString()),
+        .run(id, projectId, fields.name, fields.baseUrl, JSON.stringify(fields.allowedOrigins), fields.production ? 1 : 0, fields.versionUrl, new Date().toISOString()),
     "name",
   );
-  audit(db, "environment.create", id, { projectId, name: fields.name });
+  audit(db, "environment.create", id, { projectId, name: fields.name, production: fields.production });
   return getEnvironment(db, id);
 }
 
@@ -173,11 +190,11 @@ export function updateEnvironment(db: Db, id: string, input: Record<string, unkn
   unique(
     () =>
       db
-        .prepare("UPDATE environments SET name = ?, base_url = ?, allowed_origins = ? WHERE id = ?")
-        .run(fields.name, fields.baseUrl, JSON.stringify(fields.allowedOrigins), id),
+        .prepare("UPDATE environments SET name = ?, base_url = ?, allowed_origins = ?, production = ?, version_url = ? WHERE id = ?")
+        .run(fields.name, fields.baseUrl, JSON.stringify(fields.allowedOrigins), fields.production ? 1 : 0, fields.versionUrl, id),
     "name",
   );
-  audit(db, "environment.update", id, { projectId: current.projectId, name: fields.name });
+  audit(db, "environment.update", id, { projectId: current.projectId, name: fields.name, production: fields.production });
   return getEnvironment(db, id);
 }
 

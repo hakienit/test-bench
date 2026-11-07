@@ -128,11 +128,30 @@ export function formalDocument(kind: ReportKind, d: ReportData, f: Facts): Forma
         },
       },
     ]);
+    // What the run ran on; a value withheld from the account (null) has no row.
+    const trace: FormalCell[][] = [
+      ["Environment", r.environment ?? "—"],
+      ...(r.baseUrl === null ? [] : [["Base URL", r.baseUrl]]),
+      ...(r.production === null ? [] : [["Production", r.production ? "yes" : "no"]]),
+      ...(r.appVersion === null ? [] : [["App version", r.appVersion]]),
+      ...(r.testCommit === null ? [] : [["Test commit", r.testCommit]]),
+      ...(r.notFound.length ? [["Requested cases not found", r.notFound.join(", ")]] : []),
+    ];
+    sec("Traceability", [{ table: { caption: "Environment and test code", head: ["Field", "Value"], rows: trace } }]);
     sec("Results", [
       { figure: { html: `<div style="display:flex;gap:18px;align-items:center">${donut(parts, "Outcome", 120)}${legend(parts)}</div>`, caption: "Outcome", fallback: { head: ["Outcome", "Cases"], rows: parts.map((x) => [x.label, x.value]) } } },
       { p: `Pass rate ${pctText(r.passed, r.total)}${r.previous ? `; the previous full run passed ${pctText(r.previous.passed, r.previous.total)}` : ""}. New failures: ${r.newFailures.join(", ") || "none"}. Recovered: ${r.recovered.join(", ") || "none"}.` },
     ]);
     sec("Failures", p.groups.length ? p.groups.flatMap((g): Block[] => [{ h3: `${g.signature} (${g.cases.length})` }, { mono: g.message ?? "" }, { p: `Cases: ${g.cases.join(", ")}. Classification: ${CATEGORY[g.category][0]}.` }]) : [{ p: "No case failed." }]);
+    const failedResults = r.results.filter((x) => x.status === "failed");
+    sec("Failed case details", failedResults.length ? [
+      ...failedResults.slice(0, 50).flatMap((x): Block[] => [
+        { h3: x.caseId },
+        { p: x.caseKey ? `Case ${x.caseKey}${x.caseVersion == null ? "" : ", version " + x.caseVersion}.` : "No case key in the test title." },
+        { table: { caption: "", head: ["#", "Step", "Status", "Error"], rows: (x.steps ?? []).map((s) => [s.number, s.title, { status: s.status }, s.error ?? "—"]), empty: !x.steps ? "Steps were not recorded." : "The test has no numbered steps." } },
+      ]),
+      ...(failedResults.length > 50 ? [{ p: `${failedResults.length - 50} more failed cases are not detailed here.` } satisfies Block] : []),
+    ] : [{ p: "No case failed." }]);
     sec("Flaky cases", [{ table: { caption: "Passed only on a retry", head: ["Case", "Title", "Retries"], rows: p.flakyResults.map((x) => [x.caseId, x.title, x.retries]), empty: "No flaky case in this run." } }]);
     sec("All results", [
       { table: { caption: "Cases that did not simply pass", head: ["Case", "Title", "Status", "Duration"], rows: r.results.filter((x) => x.status !== "passed" || x.flaky).map((x) => [x.caseId, x.title, { status: x.flaky ? "flaky" : x.status }, duration(x.durationMs)]), empty: "Every case passed." } },

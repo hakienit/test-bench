@@ -284,6 +284,21 @@ async function readLogs(): Promise<Logged[]> {
   return out;
 }
 const gits = async () => (await readLogs()).filter((entry) => entry.kind === "git");
+/**
+ * TB-052: a run on a local folder reads its test commit with two read-only git calls, the last two of the log (rev-parse HEAD,
+ * status --porcelain), with no ssh command and no agent socket. Checks them and returns the calls before them.
+ */
+function withoutRunCommit(calls: Logged[]): Logged[] {
+  const [head, status] = calls.slice(-2);
+  assert.ok(head && status, "the run read its test commit");
+  assert.deepEqual([subcommand(head.argv), head.argv.at(-1)], ["rev-parse", "HEAD"]);
+  assert.deepEqual([subcommand(status.argv), status.argv.includes("--porcelain=v1")], ["status", true]);
+  for (const call of [head, status]) {
+    assert.ok(!("SSH_AUTH_SOCK" in call.env) && !("GIT_SSH_COMMAND" in call.env), "the run's own git calls have no ssh and no socket");
+    assert.equal(call.env.GIT_ALLOW_PROTOCOL, "ssh");
+  }
+  return calls.slice(0, -2);
+}
 const ssh = async () => (await readLogs()).filter((entry) => entry.kind === "ssh" && entry.host !== "version");
 /** git's own subcommand: the first argument that is not a `-c name=value` pair. */
 function subcommand(argv: string[]): string {
@@ -2100,7 +2115,7 @@ ac("TB-043 AC18: an update runs only git (and the two version checks) with the k
   await c.remote.push({ "added.txt": "new\n" });
   await clearLogs();
   await runOn(c);
-  const calls = await gits();
+  const calls = withoutRunCommit(await gits());
   const kinds = new Set(calls.map((call) => subcommand(call.argv)));
   for (const kind of ["--version", "rev-parse", "status", "fetch", "merge"]) assert.ok(kinds.has(kind), kind + " did not run");
   for (const call of calls) {
@@ -2135,7 +2150,7 @@ ac("TB-043 AC18: the agent socket reaches only the git children of an update (an
   await clearLogs();
   const run = await runOn(c);
   assert.equal(run.code.updateReason, null, JSON.stringify(run.code));
-  const calls = await gits();
+  const calls = withoutRunCommit(await gits());
   assert.ok(calls.some((call) => subcommand(call.argv) === "fetch"), "an update ran");
   for (const call of calls) {
     if (subcommand(call.argv) === "--version") assert.ok(!("SSH_AUTH_SOCK" in call.env), "the version probe gets no socket");
@@ -2218,7 +2233,9 @@ ac("TB-043 AC21: a hand-made repository starts no git process at app start or at
   }, 60_000);
   assert.ok(!run.code, "no code: nothing was updated");
   assert.equal((await readFile(join(suiteOut(), "hand-made"), "utf8")).split("\n").filter(Boolean).length, 1, "the suite's command ran");
-  assert.deepEqual(await readLogs(), [], "no git, ssh or other process started, at start or at the run");
+  // TB-052: nothing but the run's own two read-only git calls for its test commit; no update, no ssh, no other process.
+  assert.deepEqual(withoutRunCommit(await gits()), [], "no git beyond the run's test commit, at start or at the run");
+  assert.equal((await readLogs()).length, 2, "no ssh or other process started");
   assert.equal(r.sqlite((db) => (db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'repository.update'").get() as { n: number }).n), 0, "no update entry");
 });
 

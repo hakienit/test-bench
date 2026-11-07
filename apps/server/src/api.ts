@@ -13,8 +13,10 @@ import {
   listResults,
   listRuns,
   listSuites,
+  type ResultStep,
   type Run,
   runCodes,
+  type RunRecord,
   updateSuite,
   createProject,
   type Db,
@@ -134,7 +136,8 @@ export function isoDate(value: string | null, field: string): string | undefined
   return new Date(value).toISOString();
 }
 
-function overview(db: Db, visible: Set<string> | null) {
+function overview(c: ApiContext, visible: Set<string> | null) {
+  const db = c.db;
   const latest = db
     .prepare(
       `SELECT r.* FROM runs r
@@ -148,7 +151,7 @@ function overview(db: Db, visible: Set<string> | null) {
     project,
     suites: listSuites(db, project.id).map((suite) => {
       const run = latest.find((row) => row.suite_id === suite.id);
-      return { suite: { id: suite.id, name: suite.name, kind: suite.kind }, latestRun: run ? getRun(db, run.id as string) : null };
+      return { suite: { id: suite.id, name: suite.name, kind: suite.kind }, latestRun: run ? shownRun(c, getRun(db, run.id as string)) : null };
     }),
   }));
 }
@@ -158,17 +161,49 @@ function overview(db: Db, visible: Set<string> | null) {
  * the repository's commit. Local runs of a clone made by Test Bench carry theirs as stored (TB-043). Every other run is
  * returned as it was.
  */
-function withCode<T extends Run>(c: ApiContext, runs: T[]): T[] {
+function withCode(c: ApiContext, runs: Run[]) {
   const codes = runCodes(c.db, runs.map((run) => run.id));
   if (!c.user) return runs.map((run) => (codes.has(run.id) ? { ...run, code: codes.get(run.id) } : run));
   const members = new Map<string, boolean>();
   return runs.map((run) => {
-    const code = codes.get(run.id);
-    if (!code) return run;
     if (!members.has(run.projectId)) members.set(run.projectId, isMember(c, run.projectId));
+    const member = members.get(run.projectId)!;
+    const shown = { ...run, record: shownRecord(c, run.record, member) };
+    const code = codes.get(run.id);
+    if (!code) return shown;
     const { commit, ...rest } = code;
-    return { ...run, code: members.get(run.projectId) ? code : rest };
+    return { ...shown, code: member ? code : rest };
   });
+}
+
+/**
+ * The run record as the account may read it (TB-052): an external account sees the environment's name only (no base
+ * URL, production flag or app version); the test commit shows only to those who see the run code's commit (isMember).
+ */
+function shownRecord(c: ApiContext, record: RunRecord | null, member: boolean) {
+  if (!record || !c.user) return record;
+  const { environment, appVersion, testCommit, ...rest } = record;
+  const external = c.user.kind === "external";
+  return {
+    ...rest,
+    environment: environment && (external ? { name: environment.name } : environment),
+    ...(external ? {} : { appVersion }),
+    ...(member ? { testCommit } : {}),
+  };
+}
+
+/** A run outside the run routes (overview, live, exports) with its record as the account may read it. */
+export function shownRun(c: ApiContext, run: Run) {
+  return { ...run, record: shownRecord(c, run.record, isMember(c, run.projectId)) };
+}
+
+/**
+ * Results as the account may read them (TB-052): an external account gets step titles and statuses but not a step's
+ * error text, which is raw tool output. Internal staff and local mode keep it.
+ */
+export function shownSteps<T extends { steps: ResultStep[] | null }>(c: ApiContext, items: T[]): T[] {
+  if (c.user?.kind !== "external") return items;
+  return items.map((item) => (item.steps ? { ...item, steps: item.steps.map(({ error: _error, ...step }) => step) } : item));
 }
 
 export type Handler = (
@@ -238,7 +273,15 @@ export const routes: Route[] = [
       secrets: c.vault.list(id!).map(({ name, kind, environmentId }) => ({ name, kind, environmentId })),
     }),
   ],
-  ["GET", new RegExp(`^/api/v1/projects/${ID}/environments$`), (c, [id]) => listEnvironments(c.db, id!)],
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/environments$`),
+    // An external account picks an environment by name: addresses, origins and the production flag are for staff.
+    (c, [id]) => {
+      const items = listEnvironments(c.db, id!);
+      return c.user?.kind === "external" ? items.map(({ id, name }) => ({ id, name })) : items;
+    },
+  ],
   [
     "POST",
     new RegExp(`^/api/v1/projects/${ID}/environments$`),
@@ -290,7 +333,7 @@ export const routes: Route[] = [
     },
   ],
   ["DELETE", new RegExp(`^/api/v1/secrets/${ID}$`), (c, [id]) => c.vault.delete(id!), 204],
-  ["GET", /^\/api\/v1\/overview$/, (c) => overview(c.db, visibleProjects(c))],
+  ["GET", /^\/api\/v1\/overview$/, (c) => overview(c, visibleProjects(c))],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/suites$`), (c, [id]) => listSuites(c.db, id!)],
   ["POST", new RegExp(`^/api/v1/projects/${ID}/suites$`), async (c, [id], r) => createSuite(c.db, id!, await readJson(r)), 201],
   ["GET", new RegExp(`^/api/v1/suites/${ID}$`), (c, [id]) => getSuite(c.db, id!)],
@@ -307,6 +350,7 @@ export const routes: Route[] = [
         target: typeof body.target === "string" ? body.target : undefined,
         environmentId: typeof body.environmentId === "string" ? body.environmentId : body.environmentId === null ? null : undefined,
         options: { workers: body.workers, retries: body.retries },
+        confirmProduction: typeof body.confirmProduction === "string" ? body.confirmProduction : undefined,
       };
       return body.caseIds === undefined ? c.runs.enqueue(input) : c.runs.runCases({ ...input, caseIds: body.caseIds });
     },
@@ -350,17 +394,27 @@ export const routes: Route[] = [
     (c, [id], r) => {
       const q = query(r);
       const status = q.get("status");
-      return listResults(c.db, id!, {
+      const page = listResults(c.db, id!, {
         status: status && ["passed", "flaky", "failed", "skipped"].includes(status) ? status : undefined,
         search: q.get("search")?.slice(0, 100) || undefined,
         limit: number(q.get("limit")),
         offset: number(q.get("offset")),
       });
+      return { ...page, items: shownSteps(c, page.items) };
     },
   ],
   ["GET", new RegExp(`^/api/v1/runs/${RUN}/events$`), (c, [id], r) => (getRun(c.db, id!), listEvents(c.db, id!, number(query(r).get("since")) ?? -1))],
   ["POST", new RegExp(`^/api/v1/runs/${RUN}/cancel$`), (c, [id]) => c.runs.cancel(id!), 204],
-  ["POST", new RegExp(`^/api/v1/runs/${RUN}/rerun-failed$`), (c, [id]) => c.runs.rerunFailed(id!), 201],
+  [
+    "POST",
+    new RegExp(`^/api/v1/runs/${RUN}/rerun-failed$`),
+    // A body is optional: callers that send none keep working; production needs { confirmProduction: <the environment id> }.
+    async (c, [id], r) => {
+      const { confirmProduction } = r.headers["content-type"] ? await readJson(r) : ({} as Record<string, unknown>);
+      return c.runs.rerunFailed(id!, { confirmProduction: typeof confirmProduction === "string" ? confirmProduction : undefined });
+    },
+    201,
+  ],
   [
     "GET",
     /^\/api\/v1\/audit$/,

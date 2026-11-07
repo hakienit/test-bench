@@ -20,6 +20,7 @@ import {
 } from "@test-bench/ui";
 import { api, dashboardApi, errorMessage, runsApi, type Dashboard, type Run, type SecretInfo, type Suite } from "../api";
 import { ConfirmDialog, LoadState, NoProject } from "../components";
+import { ProductionConfirm } from "../production-confirm";
 import { useMe } from "../me-context";
 import { useResource } from "../hooks";
 import { useProject } from "../project-context";
@@ -59,6 +60,8 @@ function Launcher({ projectId }: { projectId: string }) {
   const [editing, setEditing] = useState<Suite | "new" | null>(null);
   const [deleting, setDeleting] = useState<Suite | null>(null);
   const [busy, setBusy] = useState(false);
+  // The ID of the production environment whose name the account must type before the runs start.
+  const [confirming, setConfirming] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<{ started: Run[]; failures: string[] } | null>(null);
 
   const list = suites.data ?? [];
@@ -66,7 +69,10 @@ function Launcher({ projectId }: { projectId: string }) {
   const stats = new Map((dashboard.data?.suites ?? []).map((entry) => [entry.id, entry]));
   const target = (suite: Suite) => suite.targets.find((item) => item.id === targets[suite.id]) ?? suite.targets[0]!;
   const environmentFor = (suite: Suite) => (environment === "default" ? suite.environmentId : environment === "none" ? null : environment);
-  const envName = (id: string | null) => (id ? (environments.data?.find((env) => env.id === id)?.name ?? "unknown") : "none");
+  const envName = (id: string | null) => {
+    const env = id ? environments.data?.find((item) => item.id === id) : undefined;
+    return id ? (env ? env.name + (env.production ? " (production)" : "") : "unknown") : "none";
+  };
   const active = live.data?.active ?? null;
   const toggle = (id: string, on: boolean) =>
     setSelected((previous) => {
@@ -77,10 +83,20 @@ function Launcher({ projectId }: { projectId: string }) {
     });
 
   const checks = chosen.flatMap((suite) => preflight(suite, environmentFor(suite), secrets.data ?? []));
+  // Production runs go one environment at a time, each with its own typed confirmation (TB-052).
+  const production = [...new Map(chosen.flatMap((suite) => environments.data?.find((env) => env.id === environmentFor(suite) && env.production) ?? []).map((env) => [env.id, env])).values()];
+  if (production.length > 1) checks.push({ tone: "failed", text: "Start production runs one environment at a time." });
+  else if (production.length === 1) checks.push({ tone: "flaky", text: `${production[0]!.name} is a production environment: you will type its name to confirm.` });
   if (chosen.length && active) checks.push({ tone: "flaky", text: `${active.label} is running; these runs wait behind it in the queue.` });
   const blocked = checks.some((check) => check.tone === "failed");
 
-  const start = async () => {
+  const begin = () => {
+    if (!chosen.length || busy || blocked) return;
+    if (production.length === 1) setConfirming(production[0]!.id);
+    else void start(null);
+  };
+  // `confirmed`: the ID of the production environment whose name was typed; the server wants that ID, not a flag.
+  const start = async (confirmed: string | null) => {
     if (!chosen.length || busy || blocked) return;
     setBusy(true);
     const started: Run[] = [];
@@ -92,6 +108,7 @@ function Launcher({ projectId }: { projectId: string }) {
             environmentId: environmentFor(suite),
             workers: workers === "tool" || suite.kind === "lighthouse" ? undefined : Number(workers),
             retries: retries === "tool" || suite.kind === "lighthouse" ? undefined : Number(retries),
+            confirmProduction: confirmed && environmentFor(suite) === confirmed ? confirmed : undefined,
           }));
       } catch (error) {
         failures.push(suite.name + ": " + errorMessage(error, hosted));
@@ -103,10 +120,10 @@ function Launcher({ projectId }: { projectId: string }) {
   };
   const onKeyDown = (event: KeyboardEvent) => {
     // React bubbles key events out of portals, so Ctrl+Enter inside a dialog would otherwise start the suites.
-    if (!event.currentTarget.contains(event.target as Node) || editing !== null || deleting !== null) return;
+    if (!event.currentTarget.contains(event.target as Node) || editing !== null || deleting !== null || confirming !== null) return;
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && can(projectId, "runs.start")) {
       event.preventDefault();
-      void start();
+      begin();
     }
   };
   const latest = dashboard.data?.recent[0];
@@ -240,7 +257,7 @@ function Launcher({ projectId }: { projectId: string }) {
             items={[
               { id: "default", label: "Each suite's default" },
               { id: "none", label: "None" },
-              ...(environments.data ?? []).map((env) => ({ id: env.id, label: env.name })),
+              ...(environments.data ?? []).map((env) => ({ id: env.id, label: env.production ? env.name + " (production)" : env.name })),
             ]}
             selectedKey={environment}
             onSelectionChange={(key) => key && setEnvironment(String(key))}
@@ -261,7 +278,7 @@ function Launcher({ projectId }: { projectId: string }) {
           )}
           <div className="mt-1 flex flex-wrap gap-2">
             {can(projectId, "runs.start") && (
-              <Button size="lg" isDisabled={!chosen.length || busy || blocked} onPress={() => void start()}>
+              <Button size="lg" isDisabled={!chosen.length || busy || blocked} onPress={begin}>
                 <Play aria-hidden="true" /> {chosen.length > 1 ? `Run ${chosen.length} suites` : chosen.length ? "Run 1 suite" : "Run"}
               </Button>
             )}
@@ -324,6 +341,13 @@ function Launcher({ projectId }: { projectId: string }) {
         </aside>
       </div>
 
+      <ProductionConfirm
+        environment={confirming ? (environments.data?.find((env) => env.id === confirming)?.name ?? null) : null}
+        title="Run on production?"
+        confirmLabel={chosen.length > 1 ? `Run ${chosen.length} suites` : "Run 1 suite"}
+        onConfirm={() => start(confirming)}
+        onClose={() => setConfirming(null)}
+      />
       <SuiteDialog
         projectId={projectId}
         suite={editing === "new" ? null : editing}

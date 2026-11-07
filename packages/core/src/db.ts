@@ -448,6 +448,18 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE cases ADD COLUMN estimate_minutes INTEGER;
   ALTER TABLE cases ADD COLUMN automation TEXT;
   `,
+  // Environments for runs (TB-052, ADR 0034/0036): the production mark (constant default, no row rewritten) and the
+  // version URL; `runs.record` is the run's traceability JSON (null: run made before this step); results keep the case
+  // key, its version at run start and the numbered steps (JSON, null when not recorded). The case page looks results up by key.
+  `
+  ALTER TABLE environments ADD COLUMN production INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE environments ADD COLUMN version_url TEXT;
+  ALTER TABLE runs ADD COLUMN record TEXT;
+  ALTER TABLE results ADD COLUMN case_key TEXT;
+  ALTER TABLE results ADD COLUMN case_version INTEGER;
+  ALTER TABLE results ADD COLUMN steps TEXT;
+  CREATE INDEX IF NOT EXISTS results_case_key ON results (case_key);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

@@ -35,6 +35,11 @@ export interface RunSpec {
    * `artifactsDir` must be the data directory's `tmp/<runId>` and `artifacts/<runId>`. `idleTimeoutMs`: see runConfined.
    */
   confinement?: { socket: string; runId: string; repository: string; idleTimeoutMs?: number };
+  /**
+   * Playwright only (ADR 0035): the run's environment for the wrapper config. `versionUrl` is passed only when the
+   * server checked its origin against the environment's allowed origins.
+   */
+  environment?: { name: string; baseUrl: string; versionUrl: string | null };
 }
 
 export interface RunOutcome {
@@ -71,7 +76,20 @@ export function resolveTool(kind: RunnerKind, cwd: string): string | null {
   }
 }
 
-function argv(spec: RunSpec, tool: string): string[] {
+/** A Playwright target's own `-c X`, `--config X` or `--config=X` (the last one wins, as in Playwright) and the other arguments. */
+export function splitConfig(args: string[]): { config: string | null; rest: string[] } {
+  let config: string | null = null;
+  const rest: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg === "-c" || arg === "--config") config = args[++index] ?? config;
+    else if (arg.startsWith("--config=")) config = arg.slice("--config=".length);
+    else rest.push(arg);
+  }
+  return { config: config || null, rest };
+}
+
+export function argv(spec: RunSpec, tool: string): string[] {
   if (spec.kind === "vitest")
     return [process.execPath, tool, "run", "--reporter=" + join(REPORTERS, "vitest.mjs"), ...spec.args];
   if (spec.kind === "playwright")
@@ -79,11 +97,14 @@ function argv(spec: RunSpec, tool: string): string[] {
       process.execPath,
       tool,
       "test",
+      // The fixed wrapper extends the project's own config (ADR 0035); its path reaches it as TEST_BENCH_BASE_CONFIG.
+      "--config",
+      join(REPORTERS, "config.mjs"),
       "--reporter=" + join(REPORTERS, "playwright.mjs"),
       "--output",
       // Playwright empties and removes its output folder; in a run container the artifacts folder is a mount point.
       spec.confinement ? join(spec.artifactsDir, "playwright") : spec.artifactsDir,
-      ...spec.args,
+      ...splitConfig(spec.args).rest,
       ...(spec.grep ? ["--grep", spec.grep] : []),
     ];
   return [process.execPath, tool, "autorun", ...spec.args];
@@ -129,8 +150,17 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
         env[secret.name] = file;
       }
     }
+    if (spec.kind === "playwright") {
+      // Only Test Bench sets these (after the secrets, so no suite variable or secret can pass a version URL the server did not check).
+      for (const name of ["TEST_BENCH_BASE_CONFIG", "TEST_BENCH_ENVIRONMENT", "TEST_BENCH_VERSION_URL"]) delete env[name];
+      const config = splitConfig(spec.args).config;
+      if (config) env.TEST_BENCH_BASE_CONFIG = resolve(spec.cwd, config);
+      if (spec.environment) env.TEST_BENCH_ENVIRONMENT = spec.environment.name;
+      if (spec.environment?.versionUrl) env.TEST_BENCH_VERSION_URL = spec.environment.versionUrl;
+    }
 
     const started = Date.now();
+    let configInvalid = false;
     const output = { stdout: { lines: [] as string[], bytes: 0 }, stderr: { lines: [] as string[], bytes: 0 } };
     const onLine = (line: string, stream: "stdout" | "stderr") => {
       const at = line.indexOf(PREFIX);
@@ -142,6 +172,7 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
       }
       try {
         const event = sanitizeEvent(redactStrings(JSON.parse(redact(line.slice(at + PREFIX.length))), redact));
+        if (event?.code === "config-invalid") configInvalid = true;
         if (event) spec.onEvent(event);
       } catch {
         // Not a complete progress line.
@@ -198,6 +229,8 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
     if (result.cancelled) return done({ status: "cancelled", errorCode: "cancelled", exitCode: result.exitCode, results });
     if (result.timedOut) return done({ status: "error", errorCode: "timeout", exitCode: result.exitCode, results });
     if (result.outputLimited) return done({ status: "error", errorCode: "output-limit", exitCode: result.exitCode, results });
+    // The wrapper could not load the project's config (ADR 0035): no test ran.
+    if (configInvalid && spec.kind === "playwright" && !results.length) return done({ status: "error", errorCode: "config-invalid", exitCode: result.exitCode, results });
     if (result.exitCode === null) return done({ status: "error", errorCode: "spawn-failed", exitCode: null, results });
     if (result.exitCode === 0) return done({ status: "passed", errorCode: null, exitCode: 0, results });
     // A non-zero exit without results means the tool failed before running tests (config, build, login).

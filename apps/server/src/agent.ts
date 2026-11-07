@@ -12,6 +12,7 @@ import {
   getCase,
   getJob,
   getRemote,
+  getEnvironment,
   getRepository,
   DEFAULT_BRANCH_PREFIX,
   getRun,
@@ -477,6 +478,8 @@ export class AgentManager {
   async verify(id: string) {
     const job = this.writeJob(id, ["review"]);
     const suite = getSuite(this.db, job.suiteId!);
+    // ADR 0034: refused before keepStagedOnly or linkModules touch the worktree; enqueue checks again.
+    if (suite.environmentId && getEnvironment(this.db, suite.environmentId).production) throw new HttpError(409, "production-blocked-for-ai");
     const keys =
       job.scenario === "automate-cases"
         ? caseKeys(this.db, job.input.caseIds).map((item) => item.key)

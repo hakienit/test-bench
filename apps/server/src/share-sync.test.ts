@@ -720,6 +720,9 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
         "ALTER TABLE cases DROP COLUMN share_id", "ALTER TABLE cases DROP COLUMN updated_by", "ALTER TABLE case_versions DROP COLUMN author", "DROP TABLE IF EXISTS artifacts", "ALTER TABLE runs DROP COLUMN evidence",
         // TB-050: the seven template columns of migration 15.
         ...["objective", "test_data", "postconditions", "risk_keys", "execution_type", "estimate_minutes", "automation"].map((name) => `ALTER TABLE cases DROP COLUMN ${name}`),
+        // TB-052: the environment, run and result columns of migration 16 (the index before its column).
+        "DROP INDEX IF EXISTS results_case_key", "ALTER TABLE results DROP COLUMN steps", "ALTER TABLE results DROP COLUMN case_version", "ALTER TABLE results DROP COLUMN case_key",
+        "ALTER TABLE runs DROP COLUMN record", "ALTER TABLE environments DROP COLUMN version_url", "ALTER TABLE environments DROP COLUMN production",
       ])
         try {
           db.exec(sql);

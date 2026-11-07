@@ -182,6 +182,14 @@ const results = Array.from({ length: lastCheckout.total }, (_, index) => {
     retries: failure ? failure.retries : flakyCase || index === 57 ? 1 : 0,
     durationMs: slowest.find((item) => item.caseId === caseId)?.durationMs ?? 2_000 + ((index * 7919) % 9_000),
     message: failure?.message ?? null,
+    caseKey: caseId,
+    caseVersion: 3,
+    steps: failure
+      ? [
+          { number: 1, title: "Open the checkout page", status: "passed", durationMs: 420 },
+          { number: 2, title: "Submit the payment form", status: "failed", durationMs: 10_000, error: failure.message },
+        ]
+      : [],
   };
 });
 results.find((item) => item.caseId === "CHK-040")!.flaky = false;
@@ -189,6 +197,11 @@ results.find((item) => item.caseId === "CHK-040")!.flaky = false;
 const SAMPLE_RUN = {
   ...lastCheckout,
   target: "chromium",
+  baseUrl: "https://staging.shop.example.test",
+  production: false,
+  appVersion: "2.4.0-rc.3 (a91f3c2)",
+  testCommit: "7d3e9b1c0f5a4e2d8b6c1a9f3e7d5b2c4a8f6e10",
+  notFound: [],
   previous: { passed: checkoutRuns.at(-2)!.passed, total: checkoutRuns.at(-2)!.total },
   results,
   newFailures: ["CHK-014"],

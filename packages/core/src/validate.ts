@@ -177,7 +177,8 @@ export function parentFolder(value: unknown, field = "parent"): string {
 }
 
 export function secretName(value: unknown, field = "name"): string {
-  if (typeof value !== "string" || !/^[A-Z][A-Z0-9_]{0,63}$/.test(value))
+  // TEST_BENCH_ names are Test Bench's own run variables (the runner also strips them after the secrets are added).
+  if (typeof value !== "string" || !/^[A-Z][A-Z0-9_]{0,63}$/.test(value) || value.startsWith("TEST_BENCH_"))
     throw new InputError(field, "invalid-secret-name");
   return value;
 }

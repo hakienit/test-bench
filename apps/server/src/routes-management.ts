@@ -20,6 +20,7 @@ import {
   getProject,
   getRun,
   getTracker,
+  latestAutomatedResult,
   importCanonicalCases,
   InputError,
   linkDefect,
@@ -41,7 +42,7 @@ import {
   updateCase,
 } from "@test-bench/core";
 import { caseTemplate, EXPORT_FORMATS, type ExportFormat, importCases } from "@test-bench/cases";
-import { type ApiContext, Download, query, type Route } from "./api.ts";
+import { type ApiContext, Download, query, type Route, shownSteps } from "./api.ts";
 import { HttpError, readBuffer, readJson } from "./http.ts";
 import {
   afterCaseDelete,
@@ -121,6 +122,15 @@ export const managementRoutes: Route[] = [
     204,
   ],
   ["GET", new RegExp(`^/api/v1/cases/${ID}/versions$`), (c, [id]) => caseVersions(c.db, id!)],
+  // TB-052: the newest automated result of the case key with numbered steps, for the case page.
+  [
+    "GET",
+    new RegExp(`^/api/v1/cases/${ID}/automated$`),
+    (c, [id]) => {
+      const result = latestAutomatedResult(c.db, id!);
+      return { result: result && shownSteps(c, [result])[0] };
+    },
+  ],
   [
     "POST",
     new RegExp(`^/api/v1/projects/${ID}/cases/import$`),

@@ -8,6 +8,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@test-bench/agent";
 import {
+  createEnvironment,
   createProject,
   createRepository,
   createRun,
@@ -474,4 +475,25 @@ test("AC10: triage history counts the later of two tied oldest runs", async () =
   const history = JSON.parse(block[2]!) as Array<{ caseId: string; passed: number; failed: number }>;
   const x = history.find((row) => row.caseId === "X")!;
   assert.deepEqual([x.failed, x.passed], [1, 19], "window holds newest, 18 between, and B; A is outside");
+});
+
+test("TB-052 ADR 0034: verify on a production environment is refused 409 before the worktree is touched and no run is queued", async () => {
+  const [aiCase] = listCases(db, projectId);
+  const job = await settled((await agent.start(projectId, { scenario: "automate-cases", title: "Prod guard", suiteId, caseIds: [aiCase!.id] })).id);
+  await agent.verify(job.id);
+  await runs.whenIdle();
+  // What the earlier run left behind: keepStagedOnly would remove it, so it shows the worktree was not touched.
+  await writeFile(join(job.worktree!, "run-output.json"), "{}");
+  const environment = createEnvironment(db, projectId, { name: "Prod guard", baseUrl: "https://shop.example.test", production: true });
+  db.prepare("UPDATE suites SET environment_id = ? WHERE id = ?").run(environment.id, suiteId);
+  const count = () => (db.prepare("SELECT COUNT(*) AS n FROM runs").get() as { n: number }).n;
+  const before = count();
+  try {
+    await assert.rejects(agent.verify(job.id), (e: unknown) => e instanceof HttpError && e.status === 409 && e.message === "production-blocked-for-ai");
+    assert.equal(count(), before);
+    assert.ok(await stat(join(job.worktree!, "run-output.json")).then(() => true, () => false), "the worktree is untouched");
+  } finally {
+    db.prepare("UPDATE suites SET environment_id = NULL WHERE id = ?").run(suiteId);
+  }
+  await agent.reject(job.id);
 });

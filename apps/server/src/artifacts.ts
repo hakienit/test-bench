@@ -153,13 +153,16 @@ type Pending = NewArtifact & { file?: string; text?: string };
  */
 export async function registerRun(c: Store, runId: string, outcome: RunFiles): Promise<void> {
   const run = getRun(c.db, runId);
+  const { appVersion, testCommit } = run.record ?? {};
   const root = artifactsDir(c.dataDir, runId);
   const base = {
     projectId: run.projectId,
     source: "run" as const,
     runId,
-    environment: environmentName(c.db, run.environmentId),
-    testCommit: runCode(c.db, runId)?.commit ?? null,
+    // From the run's record (TB-052, ADR 0036) when it has one: the name as run, the reported version, the full commit.
+    environment: run.record?.environment?.name ?? environmentName(c.db, run.environmentId),
+    appVersion: typeof appVersion === "object" && appVersion ? [appVersion.version, appVersion.commit].filter(Boolean).join(" ") || null : null,
+    testCommit: typeof testCommit === "object" && testCommit ? testCommit.sha : (runCode(c.db, runId)?.commit ?? null),
   };
   const rows: Pending[] = [];
   const notStored = new Set<string>();

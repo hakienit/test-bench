@@ -9,5 +9,7 @@ export default defineConfig({
     environment: "jsdom",
     include: ["src/**/*.test.tsx"],
     setupFiles: ["./src/test-setup.ts"],
+    // Same cap as apps/web: one worker per core made the gate flaky on a laptop.
+    maxWorkers: 4,
   },
 });

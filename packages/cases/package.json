@@ -8,7 +8,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "node --import ../../scripts/realpath-tmpdir.mjs --test \"src/**/*.test.ts\""
+    "test": "node --import ../../scripts/realpath-tmpdir.mjs --test --test-concurrency=4 \"src/**/*.test.ts\""
   },
   "dependencies": {
     "csv": "6.6.4",

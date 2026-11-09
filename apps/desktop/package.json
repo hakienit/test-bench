@@ -11,7 +11,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p .",
-    "test": "node --test \"src/**/*.test.ts\"",
+    "test": "node --test --test-concurrency=4 \"src/**/*.test.ts\"",
     "e2e": "playwright test --config e2e/playwright.config.ts",
     "package": "node ../../scripts/desktop-package.mjs"
   },

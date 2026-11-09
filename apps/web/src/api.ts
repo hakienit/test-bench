@@ -234,6 +234,9 @@ export const MESSAGES: Record<string, string> = {
   "kind-invalid": "This kind of evidence cannot be uploaded.",
   "empty-file": "The file is empty.",
   "unsupported-type": "Only PNG, JPEG, WebP, GIF, PDF, TXT or LOG files can be attached.",
+  "body-too-large": "The file is larger than 10 MB. Attach a smaller one.",
+  // Client-made: more than five files chosen, dropped or pasted at once.
+  "too-many-picked": "Attach up to 5 files at a time.",
   "too-many-files": "This item already holds 20 files.",
   "item-quota-exceeded": "This item's evidence is full (50 MB).",
   "cycle-quota-exceeded": "This cycle's evidence is full (100 MB).",

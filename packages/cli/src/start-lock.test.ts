@@ -77,7 +77,8 @@ async function freshDir(name: string): Promise<string> {
 
 after(async () => {
   for (const child of running) await stop(child);
-  await rm(base, { recursive: true, force: true });
+  // Windows can still hold the SQLite -shm file for a moment after the child exits.
+  await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
 test("TB-030 AC10: a second `test-bench start` on one data directory is refused; the first keeps serving", async () => {

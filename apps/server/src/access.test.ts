@@ -87,6 +87,8 @@ const EXPECTED: Record<string, string> = {
   "DELETE cycles/:id/artifacts/:id": "manual.execute",
   "GET artifacts/:id": "view-internal",
   "POST artifacts/:id/open": "view-internal",
+  // TB-051c: the runner's list of one item's evidence is an internal read, so an external account gets 403 (child of the `view` item route).
+  "GET cycles/:id/items/:id/artifacts": "view-internal",
   // TB-052 AC43 (052a part): the case page's automated steps need no new rule line; reading is `view`.
   "GET cases/:id/automated": "view",
 };

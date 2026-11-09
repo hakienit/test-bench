@@ -28,6 +28,9 @@ const TOKEN = "baseline-token-0123456789abcdef";
 const ALLOWED_ADDITIONS: string[] = [
   "Retry", // every error block with a reload offers Retry
   "Show history", // TB-051 criterion 29: the runner lists an item's earlier results on request
+  "Choose files…", // TB-051 criterion 47: the runner's evidence panel (accounts with manual.execute only; manual-evidence.spec.ts checks who sees it)
+  "Step 1", // TB-051 criterion 47: the evidence target "Step N" / "Whole case" of that panel
+  "Whole case",
 ];
 
 /** Criterion 44: each "Export…" button now names its report; the old name stands in the baseline. */

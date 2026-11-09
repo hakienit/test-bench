@@ -71,6 +71,7 @@ export const HELP_TEXTS = {
   "case.automation.testTitle": "The title of the automated test. Start it with the case key so results can be matched to this case.",
   "case.automation.commit": "Optional. The commit the automated test was written on: 7 to 40 hexadecimal characters.",
   "case.automation.forVersion": "The case version the automated test was written for. When the case moves on, the case view says the automation may be out of date.",
+  "manual.evidence": "Screenshots and files that show what you saw while testing this case. They stay with the case in this cycle and show in its report.",
   "members.add.role": "The role decides what this person may change in the project. Every role can view the project.",
 } as const satisfies Record<string, string>;
 

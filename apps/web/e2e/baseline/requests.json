@@ -143,6 +143,7 @@
     ],
     "manual/:id": [
       "GET /api/v1/cycles/:id",
+      "GET /api/v1/cycles/:id/items/:id/artifacts",
       "GET /api/v1/live",
       "GET /api/v1/me",
       "GET /api/v1/projects",

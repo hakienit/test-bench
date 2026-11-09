@@ -7,7 +7,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   test: {
     environment: "jsdom",
-    include: ["src/**/*.test.tsx"],
+    include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["src/test-setup.ts"],
     // Page tests are CPU-bound. One worker per core (the default) made every file three times slower and the
     // gate flaky; four finish the suite in less than half the time of fifteen.

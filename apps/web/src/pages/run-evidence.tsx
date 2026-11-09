@@ -15,7 +15,7 @@ const NOT_STORED: Record<string, string> = {
 const STATUS_TONE: Record<string, BadgeTone> = { failed: "danger", flaky: "warning", passed: "success", skipped: "neutral" };
 
 /** KB or MB with the browser's own number format; 1 KB = 1024 bytes. */
-function formatSize(bytes: number) {
+export function formatSize(bytes: number) {
   const [value, unit] = bytes < 1024 ? [bytes, "byte"] : bytes < 1024 * 1024 ? [bytes / 1024, "kilobyte"] : [bytes / 1024 / 1024, "megabyte"];
   return new Intl.NumberFormat(undefined, { style: "unit", unit, unitDisplay: "short", maximumFractionDigits: 1 }).format(value);
 }

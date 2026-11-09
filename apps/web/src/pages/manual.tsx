@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Bug, CheckCheck, Download, Lock, Plus } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Bug, CheckCheck, Download, Lock, Paperclip, Plus } from "lucide-react";
 import {
   Badge,
   type BadgeTone,
@@ -32,6 +32,7 @@ import { useProject } from "../project-context";
 import { href, navigate, setLeaveGuard } from "../router";
 import { ago } from "../run-ui";
 import { goPending, shortcutsOn } from "../shell/shortcuts";
+import { CaseEvidence } from "./cycle-evidence";
 import { LineBlock } from "./step-table";
 
 const ITEM: Record<ItemStatus, [BadgeTone, string, string]> = {
@@ -365,7 +366,10 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const [announcement, setAnnouncement] = useState("");
   const [exporting, setExporting] = useState(false);
   const [closing, setClosing] = useState(false);
-  const { can } = useMe();
+  const { can, user } = useMe();
+  /** Files stored per case, as far as the cases opened since the page loaded have told. */
+  const [evidenceCounts, setEvidenceCounts] = useState<Record<string, number>>({});
+  const countEvidence = useCallback((id: string, count: number) => setEvidenceCounts((all) => (all[id] === count ? all : { ...all, [id]: count })), []);
   const placed = useRef(false);
   const listRef = useRef<HTMLOListElement>(null);
   const runner = useRef<HTMLElement>(null);
@@ -753,6 +757,13 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                     <Glyph status={item.status} current={position === index} />
                     <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{item.case.key}</span>
                     {unsavedIds.has(item.caseId) && <span className="text-[11px] font-semibold text-warning-fg">unsaved</span>}
+                    {!!evidenceCounts[item.caseId] && (
+                      <span className="inline-flex items-center gap-0.5 text-[11px] text-fg-muted tabular-nums">
+                        <Paperclip aria-hidden="true" className="size-3" />
+                        {evidenceCounts[item.caseId]}
+                        <span className="sr-only"> files</span>
+                      </span>
+                    )}
                     <span className="text-[11px] text-fg-muted">{position === index ? (item.status === "untested" ? "current" : "current · " + ITEM[item.status][1]) : position === next ? "→ next untested" : ITEM[item.status][1]}</span>
                   </button>
                 </li>
@@ -774,11 +785,18 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                   </span>
                   <h2 className="text-base font-extrabold text-heading">{current.case.title}</h2>
                 </div>
-                {failedStep !== -1 ? (
-                  <Badge tone="danger">step {failedStep + 1} failed</Badge>
-                ) : (
-                  <Badge tone={ITEM[statusOf(draft)][0]}>{ITEM[statusOf(draft)][1]}</Badge>
-                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {!!evidenceCounts[current.caseId] && (
+                    <Badge>
+                      {evidenceCounts[current.caseId]} {evidenceCounts[current.caseId] === 1 ? "file" : "files"}
+                    </Badge>
+                  )}
+                  {failedStep !== -1 ? (
+                    <Badge tone="danger">step {failedStep + 1} failed</Badge>
+                  ) : (
+                    <Badge tone={ITEM[statusOf(draft)][0]}>{ITEM[statusOf(draft)][1]}</Badge>
+                  )}
+                </div>
               </div>
               {current.case.objective && (
                 <div className="text-xs">
@@ -878,6 +896,16 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                   description={noTracker === current.caseId ? "No tracker configured: type a defect key" : undefined}
                 />
               </div>
+              {data && user?.kind !== "external" && (
+                <CaseEvidence
+                  cycleId={cycleId}
+                  caseId={current.caseId}
+                  projectId={data.projectId}
+                  step={current.case.steps.length ? step + 1 : null}
+                  closed={closed}
+                  onCount={countEvidence}
+                />
+              )}
               {failure && conflict ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="min-w-0 flex-1">

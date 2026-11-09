@@ -1,4 +1,4 @@
-import { ApiError, type Input, MESSAGES, params, type Project, request } from "./api";
+import { ApiError, type Artifact, type Input, MESSAGES, params, type Project, request } from "./api";
 
 export interface Step {
   /** 1-based position in the case version; the server adds it. */
@@ -258,6 +258,12 @@ export const testApi = {
   cycleItem: (id: string, caseId: string) => request<CycleItem & { history: HistoryEntry[] }>("GET", `/cycles/${id}/items/${caseId}`),
   record: (id: string, results: Array<{ caseId: string; status: ItemStatus; note?: string; defectKey?: string | null; steps?: StepResult[]; revision?: number }>) =>
     request<Cycle & { saved: ItemResult[] }>("POST", `/cycles/${id}/results`, { results }),
+  /** Manual and automatic evidence of one item (TB-051c); the server refuses external accounts. */
+  itemArtifacts: (id: string, caseId: string) => request<{ items: Artifact[] }>("GET", `/cycles/${id}/items/${caseId}/artifacts`),
+  /** `kind` is screenshot for a paste, file for a chosen or dropped file; no `step` attaches to the whole case. */
+  attach: (id: string, caseId: string, file: File, options: { kind: "screenshot" | "file"; name: string; step: number | null }) =>
+    upload<Artifact>(`/cycles/${id}/items/${caseId}/artifacts` + params({ kind: options.kind, name: options.name, step: options.step ?? undefined }), file),
+  deleteArtifact: (id: string, artifactId: string) => request<void>("DELETE", `/cycles/${id}/artifacts/${artifactId}`),
   closeCycle: (id: string) => request<Cycle>("POST", `/cycles/${id}/close`, {}),
   deleteCycle: (id: string) => request<void>("DELETE", `/cycles/${id}`),
   compare: (runId: string) => request<Comparison>("GET", `/runs/${runId}/compare`),

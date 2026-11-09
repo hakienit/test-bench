@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import { getArtifact, getCycle, getRun, InputError, listRunArtifacts, runEvidence } from "@test-bench/core";
+import { getArtifact, getCycle, getCycleItem, getRun, InputError, listItemArtifacts, listRunArtifacts, runEvidence } from "@test-bench/core";
 import { type ApiContext, FileStream, number, query, type Route } from "./api.ts";
 import { deleteArtifact, legacyScan, openArtifact, storeUpload, traceViewerDir } from "./artifacts.ts";
 import { HttpError } from "./http.ts";
@@ -31,6 +31,14 @@ export const artifactRoutes: Route[] = [
     async (c, [id]) => {
       const { artifact, handle, size } = await openArtifact(c, id!);
       return new FileStream(handle, size, artifact.type, artifact.name, /^(image|video)\//.test(artifact.type));
+    },
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/cycles/${ID}/items/${ID}/artifacts$`),
+    (c, [cycleId, caseId]) => {
+      getCycleItem(c.db, cycleId!, caseId!); // NotFoundError when the case is not in the cycle
+      return { items: listItemArtifacts(c.db, cycleId!, caseId!) };
     },
   ],
   ["POST", new RegExp(`^/api/v1/cycles/${ID}/items/${ID}/artifacts$`), (c, [cycleId, caseId], r) => storeUpload(c, cycleId!, caseId!, r), 201],

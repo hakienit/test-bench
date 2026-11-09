@@ -44,6 +44,8 @@ import { agentRoutes } from "./routes-agent.ts";
 import { dashboardRoutes } from "./routes-dashboard.ts";
 import { reportRoutes } from "./routes-reports.ts";
 import { artifactRoutes } from "./routes-artifacts.ts";
+import type { BrowserRelay } from "./browser.ts";
+import { browserRoutes } from "./routes-browser.ts";
 import { ownerIds, removeOwnerFolders } from "./artifacts.ts";
 import { managementRoutes } from "./routes-management.ts";
 import {
@@ -79,6 +81,8 @@ export interface ApiContext {
   pickFolder?: () => Promise<string | null>;
   /** Local, started by the desktop shell: asks it to open a trace in its viewer window (ADR 0027); false when the channel closed. */
   openTrace?: (viewer: string, trace: string) => boolean;
+  /** Local, started by the desktop shell: the manual browser view (TB-053, ADR 0037). */
+  browser?: BrowserRelay;
 }
 
 /** A binary answer (run screenshots) instead of JSON. */
@@ -291,9 +295,23 @@ export const routes: Route[] = [
   [
     "PATCH",
     new RegExp(`^/api/v1/environments/${ID}$`),
-    async (c, [id], r) => updateEnvironment(c.db, id!, await readJson(r)),
+    async (c, [id], r) => {
+      const environment = updateEnvironment(c.db, id!, await readJson(r));
+      // An open manual browser on it follows the change now, not at its next action (TB-053).
+      if (!environment.manualBrowser || environment.production) c.browser?.endEnvironment(id!);
+      else if (c.browser?.session?.environmentId === id) c.browser?.refresh(environment);
+      return environment;
+    },
   ],
-  ["DELETE", new RegExp(`^/api/v1/environments/${ID}$`), (c, [id]) => deleteEnvironment(c.db, id!), 204],
+  [
+    "DELETE",
+    new RegExp(`^/api/v1/environments/${ID}$`),
+    (c, [id]) => {
+      deleteEnvironment(c.db, id!);
+      c.browser?.endEnvironment(id!);
+    },
+    204,
+  ],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/repositories$`), listProjectRepositories],
   ["POST", new RegExp(`^/api/v1/projects/${ID}/repositories$`), addRepository, 201],
   [
@@ -424,7 +442,7 @@ export const routes: Route[] = [
 
 export async function handleApi(context: ApiContext, request: IncomingMessage, response: ServerResponse, path: string) {
   let pathMatched = false;
-  for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes]) {
+  for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes]) {
     const match = pattern.exec(path);
     if (!match) continue;
     pathMatched = true;

@@ -7,7 +7,11 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, session, shell, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, session, shell, WebContentsView, type MenuItemConstructorOptions } from "electron";
+import {
+  addHidingStyle, allowedTop, blockedOrigin, type Bounds, type BrowserCommand, type BrowserEnvironment, Buffers, fitJpeg, HIDE_PASSWORDS, loadError,
+  placeBounds, REMOVE_HIDING_STYLE, testBenchRequest,
+} from "./browser.ts";
 import {
   debugRequested, devArgs, EXIT, externalUrl, FIRST_PORT, LAST_PORT, type LauncherState, LOGIN_ENV_SCRIPT, MIN_PASSPHRASE,
   keepTlsChecks, parseLoginEnv, pickedFolder, sameOrigin, serverEnvironment, sshAuthSockArgs, startFailure, stopConfirmation,
@@ -73,6 +77,12 @@ function open() {
   defaults.setPermissionCheckHandler((contents, permission) => allowed(permission, contents));
   defaults.on("will-download", (_event, item) => item.setSavePath(downloadPath(item.getFilename())));
   app.on("web-contents-created", (_event, contents) => contents.on("will-attach-webview", (attach) => attach.preventDefault()));
+  // Never offer an OS client certificate to any page but the dashboard: without this the first one would be chosen.
+  app.on("select-client-certificate", (event, contents, _url, _list, answer) => {
+    if (dashboard && !dashboard.isDestroyed() && contents === dashboard.webContents) return;
+    event.preventDefault();
+    answer();
+  });
   setupUpdates();
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu()));
 
@@ -150,6 +160,16 @@ function showDashboard(info: Ready) {
   dashboard = window;
   closeQuits(window);
   lock(window, (url) => sameOrigin(url, info.origin));
+  // A new document (a reload) has no manual page to drive the view; did-navigate, not did-start: a download link starts a
+  // navigation that never commits.
+  window.webContents.on("did-navigate", () => void endBrowser(true));
+  window.on("closed", () => void endBrowser(true));
+  window.webContents.on("before-input-event", (event, input) => {
+    const view = browsing?.view;
+    if (input.type !== "keyDown" || input.key !== "F6" || !view?.getVisible()) return;
+    event.preventDefault();
+    view.webContents.focus();
+  });
   window.once("ready-to-show", () => {
     window.show();
     // The launcher goes only now, so the app never has no window. destroy: its close would quit the app.
@@ -193,6 +213,220 @@ async function openTrace(viewer: string, trace: string) {
   });
   window.setMenuBarVisibility(false);
   void window.loadURL(served.url);
+}
+
+// Manual browser (TB-053, ADR 0037): one view in the dashboard window, driven by the server over IPC, showing only the
+// picked environment's origins, in an in-memory session that ends with the pick.
+
+interface Browsing {
+  session: string;
+  environment: BrowserEnvironment;
+  view: WebContentsView;
+  own: Electron.Session;
+  buffers: Buffers;
+  crashed: boolean;
+  unresponsive: boolean;
+  loadError: string | null;
+}
+
+type Blocked = { kind: "window" | "download" | "origin"; origin: string | null };
+
+let browsers = 0;
+let browsing: Browsing | undefined;
+// A world of its own, so the page's script cannot answer for the paint the screenshot waits for.
+const PAINT_WORLD = 1053;
+const EMPTY = { lines: [], more: 0 };
+
+function steerBrowser(command: BrowserCommand) {
+  if (command.type === "browser-end") return void endBrowser(false);
+  if (command.type === "browser-open") return openBrowser(command.session, command.environment);
+  const current = browsing;
+  if (current?.session !== command.session) {
+    // A session this shell does not have (any more): the server learns it now instead of waiting.
+    if (command.type === "browser-capture") server?.sendBrowser({ type: "browser-captured", id: command.id, session: command.session, jpeg: null, console: EMPTY, requests: EMPTY });
+    return server?.sendBrowser({ type: "browser-ended", session: command.session });
+  }
+  if (command.type === "browser-navigate") navigateBrowser(current, command.url);
+  else if (command.type === "browser-reload") reloadBrowser(current);
+  else if (command.type === "browser-layout") layoutBrowser(current, command.bounds);
+  else void captureBrowser(current, command.id);
+}
+
+function openBrowser(id: string, environment: BrowserEnvironment) {
+  // The old view goes at once (its clearing finishes later), so a quick second pick cannot race the first.
+  void endBrowser(false);
+  const window = dashboard;
+  const origin = ready?.origin;
+  if (!window || window.isDestroyed() || !origin || stopping()) return server?.sendBrowser({ type: "browser-ended", session: id });
+  // No "persist:" prefix: the session lives in memory only, and each pick gets a new one (criteria 18, 19).
+  const partition = "browser-" + ++browsers;
+  const own = session.fromPartition(partition);
+  // No preload, sandboxed, no developer tools; no spellcheck, which would download dictionaries into the profile.
+  // safeDialogs: a page that keeps opening alert or confirm boxes is offered to suppress them.
+  const view = new WebContentsView({ webPreferences: { ...webPreferences, partition, devTools: false, spellcheck: false, safeDialogs: true } });
+  const b: Browsing = { session: id, environment, view, own, buffers: new Buffers(), crashed: false, unresponsive: false, loadError: null };
+  browsing = b;
+  const live = () => browsing === b;
+  const changed = () => live() && sendBrowserState(b);
+  const block = (kind: Blocked["kind"], blocked: string | null) => live() && sendBrowserState(b, { kind, origin: blocked });
+
+  own.webRequest.onBeforeRequest((details, answer) => {
+    // The view never talks to Test Bench itself, under any loopback name.
+    if (testBenchRequest(details.url, origin)) return answer({ cancel: true });
+    // Covers every hop of a server redirect and history navigation; sub-resources are not filtered (out of scope).
+    if (details.resourceType === "mainFrame" && !allowedTop(details.url, environment.allowedOrigins)) {
+      block("origin", blockedOrigin(details.url));
+      return answer({ cancel: true });
+    }
+    answer({});
+  });
+  own.webRequest.onCompleted((details) => {
+    if (details.statusCode >= 400 && live()) b.buffers.addRequest(details.method, details.url, details.statusCode, details.resourceType, null);
+  });
+  own.webRequest.onErrorOccurred((details) => {
+    // Aborted: a newer navigation or the page itself cancelled it; no fault of the site.
+    if (details.error !== "net::ERR_ABORTED" && live()) b.buffers.addRequest(details.method, details.url, null, details.resourceType, details.error);
+  });
+  own.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+  own.setPermissionCheckHandler(() => false);
+  own.setDevicePermissionHandler(() => false);
+  own.setDisplayMediaRequestHandler((_request, answer) => answer(null));
+  own.on("select-hid-device", (event, _details, answer) => (event.preventDefault(), answer()));
+  own.on("select-usb-device", (event, _details, answer) => (event.preventDefault(), answer()));
+  own.on("select-serial-port", (event, _ports, _contents, answer) => (event.preventDefault(), answer("")));
+  own.on("will-download", (event) => (event.preventDefault(), block("download", null)));
+  const contents = view.webContents;
+  contents.setWindowOpenHandler(() => (block("window", null), { action: "deny" }));
+  // Without preventDefault the first device found would be chosen.
+  contents.on("select-bluetooth-device", (event, _devices, answer) => (event.preventDefault(), answer("")));
+  // Never send an OS client certificate to a site: no certificate is chosen (the typed callback wants one, an empty call declines).
+  contents.on("select-client-certificate", (event, _url, _list, answer) => (event.preventDefault(), (answer as () => void)()));
+  // Page-started navigations of the top frame and redirects; loadURL is checked by navigateBrowser. No certificate-error
+  // handler: Electron then refuses the certificate and shows its error page (criterion 17).
+  const top = (details: { url: string; isMainFrame: boolean; preventDefault(): void }) => {
+    if (!details.isMainFrame || allowedTop(details.url, environment.allowedOrigins)) return;
+    details.preventDefault();
+    block("origin", blockedOrigin(details.url));
+  };
+  contents.on("will-frame-navigate", top);
+  contents.on("will-redirect", top);
+  contents.on("did-start-navigation", (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    b.loadError = null;
+    b.crashed = false;
+  });
+  contents.on("did-start-loading", changed);
+  contents.on("did-stop-loading", changed);
+  contents.on("did-navigate", changed);
+  contents.on("did-navigate-in-page", (_event, _url, isMainFrame) => isMainFrame && changed());
+  contents.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
+    const error = isMainFrame ? loadError(code, description) : null;
+    if (error === null) return;
+    b.loadError = error;
+    changed();
+  });
+  contents.on("render-process-gone", () => ((b.crashed = true), changed()));
+  contents.on("unresponsive", () => ((b.unresponsive = true), changed()));
+  contents.on("responsive", () => ((b.unresponsive = false), changed()));
+  // Errors and uncaught exceptions (Chromium logs both at level error).
+  contents.on("console-message", (details) => {
+    if (details.level === "error" && live()) b.buffers.addConsole(details.message, details.sourceId, details.lineNumber);
+  });
+  contents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.key !== "F6" || !dashboard || dashboard.isDestroyed()) return;
+    event.preventDefault();
+    dashboard.webContents.focus();
+  });
+
+  // Hidden until the page sends its rectangle.
+  view.setVisible(false);
+  window.contentView.addChildView(view);
+  navigateBrowser(b, environment.baseUrl);
+}
+
+function sendBrowserState(b: Browsing, blocked?: Blocked) {
+  const contents = b.view.webContents;
+  const url = contents.isDestroyed() ? "" : contents.getURL();
+  server?.sendBrowser({
+    type: "browser-state", session: b.session, url: url ? url.slice(0, 2000) : null, loading: !contents.isDestroyed() && contents.isLoading(),
+    crashed: b.crashed, unresponsive: b.unresponsive, loadError: b.loadError, ...(blocked ? { blocked } : {}),
+  });
+}
+
+function navigateBrowser(b: Browsing, url: string) {
+  if (!allowedTop(url, b.environment.allowedOrigins)) return sendBrowserState(b, { kind: "origin", origin: blockedOrigin(url) });
+  // A failed load is reported by did-fail-load.
+  void b.view.webContents.loadURL(url).catch(() => undefined);
+}
+
+/** Reload view (criterion 21): a hung page is crashed first, so the reload starts a new renderer. */
+function reloadBrowser(b: Browsing) {
+  const contents = b.view.webContents;
+  if (b.unresponsive && !b.crashed) contents.forcefullyCrashRenderer();
+  b.crashed = b.unresponsive = false;
+  if (contents.getURL()) contents.reload();
+  else navigateBrowser(b, b.environment.baseUrl);
+  sendBrowserState(b);
+}
+
+/** The page's rectangle in CSS pixels, or null to hide the view (a dashboard dialog is open, or the panel closed). */
+function layoutBrowser(b: Browsing, rect: Bounds | null) {
+  const window = dashboard;
+  if (!window || window.isDestroyed()) return;
+  const [width = 0, height = 0] = window.getContentSize();
+  const placed = rect && placeBounds(rect, window.webContents.getZoomFactor(), { width, height });
+  if (!placed || placed.width === 0 || placed.height === 0) return b.view.setVisible(false);
+  b.view.setBounds(placed);
+  b.view.setVisible(true);
+}
+
+/** The visible page with password text hidden, and the console errors and failed requests since the last capture. */
+async function captureBrowser(b: Browsing, id: number) {
+  let jpeg: string | null = null;
+  const contents = b.view.webContents;
+  try {
+    // A hidden view would give an empty or stale image.
+    if (b.view.getVisible() && !b.crashed && !contents.isDestroyed()) {
+      // "user" origin: a page's own !important rules cannot show the text again.
+      const key = await contents.insertCSS(HIDE_PASSWORDS, { cssOrigin: "user" });
+      // Frames cannot take a user sheet (WebFrameMain has no insertCSS or isolated worlds): a style element in the frame, which the page could in theory remove (ADR 0037).
+      const frames = contents.mainFrame.framesInSubtree.filter((frame) => frame !== contents.mainFrame);
+      const inFrames = (code: string) => Promise.allSettled(frames.map((frame) => frame.executeJavaScript(code)));
+      try {
+        // A frame that did not take the style in time (a rejection or 500 ms) could show its passwords: no screenshot then.
+        const hidden = await Promise.race([
+          inFrames(addHidingStyle(HIDE_PASSWORDS)).then((done) => done.every((one) => one.status === "fulfilled")),
+          new Promise<false>((done) => setTimeout(done, 500, false)),
+        ]);
+        if (hidden) {
+          // Two frames, so the capture shows the page after the CSS applied; at most 500 ms for a page that does not paint.
+          await Promise.race([
+            contents.executeJavaScriptInIsolatedWorld(PAINT_WORLD, [{ code: "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))" }]),
+            new Promise((done) => setTimeout(done, 500)),
+          ]).catch(() => undefined);
+          jpeg = fitJpeg(await contents.capturePage())?.toString("base64") ?? null;
+        }
+      } finally {
+        await contents.removeInsertedCSS(key).catch(() => undefined);
+        await inFrames(REMOVE_HIDING_STYLE);
+      }
+    }
+  } catch {
+    // The page went away or failed: no screenshot, which the server reports as "not captured".
+  }
+  server?.sendBrowser({ type: "browser-captured", id, session: b.session, jpeg, ...b.buffers.drain() });
+}
+
+/** Ends the session: the view goes, its cookies, storage, cache and HTTP credentials are cleared. */
+async function endBrowser(notify: boolean) {
+  const b = browsing;
+  if (!b) return;
+  browsing = undefined;
+  if (dashboard && !dashboard.isDestroyed()) dashboard.contentView.removeChildView(b.view);
+  // Without waiting for beforeunload: the page cannot keep itself open.
+  if (!b.view.webContents.isDestroyed()) b.view.webContents.close();
+  if (notify) server?.sendBrowser({ type: "browser-ended", session: b.session });
+  await Promise.all([b.own.clearStorageData(), b.own.clearCache(), b.own.clearAuthCache()]).catch(() => undefined);
 }
 
 function menu(): MenuItemConstructorOptions[] {
@@ -309,6 +543,7 @@ function opened(started: Server, info: Ready) {
   ready = info;
   started.onPickFolder(pickFolder);
   started.onOpenTrace((viewer, trace) => void openTrace(viewer, trace));
+  started.onBrowser(steerBrowser);
   // The token goes into the window's session directly: never into an address, a log or an argument (criteria 3, 4).
   void session.defaultSession.cookies
     .set({ url: info.origin, name: "test_bench_session", value: info.token, path: "/", httpOnly: true, sameSite: "strict" })
@@ -343,6 +578,7 @@ function beforeQuit(event: Electron.Event) {
       // The launcher shows "stopping" (created first, so the app is never without a window); the other pages go: their
       // open connections would keep the server from closing. `asking` holds the quit meanwhile.
       show({ screen: "stopping" });
+      await endBrowser(false);
       for (const window of [dashboard, updatesWindow, ...traceWindows]) if (window && !window.isDestroyed()) window.destroy();
       dashboard = undefined;
       await server?.stop();

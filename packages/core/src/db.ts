@@ -490,6 +490,10 @@ export const MIGRATIONS: readonly string[] = [
            GROUP BY c.project_id, trim(i.defect_key), json_extract(v.data, '$.key')) AS found
    WHERE NOT EXISTS (SELECT 1 FROM defects d WHERE d.project_id = found.project_id AND d.key = found.key AND d.case_key = found.case_key);
   `,
+  // Manual browser switch (TB-053, ADR 0038): off for every environment; constant default, so no row is rewritten.
+  `
+  ALTER TABLE environments ADD COLUMN manual_browser INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

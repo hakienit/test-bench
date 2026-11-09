@@ -172,6 +172,43 @@ Build and file under test: record the installed build and the offered file (name
 ### U10. Proxy-only network (ADR 0020)
 The check and the download use Node's `fetch`, which ignores the system proxy and its certificates. On a network where the release host is reachable only through a proxy, the automatic check fails quietly (criterion 23) and a manual check says it cannot reach the release page. Record this once per site; the tester then installs the new version by hand from the release page (`docs/install.md`).
 
+## Manual browser (TB-053 slice a, ADR 0037)
+
+The view's lock, blocked windows, downloads, permissions and certificates, the evidence per step, the clearing of the session and
+the password rule of the screenshot are automated in `e2e/manual-browser.spec.ts` (criteria 8-22, 25, 27, 28, 32) against a fixture
+site on this computer. What needs a real desktop, a real page or the OS is below. Run it on each platform with the packaged build, a
+cycle in a project whose environment has "Allow manual browser and recording" on and points at a real dev or staging app.
+
+### B1. The view fills its rectangle, at every zoom and window size (criterion 8)
+1. Open a manual cycle, press Browser. The page sits right of the steps, with no gap and no overlap, and the steps stay readable.
+2. Press Ctrl+= (Cmd+= on macOS) twice and Ctrl+- (Cmd+-) four times; resize the window, maximise it, restore it, move it to a second
+   screen with another scale if there is one. After each change the page still fills exactly the reserved rectangle.
+3. Open any dialog of the dashboard (Save, the defect dialog): the page disappears while it is open and comes back when it closes.
+
+### B2. F6 and Tab between the steps and the page (criterion 8)
+1. With the focus in the steps, press F6: the focus is in the page (type into a field of the page). Press F6 again: the focus is back in the steps.
+2. Tab through the toolbar (address field, Reload view, Reset, Close): every control shows a focus ring; none is skipped.
+3. macOS and Linux: repeat step 1 with the page showing a full-screen video or an iframe; F6 still leaves the page.
+
+### B3. The real app (criteria 9-17)
+1. In the real app, sign in, then use a link that opens a new tab, one that downloads a file, one that asks for the camera, the
+   microphone, your location or notifications: nothing opens, nothing is saved, the page sees "denied", and the panel names each block.
+2. A sign-in through an identity provider on another origin shows "Blocked: <origin>" and stays on the page.
+3. An environment on https with a certificate your computer does not trust (a self-signed staging server) shows an error page with no
+   "Proceed" link. One behind a corporate proxy with its own root certificate: record what the page shows.
+
+### B4. Nothing of the session stays (criterion 18)
+1. Sign in to the app in the view, then quit Test Bench with the view open. Open the Electron profile folder (`%APPDATA%\Test Bench`,
+   `~/Library/Application Support/Test Bench`, `~/.config/Test Bench`) and the data directory: no `Partitions` folder named `browser-*`,
+   no cookie or storage file that holds the sign-in, and no screenshot outside `evidence/`.
+2. Start the app again, press Browser: the app asks for a sign-in again.
+
+### B5. A page that hangs, a screenshot you can look at (criteria 21, 22, 32)
+1. Open a page with an endless loop (a `for(;;){}` button). After the system's delay the panel says "The page stopped responding"; Reload view
+   restarts the page and every mark in the steps is still there.
+2. Type a password into a field of the page and mark the step: open the "auto" screenshot in the evidence. The field is empty; other text
+   fields keep their text (known limit: only password fields are hidden).
+
 ## Not proven by the Linux CI run
 
 The `desktop-e2e` job runs both spec files on Linux under xvfb. It does not prove these; each is a manual step of this file or the
@@ -185,6 +222,8 @@ opt-in run on a Mac.
 - `launch.ts` macOS-only branches (`realpath-tmpdir.mjs`, `environmentOf` and `executableOf` through `ps`): `pnpm test:e2e:desktop` on a Mac
 - `release-host.ts` macOS installer name and `HAS_INSTALLER` on darwin-arm64: `pnpm test:e2e:desktop` on a Mac
 - Packaged build on a computer without Node: manual step 1, U1
+- Manual browser bounds, zoom, second screen, F6 and focus rings: manual step B1, B2
+- Manual browser on a real page, an identity provider, a corporate proxy, the profile folder after quit and a hung page: manual step B3, B4, B5
 
 ## Platform notes
 

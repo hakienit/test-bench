@@ -463,7 +463,7 @@ test("AC4, AC21: settings.manage marks an environment production and audits it; 
   const marked = await as("lead.one", "PATCH", `/environments/${env.id}`, { production: true });
   assert.deepEqual([marked.status, parse(marked).production], [200, true]);
   const entry = listAudit(hosted.db, 20).find((row) => row.action === "environment.update" && row.target === env.id);
-  assert.deepEqual(entry?.detail, { projectId: hosted.project, name: "dev-flag", production: true });
+  assert.deepEqual(entry?.detail, { projectId: hosted.project, name: "dev-flag", production: true, manualBrowser: false });
   assert.ok((parse(await as("viewer.u", "GET", `/projects/${hosted.project}/environments`)) as Json[]).find((item) => item.id === env.id)?.production === true, "listed");
   for (const who of ["runner", "tester", "viewer.u", "client.qa"]) assert.deepEqual(statusAndCode(await as(who, "PATCH", `/environments/${env.id}`, { production: false })), [403, "forbidden"], who);
   assert.deepEqual(statusAndCode(await as("outsider", "PATCH", `/environments/${env.id}`, { production: false })), [404, "not-found"]);

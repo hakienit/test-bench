@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Bug, CheckCheck, Download, Lock, Paperclip, Plus } from "lucide-react";
+import { Bug, CheckCheck, Download, Globe, Lock, Paperclip, Plus } from "lucide-react";
 import {
   Badge,
   type BadgeTone,
@@ -23,6 +23,7 @@ import {
   TextField,
 } from "@test-bench/ui";
 import { api, ApiError, errorMessage, MESSAGES } from "../api";
+import { browserApi } from "../api-browser";
 import { type Cycle, type CycleItem, type HistoryEntry, type ItemResult, type ItemStatus, type StepResult, testApi } from "../api-testing";
 import { ConfirmDialog, FormDialog, formatTime, LoadState, NoProject } from "../components";
 import { ExportDialog } from "../export-dialog";
@@ -33,6 +34,7 @@ import { href, navigate, setLeaveGuard } from "../router";
 import { ago } from "../run-ui";
 import { goPending, shortcutsOn } from "../shell/shortcuts";
 import { CaseEvidence } from "./cycle-evidence";
+import { BrowserOnlyNotice, BrowserPanel, CAPTURE_NOTICES, capturesMark } from "./manual-browser";
 import { LineBlock } from "./step-table";
 
 const ITEM: Record<ItemStatus, [BadgeTone, string, string]> = {
@@ -366,7 +368,17 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const [announcement, setAnnouncement] = useState("");
   const [exporting, setExporting] = useState(false);
   const [closing, setClosing] = useState(false);
-  const { can, user } = useMe();
+  const { can, user, manualBrowser } = useMe();
+  /** The browser panel is shown (TB-053); the session itself lives in the desktop app until it is reset or closed. */
+  const [browserOpen, setBrowserOpen] = useState(false);
+  /** The panel reports a session of this cycle; a capture is only asked for while it is open. */
+  const sessionOpen = useRef(false);
+  /** The latest capture, so that D can wait for it before its dialog hides the view. */
+  const lastCapture = useRef<Promise<void> | null>(null);
+  /** Why a step has no automatic evidence, by "<caseId>:<step number>". */
+  const [captureNotes, setCaptureNotes] = useState<Record<string, string>>({});
+  /** Counts finished captures; the evidence list reloads on each. */
+  const [captured, setCaptured] = useState(0);
   /** Files stored per case, as far as the cases opened since the page loaded have told. */
   const [evidenceCounts, setEvidenceCounts] = useState<Record<string, number>>({});
   const countEvidence = useCallback((id: string, count: number) => setEvidenceCounts((all) => (all[id] === count ? all : { ...all, [id]: count })), []);
@@ -508,7 +520,24 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   // The case key makes each text differ from the last, so a repeated mark is still read out.
   const announce = (position: number, status: ItemStatus, steps: StepResult[]) =>
     setAnnouncement(`${current?.case.key} step ${position + 1} ${status}, ${steps.filter((item) => item.status !== "untested").length} of ${steps.length}`);
+  // The mark never waits for this and never depends on it: a refusal or a failure only leaves a notice on the step.
+  const capture = (position: number) => {
+    if (!current || !browserOpen || !sessionOpen.current) return;
+    const key = current.caseId + ":" + (position + 1);
+    lastCapture.current = browserApi.capture(cycleId, current.caseId, position + 1).then(
+      (result) => result.notice,
+      () => "not-captured" as const,
+    ).then((notice) => {
+      setCaptureNotes((all) => {
+        const { [key]: _gone, ...rest } = all;
+        return notice ? { ...rest, [key]: CAPTURE_NOTICES[notice] } : rest;
+      });
+      if (notice) setAnnouncement(`Step ${position + 1}: ${CAPTURE_NOTICES[notice]}`);
+      setCaptured((count) => count + 1);
+    });
+  };
   const apply = (position: number, status: ItemStatus) => {
+    if (capturesMark(status)) capture(position);
     const steps = draft.steps.map((item, at) => (at === position ? { ...item, status } : item));
     const value = { ...draft, steps };
     setDraft(value);
@@ -544,6 +573,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
     if (!current.case.steps.length) return mark("passed");
     const steps = draft.steps.map((item) => (item.status === "untested" ? { ...item, status: "passed" as ItemStatus } : item));
     const value = { ...draft, steps };
+    capture(step);
     setDraft(value);
     setAnnouncement(`Remaining steps passed, ${steps.length} of ${steps.length}`);
     void save(value, "auto");
@@ -556,6 +586,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
     const stepped = current.case.steps.length > 0;
     let at = stepped ? draft.steps.findIndex((item) => item.status === "failed") : -1;
     let value = draft;
+    const before = lastCapture.current;
     if (at === -1) {
       at = step;
       value = stepped ? apply(step, "failed") : { ...draft, status: "failed" as ItemStatus };
@@ -565,7 +596,10 @@ function CyclePage({ cycleId }: { cycleId: string }) {
       setNoTracker(current.caseId);
       return void focusBox("defect");
     }
-    setDefect({ caseId: current.caseId, caseKey: current.case.key, draft: value, ...defectDraft(current, value.steps, value.note, stepped ? at : null) });
+    const opened = { caseId: current.caseId, caseKey: current.case.key, draft: value, ...defectDraft(current, value.steps, value.note, stepped ? at : null) };
+    // The dialog hides the browser view, so a capture just asked for settles first.
+    if (lastCapture.current && lastCapture.current !== before) void lastCapture.current.then(() => setDefect(opened));
+    else setDefect(opened);
   };
 
   // P F B S U set the current step (or case); A passes the rest; D fails with a defect; Enter saves and advances;
@@ -643,6 +677,12 @@ function CyclePage({ cycleId }: { cycleId: string }) {
         actions={
           data && (
             <>
+              {!closed && manualBrowser && can(data.projectId, "manual.execute") && (
+                <Button variant="secondary" aria-pressed={browserOpen} onPress={() => setBrowserOpen(!browserOpen)}>
+                  <Globe aria-hidden="true" />
+                  Browser
+                </Button>
+              )}
               <Button variant="secondary" onPress={() => setExporting(true)}>
                 <Download aria-hidden="true" />
                 Report…
@@ -726,7 +766,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
           </EmptyState>
         </Panel>
       ) : (
-        <div className="grid min-h-0 grid-cols-1 items-start gap-3.5 lg:grid-cols-[300px_minmax(0,1fr)]">
+        <div className={cx("grid min-h-0 grid-cols-1 items-start gap-3.5", browserOpen && data ? "lg:grid-cols-[240px_minmax(0,1fr)_minmax(0,1fr)]" : "lg:grid-cols-[300px_minmax(0,1fr)]")}>
           <Panel
             padding="none"
             title={(data?.name ?? "") + " cases"}
@@ -806,6 +846,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
               )}
               <LineBlock title="Precondition" lines={current.case.preconditions} />
               <LineBlock title="Test data" lines={current.case.testData} />
+              {!closed && data && <BrowserOnlyNotice projectId={data.projectId} environmentId={data.environmentId} />}
               {current.case.steps.length > 0 ? (
                 <ScrollArea label="Steps, expected and actual">
                   {/* Below md each step stacks (Step, Expected, Actual, Status) so the result buttons need no sideways scroll; the roles keep the table semantics when display changes. */}
@@ -870,6 +911,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                                 onChange={(status) => apply(position, status as ItemStatus)}
                                 items={(["passed", "failed", "blocked", "skipped"] as const).map((status) => ({ id: status, label: ITEM[status][2] }))}
                               />
+                              {captureNotes[current.caseId + ":" + (position + 1)] && <p className="mt-1 text-[11px] font-semibold text-warning-fg">{captureNotes[current.caseId + ":" + (position + 1)]}</p>}
                             </td>
                           </tr>
                         );
@@ -904,6 +946,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                   step={current.case.steps.length ? step + 1 : null}
                   closed={closed}
                   onCount={countEvidence}
+                  refresh={captured}
                 />
               )}
               {failure && conflict ? (
@@ -980,6 +1023,9 @@ function CyclePage({ cycleId }: { cycleId: string }) {
               </div>
               {showHistory && <CaseHistory cycleId={cycleId} item={current} />}
             </section>
+          )}
+          {browserOpen && data && (
+            <BrowserPanel cycleId={cycleId} projectId={data.projectId} environmentId={data.environmentId} onSession={(open) => (sessionOpen.current = open)} />
           )}
         </div>
       )}

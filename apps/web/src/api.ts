@@ -18,6 +18,8 @@ export interface Environment {
   production?: boolean;
   /** Read once before each Playwright run to record the app version; null when not set. */
   versionUrl?: string | null;
+  /** The desktop app's manual browser may open it; never true together with `production` (TB-053). */
+  manualBrowser?: boolean;
 }
 
 export interface Repository {
@@ -247,6 +249,7 @@ export const MESSAGES: Record<string, string> = {
   "origin-not-allowed": "The version URL must use one of the allowed origins.",
   "production-confirmation-required": "This environment is marked production. Type its name to confirm the run.",
   "production-blocked-for-ai": "AI jobs never run on a production environment.",
+  "production-not-allowed": "A production environment cannot allow the manual browser. Turn one of the two switches off.",
   "environment-missing": "The environment was deleted before the run started.",
   "no-matching-tests": "No test matched the requested case keys.",
   "config-invalid": "The test configuration could not be loaded. Run the test tool in a terminal to see why.",

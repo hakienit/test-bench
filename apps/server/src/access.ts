@@ -38,6 +38,8 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   // TB-042: GitLab clone is local mode only; every account reaches the handler, which answers 404.
   ["GET", /^git-setup$/, "user"],
   ["POST", /^folder-picker$/, "user"],
+  // TB-053: the manual browser exists on local servers started by the desktop shell only; the handler answers 404.
+  ["GET POST", /^browser$/, "user"],
   ["POST", new RegExp(`^${P}/repositories/clone$`), "user"],
   ["POST", new RegExp(`^repositories/${ID}/clone/cancel$`), "user"],
   ["DELETE", new RegExp(`^${P}$`), "admin"],
@@ -90,6 +92,7 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["GET", new RegExp(`^runs/${RUN}/artifacts$`), "view-internal"],
   ["DELETE", new RegExp(`^runs/${RUN}/artifacts/${ID}$`), "runs.start"],
   ["POST", new RegExp(`^cycles/${ID}/items/${ID}/artifacts$`), "manual.execute"],
+  ["POST", new RegExp(`^cycles/${ID}/items/${ID}/capture$`), "manual.execute"], // TB-053: the manual browser's capture per marked step
   ["DELETE", new RegExp(`^cycles/${ID}/artifacts/${ID}$`), "manual.execute"],
   ["GET", new RegExp(`^artifacts/${ID}$`), "view-internal"],
   ["POST", new RegExp(`^artifacts/${ID}/open$`), "view-internal"],

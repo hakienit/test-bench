@@ -1,6 +1,7 @@
 // The server process (ADR 0016): started on the bundled Node, spoken to over Node's IPC channel.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { isAbsolute, join } from "node:path";
+import { browserCommand, type BrowserCommand } from "./browser.ts";
 
 export interface Ready {
   /** `http://127.0.0.1:<port>`, no path. */
@@ -116,6 +117,19 @@ export class Server {
       if (m?.type !== "open-trace" || typeof m.viewer !== "string" || typeof m.trace !== "string" || !isAbsolute(m.viewer) || !isAbsolute(m.trace)) return;
       open(m.viewer, m.trace);
     });
+  }
+
+  /** Hands the server's manual browser messages (TB-053, ADR 0037) to `handle`, once each is checked field by field; others are ignored. */
+  onBrowser(handle: (command: BrowserCommand) => void) {
+    this.child.on("message", (message) => {
+      const command = browserCommand(message);
+      if (command) handle(command);
+    });
+  }
+
+  /** A `browser-state`, `browser-captured` or `browser-ended` message to the server; dropped when the channel is gone. */
+  sendBrowser(message: { type: `browser-${string}` } & Record<string, unknown>) {
+    if (!this.ended && this.child.connected) this.child.send(message, () => undefined);
   }
 
   /**

@@ -5,6 +5,7 @@ import { routes } from "./api.ts";
 import { accountRoutes } from "./routes-accounts.ts";
 import { agentRoutes } from "./routes-agent.ts";
 import { artifactRoutes } from "./routes-artifacts.ts";
+import { browserRoutes } from "./routes-browser.ts";
 import { dashboardRoutes } from "./routes-dashboard.ts";
 import { managementRoutes } from "./routes-management.ts";
 import { reportRoutes } from "./routes-reports.ts";
@@ -91,11 +92,15 @@ const EXPECTED: Record<string, string> = {
   "GET cycles/:id/items/:id/artifacts": "view-internal",
   // TB-052 AC43 (052a part): the case page's automated steps need no new rule line; reading is `view`.
   "GET cases/:id/automated": "view",
+  // TB-053: the manual browser is local and desktop only (every account reaches the handler, which answers 404); a capture needs manual.execute.
+  "GET browser": "user",
+  "POST browser": "user",
+  "POST cycles/:id/items/:id/capture": "manual.execute",
 };
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {
   const seen: string[] = [];
-  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes]) {
+  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes]) {
     const path = sample(pattern);
     const name = method + " " + path.replaceAll("00000000-0000-4000-8000-000000000000", ":id").replace(/RUN-\w+-\w+/, "RUN");
     const need = needOf(method, path);

@@ -360,7 +360,9 @@ export async function storeUpload(c: Store & { user?: { username: string } }, cy
         createdBy: c.user?.username ?? null,
       });
       audit(c.db, "artifact.upload", id, { projectId: cycle.projectId, cycleId, caseKey: artifact.caseKey, name: artifact.name, size: artifact.size });
-      return artifact;
+      // The stored path stays on the server, as in every other artifact answer.
+      const { path: _path, ...shown } = artifact as typeof artifact & { path?: string };
+      return shown;
     });
   } catch (failure) {
     await unlink(file).catch(() => undefined);

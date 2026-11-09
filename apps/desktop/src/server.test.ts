@@ -140,3 +140,34 @@ process.on("message", (m) => {
   ]);
   await server.stop();
 });
+
+test("TB-053: only checked browser messages reach the handler, and browser answers reach the server", async () => {
+  const script = join(mkdtempSync(join(tmpdir(), "tb-server-")), "server.mjs");
+  const session = "0b4c8f8e-2f4a-4c55-9a43-5d1c8e0f6a11";
+  writeFileSync(script, `
+process.send({ type: "ready", origin: "http://127.0.0.1:1", token: "t", version: "0.1.0" });
+process.on("message", (m) => {
+  if (m.type === "shutdown") process.exit(0);
+  if (m.type === "go") {
+    process.send({ type: "browser-reload", session: "x" });
+    process.send({ type: "browser-capture", id: "1", session: ${JSON.stringify(session)} });
+    process.send({ type: "browser-unknown", session: ${JSON.stringify(session)} });
+    process.send({ type: "browser-capture", id: 2, session: ${JSON.stringify(session)}, extra: true });
+    process.send({ type: "browser-end" });
+  }
+  if (m.type === "browser-ended") process.send({ type: "echo", answer: m });
+});
+`);
+  const server = new Server({ node: process.execPath, nodeArgs: [], script, args: [], env: {}, cwd: tmpdir() });
+  await server.outcome;
+  const commands: unknown[] = [];
+  const received = new Promise<void>((done) => server.onBrowser((command) => commands.push(command) === 2 && done()));
+  server.child.send({ type: "go" });
+  await received;
+  assert.deepEqual(commands, [{ type: "browser-capture", id: 2, session }, { type: "browser-end" }]);
+  const echoed = new Promise((done) => server.child.on("message", (m: { type?: string; answer?: unknown }) => m.type === "echo" && done(m.answer)));
+  server.sendBrowser({ type: "browser-ended", session });
+  assert.deepEqual(await echoed, { type: "browser-ended", session });
+  await server.stop();
+  assert.doesNotThrow(() => server.sendBrowser({ type: "browser-ended", session }), "a send after the end is dropped");
+});

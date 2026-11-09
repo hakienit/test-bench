@@ -170,6 +170,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
                 <Column>Base URL</Column>
                 <Column>Allowed origins</Column>
                 <Column>Production</Column>
+                <Column>Manual browser</Column>
                 <Column>
                   <span className="sr-only">Actions</span>
                 </Column>
@@ -184,6 +185,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
                     </Cell>
                     <Cell className="text-fg-muted">{env.allowedOrigins?.join(", ")}</Cell>
                     <Cell>{env.production === undefined ? <span className="text-fg-muted">—</span> : env.production ? <Badge tone="warning">Production</Badge> : <span className="text-fg-muted">No</span>}</Cell>
+                    <Cell>{env.manualBrowser ? <Badge tone="accent">Allowed</Badge> : <span className="text-fg-muted">{env.manualBrowser === undefined ? "—" : "No"}</span>}</Cell>
                     <Cell className="text-right whitespace-nowrap">
                       {manage && (
                         <>
@@ -531,6 +533,7 @@ function EnvironmentDialog({
           // An unchecked switch sends no value; a checked one sends "on".
           production: values.production !== undefined,
           versionUrl: values.versionUrl?.trim() || null,
+          manualBrowser: values.manualBrowser !== undefined,
         });
       }}
     >
@@ -560,6 +563,14 @@ function EnvironmentDialog({
           <Switch name="production" help={helpText("project.environment.production")} defaultSelected={target?.production}>
             Production
           </Switch>
+          <Switch name="manualBrowser" help={helpText("project.environment.manualBrowser")} defaultSelected={target?.manualBrowser}>
+            Allow manual browser and recording
+          </Switch>
+          {errors.manualBrowser && (
+            <p role="alert" className="text-sm text-danger-fg">
+              {errors.manualBrowser}
+            </p>
+          )}
           <TextField
             name="versionUrl"
             label="Version URL"

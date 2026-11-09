@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FileText, FileUp, Paperclip, RotateCw, Trash2 } from "lucide-react";
-import { Button, cx, Dialog, EmptyState, ErrorBlock, LinkButton, Loading, Panel, ProgressBar, SegmentedControl } from "@test-bench/ui";
+import { Badge, Button, cx, Dialog, EmptyState, ErrorBlock, LinkButton, Loading, Panel, ProgressBar, SegmentedControl } from "@test-bench/ui";
 import { type Artifact, artifactUrl, errorMessage, MESSAGES } from "../api";
 import { testApi } from "../api-testing";
 import { ConfirmDialog } from "../components";
@@ -63,6 +63,7 @@ export function CaseEvidence({
   step,
   closed,
   onCount,
+  refresh = 0,
 }: {
   cycleId: string;
   caseId: string;
@@ -71,6 +72,8 @@ export function CaseEvidence({
   closed: boolean;
   /** Files stored for a case, for the list row and the case header. */
   onCount: (caseId: string, count: number) => void;
+  /** Changes when files were stored from outside this list (an automatic capture); the list reloads. */
+  refresh?: number;
 }) {
   const { can, hosted } = useMe();
   const editable = !closed && can(projectId, "manual.execute");
@@ -95,6 +98,10 @@ export function CaseEvidence({
   useEffect(() => {
     if (data) onCount(caseId, data.items.length);
   }, [data]);
+
+  useEffect(() => {
+    if (refresh) list.reload();
+  }, [refresh]);
 
   const send = async (upload: Upload) => {
     setUploads((all) => all.map((entry) => (entry.id === upload.id ? { ...entry, state: "uploading", error: undefined } : entry)));
@@ -269,7 +276,10 @@ export function CaseEvidence({
                     <span className="truncate font-semibold text-heading" title={item.name}>
                       {item.name}
                     </span>
-                    <span className="text-fg-muted tabular-nums">{formatSize(item.size)}</span>
+                    <span className="flex flex-wrap items-center gap-1 text-fg-muted tabular-nums">
+                      {formatSize(item.size)}
+                      {item.source === "auto" && <Badge>auto</Badge>}
+                    </span>
                     <span className="flex flex-wrap items-center gap-1">
                       {!isImage(item.type) && (
                         <LinkButton variant="ghost" size="sm" href={artifactUrl(item.id)} download={item.name} aria-label={`Download ${item.name}`}>

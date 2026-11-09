@@ -725,6 +725,8 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
         "ALTER TABLE runs DROP COLUMN record", "ALTER TABLE environments DROP COLUMN version_url", "ALTER TABLE environments DROP COLUMN production",
         // TB-051: the history table and the item columns of migration 17.
         "DROP TABLE IF EXISTS cycle_item_history", "ALTER TABLE cycle_items DROP COLUMN revision", "ALTER TABLE cycle_items DROP COLUMN executed_by_name", "ALTER TABLE cycle_items DROP COLUMN executed_by",
+        // TB-053: the manual browser switch of migration 18.
+        "ALTER TABLE environments DROP COLUMN manual_browser",
       ])
         try {
           db.exec(sql);

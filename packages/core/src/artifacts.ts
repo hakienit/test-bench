@@ -253,6 +253,22 @@ export function addArtifact(db: Db, input: NewArtifact): Artifact {
   });
 }
 
+/**
+ * Inserts an `auto` artifact in place of the item's earlier `auto` ones of the same step and kind (TB-053): one
+ * transaction, so the caps count without the replaced rows and a refused insert keeps them. `removed` are the replaced
+ * rows' paths, for the server to unlink after the commit.
+ */
+export function replaceAutoArtifact(db: Db, input: NewArtifact): { artifact: Artifact; removed: string[] } {
+  if (input.source !== "auto") throw new InputError("source", "invalid");
+  return transaction(db, () => {
+    const where = "cycle_id = ? AND case_id = ? AND step IS ? AND kind = ? AND source = 'auto'";
+    const values = [input.cycleId ?? "", input.caseId ?? "", input.step ?? null, input.kind] as const;
+    const removed = (db.prepare(`SELECT path FROM artifacts WHERE ${where}`).all(...values) as Array<{ path: string }>).map((row) => row.path);
+    db.prepare(`DELETE FROM artifacts WHERE ${where}`).run(...values);
+    return { artifact: addArtifact(db, input), removed };
+  });
+}
+
 /** The artifact with its stored path (for the server only; `path` never goes to a client). */
 export function getArtifact(db: Db, id: string): Artifact & { path: string } {
   const row = db.prepare("SELECT * FROM artifacts WHERE id = ?").get(id) as Row | undefined;

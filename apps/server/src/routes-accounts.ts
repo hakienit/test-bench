@@ -29,9 +29,10 @@ const hosted =
 
 /** Who is signed in and what they may do: every project they belong to with its permissions. */
 function me(c: ApiContext) {
-  if (!c.user) return { mode: "local", user: null, projects: null, permissions: PERMISSIONS };
+  // manualBrowser: the desktop shell's view exists (TB-053); never on hosted instances or `pnpm start`.
+  if (!c.user) return { mode: "local", user: null, projects: null, permissions: PERMISSIONS, manualBrowser: Boolean(c.browser) };
   const projects = Object.fromEntries([...projectAccess(c.db, c.user)].map(([id, granted]) => [id, [...granted]]));
-  return { mode: "hosted", user: c.user, projects, permissions: PERMISSIONS };
+  return { mode: "hosted", user: c.user, projects, permissions: PERMISSIONS, manualBrowser: false };
 }
 
 export const accountRoutes: Route[] = [

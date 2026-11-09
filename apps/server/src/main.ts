@@ -32,6 +32,7 @@ import {
 import { sweepScratch } from "@test-bench/runners";
 import { AgentManager } from "./agent.ts";
 import { RunManager } from "./runs.ts";
+import { BrowserRelay } from "./browser.ts";
 import { recoverClones, shellFolderPicker } from "./local-clone.ts";
 import { createBenchServer, HOST } from "./server.ts";
 import { syncAllShared } from "./share.ts";
@@ -184,6 +185,8 @@ const picker = publicOrigin === undefined && process.send ? shellFolderPicker((m
 // Local, started by the desktop shell: the shell opens a trace in the project's own viewer (ADR 0027); no answer comes back.
 const openTrace =
   publicOrigin === undefined && process.send ? (viewer: string, trace: string) => process.connected && (process.send!({ type: "open-trace", viewer, trace }), true) : undefined;
+// Local, started by the desktop shell: the manual browser view in the dashboard window (TB-053, ADR 0037).
+const browser = publicOrigin === undefined && process.send ? new BrowserRelay((message) => process.connected && (process.send!(message), true)) : undefined;
 const agent = new AgentManager(db, vault, runs, dataDir);
 if (values["insecure-agent-scripts"]) {
   const dir = resolve(values["insecure-agent-scripts"]);
@@ -218,6 +221,7 @@ const { server, token, origin } = createBenchServer({
   sshAuthSock,
   pickFolder: picker ? () => picker.pick() : undefined,
   openTrace,
+  browser,
 });
 
 server.on("error", () => fail(`Port ${port} is busy or unavailable.`, 5));
@@ -241,6 +245,7 @@ if (process.send) {
   process.on("message", (message: { type?: unknown } | null) => {
     if (message?.type === "shutdown") shutdown();
     else if (message?.type === "picked-folder") void picker?.answer(message as { id?: unknown; path?: unknown });
+    else if (message?.type === "browser-state" || message?.type === "browser-captured" || message?.type === "browser-ended") browser?.receive(message);
     // Also answered while stopping: the shell asks then whether a merge still runs, and waits for it (TB-044).
     else if (message?.type === "status" && process.connected)
       process.send!({
@@ -254,6 +259,7 @@ if (process.send) {
   // The shell is gone (quit or crash): nothing may outlive it.
   process.on("disconnect", () => {
     picker?.lost();
+    browser?.lost();
     shutdown();
   });
   // The channel may have closed during the start's awaits, before the listener existed; the event fires only once.

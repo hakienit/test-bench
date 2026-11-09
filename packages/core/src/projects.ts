@@ -22,6 +22,8 @@ export interface Environment {
   production: boolean;
   /** Read once by a Playwright run before its tests for the app version (TB-052); on an allowed origin. */
   versionUrl: string | null;
+  /** The manual browser of the desktop app may load it (TB-053, ADR 0038); never together with `production`. */
+  manualBrowser: boolean;
 }
 
 export interface Repository {
@@ -53,6 +55,7 @@ const environment = (row: Row): Environment => ({
   allowedOrigins: JSON.parse(row.allowed_origins!),
   production: (row.production as unknown) === 1,
   versionUrl: row.version_url ?? null,
+  manualBrowser: (row.manual_browser as unknown) === 1,
 });
 
 const repository = (row: Row): Repository => ({
@@ -164,7 +167,12 @@ function environmentFields(input: Record<string, unknown>) {
     // Checked on the merged origins, so removing the origin a version URL uses is refused too.
     if (!allowedOrigins.includes(new URL(versionUrl).origin)) throw new InputError("versionUrl", "origin-not-allowed");
   }
-  return { name, baseUrl, allowedOrigins, production, versionUrl };
+  // null is refused, not read as off: a PATCH with null must not switch it off.
+  const manualBrowser = input.manualBrowser === undefined ? false : input.manualBrowser;
+  if (typeof manualBrowser !== "boolean") throw new InputError("manualBrowser", "invalid");
+  // Checked on the merged row, so turning on either one while the other is on is refused (ADR 0038).
+  if (manualBrowser && production) throw new InputError("manualBrowser", "production-not-allowed");
+  return { name, baseUrl, allowedOrigins, production, versionUrl, manualBrowser };
 }
 
 export function createEnvironment(db: Db, projectId: string, input: Record<string, unknown>): Environment {
@@ -175,12 +183,12 @@ export function createEnvironment(db: Db, projectId: string, input: Record<strin
     () =>
       db
         .prepare(
-          "INSERT INTO environments (id, project_id, name, base_url, allowed_origins, production, version_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO environments (id, project_id, name, base_url, allowed_origins, production, version_url, manual_browser, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(id, projectId, fields.name, fields.baseUrl, JSON.stringify(fields.allowedOrigins), fields.production ? 1 : 0, fields.versionUrl, new Date().toISOString()),
+        .run(id, projectId, fields.name, fields.baseUrl, JSON.stringify(fields.allowedOrigins), fields.production ? 1 : 0, fields.versionUrl, fields.manualBrowser ? 1 : 0, new Date().toISOString()),
     "name",
   );
-  audit(db, "environment.create", id, { projectId, name: fields.name, production: fields.production });
+  audit(db, "environment.create", id, { projectId, name: fields.name, production: fields.production, manualBrowser: fields.manualBrowser });
   return getEnvironment(db, id);
 }
 
@@ -190,11 +198,11 @@ export function updateEnvironment(db: Db, id: string, input: Record<string, unkn
   unique(
     () =>
       db
-        .prepare("UPDATE environments SET name = ?, base_url = ?, allowed_origins = ?, production = ?, version_url = ? WHERE id = ?")
-        .run(fields.name, fields.baseUrl, JSON.stringify(fields.allowedOrigins), fields.production ? 1 : 0, fields.versionUrl, id),
+        .prepare("UPDATE environments SET name = ?, base_url = ?, allowed_origins = ?, production = ?, version_url = ?, manual_browser = ? WHERE id = ?")
+        .run(fields.name, fields.baseUrl, JSON.stringify(fields.allowedOrigins), fields.production ? 1 : 0, fields.versionUrl, fields.manualBrowser ? 1 : 0, id),
     "name",
   );
-  audit(db, "environment.update", id, { projectId: current.projectId, name: fields.name, production: fields.production });
+  audit(db, "environment.update", id, { projectId: current.projectId, name: fields.name, production: fields.production, manualBrowser: fields.manualBrowser });
   return getEnvironment(db, id);
 }
 

@@ -246,12 +246,22 @@ export const managementRoutes: Route[] = [
       }
     },
   ],
-  ["POST", new RegExp(`^/api/v1/cycles/${ID}/close$`), (c, [id]) => closeCycle(c.db, id!)],
+  [
+    "POST",
+    new RegExp(`^/api/v1/cycles/${ID}/close$`),
+    (c, [id]) => {
+      const cycle = closeCycle(c.db, id!);
+      // Its manual browser session ends with it (TB-053).
+      c.browser?.endCycle(id!);
+      return cycle;
+    },
+  ],
   [
     "DELETE",
     new RegExp(`^/api/v1/cycles/${ID}$`),
     async (c, [id]) => {
       deleteCycle(c.db, id!);
+      c.browser?.endCycle(id!);
       await removeOwnerFolders(c, ownerIds(c.db, { cycleId: id! }));
     },
     204,

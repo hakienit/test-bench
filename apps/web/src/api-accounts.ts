@@ -60,9 +60,10 @@ export interface Member {
   roleName: string;
 }
 
+/** `manualBrowser` is true only on a local server started by the desktop app (TB-053). */
 export type Me =
-  | { mode: "local"; user: null; projects: null; permissions: Permission[] }
-  | { mode: "hosted"; user: User; projects: Record<string, Permission[]>; permissions: Permission[] };
+  | { mode: "local"; user: null; projects: null; permissions: Permission[]; manualBrowser: boolean }
+  | { mode: "hosted"; user: User; projects: Record<string, Permission[]>; permissions: Permission[]; manualBrowser: boolean };
 
 export const accountsApi = {
   me: () => request<Me>("GET", "/me"),

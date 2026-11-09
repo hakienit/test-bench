@@ -53,8 +53,9 @@ It does not replace trusting the release page itself.
 Apple and Microsoft show their warning for any program that has no paid developer certificate. Test Bench 0.1.0
 has no such certificate, so the installers are unsigned. The warning means "this publisher is not known to the
 system", not "this file is changed". That is why you check the file against `SHA256SUMS` first, and why the steps
-above ask you to approve this one app. Keep your system's protection switched on; none of the steps here needs
-you to change any other security setting, and none should.
+above ask you to approve this one app. Keep your system's protection switched on; apart from Windows Smart App
+Control (see [below](#smart-app-control-blocks-the-installer-or-the-app)), which cannot make an exception for one
+program, none of the steps here needs you to change a security setting.
 
 ## macOS
 
@@ -88,6 +89,16 @@ Needs Windows 11 on x64. The installer is per user and asks for no administrator
 
 If the file was blocked as downloaded from the internet and no More info link shows, close the screen, right-click
 the file, choose Properties, tick Unblock on the General tab, click OK and start it again.
+
+### Smart App Control blocks the installer or the app
+
+Windows 11 can have Smart App Control turned on. It blocks every unsigned program, the installer and Test Bench
+itself, with a message such as "Part of this app has been blocked" or "blocked by your organization's Device Guard
+policy". Unblock and Run anyway do not help, and Windows has no way to allow one program on its own.
+
+To check and turn it off: open Windows Security, App & browser control, Smart App Control settings, and choose Off.
+On some Windows versions it cannot be turned on again without resetting Windows, so decide this with whoever looks
+after the computer. If your company manages the computer, ask IT instead: the setting may be locked.
 
 ## Linux
 

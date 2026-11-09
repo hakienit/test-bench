@@ -8,6 +8,8 @@ interface MeContextValue {
   /** Signed-in account on a hosted instance; null on a local one. */
   user: User | null;
   hosted: boolean;
+  /** The desktop app's manual browser exists here; false until /me answers, in a plain browser and on a hosted instance. */
+  manualBrowser: boolean;
   /** Always true on a local instance; the server enforces it either way. */
   can: (projectId: string | null, permission: Permission) => boolean;
   /** No session on a hosted instance: show the sign-in screen. */
@@ -32,7 +34,7 @@ export function MeProvider({ children }: { children: ReactNode }) {
   const can = (projectId: string | null, permission: Permission) => !hosted || Boolean(projectId && data.projects[projectId]?.includes(permission));
   const signIn = me.error instanceof ApiError && me.error.message === "login-required";
   return (
-    <MeContext.Provider value={{ me: data, user: hosted ? data.user : null, hosted, can, signIn, loading: me.loading, error: data || signIn ? undefined : me.error, reload: me.reload }}>{children}</MeContext.Provider>
+    <MeContext.Provider value={{ me: data, user: hosted ? data.user : null, hosted, manualBrowser: data?.manualBrowser === true, can, signIn, loading: me.loading, error: data || signIn ? undefined : me.error, reload: me.reload }}>{children}</MeContext.Provider>
   );
 }
 

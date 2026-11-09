@@ -6,9 +6,10 @@ import { safeEnvironment, textArtifact } from "@test-bench/core";
 import { runConfined, unlockTree, writeRunEnv } from "./confined.ts";
 import { readContained } from "./contained.ts";
 import { MAX_REPORT_BYTES } from "./junit.ts";
+import { jpegFrame } from "./frame.ts";
 import { type ProcessResult, runProcess } from "./process.ts";
 import { redactor } from "./redact.ts";
-import { type CaseResult, parseCtrf, parseLighthouseManifest, type ProgressEvent, sanitizeEvent } from "./results.ts";
+import { CASE_ID, type CaseResult, parseCtrf, parseLighthouseManifest, type ProgressEvent, sanitizeEvent } from "./results.ts";
 
 export type RunnerKind = "vitest" | "playwright" | "lighthouse";
 
@@ -40,6 +41,10 @@ export interface RunSpec {
    * server checked its origin against the environment's allowed origins.
    */
   environment?: { name: string; baseUrl: string; versionUrl: string | null };
+  /** Playwright, local runs only: a visible browser, one worker, no live frames (the window is the view). Ignored when confined. */
+  headed?: boolean;
+  /** Playwright headless runs (ADR 0045): the followed test's latest frame, a JPEG checked by `jpegFrame`; never redacted or stored here. */
+  onFrame?: (frame: { caseId: string | null; jpeg: Buffer }) => void;
 }
 
 export interface RunOutcome {
@@ -54,6 +59,10 @@ export interface RunOutcome {
 }
 
 const PREFIX = "TEST_BENCH_PROGRESS:";
+const FRAME_PREFIX = PREFIX + '{"code":"frame",';
+const STEP_PREFIX = PREFIX + '{"code":"step",';
+const MAX_FRAME_LINE = 300 * 1024;
+const MAX_STEP_LINE = 2048;
 const REPORTERS = resolve(dirname(fileURLToPath(import.meta.url)), "../reporters");
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 /** Raw output kept per stream for the log artifacts; redaction runs on the whole text before textArtifact cuts it. */
@@ -106,8 +115,53 @@ export function argv(spec: RunSpec, tool: string): string[] {
       spec.confinement ? join(spec.artifactsDir, "playwright") : spec.artifactsDir,
       ...splitConfig(spec.args).rest,
       ...(spec.grep ? ["--grep", spec.grep] : []),
+      // Last, so the run's own `--workers` cannot open several windows.
+      ...(headed(spec) ? ["--headed", "--workers=1"] : []),
     ];
   return [process.execPath, tool, "autorun", ...spec.args];
+}
+
+// shortcut: Linux desktops start the server without DISPLAY/WAYLAND_DISPLAY (safeEnvironment), so a headed browser fails
+// there; Windows and macOS work. Pass the display variables through when Linux desktop users need it.
+const headed = (spec: RunSpec) => spec.kind === "playwright" && spec.headed === true && !spec.confinement;
+
+/**
+ * Which live lines (ADR 0045) do not count toward the 64 MB output limit, on stderr only: a frame line of at most 300 KB
+ * at least 500 ms after the last exempt one (the only frame lines handled), and step lines of at most 2 KB, up to 1000 in
+ * any second (more are handled but counted). Anything else counts, so a flood still ends `output-limit`.
+ */
+export function liveGate(now = Date.now): (line: string, stream: "stdout" | "stderr") => boolean {
+  let lastFrame = -Infinity;
+  const steps: number[] = [];
+  return (line, stream) => {
+    if (stream !== "stderr") return false;
+    if (line.startsWith(FRAME_PREFIX)) {
+      const at = now();
+      if (at - lastFrame < 500 || line.length > MAX_FRAME_LINE || Buffer.byteLength(line) > MAX_FRAME_LINE) return false;
+      lastFrame = at;
+      return true;
+    }
+    if (line.startsWith(STEP_PREFIX)) {
+      if (line.length > MAX_STEP_LINE || Buffer.byteLength(line) > MAX_STEP_LINE) return false;
+      const at = now();
+      while (steps.length && steps[0]! <= at - 1000) steps.shift();
+      if (steps.length >= 1000) return false;
+      steps.push(at);
+      return true;
+    }
+    return false;
+  };
+}
+
+/** A frame line's case ID (or null) and JPEG; nothing else of the line is kept. */
+function frameLine(line: string): { caseId: string | null; jpeg: Buffer } | null {
+  try {
+    const raw = JSON.parse(line.slice(PREFIX.length)) as Record<string, unknown> | null;
+    const jpeg = jpegFrame(raw?.data);
+    return jpeg && { caseId: typeof raw!.caseId === "string" && CASE_ID.test(raw!.caseId) ? raw!.caseId : null, jpeg };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -152,17 +206,26 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
     }
     if (spec.kind === "playwright") {
       // Only Test Bench sets these (after the secrets, so no suite variable or secret can pass a version URL the server did not check).
-      for (const name of ["TEST_BENCH_BASE_CONFIG", "TEST_BENCH_ENVIRONMENT", "TEST_BENCH_VERSION_URL"]) delete env[name];
+      for (const name of ["TEST_BENCH_BASE_CONFIG", "TEST_BENCH_ENVIRONMENT", "TEST_BENCH_VERSION_URL", "TEST_BENCH_LIVE"]) delete env[name];
       const config = splitConfig(spec.args).config;
       if (config) env.TEST_BENCH_BASE_CONFIG = resolve(spec.cwd, config);
       if (spec.environment) env.TEST_BENCH_ENVIRONMENT = spec.environment.name;
       if (spec.environment?.versionUrl) env.TEST_BENCH_VERSION_URL = spec.environment.versionUrl;
+      // The reporter reads the trace's frames only when asked; a headed run's window is the view.
+      if (!headed(spec)) env.TEST_BENCH_LIVE = "1";
     }
 
     const started = Date.now();
     let configInvalid = false;
     const output = { stdout: { lines: [] as string[], bytes: 0 }, stderr: { lines: [] as string[], bytes: 0 } };
-    const onLine = (line: string, stream: "stdout" | "stderr") => {
+    const exempt = spec.kind === "playwright" ? liveGate() : undefined;
+    const onLine = (line: string, stream: "stdout" | "stderr", free = false) => {
+      // A frame line never reaches the redactor, the logs or onEvent: only its checked JPEG and case ID go on (ADR 0045).
+      if (line.startsWith(FRAME_PREFIX)) {
+        const frame = free && !headed(spec) ? frameLine(line) : null;
+        if (frame) spec.onFrame?.(frame);
+        return;
+      }
       const at = line.indexOf(PREFIX);
       if (at === -1) {
         const kept = output[stream];
@@ -172,6 +235,8 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
       }
       try {
         const event = sanitizeEvent(redactStrings(JSON.parse(redact(line.slice(at + PREFIX.length))), redact));
+        // An exempt line started as a step line; a repeated "code" key must not pass another event through the exemption.
+        if (free && event?.code !== "step") return;
         if (event?.code === "config-invalid") configInvalid = true;
         if (event) spec.onEvent(event);
       } catch {
@@ -199,6 +264,7 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
         maxOutputBytes: MAX_OUTPUT_BYTES,
         signal: spec.signal,
         onLine,
+        exempt,
       });
       if (!confined.idle) {
         // The container may still run with this folder mounted: leave it for an operator rather than follow its links.
@@ -208,7 +274,7 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
       if (confined.refused) return done({ status: "error", errorCode: confined.refused, exitCode: null, results: [] });
       result = confined;
     } else
-      result = await runProcess({ argv: argv(spec, tool), cwd: spec.cwd, env, timeoutMs: spec.timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, signal: spec.signal, onLine });
+      result = await runProcess({ argv: argv(spec, tool), cwd: spec.cwd, env, timeoutMs: spec.timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, signal: spec.signal, onLine, exempt });
 
     // A confined run's files are read only as regular files inside its folders (ADR 0005); local runs as before.
     const read = (path: string, root: string) =>

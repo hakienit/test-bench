@@ -16,7 +16,7 @@ member as a hint (hosted only), and to exclude drafts unless "Include drafts" is
 - **Remove**: `DELETE cycles/:id/items/:caseId` only for an item that is untested, has no history row (ADR 0031) and no
   artifact; else 409 `has-result`. Removing never deletes a result or a file.
 - **Assignee**: nullable `cycle_items.assignee_id REFERENCES users(id) ON DELETE SET NULL` in the next migration
-  (step 17). `PUT cycles/:id/assignee` sets or clears it for up to 2,000 items; the assignee must be an active internal
+  (migration step 19). `PUT cycles/:id/assignee` sets or clears it for up to 2,000 items; the assignee must be an active internal
   account whose project access grants `manual.execute` (admins included), else 400 `invalid-assignee`. Local mode answers
   404 and returns `assignee: null`. Saving a result ignores the assignee (a hint, not a lock).
 - **Drafts**: `createCycle` excludes `draft` cases unless `includeDrafts: true`; `deprecated` stays excluded.

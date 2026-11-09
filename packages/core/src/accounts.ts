@@ -396,3 +396,11 @@ export function projectAccess(db: Db, viewer: User): Map<string, Set<Permission>
     .all(viewer.id) as Array<{ project_id: string; id: string; permissions: string }>;
   return new Map(rows.map((row) => [row.project_id, new Set(granted(row.id, row.permissions))]));
 }
+
+/** The account a cycle item may be assigned to: active, internal and holding manual.execute on the project (admins do); else null. */
+export function assignableUser(db: Db, projectId: string, username: unknown): User | null {
+  const row = typeof username === "string" ? userByName(db, username.trim().toLowerCase()) : undefined;
+  if (!row || row.kind !== "internal" || !usable(row, new Date())) return null;
+  const found = user(row);
+  return found.admin || projectAccess(db, found).get(projectId)?.has("manual.execute") ? found : null;
+}

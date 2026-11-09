@@ -50,10 +50,22 @@ export interface ProgressEvent {
   version?: string;
   commit?: string;
   unknown?: boolean;
+  /** step (ADR 0045): one Playwright step of the followed test; `failed` only on a failed end. */
+  stepId?: number;
+  kind?: "pw:api" | "expect" | "step";
+  state?: "begin" | "end";
+  failed?: true;
+  /** live-picture: always false, sent once by a Playwright older than 1.59. */
+  available?: false;
 }
 
-const EVENT_CODES = new Set(["runner-started", "tests-collected", "test-started", "test-finished", "config-invalid", "app-version"]);
-const CASE_ID = /^(?:[A-Z]{1,8}\d{2}[a-z]?|[A-Z][A-Z0-9]{0,9}(?:-[A-Z0-9]{1,12}){1,2}|CASE-[A-F0-9]{12})(?:-[A-F0-9]{6})?$/;
+const EVENT_CODES = new Set(["runner-started", "tests-collected", "test-started", "test-finished", "config-invalid", "app-version", "step", "live-picture"]);
+const STEP_KINDS = new Set(["pw:api", "expect", "step"]);
+// Playwright's titles for calls with typed text: the reporter already shows the text as `…`; anything else is cut to that form.
+const INPUT_STEP = /^(Fill|Type|Press sequentially|Insert text|Insert|Set input files)\b/;
+// A press of one character, alone or with modifiers ("a", "Shift+A"), is typed text too; named keys ("Enter") stay.
+const CHARACTER_PRESS = /^Press "(?:[A-Za-z]+\+)*[^]"/u;
+export const CASE_ID = /^(?:[A-Z]{1,8}\d{2}[a-z]?|[A-Z][A-Z0-9]{0,9}(?:-[A-Z0-9]{1,12}){1,2}|CASE-[A-F0-9]{12})(?:-[A-F0-9]{6})?$/;
 export const ERROR_CODES = new Set(["assertion-failed", "test-timeout", "test-interrupted"]);
 
 const text = (value: unknown, max: number) =>
@@ -74,7 +86,29 @@ export function sanitizeEvent(raw: unknown): ProgressEvent | null {
     const [version, commit] = [value(event.version), value(event.commit)];
     return version || commit ? { code: event.code, ...(version ? { version } : {}), ...(commit ? { commit } : {}) } : { code: event.code, unknown: true };
   }
+  if (event.code === "live-picture") return { code: event.code, available: false };
   const caseId = typeof event.caseId === "string" && CASE_ID.test(event.caseId) ? event.caseId : undefined;
+  if (event.code === "step") {
+    const { attempt, stepId, kind, state } = event;
+    const whole = (value: unknown, max: number) => typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max;
+    let title = text(event.title, 240)?.trim();
+    if (!caseId || !whole(attempt, 20) || !whole(stepId, 1e9) || !STEP_KINDS.has(kind as string) || (state !== "begin" && state !== "end") || !title) return null;
+    const verb = INPUT_STEP.exec(title)?.[1];
+    if (verb && !title.startsWith(`${verb} "…"`)) title = `${verb} "…"`;
+    if (CHARACTER_PRESS.test(title)) title = 'Press "…"';
+    const durationMs = state === "end" ? count(event.durationMs) : undefined;
+    return {
+      code: event.code,
+      caseId,
+      attempt: attempt as number,
+      stepId: stepId as number,
+      kind: kind as ProgressEvent["kind"],
+      title,
+      state,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(state === "end" && event.failed === true ? { failed: true as const } : {}),
+    };
+  }
   return {
     code: event.code,
     caseId,

@@ -12,17 +12,26 @@ export interface ProcessResult {
  * Splits output into lines per stream. Past `maxBytes` (both streams together) it drops the rest and
  * calls `onLimit` once. Shared by local runs and runs streamed back from the hosted launcher.
  * `splitCarriageReturn`: a lone `\r` ends a line too (git's progress redraws one line with it).
+ * `exempt`: a complete line it accepts no longer counts toward `maxBytes` (live frames and steps, ADR 0045); the pending
+ * partial line always counts, so an endless line still reaches the limit. `onLine` gets its answer as third argument.
  */
 export function lineReader(
   maxBytes: number,
-  onLine: (line: string, stream: "stdout" | "stderr") => void,
+  onLine: (line: string, stream: "stdout" | "stderr", exempt: boolean) => void,
   onLimit: () => void,
   splitCarriageReturn = false,
+  exempt?: (line: string, stream: "stdout" | "stderr") => boolean,
 ) {
   const breaks = splitCarriageReturn ? /\r\n?|\n/ : /\r?\n/;
   let bytes = 0;
   let limited = false;
   const buffers = { stdout: "", stderr: "" };
+  const handle = (line: string, stream: "stdout" | "stderr") => {
+    const free = exempt?.(line, stream) === true;
+    // The line and its break; a `\r\n` break still counts one byte.
+    if (free) bytes -= Buffer.byteLength(line) + 1;
+    onLine(line, stream, free);
+  };
   return {
     push(stream: "stdout" | "stderr", chunk: string) {
       bytes += Buffer.byteLength(chunk);
@@ -36,10 +45,10 @@ export function lineReader(
       buffers[stream] += chunk;
       const lines = buffers[stream].split(breaks);
       buffers[stream] = lines.pop() ?? "";
-      for (const line of lines) onLine(line, stream);
+      for (const line of lines) handle(line, stream);
     },
     end(stream: "stdout" | "stderr") {
-      if (buffers[stream]) onLine(buffers[stream], stream);
+      if (buffers[stream]) handle(buffers[stream], stream);
       buffers[stream] = "";
     },
   };
@@ -56,9 +65,11 @@ export function runProcess(options: {
   timeoutMs: number;
   maxOutputBytes: number;
   signal: AbortSignal;
-  onLine: (line: string, stream: "stdout" | "stderr") => void;
+  onLine: (line: string, stream: "stdout" | "stderr", exempt: boolean) => void;
   /** A lone `\r` ends a line too; off by default. */
   splitCarriageReturn?: boolean;
+  /** Lines that do not count toward `maxOutputBytes` (see lineReader). */
+  exempt?: (line: string, stream: "stdout" | "stderr") => boolean;
   /** Called with the child's pid, which is also its process group id outside Windows. */
   onSpawn?: (pid: number) => void;
 }): Promise<ProcessResult> {
@@ -122,6 +133,7 @@ export function runProcess(options: {
         killTree();
       },
       options.splitCarriageReturn,
+      options.exempt,
     );
     for (const stream of ["stdout", "stderr"] as const) {
       child[stream].setEncoding("utf8");

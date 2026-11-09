@@ -45,6 +45,44 @@ interface Active {
   runId: string;
   controller: AbortController;
   progress: { completed: number; total: number | null; currentCaseId: string | null; passed: number; failed: number; flaky: number };
+  /** Playwright runs (ADR 0045), in memory only: never in run_events, the database or on disk; it goes with the active run. */
+  live: Live | null;
+}
+
+export interface LiveStep {
+  id: number;
+  caseId: string;
+  attempt: number;
+  kind: "pw:api" | "expect" | "step";
+  title: string;
+  state: "running" | "passed" | "failed";
+  durationMs: number | null;
+}
+
+/** waiting: no frame yet; live: a frame exists; unavailable: Playwright older than 1.59; headed: the browser window is the view. */
+interface Live {
+  picture: "waiting" | "live" | "unavailable" | "headed";
+  frame: { jpeg: Buffer; at: string; caseId: string | null } | null;
+  /** The latest 200 steps of one test attempt, oldest first. */
+  steps: LiveStep[];
+}
+
+const MAX_LIVE_STEPS = 200;
+
+/** A step line (sanitized and redacted by executeRun) into the ring: another test or attempt starts it afresh; an end updates its begin. */
+export function liveStep(steps: LiveStep[], event: ProgressEvent): LiveStep[] {
+  const { caseId, attempt, stepId, kind, title } = event;
+  if (!caseId || !attempt || !stepId || !kind || !title) return steps;
+  const ring = steps[0] && (steps[0].caseId !== caseId || steps[0].attempt !== attempt) ? [] : steps;
+  if (event.state === "end") {
+    const begun = ring.find((step) => step.id === stepId);
+    // An end whose begin left the ring (or never came) is not shown.
+    if (begun) Object.assign(begun, { state: event.failed ? "failed" : "passed", durationMs: event.durationMs ?? null });
+    return ring;
+  }
+  ring.push({ id: stepId, caseId, attempt, kind, title, state: "running", durationMs: null });
+  if (ring.length > MAX_LIVE_STEPS) ring.shift();
+  return ring;
 }
 
 /** The run plan's workers and retries in each tool's own flags; Lighthouse has neither. */
@@ -156,6 +194,17 @@ export class RunManager {
 
   progress(runId: string) {
     return this.active?.runId === runId ? this.active.progress : null;
+  }
+
+  /** The active Playwright run's live view (ADR 0045); null for any other run. */
+  live(runId: string) {
+    const live = this.active?.runId === runId ? this.active.live : null;
+    return live && { picture: live.picture, frameAt: live.frame?.at ?? null, frameCaseId: live.frame?.caseId ?? null, steps: live.steps.map((step) => ({ ...step })) };
+  }
+
+  /** The active run's latest frame, a checked JPEG; null when there is none (not running, headed, not Playwright, none yet). */
+  frame(runId: string): Buffer | null {
+    return (this.active?.runId === runId && this.active.live?.frame?.jpeg) || null;
   }
 
   queued(): string[] {
@@ -278,7 +327,7 @@ export class RunManager {
     worktree?: string;
     label?: string;
     /** Workers and retries from the run plan, validated by runOptions. */
-    options?: { workers?: unknown; retries?: unknown };
+    options?: { workers?: unknown; retries?: unknown; headed?: unknown };
     /** A person's explicit yes to a run on a production environment: that environment's id (ADR 0034); never enough for an AI run. */
     confirmProduction?: string;
   }): Run {
@@ -291,6 +340,11 @@ export class RunManager {
     // ADR 0034, every run kind: an AI run (only AgentManager sets a worktree) never reaches production, confirmed or not.
     if (environment?.production && input.worktree) throw new HttpError(409, "production-blocked-for-ai");
     if (environment?.production && input.confirmProduction !== environment.id) throw new HttpError(409, "production-confirmation-required");
+    const options = runOptions(input.options ?? {});
+    // A visible browser opens on the computer that runs the tests: never a hosted instance's launcher or VM.
+    if (options.headed && (this.confinement.socket || this.confinement.required)) throw new InputError("headed", "headed-not-available");
+    // Other kinds ignore it, so one start can cover mixed suites.
+    if (suite.kind !== "playwright") delete options.headed;
     if (this.queue.length >= MAX_QUEUE) throw new InputError("queue", "queue-full");
     if (!input.worktree && !repositoryReady(this.db, suite.repositoryId)) throw new HttpError(409, "repository-not-ready");
     if (input.worktree && !resolve(input.worktree).startsWith(join(this.dataDir, "worktrees") + sep))
@@ -305,7 +359,7 @@ export class RunManager {
         environmentId,
         caseFilter: input.caseFilter ?? null,
         rerunOf: input.rerunOf ?? null,
-        options: runOptions(input.options ?? {}),
+        options,
         // The environment at queue time tells the turn's guard whether production was confirmed.
         record: { environment: snapshot(environment), appVersion: null, testCommit: null, notFound: [] },
       });
@@ -325,7 +379,7 @@ export class RunManager {
     caseIds: unknown;
     target?: string;
     environmentId?: string | null;
-    options?: { workers?: unknown; retries?: unknown };
+    options?: { workers?: unknown; retries?: unknown; headed?: unknown };
     confirmProduction?: string;
   }): Run {
     const suite = getSuite(this.db, input.suiteId);
@@ -412,7 +466,7 @@ export class RunManager {
     const { runId } = this.queue.splice(next, 1)[0]!;
     this.lastTurn = "run";
     const controller = new AbortController();
-    this.active = { runId, controller, progress: { completed: 0, total: null, currentCaseId: null, passed: 0, failed: 0, flaky: 0 } };
+    this.active = { runId, controller, progress: { completed: 0, total: null, currentCaseId: null, passed: 0, failed: 0, flaky: 0 }, live: null };
     this.idle = this.execute(runId, controller).finally(() => {
       this.active = null;
       this.pump();
@@ -521,6 +575,9 @@ export class RunManager {
       });
       // Read by the run's own Playwright process before its tests (ADR 0035), only from an allowed origin.
       const versionUrl = environment?.versionUrl && environment.allowedOrigins.includes(new URL(environment.versionUrl).origin) ? environment.versionUrl : null;
+      const headed = suite.kind === "playwright" && run.options.headed === true;
+      const live: Live | null = suite.kind === "playwright" ? { picture: headed ? "headed" : "waiting", frame: null, steps: [] } : null;
+      this.active!.live = live;
 
       const outcome = await executeRun({
         kind: suite.kind,
@@ -535,7 +592,22 @@ export class RunManager {
         signal: controller.signal,
         confinement: socket ? { socket, runId, repository: root } : undefined,
         environment: suite.kind === "playwright" && environment ? { name: environment.name, baseUrl: environment.baseUrl, versionUrl } : undefined,
+        headed,
+        onFrame: (frame) => {
+          if (!live || headed) return;
+          live.frame = { jpeg: frame.jpeg, at: new Date().toISOString(), caseId: frame.caseId };
+          live.picture = "live";
+        },
         onEvent: (event: ProgressEvent) => {
+          // Live lines stay in memory: run_events keeps its 1000 entries for test-level events.
+          if (event.code === "step") {
+            if (live) live.steps = liveStep(live.steps, event);
+            return;
+          }
+          if (event.code === "live-picture") {
+            if (live && !headed) live.picture = "unavailable";
+            return;
+          }
           // The record's lines, not progress: neither goes to run_events.
           if (event.code === "app-version") {
             record.appVersion = event.unknown ? "unknown" : { version: event.version ?? null, commit: event.commit ?? null };

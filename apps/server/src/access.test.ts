@@ -92,10 +92,17 @@ const EXPECTED: Record<string, string> = {
   "GET cycles/:id/items/:id/artifacts": "view-internal",
   // TB-052 AC43 (052a part): the case page's automated steps need no new rule line; reading is `view`.
   "GET cases/:id/automated": "view",
+  // TB-052 AC43 (052b part): the live picture is internal only, and the generic runs read rule above it still answers `view`.
+  "GET runs/RUN/frame": "view-internal",
+  "GET runs/RUN/results": "view",
   // TB-053: the manual browser is local and desktop only (every account reaches the handler, which answers 404); a capture needs manual.execute.
   "GET browser": "user",
   "POST browser": "user",
   "POST cycles/:id/items/:id/capture": "manual.execute",
+  // TB-051d: adding cases, removing an unrun item and assigning items follow manual.execute (a Viewer or external account gets 403).
+  "POST cycles/:id/items": "manual.execute",
+  "DELETE cycles/:id/items/:id": "manual.execute",
+  "PUT cycles/:id/assignee": "manual.execute",
 };
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {

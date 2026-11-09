@@ -30,6 +30,8 @@ export const HELP_TEXTS = {
   "project.environment.versionUrl": "Read once before each run; no secrets in this URL. A Playwright run records the app version it returns. Its origin must be the base URL's or an allowed one.",
   "project.environment.manualBrowser": "Lets testers open this environment in the desktop app's manual browser beside their steps. Not for production: turn the production switch off first.",
   "run.production.confirm": "Type the environment's name exactly as shown. This is a deliberate step so a run never reaches a live system by accident.",
+  "run.live": "The browser picture and the steps of the test running now. The picture refreshes about once a second; it is not a recording.",
+  "run.showBrowser": "Opens a browser window on this computer. Runs one test at a time; no live picture in Test Bench.",
   "project.repository.name": "A short name for this code, shown in lists and when you choose what to run. For example: web.",
   "project.repository.location": "Where the code lives. Test Bench reads it to run suites and to prepare AI work. Never put a token in the address.",
   "project.repository.defaultBranch": "The main branch of this code, usually main. AI jobs never push to it.",
@@ -73,6 +75,8 @@ export const HELP_TEXTS = {
   "case.automation.commit": "Optional. The commit the automated test was written on: 7 to 40 hexadecimal characters.",
   "case.automation.forVersion": "The case version the automated test was written for. When the case moves on, the case view says the automation may be out of date.",
   "manual.evidence": "Screenshots and files that show what you saw while testing this case. They stay with the case in this cycle and show in its report.",
+  "manual.includeDrafts": "Draft cases are still being written. Leave this off to run only cases that are ready; deprecated cases are never included.",
+  "manual.assign": "Pick a project member who may run manual tests. Their name shows on each case you assign, and they can filter the list to their own cases.",
   "members.add.role": "The role decides what this person may change in the project. Every role can view the project.",
 } as const satisfies Record<string, string>;
 

@@ -1,6 +1,8 @@
 import {
   canonicalCases,
   caseVersions,
+  addCycleItems,
+  assignCycleItems,
   closeCycle,
   compareRun,
   createCase,
@@ -35,6 +37,7 @@ import {
   listQuarantine,
   listRequirements,
   recordResults,
+  removeCycleItem,
   removeQuarantine,
   runGate,
   setQuarantine,
@@ -74,11 +77,11 @@ export function withoutLink<T extends { automation?: unknown }>(c: ApiContext, i
   return rest;
 }
 
-/** External accounts never learn who works on a project (ADR 0031): executor and history names become null. */
+/** External accounts never learn who works on a project (ADR 0031/0033): executor, history and assignee names become null. */
 export function withoutPeople<T extends { executedBy: string | null; executedByName: string | null; history?: HistoryEntry[] }>(c: ApiContext, item: T): T {
   if (c.user?.kind !== "external") return item;
   const history = item.history?.map((entry) => ({ ...entry, executedBy: null, executedByName: null }));
-  return { ...item, executedBy: null, executedByName: null, ...(history && { history }) };
+  return { ...item, executedBy: null, executedByName: null, ...(history && { history }), ...("assignee" in item && { assignee: null }) };
 }
 
 /** The cycle's free-text tester names a person too: null for external accounts, like withoutPeople. */
@@ -244,6 +247,26 @@ export const managementRoutes: Route[] = [
         if (error instanceof InputError && error.code === "forbidden") throw new HttpError(403, "forbidden");
         throw error;
       }
+    },
+  ],
+  [
+    "POST",
+    new RegExp(`^/api/v1/cycles/${ID}/items$`),
+    async (c, [id], r) => {
+      const added = addCycleItems(c.db, id!, (await readJson(r)).caseIds);
+      return { ...added, cycle: withoutTester(c, added.cycle) };
+    },
+  ],
+  ["DELETE", new RegExp(`^/api/v1/cycles/${ID}/items/${ID}$`), (c, [id, caseId]) => removeCycleItem(c.db, id!, caseId!), 204],
+  [
+    "PUT",
+    new RegExp(`^/api/v1/cycles/${ID}/assignee$`),
+    async (c, [id], r) => {
+      // Assignees are accounts: a local instance has none, so it answers as for an unknown route.
+      if (!c.user) throw new HttpError(404, "not-found");
+      const body = await readJson(r);
+      const assigned = assignCycleItems(c.db, id!, body.caseIds, body.assignee);
+      return { ...assigned, cycle: withoutTester(c, assigned.cycle) };
     },
   ],
   [

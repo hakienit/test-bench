@@ -494,6 +494,11 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE environments ADD COLUMN manual_browser INTEGER NOT NULL DEFAULT 0;
   `,
+  // Who an item is for (TB-051, ADR 0033): a hosted hint, never a lock; null for every item before this step and always
+  // locally. The account's deletion clears it. Looked up by item (primary key), so no index.
+  `
+  ALTER TABLE cycle_items ADD COLUMN assignee_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

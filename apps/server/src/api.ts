@@ -363,11 +363,13 @@ export const routes: Route[] = [
     new RegExp(`^/api/v1/suites/${ID}/runs$`),
     async (c, [id], r) => {
       const body = await readJson(r);
+      // Hosted runs execute in the launcher's containers: no window can open where the person is (ADR 0045).
+      if (body.headed === true && c.user) throw new InputError("headed", "headed-not-available");
       const input = {
         suiteId: id!,
         target: typeof body.target === "string" ? body.target : undefined,
         environmentId: typeof body.environmentId === "string" ? body.environmentId : body.environmentId === null ? null : undefined,
-        options: { workers: body.workers, retries: body.retries },
+        options: { workers: body.workers, retries: body.retries, headed: body.headed },
         confirmProduction: typeof body.confirmProduction === "string" ? body.confirmProduction : undefined,
       };
       return body.caseIds === undefined ? c.runs.enqueue(input) : c.runs.runCases({ ...input, caseIds: body.caseIds });
@@ -404,7 +406,23 @@ export const routes: Route[] = [
   [
     "GET",
     new RegExp(`^/api/v1/runs/${RUN}$`),
-    (c, [id]) => ({ ...withCode(c, [getRun(c.db, id!)])[0]!, progress: c.runs.progress(id!), queuePosition: c.runs.queued().indexOf(id!) }),
+    (c, [id]) => ({
+      ...withCode(c, [getRun(c.db, id!)])[0]!,
+      progress: c.runs.progress(id!),
+      queuePosition: c.runs.queued().indexOf(id!),
+      // Step titles are the tests' raw tool calls: internal only, as the frame (ADR 0045).
+      ...(c.user?.kind === "external" ? {} : { live: c.runs.live(id!) }),
+    }),
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/runs/${RUN}/frame$`),
+    (c, [id]) => {
+      getRun(c.db, id!);
+      const frame = c.runs.frame(id!);
+      if (!frame) throw new HttpError(404, "no-live-frame");
+      return new FileReply(frame, "image/jpeg");
+    },
   ],
   [
     "GET",

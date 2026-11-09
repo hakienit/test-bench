@@ -20,6 +20,7 @@ import {
 } from "@test-bench/ui";
 import { api, dashboardApi, errorMessage, runsApi, type Dashboard, type Run, type SecretInfo, type Suite } from "../api";
 import { ConfirmDialog, LoadState, NoProject } from "../components";
+import { helpText } from "../help-texts";
 import { ProductionConfirm } from "../production-confirm";
 import { useMe } from "../me-context";
 import { useResource } from "../hooks";
@@ -57,6 +58,7 @@ function Launcher({ projectId }: { projectId: string }) {
   // "tool" leaves the test tool's own setting (from its config) in place.
   const [workers, setWorkers] = useState("tool");
   const [retries, setRetries] = useState("tool");
+  const [headed, setHeaded] = useState(false);
   const [editing, setEditing] = useState<Suite | "new" | null>(null);
   const [deleting, setDeleting] = useState<Suite | null>(null);
   const [busy, setBusy] = useState(false);
@@ -109,6 +111,7 @@ function Launcher({ projectId }: { projectId: string }) {
             workers: workers === "tool" || suite.kind === "lighthouse" ? undefined : Number(workers),
             retries: retries === "tool" || suite.kind === "lighthouse" ? undefined : Number(retries),
             confirmProduction: confirmed && environmentFor(suite) === confirmed ? confirmed : undefined,
+            headed: headed && !hosted && suite.kind === "playwright" ? true : undefined,
           }));
       } catch (error) {
         failures.push(suite.name + ": " + errorMessage(error, hosted));
@@ -263,6 +266,11 @@ function Launcher({ projectId }: { projectId: string }) {
             onSelectionChange={(key) => key && setEnvironment(String(key))}
             description={chosen.length && environment === "default" ? chosen.map((suite) => `${suite.name}: ${envName(suite.environmentId)}`).join(" · ") : undefined}
           />
+          {!hosted && chosen.some((suite) => suite.kind === "playwright") && (
+            <Checkbox help={helpText("run.showBrowser")} isSelected={headed} onChange={setHeaded}>
+              Show browser
+            </Checkbox>
+          )}
           <SectionLabel>Preflight</SectionLabel>
           {chosen.length ? (
             <ul className="flex flex-col gap-1.5 text-xs">

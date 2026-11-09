@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Bug, CheckCheck, Download, Globe, Lock, Paperclip, Plus } from "lucide-react";
+import { Bug, CheckCheck, Download, Globe, Lock, Paperclip, Plus, Trash2 } from "lucide-react";
 import {
   Badge,
   type BadgeTone,
   Button,
+  Checkbox,
   cx,
   EmptyState,
   ErrorBlock,
@@ -30,10 +31,12 @@ import { ExportDialog } from "../export-dialog";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { useProject } from "../project-context";
+import { helpText } from "../help-texts";
 import { href, navigate, setLeaveGuard } from "../router";
 import { ago } from "../run-ui";
 import { goPending, shortcutsOn } from "../shell/shortcuts";
 import { CaseEvidence } from "./cycle-evidence";
+import { AddCasesDialog, AssignBar, type AssigneeFilter, matchesAssignee, removalBlock } from "./cycle-scope";
 import { BrowserOnlyNotice, BrowserPanel, CAPTURE_NOTICES, capturesMark } from "./manual-browser";
 import { LineBlock } from "./step-table";
 
@@ -214,6 +217,7 @@ function ProjectCycles({ projectId }: { projectId: string }) {
           const cycle = await testApi.createCycle(projectId, {
             name: values.name,
             tester: values.tester,
+            includeDrafts: values.includeDrafts === "true",
             planId: values.planId === "none" ? null : values.planId,
             environmentId: values.environmentId === "none" ? null : values.environmentId,
             filter: {
@@ -246,6 +250,9 @@ function ProjectCycles({ projectId }: { projectId: string }) {
                 defaultSelectedKey="all"
               />
             </div>
+            <Checkbox name="includeDrafts" value="true" help={helpText("manual.includeDrafts")} helpSubject="Include drafts">
+              Include drafts
+            </Checkbox>
             {errors.caseIds && (
               <p role="alert" className="text-xs text-danger-fg">
                 {errors.caseIds}
@@ -368,7 +375,13 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const [announcement, setAnnouncement] = useState("");
   const [exporting, setExporting] = useState(false);
   const [closing, setClosing] = useState(false);
-  const { can, user, manualBrowser } = useMe();
+  const { can, user, hosted, manualBrowser } = useMe();
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<CycleItem | null>(null);
+  /** Hosted only: the runner list shows all cases, the ones assigned to me, or the ones nobody has. */
+  const [assigneeFilter, setAssigneeFilter] = useState<AssigneeFilter>("all");
+  /** Hosted only: cases ticked in the list for a bulk assignment. */
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   /** The browser panel is shown (TB-053); the session itself lives in the desktop app until it is reset or closed. */
   const [browserOpen, setBrowserOpen] = useState(false);
   /** The panel reports a session of this cycle; a capture is only asked for while it is open. */
@@ -456,6 +469,11 @@ function CyclePage({ cycleId }: { cycleId: string }) {
       setLeaveGuard(null);
     };
   }, [unsaved > 0]);
+
+  // A removed case can leave the open position past the end of the shorter list.
+  useEffect(() => {
+    if (items.length && index >= items.length) setIndex(items.length - 1);
+  }, [items.length]);
 
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
@@ -663,7 +681,12 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const all = items.length;
   const done = all - counts.untested;
   const failedStep = draft.steps.findIndex((item) => item.status === "failed");
-  const shown = items.map((item, position) => ({ item, position })).filter(({ item, position }) => !onlyLeft || item.status === "untested" || position === index);
+  const people = hosted && user?.kind !== "external";
+  const assigning = !!data && people && !closed && can(data.projectId, "manual.execute");
+  const shown = items
+    .map((item, position) => ({ item, position }))
+    .filter(({ item, position }) => position === index || ((!onlyLeft || item.status === "untested") && matchesAssignee(item, assigneeFilter, user?.username)));
+  const blocked = current ? removalBlock(current, evidenceCounts[current.caseId] ?? 0) : null;
 
   return (
     <>
@@ -687,6 +710,12 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                 <Download aria-hidden="true" />
                 Report…
               </Button>
+              {!closed && can(data.projectId, "manual.execute") && (
+                <Button variant="secondary" onPress={() => setAdding(true)}>
+                  <Plus aria-hidden="true" />
+                  Add cases
+                </Button>
+              )}
               {!closed && can(data.projectId, "manual.execute") && (
                 <Button variant="secondary" onPress={() => setClosing(true)}>
                   <Lock aria-hidden="true" />
@@ -782,20 +811,63 @@ function CyclePage({ cycleId }: { cycleId: string }) {
               />
             }
           >
+            {people && (
+              <div className="flex flex-col gap-2 px-3 pb-2.5">
+                <SegmentedControl
+                  label="Assignee"
+                  value={assigneeFilter}
+                  onChange={(id) => setAssigneeFilter(id as AssigneeFilter)}
+                  items={[
+                    { id: "all", label: "All" },
+                    { id: "mine", label: "Mine" },
+                    { id: "unassigned", label: "Unassigned" },
+                  ]}
+                />
+                {assigning && data && (
+                  <AssignBar
+                    cycleId={cycleId}
+                    projectId={data.projectId}
+                    shown={shown.map(({ item }) => item.caseId)}
+                    selected={ticked}
+                    onSelect={setTicked}
+                    fallback={current?.caseId}
+                    onAssigned={cycle.reload}
+                  />
+                )}
+              </div>
+            )}
             <ol ref={listRef} aria-label="Cases in this cycle" className="max-h-[60vh] overflow-auto">
               {shown.map(({ item, position }) => (
-                <li key={item.caseId} data-index={position}>
+                <li key={item.caseId} data-index={position} className="flex items-stretch border-t border-border">
+                  {assigning && (
+                    <div className="grid place-items-center pl-3">
+                      <Checkbox
+                        help={false}
+                        aria-label={"Select " + item.case.key}
+                        isSelected={ticked.has(item.caseId)}
+                        onChange={(on) => setTicked((now) => new Set(on ? [...now, item.caseId] : [...now].filter((id) => id !== item.caseId)))}
+                      >
+                        {""}
+                      </Checkbox>
+                    </div>
+                  )}
                   <button
                     type="button"
                     aria-current={position === index ? "true" : undefined}
                     onClick={() => setIndex(position)}
                     className={cx(
-                      "flex w-full items-center gap-2.5 border-t border-border px-3 py-[9px] text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset",
+                      "flex w-full min-w-0 items-center gap-2.5 px-3 py-[9px] text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset",
                       position === index ? "bg-accent-subtle shadow-[inset_3px_0_0_var(--tb-accent)]" : position === next ? "shadow-[inset_3px_0_0_var(--tb-warning)] hover:bg-surface-muted" : "hover:bg-surface-muted",
                     )}
                   >
                     <Glyph status={item.status} current={position === index} />
                     <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{item.case.key}</span>
+                    {people && item.assignee && (
+                      <span className="max-w-24 truncate text-[11px] text-fg-muted" title={item.assignee.username}>
+                        <span className="sr-only">Assigned to </span>
+                        {item.assignee.name}
+                      </span>
+                    )}
                     {unsavedIds.has(item.caseId) && <span className="text-[11px] font-semibold text-warning-fg">unsaved</span>}
                     {!!evidenceCounts[item.caseId] && (
                       <span className="inline-flex items-center gap-0.5 text-[11px] text-fg-muted tabular-nums">
@@ -826,6 +898,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                   <h2 className="text-base font-extrabold text-heading">{current.case.title}</h2>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {people && current.assignee && <Badge>Assigned to {current.assignee.name}</Badge>}
                   {!!evidenceCounts[current.caseId] && (
                     <Badge>
                       {evidenceCounts[current.caseId]} {evidenceCounts[current.caseId] === 1 ? "file" : "files"}
@@ -1005,6 +1078,19 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                       ))}
                     </Menu>
                   </MenuTrigger>
+                  {data && can(data.projectId, "manual.execute") && (
+                    <>
+                      <Button variant="ghost" isDisabled={blocked !== null} aria-describedby={blocked ? "remove-reason" : undefined} onPress={() => setRemoving(current)}>
+                        <Trash2 aria-hidden="true" />
+                        Remove from cycle
+                      </Button>
+                      {blocked && (
+                        <span id="remove-reason" className="text-[11px] text-fg-muted">
+                          {blocked}
+                        </span>
+                      )}
+                    </>
+                  )}
                   <span className="flex-1" />
                   <Button onPress={() => void save(draft, "next")}>
                     Save &amp; next (Enter){next !== -1 && autoAdvance ? " → " + items[next]!.case.key : ""}
@@ -1036,6 +1122,24 @@ function CyclePage({ cycleId }: { cycleId: string }) {
         isOpen={closing}
         onOpenChange={setClosing}
         onConfirm={() => testApi.closeCycle(cycleId).then(cycle.reload)}
+      />
+      {adding && data && (
+        <AddCasesDialog cycleId={cycleId} projectId={data.projectId} inCycle={new Set(items.map((item) => item.caseId))} onOpenChange={setAdding} onAdded={cycle.reload} />
+      )}
+      <ConfirmDialog
+        title={`Remove ${removing?.case.key ?? "this case"} from the cycle?`}
+        body={`${removing ? removing.case.key + ": " + removing.case.title + ". " : ""}It leaves ${data?.name ?? "this cycle"} only; the case stays in the project and can be added again.`}
+        confirmLabel="Remove from cycle"
+        isOpen={removing !== null}
+        onOpenChange={(open) => !open && setRemoving(null)}
+        onConfirm={async () => {
+          if (!removing) return;
+          const id = removing.caseId;
+          await testApi.removeItem(cycleId, id);
+          setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([key]) => key !== id)));
+          setTicked((now) => new Set([...now].filter((key) => key !== id)));
+          cycle.reload();
+        }}
       />
       {exporting && <ExportDialog kind="cycle" path={`/cycles/${cycleId}/report`} subject={data?.name} isOpen onOpenChange={setExporting} />}
       <DefectDialog

@@ -54,10 +54,12 @@ export function setRunRecord(db: Db, id: string, record: RunRecord) {
 export interface RunOptions {
   workers?: number;
   retries?: number;
+  /** A visible browser, one worker, no live picture (TB-052, local Playwright runs only); absent means headless. */
+  headed?: true;
 }
 
-/** Workers 1-16 and retries 0-5; anything else is refused before the run is queued. */
-export function runOptions(input: { workers?: unknown; retries?: unknown }): RunOptions {
+/** Workers 1-16, retries 0-5 and headed a boolean; anything else is refused before the run is queued. */
+export function runOptions(input: { workers?: unknown; retries?: unknown; headed?: unknown }): RunOptions {
   const options: RunOptions = {};
   if (input.workers !== undefined && input.workers !== null) {
     if (!Number.isInteger(input.workers) || (input.workers as number) < 1 || (input.workers as number) > 16) throw new InputError("workers", "invalid");
@@ -67,6 +69,8 @@ export function runOptions(input: { workers?: unknown; retries?: unknown }): Run
     if (!Number.isInteger(input.retries) || (input.retries as number) < 0 || (input.retries as number) > 5) throw new InputError("retries", "invalid");
     options.retries = input.retries as number;
   }
+  if (input.headed !== undefined && input.headed !== null && typeof input.headed !== "boolean") throw new InputError("headed", "invalid");
+  if (input.headed === true) options.headed = true;
   return options;
 }
 

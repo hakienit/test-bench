@@ -71,7 +71,9 @@ export async function runConfined(options: {
   timeoutMs: number;
   maxOutputBytes: number;
   signal: AbortSignal;
-  onLine: (line: string, stream: "stdout" | "stderr") => void;
+  onLine: (line: string, stream: "stdout" | "stderr", exempt: boolean) => void;
+  /** Lines that do not count toward `maxOutputBytes` (see lineReader). */
+  exempt?: (line: string, stream: "stdout" | "stderr") => boolean;
   idleTimeoutMs?: number;
 }): Promise<ConfinedResult> {
   const body = { runId: options.runId, repository: options.repository, cwd: options.cwd, argv: options.argv };
@@ -108,7 +110,7 @@ export function runJob(options: {
 async function post(
   path: string,
   payload: Record<string, unknown>,
-  options: { socket: string; timeoutMs: number; maxOutputBytes: number; signal: AbortSignal; onLine: (line: string, stream: "stdout" | "stderr") => void; idleTimeoutMs?: number },
+  options: { socket: string; timeoutMs: number; maxOutputBytes: number; signal: AbortSignal; onLine: (line: string, stream: "stdout" | "stderr", exempt: boolean) => void; exempt?: (line: string, stream: "stdout" | "stderr") => boolean; idleTimeoutMs?: number },
   refusal: (code: unknown) => string,
 ): Promise<JobResult> {
   const { clean, ...result } = await new Promise<Omit<JobResult, "idle"> & { clean: boolean }>((resolve) => {
@@ -143,7 +145,7 @@ async function post(
     const timer = setTimeout(() => hangUp("timedOut"), options.timeoutMs);
     const onAbort = () => hangUp("cancelled");
     options.signal.addEventListener("abort", onAbort, { once: true });
-    const output = lineReader(options.maxOutputBytes, options.onLine, () => hangUp("outputLimited"));
+    const output = lineReader(options.maxOutputBytes, options.onLine, () => hangUp("outputLimited"), false, options.exempt);
 
     // No launcher listening: nothing was sent, so no container exists.
     call.on("error", (error: NodeJS.ErrnoException) => finish("runner-unavailable", !answered && (error.code === "ENOENT" || error.code === "ECONNREFUSED")));

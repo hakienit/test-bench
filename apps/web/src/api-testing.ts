@@ -123,6 +123,8 @@ export interface CycleItem {
   executedByName: string | null;
   /** Sent back with the next save; the server answers 409 conflict when someone else saved meanwhile. */
   revision: number;
+  /** Hosted only: who the case is assigned to; null locally, when unassigned and for external accounts. */
+  assignee: { username: string; name: string } | null;
   stepResults: StepResult[];
   case: {
     key: string;
@@ -264,6 +266,13 @@ export const testApi = {
   attach: (id: string, caseId: string, file: File, options: { kind: "screenshot" | "file"; name: string; step: number | null }) =>
     upload<Artifact>(`/cycles/${id}/items/${caseId}/artifacts` + params({ kind: options.kind, name: options.name, step: options.step ?? undefined }), file),
   deleteArtifact: (id: string, artifactId: string) => request<void>("DELETE", `/cycles/${id}/artifacts/${artifactId}`),
+  /** Add cases to an open cycle; ones already in it are skipped. */
+  addItems: (id: string, caseIds: string[]) => request<{ added: number; skipped: number; cycle: Cycle }>("POST", `/cycles/${id}/items`, { caseIds }),
+  /** Refused with 409 has-result once the case has a result, history or evidence. */
+  removeItem: (id: string, caseId: string) => request<void>("DELETE", `/cycles/${id}/items/${caseId}`),
+  /** Hosted only (a local server answers 404); `assignee` is a username, or null to clear. */
+  assign: (id: string, caseIds: string[], assignee: string | null) =>
+    request<{ assigned: number; cycle: Cycle }>("PUT", `/cycles/${id}/assignee`, { caseIds, assignee }),
   closeCycle: (id: string) => request<Cycle>("POST", `/cycles/${id}/close`, {}),
   deleteCycle: (id: string) => request<void>("DELETE", `/cycles/${id}`),
   compare: (runId: string) => request<Comparison>("GET", `/runs/${runId}/compare`),
@@ -300,6 +309,12 @@ Object.assign(MESSAGES, {
   "batch-conflict": "Another tester saved one of these cases. Reload and try again; nothing was saved.",
   conflict: "Someone saved this case meanwhile. Reload it to see their result; your marks are kept.",
   "not-in-cycle": "The case is not part of this cycle.",
+  // Client-made: the server answered 400 invalid on caseIds.
+  "invalid-case-ids": "Some of these cases are not in this project any more. Close the dialog, reload the page and choose again.",
+  "too-many": "A cycle holds at most 2,000 cases.",
+  "case-deprecated": "Deprecated cases cannot be added.",
+  "invalid-assignee": "Choose an active team member who may run manual tests in this project.",
+  "has-result": "This case already has a result, history or evidence in this cycle, so it cannot be removed.",
   "tracker-not-configured": "Set up the issue tracker on the project's Integrations tab.",
   "tracker-unreachable": "The issue tracker could not be reached.",
   "tracker-denied": "The issue tracker refused the token.",

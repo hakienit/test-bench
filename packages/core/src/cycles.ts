@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { assignableUser } from "./accounts.ts";
 import { audit } from "./audit.ts";
 import { caseDefaults, type TestCase, listCases } from "./cases.ts";
 import type { Db } from "./db.ts";
@@ -48,6 +49,8 @@ export interface CycleItem {
   executedByName: string | null;
   /** Plus one on every save; a save that sends an older one is refused (409 conflict). */
   revision: number;
+  /** Hosted only and a hint, never a lock (ADR 0033); null locally and when unassigned. */
+  assignee: { username: string; name: string } | null;
   /** One entry per step the tester reached; the case status is still set on its own. */
   stepResults: StepResult[];
   /** Read from the pinned version; never holds the automation link. */
@@ -155,14 +158,16 @@ export function getCycle(db: Db, id: string): Cycle {
 export function createCycle(
   db: Db,
   projectId: string,
-  input: { name?: unknown; planId?: unknown; environmentId?: unknown; tester?: unknown; caseIds?: unknown; filter?: Record<string, string> },
+  input: { name?: unknown; planId?: unknown; environmentId?: unknown; tester?: unknown; caseIds?: unknown; includeDrafts?: unknown; filter?: Record<string, string> },
 ): Cycle {
   getProject(db, projectId);
   const planId = typeof input.planId === "string" && input.planId ? input.planId : null;
   if (planId && listPlans(db, projectId).every((plan) => plan.id !== planId)) throw new InputError("planId", "invalid");
   const environmentId = typeof input.environmentId === "string" && input.environmentId ? input.environmentId : null;
   if (environmentId && getEnvironment(db, environmentId).projectId !== projectId) throw new InputError("environmentId", "invalid");
-  const all = listCases(db, projectId, input.filter ?? {}).filter((item) => item.status !== "deprecated");
+  if (input.includeDrafts !== undefined && typeof input.includeDrafts !== "boolean") throw new InputError("includeDrafts", "invalid");
+  // Drafts only on request, deprecated never (ADR 0033).
+  const all = listCases(db, projectId, input.filter ?? {}).filter((item) => item.status !== "deprecated" && (input.includeDrafts || item.status !== "draft"));
   const chosen = Array.isArray(input.caseIds) ? all.filter((item) => (input.caseIds as unknown[]).includes(item.id)) : all;
   if (!chosen.length) throw new InputError("caseIds", "no-cases");
   if (chosen.length > 2000) throw new InputError("caseIds", "too-many");
@@ -223,8 +228,9 @@ export function cycleItems(db: Db, cycleId: string, caseId?: string): CycleItem[
   getCycle(db, cycleId);
   const rows = db
     .prepare(
-      `SELECT i.*, v.data FROM cycle_items i
+      `SELECT i.*, v.data, u.username AS assignee_username, u.name AS assignee_name FROM cycle_items i
          JOIN case_versions v ON v.case_id = i.case_id AND v.version = i.case_version
+         LEFT JOIN users u ON u.id = i.assignee_id
         WHERE i.cycle_id = ?${caseId === undefined ? "" : " AND i.case_id = ?"} ORDER BY i.seq`,
     )
     .all(...(caseId === undefined ? [cycleId] : [cycleId, caseId])) as Row[];
@@ -237,6 +243,7 @@ export function cycleItems(db: Db, cycleId: string, caseId?: string): CycleItem[
       seq: row.seq as number,
       caseVersion: row.case_version as number,
       ...result,
+      assignee: row.assignee_username ? { username: row.assignee_username as string, name: (row.assignee_name as string) || (row.assignee_username as string) } : null,
       case: {
         key: data.key,
         title: data.title,
@@ -348,6 +355,89 @@ export function recordResults(
     .all(cycleId, JSON.stringify(saved)) as Row[];
   const byCase = new Map(rows.map((row) => [row.case_id as string, row]));
   return { ...getCycle(db, cycleId), saved: saved.map((caseId) => ({ ...toItemResult(byCase.get(caseId)!), history: history.get(caseId)! })) };
+}
+
+/** Distinct case ids of a request: 1 to 2000 strings, in request order. */
+function caseIdList(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length || value.some((id) => typeof id !== "string")) throw new InputError("caseIds", "invalid");
+  const ids = [...new Set(value as string[])];
+  if (ids.length > 2000) throw new InputError("caseIds", "too-many");
+  return ids;
+}
+
+function openCycle(db: Db, cycleId: string): Cycle {
+  const cycle = getCycle(db, cycleId);
+  if (cycle.status === "closed") throw new InputError("cycle", "cycle-closed");
+  return cycle;
+}
+
+/**
+ * Adds cases to an open cycle at their current version, after the last item, in request order. Cases already in it are
+ * skipped; a deprecated one, another project's or the 2000th-plus item refuses the whole request (ADR 0033).
+ */
+export function addCycleItems(db: Db, cycleId: string, caseIds: unknown): { added: number; skipped: number; cycle: Cycle } {
+  const ids = caseIdList(caseIds);
+  const result = transaction(db, () => {
+    const cycle = openCycle(db, cycleId);
+    const json = JSON.stringify(ids);
+    const found = new Map(
+      (db.prepare("SELECT id, project_id, status, version FROM cases WHERE id IN (SELECT value FROM json_each(?))").all(json) as Row[]).map((row) => [row.id as string, row]),
+    );
+    if (ids.some((id) => found.get(id)?.project_id !== cycle.projectId)) throw new InputError("caseIds", "invalid");
+    const present = new Set(
+      (db.prepare("SELECT case_id FROM cycle_items WHERE cycle_id = ? AND case_id IN (SELECT value FROM json_each(?))").all(cycleId, json) as Row[]).map((row) => row.case_id as string),
+    );
+    const fresh = ids.filter((id) => !present.has(id));
+    if (fresh.some((id) => found.get(id)!.status === "deprecated")) throw new InputError("caseIds", "case-deprecated");
+    const last = db.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(seq), -1) AS last FROM cycle_items WHERE cycle_id = ?").get(cycleId) as { n: number; last: number };
+    if (last.n + fresh.length > 2000) throw new InputError("caseIds", "too-many");
+    const insert = db.prepare("INSERT INTO cycle_items (cycle_id, case_id, seq, case_version) VALUES (?, ?, ?, ?)");
+    fresh.forEach((id, index) => insert.run(cycleId, id, last.last + 1 + index, found.get(id)!.version as number));
+    audit(db, "cycle.items-add", cycleId, { projectId: cycle.projectId, added: fresh.length, skipped: ids.length - fresh.length });
+    return { added: fresh.length, skipped: ids.length - fresh.length };
+  });
+  return { ...result, cycle: getCycle(db, cycleId) };
+}
+
+/**
+ * Removes an item that was never run: untested, no history row, no file. Anything else is a result or evidence that
+ * must not be lost, so it stays (ConflictError has-result).
+ */
+export function removeCycleItem(db: Db, cycleId: string, caseId: string) {
+  transaction(db, () => {
+    const cycle = openCycle(db, cycleId);
+    const item = db
+      .prepare(
+        `SELECT i.status, json_extract(v.data, '$.key') AS case_key FROM cycle_items i
+           JOIN case_versions v ON v.case_id = i.case_id AND v.version = i.case_version WHERE i.cycle_id = ? AND i.case_id = ?`,
+      )
+      .get(cycleId, caseId) as Row | undefined;
+    if (!item) throw new NotFoundError("item");
+    const used =
+      item.status !== "untested" ||
+      db.prepare("SELECT 1 FROM cycle_item_history WHERE cycle_id = ? AND case_id = ? LIMIT 1").get(cycleId, caseId) ||
+      db.prepare("SELECT 1 FROM artifacts WHERE cycle_id = ? AND case_id = ? LIMIT 1").get(cycleId, caseId);
+    if (used) throw new ConflictError("has-result");
+    db.prepare("DELETE FROM cycle_items WHERE cycle_id = ? AND case_id = ?").run(cycleId, caseId);
+    audit(db, "cycle.items-remove", cycleId, { projectId: cycle.projectId, removed: 1, caseKey: item.case_key as string });
+  });
+}
+
+/** Sets (username) or clears (null) the assignee of items in an open cycle; hosted only, the route decides (ADR 0033). */
+export function assignCycleItems(db: Db, cycleId: string, caseIds: unknown, assignee: unknown): { assigned: number; cycle: Cycle } {
+  const ids = caseIdList(caseIds);
+  const assigned = transaction(db, () => {
+    const cycle = openCycle(db, cycleId);
+    const account = assignee === null ? null : assignableUser(db, cycle.projectId, assignee);
+    if (assignee !== null && !account) throw new InputError("assignee", "invalid-assignee");
+    const json = JSON.stringify(ids);
+    const inCycle = (db.prepare("SELECT COUNT(*) AS n FROM cycle_items WHERE cycle_id = ? AND case_id IN (SELECT value FROM json_each(?))").get(cycleId, json) as { n: number }).n;
+    if (inCycle !== ids.length) throw new InputError("caseIds", "not-in-cycle");
+    db.prepare("UPDATE cycle_items SET assignee_id = ? WHERE cycle_id = ? AND case_id IN (SELECT value FROM json_each(?))").run(account?.id ?? null, cycleId, json);
+    audit(db, "cycle.assign", cycleId, { projectId: cycle.projectId, assigned: ids.length, assignee: account?.username ?? null });
+    return ids.length;
+  });
+  return { assigned, cycle: getCycle(db, cycleId) };
 }
 
 export function closeCycle(db: Db, id: string) {

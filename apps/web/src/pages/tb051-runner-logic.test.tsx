@@ -16,6 +16,7 @@ function item(stepResults: StepResult[] = [], over: Partial<CycleItem> = {}): Cy
     executedBy: null,
     executedByName: null,
     revision: 0,
+    assignee: null,
     stepResults,
     case: {
       key: "TC-1",

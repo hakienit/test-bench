@@ -31,6 +31,13 @@ const ALLOWED_ADDITIONS: string[] = [
   "Choose files…", // TB-051 criterion 47: the runner's evidence panel (accounts with manual.execute only; manual-evidence.spec.ts checks who sees it)
   "Step 1", // TB-051 criterion 47: the evidence target "Step N" / "Whole case" of that panel
   "Whole case",
+  "Add cases", // TB-051 criteria 68, 70: the open cycle's "Add cases" dialog (accounts with manual.execute)
+  "Remove from cycle", // criteria 71, 72: removing an untested case
+  "Mine", // criterion 75: the hosted list filter "All / Mine / Unassigned" ("All" repeats the name of the Left/All filter, see withoutAllowed)
+  "Unassigned",
+  "All",
+  "Choose a member…", // criterion 75: the assignee picker of a Lead or Member
+  "Assign this case",
 ];
 
 /** Criterion 44: each "Export…" button now names its report; the old name stands in the baseline. */
@@ -242,7 +249,10 @@ const read = (file: string): unknown => JSON.parse(readFileSync(join(BASELINE, f
 function withoutAllowed(actual: unknown, baseline: unknown): unknown {
   if (Array.isArray(actual)) {
     const had = (name: string) => Array.isArray(baseline) && baseline.includes(name);
-    return actual.filter((name) => !ALLOWED_ADDITIONS.includes(name) || had(name)).map((name) => (ALLOWED_RENAMES[name] && !had(name) ? ALLOWED_RENAMES[name] : name));
+    // An allowed name that the baseline already has once (the second "All") is kept only as often as the baseline has it.
+    const seen = new Map<string, number>();
+    const times = (name: string) => (Array.isArray(baseline) ? baseline.filter((other) => other === name).length : 0);
+    return actual.filter((name) => !ALLOWED_ADDITIONS.includes(name) || (seen.set(name, (seen.get(name) ?? 0) + 1).get(name)! <= times(name))).map((name) => (ALLOWED_RENAMES[name] && !had(name) ? ALLOWED_RENAMES[name] : name));
   }
   return Object.fromEntries(Object.entries(actual as object).map(([key, value]) => [key, withoutAllowed(value, (baseline as Record<string, unknown> | undefined)?.[key])]));
 }

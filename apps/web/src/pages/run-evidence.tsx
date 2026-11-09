@@ -27,6 +27,24 @@ function download(item: Pick<Artifact, "id" | "name">) {
   link.click();
 }
 
+/**
+ * Opens a trace in the desktop viewer. Without the viewer (a plain browser, or the app cannot find Playwright) the file
+ * downloads instead. Resolves to the note to show: "" when it opened, else why it did not.
+ */
+export async function openTrace(item: Pick<Artifact, "id" | "name">, viewer: boolean, hosted: boolean): Promise<string> {
+  if (!viewer) {
+    download(item);
+    return "";
+  }
+  try {
+    await runsApi.openTrace(item.id);
+    return "";
+  } catch (error) {
+    if (error instanceof ApiError && error.message === "trace-viewer-unavailable") download(item);
+    return errorMessage(error, hosted);
+  }
+}
+
 /** The Evidence tab of a finished run: every stored file, grouped by test (TB-059). */
 export function Evidence({ runId, status }: { runId: string; status: string }) {
   const { hosted } = useMe();
@@ -48,15 +66,7 @@ export function Evidence({ runId, status }: { runId: string; status: string }) {
       (error) => setNote(errorMessage(error, hosted)),
     ).finally(() => setLoadingMore(false));
   };
-  const open = (item: RunArtifact) =>
-    runsApi.openTrace(item.id).then(
-      () => setNote(""),
-      (error) => {
-        // Without the viewer the trace is downloaded, and the note says why.
-        if (error instanceof ApiError && error.message === "trace-viewer-unavailable") download(item);
-        setNote(errorMessage(error, hosted));
-      },
-    );
+  const open = (item: RunArtifact) => openTrace(item, true, hosted).then(setNote);
 
   if (list.error && !page) return <ErrorBlock onRetry={list.reload}>{errorMessage(list.error, hosted)}</ErrorBlock>;
   if (!page) return <Panel><Loading /></Panel>;

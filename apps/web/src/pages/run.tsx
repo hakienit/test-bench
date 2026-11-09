@@ -23,7 +23,7 @@ import {
   TextField,
   type Outcome,
 } from "@test-bench/ui";
-import { api, errorMessage, HOSTED_RUN_ERRORS, type Result, RUN_ERRORS, type Run, type RunEvent, runsApi } from "../api";
+import { api, errorMessage, HOSTED_RUN_ERRORS, type Result, RUN_ERRORS, type Run, type RunArtifact, type RunEvent, runsApi } from "../api";
 import { testApi } from "../api-testing";
 import { FormDialog } from "../components";
 import { ExportDialog } from "../export-dialog";
@@ -31,7 +31,8 @@ import { shortcutsOn } from "../shell/shortcuts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { environmentName, needsConfirmation, ProductionConfirm } from "../production-confirm";
-import { Evidence, VisualDiffs } from "./run-evidence";
+import { Evidence, openTrace, VisualDiffs } from "./run-evidence";
+import { LivePanel } from "./run-live";
 import { RunRecordPanel, StepList } from "./run-record";
 import { href, navigate } from "../router";
 import { ago, CodeWarnings, duration, runTag, usePolling } from "../run-ui";
@@ -220,6 +221,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
           <div className="grid min-h-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
             <LiveCases events={events.data ?? []} filter={filter} queued={counts.queued} />
             <div className="flex flex-col gap-3">
+              {data.live && <LivePanel runId={runId} live={data.live} />}
               <RunRecordPanel record={data.record} />
               <Layers run={data} events={events.data ?? []} />
               <Log events={events.data ?? []} follow={follow} onFollow={setFollow} compact />
@@ -776,7 +778,7 @@ function Errors({
   onRerun: () => void;
   onDefect: (item: { caseId: string; title: string; message: string | null }) => void;
 }) {
-  const { can } = useMe();
+  const { can, hosted } = useMe();
   const comparison = useResource(() => (live ? Promise.resolve(null) : testApi.compare(run.id)), run.id + run.status);
   const failed = useResource(() => runsApi.results(run.id, { status: "failed", limit: 500 }), run.id + run.status + "failed");
   const flaky = useResource(() => runsApi.results(run.id, { status: "flaky", limit: 200 }), run.id + run.status + "flaky");
@@ -791,6 +793,11 @@ function Errors({
   // Visual-diff files of the failed results in this group.
   const seqs = new Set(group?.cases.map((item) => byCase.get(item.caseId)?.seq));
   const shots = (evidence.data?.items ?? []).filter((item) => item.kind === "visual-diff" && item.resultSeq !== null && seqs.has(item.resultSeq));
+  // Replay trace: the failed result's trace, the latest attempt first. The list fails for external accounts, so the button hides then.
+  const [replayNote, setReplayNote] = useState("");
+  const traces = new Map<number, RunArtifact>();
+  for (const item of evidence.data?.items ?? [])
+    if (item.kind === "trace" && item.resultSeq !== null && (item.attempt ?? 0) >= (traces.get(item.resultSeq)?.attempt ?? -1)) traces.set(item.resultSeq, item);
 
   if (live)
     return (
@@ -885,17 +892,26 @@ function Errors({
             {group.cases.map((item) => {
               const result = byCase.get(item.caseId);
               const attempts = (result?.retries ?? 0) + 1;
+              const trace = result ? traces.get(result.seq) : undefined;
               return (
                 <li key={item.caseId} className="flex items-center gap-2.5 border-b border-border py-1.5">
                   <a href={href("cases", { case: item.caseId.replace(/-[A-F0-9]{6}$/, "") })} className="font-mono text-[11px] hover:underline">
                     {item.caseId}
                   </a>
                   <span className="min-w-0 flex-1 truncate text-fg-muted">{item.title}</span>
+                  {trace && (
+                    <Button variant="secondary" size="sm" aria-label={"Replay trace for " + item.caseId} onPress={() => void openTrace(trace, evidence.data?.traceViewer ?? false, hosted).then(setReplayNote)}>
+                      Replay trace
+                    </Button>
+                  )}
                   <HistoryStrip size="sm" label={`${attempts} attempt${attempts === 1 ? "" : "s"}`} items={Array.from({ length: attempts }, (_, n) => ({ id: String(n), status: "failed" }))} />
                 </li>
               );
             })}
           </ul>
+          <div aria-live="polite" className="min-h-4 text-xs text-fg-muted">
+            {replayNote}
+          </div>
           {shots.length > 0 && (
             <>
               <SectionLabel>Expected vs actual</SectionLabel>

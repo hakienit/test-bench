@@ -85,11 +85,15 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", new RegExp(`^cycles/${ID}/(results|close)$`), "manual.execute"],
   ["GET", new RegExp(`^cycles/${ID}/items/${ID}/artifacts$`), "view-internal"], // an item's evidence list (TB-051c), not the "view" item rule below
   ["GET", new RegExp(`^cycles/${ID}/items/${ID}$`), "view"],
+  ["POST", new RegExp(`^cycles/${ID}/items$`), "manual.execute"], // TB-051d: add cases, remove an unrun item, assign items
+  ["DELETE", new RegExp(`^cycles/${ID}/items/${ID}$`), "manual.execute"],
+  ["PUT", new RegExp(`^cycles/${ID}/assignee$`), "manual.execute"],
   ["POST", new RegExp(`^${P}/(defects|defects/create)$`), "defects.write"],
   ["DELETE", new RegExp(`^defects/${ID}$`), "defects.write"],
 
   // Evidence (TB-059): internal members read; external accounts see no artifact, list or file.
   ["GET", new RegExp(`^runs/${RUN}/artifacts$`), "view-internal"],
+  ["GET", new RegExp(`^runs/${RUN}/frame$`), "view-internal"], // TB-052: the live picture of the active run
   ["DELETE", new RegExp(`^runs/${RUN}/artifacts/${ID}$`), "runs.start"],
   ["POST", new RegExp(`^cycles/${ID}/items/${ID}/artifacts$`), "manual.execute"],
   ["POST", new RegExp(`^cycles/${ID}/items/${ID}/capture$`), "manual.execute"], // TB-053: the manual browser's capture per marked step

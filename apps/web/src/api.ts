@@ -253,6 +253,8 @@ export const MESSAGES: Record<string, string> = {
   "environment-missing": "The environment was deleted before the run started.",
   "no-matching-tests": "No test matched the requested case keys.",
   "config-invalid": "The test configuration could not be loaded. Run the test tool in a terminal to see why.",
+  // Live view and headed runs (TB-052).
+  "headed-not-available": "Showing the browser works only in the desktop or local app.",
 };
 
 /** Hosted overrides of MESSAGES, read only when `errorMessage(error, true)` is called, as `HOSTED_RUN_ERRORS` overrides `RUN_ERRORS`. */
@@ -318,13 +320,36 @@ export interface Run {
   skipped: number;
   flaky: number;
   durationMs: number;
-  options?: { workers?: number; retries?: number };
+  options?: { workers?: number; retries?: number; headed?: boolean };
   /** Null for a run made before TB-052. */
   record?: RunRecord | null;
+  /** The running Playwright run's picture and steps; null otherwise, and left out for external accounts. */
+  live?: LiveView | null;
   progress?: { completed: number; total: number | null; currentCaseId: string | null; passed: number; failed: number; flaky: number } | null;
   queuePosition?: number;
   code?: RunCode;
 }
+
+export interface LiveStep {
+  id: number;
+  caseId: string;
+  attempt: number;
+  kind: "pw:api" | "expect" | "step";
+  title: string;
+  state: "running" | "passed" | "failed";
+  durationMs: number | null;
+}
+
+/** Waiting: no picture yet; unavailable: Playwright older than 1.59; headed: the browser window is the view. */
+export interface LiveView {
+  picture: "waiting" | "live" | "unavailable" | "headed";
+  frameAt: string | null;
+  frameCaseId: string | null;
+  steps: LiveStep[];
+}
+
+/** The latest picture; `at` changes with each new one, so the browser fetches it again. */
+export const liveFrameUrl = (runId: string, at: string) => `/api/v1/runs/${runId}/frame?at=${encodeURIComponent(at)}`;
 
 /** What a run ran on (TB-052). `null` means not recorded; a key that is absent is hidden from this account. */
 export interface RunRecord {

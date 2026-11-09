@@ -19,3 +19,20 @@ test("TB-060: text inside a data block cannot close it and pose as instructions"
   // The plain closing tags in the data are broken up too: only the two markers remain.
   assert.equal(prompt.match(/<\/\s*data/gi)?.length, 2);
 });
+
+test("TB-050: text prompts carry the case rules, the credential rule; the schema is strict", async () => {
+  const { rulesText } = await import("@test-bench/core/case-rules");
+  const { gapsPrompt, SCENARIO_DEFINITIONS } = await import("./scenarios.ts");
+  const cases = casesPrompt({ requirement: "r", requirementKeys: [], folder: "", existing: [], max: 3 });
+  const gaps = gapsPrompt({ requirements: [], cases: [] });
+  for (const prompt of [cases, gaps]) {
+    assert.ok(prompt.includes(rulesText()), "the rules text is the one the form shows");
+    assert.match(prompt, /Never write credentials/);
+    assert.match(prompt, /objective, the test data, the postconditions/);
+  }
+  const schema = SCENARIO_DEFINITIONS["cases-from-requirements"].schema as { properties: { cases: { items: { additionalProperties: boolean; required: string[]; properties: { steps: { items: { required: string[] } } } } } } };
+  const item = schema.properties.cases.items;
+  assert.equal(item.additionalProperties, false);
+  for (const key of ["objective", "testData", "postconditions"]) assert.ok(item.required.includes(key), key);
+  assert.ok(item.properties.steps.items.required.includes("data"));
+});

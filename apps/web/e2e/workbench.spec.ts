@@ -136,3 +136,59 @@ test("TB-036: with code jobs off the code scenarios are unavailable; the switch 
   await expect(page.getByRole("alert").filter({ hasText: "Code jobs are off" })).toBeVisible();
   expect(((await (await page.request.get("/api/v1/agent/settings")).json()) as { codeJobs: boolean }).codeJobs).toBe(false);
 });
+
+test("TB-050: a drafted case shows the computed rules, can still be accepted, and is created from the job's keys with manual type and no automation link", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/?token=" + TOKEN);
+  const origin = new URL(page.url()).origin;
+  const post = (path: string, data: object) => page.request.post("/api/v1" + path, { data, headers: { Origin: origin } }).then((r) => r.json());
+  const project = await post("/projects", { name: "Rules review" });
+  await post(`/projects/${project.id}/requirements`, { key: "REQ-9", title: "Checkout total" });
+
+  await page.goto("/#/ai/new");
+  await chooseProject(page, "Rules review");
+  await page.getByRole("textbox", { name: "Idea or requirement" }).fill("The checkout shows the order total and refuses an empty cart.");
+  await page.getByRole("textbox", { name: "Requirement keys" }).fill("REQ-9");
+  await page.getByRole("button", { name: "Start agent" }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "Drafted cases · 2" })).toBeVisible();
+
+  // The first draft has every computed field; the requirement is the job's, not the draft's own key.
+  const rules = page.getByRole("list", { name: "Case rules" });
+  const rule = (id: number) => rules.getByRole("listitem").nth(id - 1);
+  await expect(rules.getByRole("listitem")).toHaveCount(11);
+  await expect(page.getByText("The order total matches the cart")).toBeVisible();
+  await expect(page.getByText("Data: cart: 1 x blue mug")).toBeVisible();
+  await expect(page.getByText("Requirements: REQ-9")).toBeVisible();
+  for (const id of [1, 2, 4, 5, 7]) await expect(rule(id), `rule ${id} of CHK-01`).toContainText("Met");
+  for (const id of [1, 2, 4, 5, 7]) await expect(rule(id), `rule ${id} of CHK-01`).not.toContainText("Not met");
+
+  // The second is bare: its steps are complete, the rest is not. It can still be accepted.
+  await page.getByRole("button", { name: /CHK-02/ }).click();
+  await expect(rule(1)).toContainText("Not met");
+  await expect(rule(2)).not.toContainText("Not met");
+  await expect(rule(4)).toContainText("Not met");
+  await expect(rule(5)).toContainText("Not met");
+  await axe(page);
+  const create = page.getByRole("button", { name: "Create 2 accepted" });
+  await expect(create).toBeEnabled();
+  await create.click();
+  await expect(page.getByRole("status").filter({ hasText: "Created 2 case(s)" })).toBeVisible();
+
+  const cases = (await (await page.request.get(`/api/v1/projects/${project.id}/cases`)).json()) as Array<Record<string, any>>;
+  const first = cases.find((item) => item.key === "CHK-01")!;
+  const bare = cases.find((item) => item.key === "CHK-02")!;
+  // The draft also carried executionType "automated", an automation link and a key of its own: none of it applies.
+  expect(first).toMatchObject({
+    source: "ai",
+    status: "ready",
+    version: 1,
+    executionType: "manual",
+    automation: null,
+    requirementKeys: ["REQ-9"],
+    objective: "The order total matches the cart",
+    testData: ["item: blue mug, price 12.00"],
+    postconditions: ["The cart is emptied"],
+  });
+  expect(first.steps).toMatchObject([{ number: 1, action: "Open the checkout", expected: "The total shows 12.00", data: "cart: 1 x blue mug" }]);
+  expect(bare).toMatchObject({ source: "ai", executionType: "manual", automation: null, requirementKeys: ["REQ-9"], objective: "", testData: [], postconditions: [] });
+});

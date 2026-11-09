@@ -7,6 +7,7 @@ import { FormDialog, formatTime, list, LoadState } from "../components";
 import { useResource } from "../hooks";
 import { helpText } from "../help-texts";
 import { StatusBadge } from "../run-ui";
+import { FormChecklist } from "./case-checklist";
 import { newRow, rowIncomplete, type StepRow, StepTable } from "./step-table";
 
 /** One entry per line. */
@@ -164,6 +165,18 @@ export function CaseDialog({
               errorMessage={errors.riskKeys}
             />
           </div>
+          <FormChecklist
+            toCase={(fields) => ({
+              title: fields.title ?? "",
+              objective: fields.objective ?? "",
+              preconditions: lines(fields.preconditions),
+              testData: lines(fields.testData),
+              steps: rows,
+              postconditions: lines(fields.postconditions),
+              requirementKeys: list(fields.requirementKeys),
+              riskKeys: list(fields.riskKeys),
+            })}
+          />
           <div className="grid grid-cols-2 gap-3">
             <Select
               name="executionType"

@@ -60,6 +60,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@test-bench/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@test-bench/reports':
         specifier: workspace:*
         version: link:../../packages/reports

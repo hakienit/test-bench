@@ -11,6 +11,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@test-bench/core": "workspace:*",
     "@test-bench/reports": "workspace:*",
     "@test-bench/ui": "workspace:*",
     "lucide-react": "^1.60.0",

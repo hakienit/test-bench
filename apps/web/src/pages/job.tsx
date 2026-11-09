@@ -7,6 +7,7 @@ import { busyRef, ConfirmDialog, FormDialog } from "../components";
 import { useResource } from "../hooks";
 import { href, navigate } from "../router";
 import { runTag, StatusBadge, usePolling } from "../run-ui";
+import { CaseChecklist } from "./case-checklist";
 import { JOB_STATUS } from "./workbench";
 
 const CATEGORY_TONE = { defect: "danger", flaky: "warning", environment: "neutral", "intended-change": "accent" } as const;
@@ -293,9 +294,13 @@ function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) =>
 
 function TextJob({ job, onDone }: { job: Job; onDone: () => void }) {
   const output = job.output;
-  const flat: Array<{ proposal: ProposedCase; finding?: string }> = output?.cases
-    ? output.cases.map((proposal) => ({ proposal }))
-    : (output?.gaps ?? []).flatMap((gap) => gap.cases.map((proposal) => ({ proposal, finding: `${gap.requirementKey}: ${gap.finding}` })));
+  // Accepting uses the requirement keys of the job (or of the gap), not the model's, so the review shows those.
+  const jobKeys = Array.isArray(job.input.requirementKeys) ? job.input.requirementKeys.map(String) : [];
+  const flat: Array<{ proposal: ProposedCase; requirementKeys: string[]; finding?: string }> = output?.cases
+    ? output.cases.map((proposal) => ({ proposal, requirementKeys: jobKeys }))
+    : (output?.gaps ?? []).flatMap((gap) =>
+        gap.cases.map((proposal) => ({ proposal, requirementKeys: gap.requirementKey ? [gap.requirementKey] : [], finding: `${gap.requirementKey}: ${gap.finding}` })),
+      );
   const [decision, setDecision] = useState<Record<number, "accept" | "reject">>({});
   const [selected, setSelected] = useState(0);
   const [result, setResult] = useState<string>();
@@ -357,8 +362,17 @@ function TextJob({ job, onDone }: { job: Job; onDone: () => void }) {
             <h2 className="text-[15px] font-extrabold text-heading">{current.proposal.title}</h2>
             {current.finding && <p className="text-warning-fg">{current.finding}</p>}
             <p className="text-fg-muted">
-              {[current.proposal.folder, current.proposal.priority, current.proposal.category, ...current.proposal.requirementKeys].filter(Boolean).join(" · ")}
+              {[current.proposal.folder, current.proposal.priority, current.proposal.category].filter(Boolean).join(" · ")}
             </p>
+            <p className="text-fg-muted">
+              Requirements: {current.requirementKeys.join(", ") || "none"} (from this job; the draft&apos;s own keys are not used)
+            </p>
+            {current.proposal.objective && (
+              <>
+                <SectionLabel>Objective</SectionLabel>
+                <p>{current.proposal.objective}</p>
+              </>
+            )}
             {current.proposal.preconditions.length > 0 && (
               <>
                 <SectionLabel>Precondition</SectionLabel>
@@ -369,6 +383,16 @@ function TextJob({ job, onDone }: { job: Job; onDone: () => void }) {
                 </ul>
               </>
             )}
+            {current.proposal.testData?.length ? (
+              <>
+                <SectionLabel>Test data</SectionLabel>
+                <ul className="list-disc pl-4">
+                  {current.proposal.testData.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
             <SectionLabel>Steps</SectionLabel>
             <ol>
               {current.proposal.steps.map((step, index) => (
@@ -378,11 +402,35 @@ function TextJob({ job, onDone }: { job: Job; onDone: () => void }) {
                   </span>
                   <span>
                     <b>{step.action}</b>
+                    {step.data && <span className="block text-fg-muted">Data: {step.data}</span>}
                     <span className="block text-fg-muted">Expected: {step.expected}</span>
                   </span>
                 </li>
               ))}
             </ol>
+            {current.proposal.postconditions?.length ? (
+              <>
+                <SectionLabel>Postconditions</SectionLabel>
+                <ul className="list-disc pl-4">
+                  {current.proposal.postconditions.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+            <CaseChecklist
+              key={selected}
+              value={{
+                title: current.proposal.title,
+                objective: current.proposal.objective ?? "",
+                preconditions: current.proposal.preconditions,
+                testData: current.proposal.testData ?? [],
+                steps: current.proposal.steps,
+                postconditions: current.proposal.postconditions ?? [],
+                requirementKeys: current.requirementKeys,
+                riskKeys: [],
+              }}
+            />
             <p className="text-[11px] text-fg-muted">Nothing is created until you press Create. Undecided drafts count as accepted.</p>
           </>
         ) : (

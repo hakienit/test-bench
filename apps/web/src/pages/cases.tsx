@@ -72,8 +72,13 @@ function brief(entry: CatalogEntry, item?: TestCase) {
     `Case ${entry.key}: ${entry.title}`,
     `Module: ${module(entry)} · Type: ${typeLabel(entry)}${item ? " · Priority: " + item.priority : ""}${entry.owner ? " · Owner: " + entry.owner : ""}`,
     entry.file ? `Spec: ${entry.file}` : "",
+    item?.objective ? "Objective: " + item.objective : "",
     item?.preconditions.length ? "Preconditions:\n" + item.preconditions.map((line) => "- " + line).join("\n") : "",
-    item?.steps.length ? "Steps:\n" + item.steps.map((step, index) => `${index + 1}. ${step.action} — expected: ${step.expected}`).join("\n") : "",
+    item?.testData.length ? "Test data:\n" + item.testData.map((line) => "- " + line).join("\n") : "",
+    item?.steps.length
+      ? "Steps:\n" + item.steps.map((step) => `${step.number}. ${step.action}${step.data ? " (data: " + step.data + ")" : ""} — expected: ${step.expected}`).join("\n")
+      : "",
+    item?.postconditions.length ? "Postconditions:\n" + item.postconditions.map((line) => "- " + line).join("\n") : "",
     entry.history.length ? "Last runs, newest first: " + entry.history.map((run) => run.status).join(", ") : "No automated runs yet.",
   ]
     .filter(Boolean)

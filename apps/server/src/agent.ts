@@ -32,6 +32,7 @@ import {
   agentBranch,
   AgentError,
   assertSafeBranch,
+  type AutomateCase,
   automatePrompt,
   checkCommitMessage,
   checkMergeRequestDescription,
@@ -65,12 +66,12 @@ import type { RunManager } from "./runs.ts";
 
 const MAX_ACTIVE = 2;
 
-function caseKeys(db: Db, ids: unknown): Array<{ id: string; key: string; title: string; steps: Array<{ action: string; expected: string }> }> {
+/** Cases for the automate prompt (and the keys of a verify run); step data goes along, under the prompt's credential rule. */
+function caseKeys(db: Db, ids: unknown): Array<AutomateCase & { id: string }> {
   if (!Array.isArray(ids) || !ids.length || ids.length > 50) throw new InputError("caseIds", "invalid");
   return ids.map((id) => {
-    const item = getCase(db, String(id));
-    // Step data stays out of prompts until a credential rule exists (TB-050c).
-    return { id: item.id, key: item.key, title: item.title, steps: item.steps.map(({ action, expected }) => ({ action, expected })) };
+    const { key, title, objective, preconditions, testData, steps, postconditions, requirementKeys, priority, id: caseId } = getCase(db, String(id));
+    return { id: caseId, key, title, objective, preconditions, testData, steps, postconditions, requirementKeys, priority };
   });
 }
 
@@ -350,20 +351,26 @@ export class AgentManager {
   accept(id: string, indexes: unknown): { created: string[]; failed: Array<{ key: string; code: string }> } {
     const job = getJob(this.db, id);
     if (job.status !== "review" || SCENARIO_DEFINITIONS[job.scenario].capability !== "text") throw new InputError("job", "wrong-state");
-    const proposals: Array<Record<string, unknown>> =
+    // Each proposal travels with the requirement keys of its job (or gap): the model's own keys are not used.
+    const jobKeys = Array.isArray(job.input.requirementKeys) ? job.input.requirementKeys.map(String) : [];
+    const proposals: Array<{ proposal: Record<string, unknown>; requirementKeys: string[] }> =
       job.scenario === "cases-from-requirements"
-        ? ((job.output?.cases as Array<Record<string, unknown>>) ?? [])
+        ? ((job.output?.cases as Array<Record<string, unknown>>) ?? []).map((proposal) => ({ proposal, requirementKeys: jobKeys }))
         : job.scenario === "coverage-gaps"
-          ? ((job.output?.gaps as Array<{ cases: Array<Record<string, unknown>> }>) ?? []).flatMap((gap) => gap.cases)
+          ? ((job.output?.gaps as Array<{ requirementKey?: unknown; cases: Array<Record<string, unknown>> }>) ?? []).flatMap((gap) =>
+              gap.cases.map((proposal) => ({ proposal, requirementKeys: typeof gap.requirementKey === "string" && gap.requirementKey ? [gap.requirementKey] : [] })),
+            )
           : [];
     const chosen = Array.isArray(indexes) ? indexes.map(Number).filter((index) => Number.isInteger(index) && proposals[index]) : [];
     const created: string[] = [];
     const failed: Array<{ key: string; code: string }> = [];
     for (const index of chosen) {
-      const proposal = proposals[index]!;
+      const { proposal, requirementKeys } = proposals[index]!;
       try {
-        // Model output never sets how a case runs or its automation link (TB-050).
-        created.push(createCase(this.db, job.projectId, { ...proposal, status: "ready", executionType: "manual", automation: null }, "ai").key);
+        // An explicit field list: model output never sets how a case runs, its automation link, its status or a version (TB-050).
+        const { key, title, folder, priority, category, preconditions, tags, objective, testData, postconditions, steps } = proposal;
+        const fields = { key, title, folder, priority, category, preconditions, tags, objective, testData, postconditions, steps, requirementKeys };
+        created.push(createCase(this.db, job.projectId, { ...fields, status: "ready", executionType: "manual", automation: null }, "ai").key);
       } catch (error) {
         failed.push({ key: String(proposal.key), code: error instanceof InputError ? error.code : "invalid" });
       }

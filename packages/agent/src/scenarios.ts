@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { rulesText } from "@test-bench/core/case-rules";
 import type { Capability } from "./providers.ts";
 
 export type ScenarioId = "cases-from-requirements" | "automate-cases" | "triage-failures" | "fix-tests" | "coverage-gaps";
@@ -13,15 +14,27 @@ const caseSchema = {
     folder: { type: "string" },
     priority: { type: "string", enum: ["blocker", "critical", "high", "medium", "low"] },
     category: { type: "string", enum: ["functional", "authentication", "authorization", "security", "accessibility", "performance", "visual", "regression"] },
+    objective: { type: "string", description: "What the case proves, in one sentence" },
     preconditions: stringArray,
+    testData: { ...stringArray, description: "Concrete input values, one per item; never credentials" },
     steps: {
       type: "array",
-      items: { type: "object", additionalProperties: false, properties: { action: { type: "string" }, expected: { type: "string" } }, required: ["action", "expected"] },
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          action: { type: "string" },
+          data: { type: "string", description: "Input for this step, or an empty string; never credentials" },
+          expected: { type: "string" },
+        },
+        required: ["action", "data", "expected"],
+      },
     },
+    postconditions: stringArray,
     tags: stringArray,
     requirementKeys: stringArray,
   },
-  required: ["key", "title", "folder", "priority", "category", "preconditions", "steps", "tags", "requirementKeys"],
+  required: ["key", "title", "folder", "priority", "category", "objective", "preconditions", "testData", "steps", "postconditions", "tags", "requirementKeys"],
 };
 
 export interface ScenarioDefinition {
@@ -104,12 +117,20 @@ export interface CaseContext {
   steps?: Array<{ action: string; expected: string }>;
 }
 
+/** Same rules text as the case form; the model proposes, a person reviews. */
+const AUTHORING = [
+  `Follow these case authoring rules:\n${rulesText()}`,
+  "For each case give an objective, the test data, the postconditions, and for each step one action, its input (empty when none) and one observable expected result.",
+  "Test data may use only values the requirement states or obviously synthetic ones. Never write credentials, passwords, tokens, keys or real personal data.",
+].join("\n");
+
 export function casesPrompt(input: { requirement: string; requirementKeys: string[]; folder: string; existing: CaseContext[]; max: number }) {
   return [
     "You are a senior QA engineer. Write manual test cases for the requirement below.",
     DATA_RULE,
     `Write at most ${input.max} cases: the main flow, alternative flows, validation, permissions and edge cases the requirement states.`,
-    "Each step has one action and one observable expected result. Do not invent behaviour the requirement does not state.",
+    AUTHORING,
+    "Do not invent behaviour the requirement does not state.",
     `Use folder "${input.folder || "General"}" and requirement keys ${JSON.stringify(input.requirementKeys)}.`,
     "Keys must look like ABC-01 or AB12, must be unique and must not reuse an existing key.",
     data("existing-cases", input.existing.map(({ key, title }) => ({ key, title }))),
@@ -123,6 +144,7 @@ export function gapsPrompt(input: { requirements: Array<{ key: string; title: st
     DATA_RULE,
     "For each requirement, decide whether the linked cases cover it. Report only real gaps: a requirement with no case, or a flow, rule or error path its cases miss.",
     "For each gap, propose the cases that close it, with unique keys that are not already used.",
+    AUTHORING,
     data("requirements", input.requirements),
     data("cases", input.cases),
   ].join("\n\n");
@@ -146,12 +168,27 @@ export function triagePrompt(input: {
   ].join("\n\n");
 }
 
-export function automatePrompt(input: { tool: string; workingDir: string; cases: CaseContext[]; instructions: string }) {
+/** A case as the automate job sees it; steps carry their number in the case version. */
+export interface AutomateCase {
+  key: string;
+  title: string;
+  objective: string;
+  preconditions: string[];
+  testData: string[];
+  steps: Array<{ number: number; action: string; expected: string; data: string }>;
+  postconditions: string[];
+  requirementKeys: string[];
+  priority: string;
+}
+
+export function automatePrompt(input: { tool: string; workingDir: string; cases: AutomateCase[]; instructions: string }) {
   return [
     `You are working in a checkout of the project's repository. Add automated ${input.tool} tests for the test cases below.`,
     DATA_RULE,
     `Work inside ${input.workingDir || "the repository root"}. Follow the patterns of the existing ${input.tool} tests: find them first and reuse their helpers and fixtures.`,
     "Start every test title with its case key, for example test(\"L07 rejects an expired link\", ...), so results map back to the case.",
+    "Wrap each case step in test.step(\"N. <action>\", ...), with N the step number given in the case and <action> its action text, so step results map back to the case step.",
+    "Use each case's test data and step data as inputs. They may hold placeholders: never invent or copy credentials, passwords or tokens; read secrets the way the existing tests do (environment variables or fixtures).",
     "Change only test files and test helpers. Do not add dependencies, change application code, commit, push or use the network.",
     "When done, reply with a short summary of the files you added or changed.",
     input.instructions ? data("reviewer-instructions", input.instructions) : "",

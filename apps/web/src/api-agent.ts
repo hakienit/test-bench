@@ -32,9 +32,14 @@ export interface ProposedCase {
   folder: string;
   priority: string;
   category: string;
+  /** The three fields below are absent in jobs drafted before TB-050. */
+  objective?: string;
   preconditions: string[];
-  steps: Step[];
+  testData?: string[];
+  steps: Array<Pick<Step, "action" | "expected"> & { data?: string }>;
+  postconditions?: string[];
   tags: string[];
+  /** The model's own; accepting uses the keys of the job instead. */
   requirementKeys: string[];
 }
 

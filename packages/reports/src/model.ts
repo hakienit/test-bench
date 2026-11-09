@@ -107,11 +107,24 @@ export interface CycleDetail {
     priority: string;
     status: string;
     executedAt: string | null;
+    /** Display name of who saved the result (TB-051); null when not recorded or withheld from an external account. */
+    executedBy: string | null;
     defectKey: string | null;
+    /** File names of the item's evidence, never content; empty for an external account. */
+    evidence: string[];
     note: string;
     steps: Array<{ action: string; expected: string; status: string; actual: string }>;
   }>;
 }
+
+/** Who ran a case row: "—" for a case not run, "not recorded" for a result saved before executors were kept. */
+export const executorText = (item: Pick<CycleDetail["items"][number], "executedBy" | "status">) => item.executedBy ?? (item.status === "untested" ? "—" : "not recorded");
+
+/** "3 cases not executed" for an open cycle with untested items, else null (a closed cycle lists them as deviations). */
+export const notExecuted = (c: Pick<CycleDetail, "status" | "counts">) => (c.status === "open" && c.counts.untested ? `${c.counts.untested} case${c.counts.untested === 1 ? "" : "s"} not executed` : null);
+
+/** Cases that did not pass: failed, blocked, skipped or not run. */
+export const cycleDeviations = (c: CycleDetail) => c.items.filter((i) => i.status !== "passed");
 
 export interface ReportData {
   project: string;

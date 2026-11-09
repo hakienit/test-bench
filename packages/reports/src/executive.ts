@@ -1,7 +1,7 @@
 // Executive brief: the decision first, then KPI tiles, charts and short lists. For managers and product owners.
 import { type Facts, runParts, VERDICT } from "./facts.ts";
 import { CATEGORY, COLOR, donut, duration, esc, legend, type Part, pctText, stacked, status, strip, sum, tag, trend, when } from "./html.ts";
-import { KIND_TITLES, type ReportData, type ReportKind } from "./model.ts";
+import { executorText, KIND_TITLES, notExecuted, type ReportData, type ReportKind } from "./model.ts";
 
 export const EXECUTIVE_CSS = `
 .sheet{padding:0;border-radius:14px;overflow:hidden}
@@ -111,7 +111,7 @@ export function executive(kind: ReportKind, d: ReportData, f: Facts) {
     const c = d.cycle;
     const all = Object.values(c.counts).reduce((a, b) => a + b, 0);
     const parts: Part[] = (["passed", "failed", "blocked", "skipped", "untested"] as const).map((key) => ({ label: key === "untested" ? "Not run" : key[0]!.toUpperCase() + key.slice(1), value: c.counts[key], color: COLOR[key] }));
-    hero = `<div class="verdict">${esc(c.name)} <b class="${c.counts.failed ? "bad" : "ok"}">${esc(pctText(all - c.counts.untested, all))} done</b> <span class="muted">${esc([c.tester, c.environment].filter(Boolean).join(" · "))}</span></div>`;
+    hero = `<div class="verdict">${esc(c.name)} <b class="${c.counts.failed ? "bad" : "ok"}">${esc(pctText(all - c.counts.untested, all))} done</b> <span class="muted">${esc([d.manual?.testers.map((x) => x.name).join(", "), c.environment, notExecuted(c)].filter(Boolean).join(" · "))}</span></div>`;
     kpis = kpi("Executed", `${all - c.counts.untested}/${all}`, "cases") + kpi("Failed", c.counts.failed, "cases") + kpi("Blocked", c.counts.blocked, "cases") + kpi("Defects", c.items.filter((i) => i.defectKey).length, "linked");
     body += `<div class="grid2">${card("Progress", `<div class="split">${donut(parts, "Cycle progress")}${legend(parts)}</div>`)}${card(
       "By module",
@@ -128,12 +128,12 @@ export function executive(kind: ReportKind, d: ReportData, f: Facts) {
           .map((i) => {
             const s = i.steps.findIndex((x) => x.status === "failed");
             const failedStep = i.steps[s];
-            return `<li><span class="mono">${esc(i.key)}</span><span class="grow"><b>${esc(i.title)}</b>${failedStep ? `<br><small>Step ${s + 1}: expected <i>${esc(failedStep.expected)}</i>, saw <i>${esc(failedStep.actual || "not recorded")}</i></small>` : i.note ? `<br><small>${esc(i.note)}</small>` : ""}</span>${i.defectKey ? status("failed", i.defectKey) : ""}</li>`;
+            return `<li><span class="mono">${esc(i.key)}</span><span class="grow"><b>${esc(i.title)}</b>${failedStep ? `<br><small>Step ${s + 1}: expected <i>${esc(failedStep.expected)}</i>, saw <i>${esc(failedStep.actual || "not recorded")}</i></small>` : i.note ? `<br><small>${esc(i.note)}</small>` : ""}<br><small class="muted">${esc(executorText(i) + (i.executedAt ? " · " + when(i.executedAt) : ""))}${i.evidence.length ? esc(" · Evidence: " + i.evidence.join(", ")) : ""}</small></span>${i.defectKey ? status("failed", i.defectKey) : ""}</li>`;
           }),
         "Nothing failed.",
       ),
     );
-    body += card("Blocked", list(c.items.filter((i) => i.status === "blocked").map((i) => `<li><span class="mono">${esc(i.key)}</span><span class="grow">${esc(i.note || i.title)}</span></li>`), "Nothing blocked."));
+    body += card("Blocked", list(c.items.filter((i) => i.status === "blocked").map((i) => `<li><span class="mono">${esc(i.key)}</span><span class="grow">${esc(i.note || i.title)}<br><small class="muted">${esc(executorText(i) + (i.executedAt ? " · " + when(i.executedAt) : ""))}${i.evidence.length ? esc(" · Evidence: " + i.evidence.join(", ")) : ""}</small></span>${i.defectKey ? status("failed", i.defectKey) : ""}</li>`), "Nothing blocked."));
   } else if (kind === "cases" && d.cases.length) {
     const byModule = Object.entries(d.cases.reduce<Record<string, ReportData["cases"]>>((m, c) => ((m[c.module || "Other"] ??= []).push(c), m), {}));
     hero = `<div class="verdict">${d.cases.length} cases <b class="info">${byModule.length} module${byModule.length === 1 ? "" : "s"}</b> <span class="muted">${d.requirements.length} requirements</span></div>`;

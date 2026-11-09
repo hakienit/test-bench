@@ -2,7 +2,7 @@
 // numbered tables, approvals. Built as data first, so the HTML and the Word document say the same thing.
 import { type Facts, runParts, VERDICT } from "./facts.ts";
 import { CATEGORY, donut, duration, esc, legend, type Part, COLOR, pctText, status, statusWord, strip, sum, trend, when } from "./html.ts";
-import { KIND_TITLES, type ReportData, type ReportKind } from "./model.ts";
+import { cycleDeviations, executorText, KIND_TITLES, notExecuted, type ReportData, type ReportKind } from "./model.ts";
 
 export type FormalCell = string | number | { status: string; word?: string } | { strip: string };
 export type Block =
@@ -161,7 +161,8 @@ export function formalDocument(kind: ReportKind, d: ReportData, f: Facts): Forma
     const c = d.cycle;
     const all = Object.values(c.counts).reduce((a, b) => a + b, 0);
     sec("Cycle identification", [
-      { table: { caption: "Cycle", head: ["Field", "Value"], rows: [["Cycle", c.name], ["Tester", c.tester || "—"], ["Environment", c.environment ?? "—"], ["Started", when(c.createdAt)], ["Status", c.status], ["Progress", `${all - c.counts.untested} of ${all} cases executed`]] } },
+      { table: { caption: "Cycle", head: ["Field", "Value"], rows: [["Cycle", c.name], ["Testers", d.manual?.testers.map((x) => `${x.name} (${x.executed})`).join(", ") || "—"], ["Environment", c.environment ?? "—"], ["Started", when(c.createdAt)], ["Status", c.status], ["Progress", `${all - c.counts.untested} of ${all} cases executed`]] } },
+      ...(notExecuted(c) ? [{ p: notExecuted(c)! + "." } satisfies Block] : []),
     ]);
     sec("Results by module", [{ table: { caption: "Results by module", head: ["Module", "Passed", "Failed", "Blocked", "Skipped", "Not run"], rows: (d.manual?.byModule ?? []).map((m) => [m.name, m.passed, m.failed, m.blocked, m.skipped, m.untested]), empty: "No cases." } }]);
     const problems = c.items.filter((i) => i.status === "failed" || i.status === "blocked");
@@ -171,13 +172,26 @@ export function formalDocument(kind: ReportKind, d: ReportData, f: Facts): Forma
         ? problems.flatMap((i): Block[] => [
             { h3: `${i.key} – ${i.title} (${statusWord(i.status)})` },
             { table: { caption: "", head: ["#", "Step", "Expected", "Actual", "Result"], rows: i.steps.map((s, x) => [x + 1, s.action, s.expected, s.actual || "—", { status: s.status }]), empty: "No steps recorded." } },
+            { p: `Executed by ${executorText(i)}${i.executedAt ? " on " + when(i.executedAt) : ""}` },
             ...(i.defectKey ? [{ p: `Defect: ${i.defectKey}` }] : []),
+            ...(i.evidence.length ? [{ p: `Evidence: ${i.evidence.join(", ")}` }] : []),
             ...(i.note ? [{ p: `Note: ${i.note}` }] : []),
           ])
         : [{ p: "No case failed or was blocked." }],
     );
-    sec("All cases", [{ table: { caption: "Executed cases", head: ["Case", "Title", "Module", "Priority", "Result", "Executed"], rows: c.items.map((i) => [i.key, i.title, i.module, i.priority, { status: i.status }, i.executedAt ? when(i.executedAt) : "—"]) } }]);
-    sec("Approvals", [approvals(["QC lead", "Product owner"])]);
+    const off = cycleDeviations(c);
+    const proof = c.items.some((i) => i.evidence.length);
+    sec("Deviations", [
+      {
+        table: {
+          caption: "Cases that did not pass",
+          head: ["Case", "Title", "Status", "Note", "Defect"],
+          rows: off.map((i) => [i.key, i.title, { status: i.status }, i.note || "—", i.defectKey ?? "—"]),
+          empty: "No failed, blocked, skipped or unexecuted cases.",
+        },
+      },
+    ]);
+    sec("All cases", [{ table: { caption: "Executed cases", head: ["Case", "Title", "Module", "Priority", "Result", "Executed", "Executed by", "Defect", ...(proof ? ["Evidence"] : [])], rows: c.items.map((i) => [i.key, i.title, i.module, i.priority, { status: i.status }, i.executedAt ? when(i.executedAt) : "—", executorText(i), i.defectKey ?? "—", ...(proof ? [i.evidence.join(", ") || "—"] : [])]) } }]);
   } else if (kind === "cases" && d.cases.length) {
     sec("Introduction", [{ p: `This specification lists ${d.cases.length} test cases of ${d.project}. Each case has an identifier, priority, owner, linked requirements and numbered steps with expected results.` }]);
     if (d.requirements.length) sec("Traceability", [{ table: { caption: "Requirements to cases", head: ["Requirement", "Title", "Cases", "Covered"], rows: d.requirements.map((r) => [r.key, r.title, r.cases, r.cases ? { status: "passed", word: "Yes" } : { status: "failed", word: "No" }]) } }]);

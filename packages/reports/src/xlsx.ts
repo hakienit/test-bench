@@ -1,7 +1,7 @@
 // Spreadsheets with a Summary sheet first and the data after it.
 import { facts } from "./facts.ts";
 import { pctText } from "./html.ts";
-import type { ReportData, ReportKind } from "./model.ts";
+import { executorText, notExecuted, type ReportData, type ReportKind } from "./model.ts";
 
 type Row = Array<string | number>;
 
@@ -40,10 +40,11 @@ export function reportSheets(kind: ReportKind, d: ReportData): Array<{ name: str
   if (kind === "cycle" && d.cycle) {
     const c = d.cycle;
     const f = facts(d);
-    summary.push(["Cycle", c.name], ["Tester", c.tester], ["Status", c.status], ...Object.entries(c.counts).map(([key, value]): Row => [key === "untested" ? "Not run" : key[0]!.toUpperCase() + key.slice(1), value]), ["Executed", pctText(f.manualDone, f.manualTotal)]);
+    summary.push(["Cycle", c.name], ["Status", c.status], ...(d.manual?.testers ?? []).map((x): Row => ["Tester", `${x.name}: ${x.executed} executed, ${x.failed} failed`]), ...Object.entries(c.counts).map(([key, value]): Row => [key === "untested" ? "Not run" : key[0]!.toUpperCase() + key.slice(1), value]), ["Executed", pctText(f.manualDone, f.manualTotal)]);
+    if (notExecuted(c)) summary.push(["Not executed", notExecuted(c)!]);
     return [
       { name: "Summary", rows: summary },
-      { name: "Cases", rows: [["Case", "Title", "Module", "Priority", "Result", "Executed", "Defect", "Note"], ...c.items.map((i) => [i.key, i.title, i.module, i.priority, i.status, i.executedAt ?? "", i.defectKey ?? "", i.note])] },
+      { name: "Cases", rows: [["Case", "Title", "Module", "Priority", "Result", "Executed", "Defect", "Note", "Executed by", "Evidence"], ...c.items.map((i) => [i.key, i.title, i.module, i.priority, i.status, i.executedAt ?? "", i.defectKey ?? "", i.note, executorText(i), i.evidence.join(", ")])] },
       { name: "Steps", rows: [["Case", "Step", "Action", "Expected", "Actual", "Result"], ...c.items.flatMap((i) => i.steps.map((s, x): Row => [i.key, x + 1, s.action, s.expected, s.actual, s.status]))] },
     ];
   }

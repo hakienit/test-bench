@@ -270,7 +270,8 @@ test("AC8, AC6: a rerun of failed cases and Run this case on a production enviro
   await open(page, project.id, "/#/runs/" + first.id);
 
   // AC8: "Rerun failed" asks for the name; a wrong name keeps Start disabled; the right one starts the rerun.
-  await page.getByRole("button", { name: /^Rerun failed/ }).click();
+  // The header and the Errors tab each hold one; the header button is first.
+  await page.getByRole("button", { name: /^Rerun failed/ }).first().click();
   const title = "Rerun on production?";
   const go = confirmBox(page, title).getByRole("button", { name: "Rerun failed" });
   await expect(go).toBeDisabled();

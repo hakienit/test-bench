@@ -460,6 +460,36 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE results ADD COLUMN steps TEXT;
   CREATE INDEX IF NOT EXISTS results_case_key ON results (case_key);
   `,
+  // Manual results (TB-051, ADR 0031/0032): who saved an item (a snapshot, no foreign key), a revision for the conflict
+  // check and an append-only history per save. Defect keys typed before become defect rows once per project, key and
+  // pinned case key; ids are UUID-shaped so the id routes accept them. No unique index: older duplicates may exist.
+  `
+  ALTER TABLE cycle_items ADD COLUMN executed_by TEXT;
+  ALTER TABLE cycle_items ADD COLUMN executed_by_name TEXT;
+  ALTER TABLE cycle_items ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE cycle_item_history (
+    id INTEGER PRIMARY KEY,
+    cycle_id TEXT NOT NULL,
+    case_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    executed_by TEXT,
+    executed_by_name TEXT,
+    at TEXT NOT NULL,
+    FOREIGN KEY (cycle_id, case_id) REFERENCES cycle_items (cycle_id, case_id) ON DELETE CASCADE
+  );
+  CREATE INDEX cycle_item_history_item ON cycle_item_history (cycle_id, case_id, id);
+  INSERT INTO defects (id, project_id, key, url, title, case_key, run_id, created_at)
+  SELECT lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-'
+         || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))),
+         project_id, key, NULL, key, case_key, NULL, created_at
+    FROM (SELECT c.project_id, trim(i.defect_key) AS key, json_extract(v.data, '$.key') AS case_key,
+                 COALESCE(MIN(i.executed_at), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AS created_at
+            FROM cycle_items i JOIN cycles c ON c.id = i.cycle_id
+            JOIN case_versions v ON v.case_id = i.case_id AND v.version = i.case_version
+           WHERE i.defect_key IS NOT NULL AND trim(i.defect_key) <> ''
+           GROUP BY c.project_id, trim(i.defect_key), json_extract(v.data, '$.key')) AS found
+   WHERE NOT EXISTS (SELECT 1 FROM defects d WHERE d.project_id = found.project_id AND d.key = found.key AND d.case_key = found.case_key);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

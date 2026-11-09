@@ -27,6 +27,7 @@ const TOKEN = "baseline-token-0123456789abcdef";
  */
 const ALLOWED_ADDITIONS: string[] = [
   "Retry", // every error block with a reload offers Retry
+  "Show history", // TB-051 criterion 29: the runner lists an item's earlier results on request
 ];
 
 /** Criterion 44: each "Export…" button now names its report; the old name stands in the baseline. */
@@ -51,6 +52,8 @@ const servers: ChildProcess[] = [];
 test.afterAll(() => servers.forEach((server) => server.kill()));
 
 async function start(port: number, args: string[]) {
+  // A server left by an earlier, interrupted run would answer instead of ours, with old accounts and data: fail at once, not after minutes.
+  expect(await fetch(`http://127.0.0.1:${port}/healthz`).then(() => "held", () => "free"), `port ${port} is held by a leftover test server`).toBe("free");
   const scratch = mkdtempSync(join(tmpdir(), "tb-web-baseline-"));
   const server = spawn(
     process.execPath,

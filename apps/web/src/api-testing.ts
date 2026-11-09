@@ -118,6 +118,11 @@ export interface CycleItem {
   note: string;
   defectKey: string | null;
   executedAt: string | null;
+  /** Who saved the result; the names are null for external accounts and when no tester name is set. */
+  executedBy: string | null;
+  executedByName: string | null;
+  /** Sent back with the next save; the server answers 409 conflict when someone else saved meanwhile. */
+  revision: number;
   stepResults: StepResult[];
   case: {
     key: string;
@@ -130,6 +135,19 @@ export interface CycleItem {
     postconditions: string[];
     steps: Step[];
   };
+}
+
+export interface HistoryEntry {
+  status: ItemStatus;
+  executedBy: string | null;
+  executedByName: string | null;
+  at: string;
+}
+
+/** What a save answers per case: the item's result fields and its history. */
+export interface ItemResult extends Pick<CycleItem, "status" | "note" | "defectKey" | "executedAt" | "executedBy" | "executedByName" | "revision" | "stepResults"> {
+  caseId: string;
+  history: HistoryEntry[];
 }
 
 export interface StepResult {
@@ -237,8 +255,9 @@ export const testApi = {
   cycles: (projectId: string) => request<Cycle[]>("GET", `/projects/${projectId}/cycles`),
   createCycle: (projectId: string, input: Input) => request<Cycle>("POST", `/projects/${projectId}/cycles`, input),
   cycle: (id: string) => request<Cycle & { items: CycleItem[]; trackerConfigured: boolean }>("GET", `/cycles/${id}`),
-  record: (id: string, results: Array<{ caseId: string; status: ItemStatus; note?: string; defectKey?: string | null; steps?: StepResult[] }>) =>
-    request<Cycle>("POST", `/cycles/${id}/results`, { results }),
+  cycleItem: (id: string, caseId: string) => request<CycleItem & { history: HistoryEntry[] }>("GET", `/cycles/${id}/items/${caseId}`),
+  record: (id: string, results: Array<{ caseId: string; status: ItemStatus; note?: string; defectKey?: string | null; steps?: StepResult[]; revision?: number }>) =>
+    request<Cycle & { saved: ItemResult[] }>("POST", `/cycles/${id}/results`, { results }),
   closeCycle: (id: string) => request<Cycle>("POST", `/cycles/${id}/close`, {}),
   deleteCycle: (id: string) => request<void>("DELETE", `/cycles/${id}`),
   compare: (runId: string) => request<Comparison>("GET", `/runs/${runId}/compare`),
@@ -269,6 +288,11 @@ Object.assign(MESSAGES, {
   "case-form-invalid": "Fix the fields marked below, then save again.",
   "no-cases": "No case matches; add cases or change the filter.",
   "cycle-closed": "The cycle is closed.",
+  // Client-made: the server's plain `forbidden` on a result whose Defect box changed.
+  "defect-forbidden": "Linking a new defect needs the link-defects permission.",
+  // Client-made: a 409 on "Mark remaining cases" (the whole batch rolled back).
+  "batch-conflict": "Another tester saved one of these cases. Reload and try again; nothing was saved.",
+  conflict: "Someone saved this case meanwhile. Reload it to see their result; your marks are kept.",
   "not-in-cycle": "The case is not part of this cycle.",
   "tracker-not-configured": "Set up the issue tracker on the project's Integrations tab.",
   "tracker-unreachable": "The issue tracker could not be reached.",

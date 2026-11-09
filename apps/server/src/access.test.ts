@@ -64,6 +64,8 @@ const EXPECTED: Record<string, string> = {
   "GET runs/RUN/report": "view",
   "POST projects/:id/cases/import": "cases.write",
   "POST cycles/:id/results": "manual.execute",
+  // TB-051b: one item with its history is a read for every member, external accounts included (names are nulled by the handler).
+  "GET cycles/:id/items/:id": "view",
   "PUT projects/:id/quarantine": "quarantine.manage",
   "POST projects/:id/defects/create": "defects.write",
   "GET projects/:id/jobs": "ai.use",

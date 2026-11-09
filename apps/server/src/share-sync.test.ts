@@ -723,6 +723,8 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
         // TB-052: the environment, run and result columns of migration 16 (the index before its column).
         "DROP INDEX IF EXISTS results_case_key", "ALTER TABLE results DROP COLUMN steps", "ALTER TABLE results DROP COLUMN case_version", "ALTER TABLE results DROP COLUMN case_key",
         "ALTER TABLE runs DROP COLUMN record", "ALTER TABLE environments DROP COLUMN version_url", "ALTER TABLE environments DROP COLUMN production",
+        // TB-051: the history table and the item columns of migration 17.
+        "DROP TABLE IF EXISTS cycle_item_history", "ALTER TABLE cycle_items DROP COLUMN revision", "ALTER TABLE cycle_items DROP COLUMN executed_by_name", "ALTER TABLE cycle_items DROP COLUMN executed_by",
       ])
         try {
           db.exec(sql);

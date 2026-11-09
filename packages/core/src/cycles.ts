@@ -4,7 +4,7 @@ import { caseDefaults, type TestCase, listCases } from "./cases.ts";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
 import { getEnvironment, getProject, NotFoundError } from "./projects.ts";
-import { InputError, multilineText, text } from "./validate.ts";
+import { ConflictError, InputError, multilineText, text } from "./validate.ts";
 
 export const ITEM_STATUSES = ["untested", "passed", "failed", "blocked", "skipped"] as const;
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
@@ -43,10 +43,36 @@ export interface CycleItem {
   note: string;
   defectKey: string | null;
   executedAt: string | null;
+  /** Who saved it (ADR 0031): hosted the username, local the tester name; null when unknown or untested. */
+  executedBy: string | null;
+  executedByName: string | null;
+  /** Plus one on every save; a save that sends an older one is refused (409 conflict). */
+  revision: number;
   /** One entry per step the tester reached; the case status is still set on its own. */
   stepResults: StepResult[];
   /** Read from the pinned version; never holds the automation link. */
   case: Pick<TestCase, "key" | "title" | "folder" | "priority" | "preconditions" | "steps" | "version" | "objective" | "testData" | "postconditions">;
+}
+
+/** One save of an item, newest first; a reset to untested is a row too. */
+export interface HistoryEntry {
+  status: ItemStatus;
+  executedBy: string | null;
+  executedByName: string | null;
+  at: string;
+}
+
+/** What a save stored for one item, with its newest 50 history rows. */
+export type ItemResult = Pick<CycleItem, "caseId" | "status" | "note" | "defectKey" | "executedAt" | "executedBy" | "executedByName" | "revision" | "stepResults"> & {
+  history: HistoryEntry[];
+};
+
+/** Who saves: set by the server from the session or the tester name, never from the request. */
+export interface Executor {
+  executedBy: string | null;
+  executedByName: string | null;
+  /** False on a hosted account without defects.write: a result naming a new defect key is refused. */
+  mayLinkDefects: boolean;
 }
 
 type Row = Record<string, string | number | null>;
@@ -159,27 +185,58 @@ export function createCycle(
   return getCycle(db, id);
 }
 
-export function cycleItems(db: Db, cycleId: string): CycleItem[] {
+const toItemResult = (row: Row): Omit<ItemResult, "history"> => ({
+  caseId: row.case_id as string,
+  status: row.status as ItemStatus,
+  note: row.note as string,
+  defectKey: row.defect_key as string | null,
+  executedAt: row.executed_at as string | null,
+  executedBy: row.executed_by as string | null,
+  executedByName: row.executed_by_name as string | null,
+  revision: row.revision as number,
+  stepResults: JSON.parse(row.step_results as string) as StepResult[],
+});
+
+/**
+ * The newest 50 history rows of each listed item. One indexed read per item, so the cost is bounded by 50 rows each
+ * however long an item's history grows (a window over all rows would read every row of every listed item).
+ */
+function itemHistory(db: Db, cycleId: string, caseIds: string[]): Map<string, HistoryEntry[]> {
+  const read = db.prepare(
+    "SELECT status, executed_by, executed_by_name, at FROM cycle_item_history WHERE cycle_id = ? AND case_id = ? ORDER BY id DESC LIMIT 50",
+  );
+  return new Map(
+    caseIds.map((caseId) => [
+      caseId,
+      (read.all(cycleId, caseId) as Row[]).map((row) => ({
+        status: row.status as ItemStatus,
+        executedBy: row.executed_by as string | null,
+        executedByName: row.executed_by_name as string | null,
+        at: row.at as string,
+      })),
+    ]),
+  );
+}
+
+/** The cycle's items in order; with `caseId`, that item only (empty when it is not in the cycle). */
+export function cycleItems(db: Db, cycleId: string, caseId?: string): CycleItem[] {
   getCycle(db, cycleId);
   const rows = db
     .prepare(
       `SELECT i.*, v.data FROM cycle_items i
          JOIN case_versions v ON v.case_id = i.case_id AND v.version = i.case_version
-        WHERE i.cycle_id = ? ORDER BY i.seq`,
+        WHERE i.cycle_id = ?${caseId === undefined ? "" : " AND i.case_id = ?"} ORDER BY i.seq`,
     )
-    .all(cycleId) as Row[];
+    .all(...(caseId === undefined ? [cycleId] : [cycleId, caseId])) as Row[];
   return rows.map((row) => {
     const data = JSON.parse(row.data as string);
     const { objective, testData, postconditions, steps } = caseDefaults(data);
+    const { caseId: id, ...result } = toItemResult(row);
     return {
-      caseId: row.case_id as string,
+      caseId: id,
       seq: row.seq as number,
       caseVersion: row.case_version as number,
-      status: row.status as ItemStatus,
-      note: row.note as string,
-      defectKey: row.defect_key as string | null,
-      executedAt: row.executed_at as string | null,
-      stepResults: JSON.parse(row.step_results as string) as StepResult[],
+      ...result,
       case: {
         key: data.key,
         title: data.title,
@@ -204,37 +261,93 @@ function stepResults(value: unknown): StepResult[] {
   });
 }
 
-/** Records results for one or more cases (bulk "set all below" sends several); `steps` replaces the step results when sent. */
+/** One item with its newest 50 history rows; NotFoundError when the case is not in the cycle. */
+export function getCycleItem(db: Db, cycleId: string, caseId: string): CycleItem & { history: HistoryEntry[] } {
+  const item = cycleItems(db, cycleId, caseId)[0];
+  if (!item) throw new NotFoundError("item");
+  return { ...item, history: itemHistory(db, cycleId, [caseId]).get(caseId)! };
+}
+
+/**
+ * Records results for one or more cases (bulk "set all below" sends several); `steps` replaces the step results when sent.
+ * All or nothing: a result whose `revision` differs from the stored one fails the whole request (ConflictError conflict).
+ * Each save appends a history row; a defect key becomes a project defect once per key and pinned case key (ADR 0032).
+ */
 export function recordResults(
   db: Db,
   cycleId: string,
-  results: Array<{ caseId?: unknown; status?: unknown; note?: unknown; defectKey?: unknown; steps?: unknown }>,
-) {
+  results: Array<{ caseId?: unknown; status?: unknown; note?: unknown; defectKey?: unknown; steps?: unknown; revision?: unknown }>,
+  actor: Executor = { executedBy: null, executedByName: null, mayLinkDefects: true },
+): Cycle & { saved: ItemResult[] } {
   const cycle = getCycle(db, cycleId);
   if (cycle.status === "closed") throw new InputError("cycle", "cycle-closed");
   if (!Array.isArray(results) || !results.length || results.length > 2000) throw new InputError("results", "invalid");
-  transaction(db, () => {
+  // One result per item: a repeat would save twice and read as its own conflict.
+  if (new Set(results.map((result) => String(result?.caseId))).size !== results.length) throw new InputError("results", "invalid");
+  const saved = transaction(db, () => {
+    const now = new Date().toISOString();
+    const stored = db.prepare(
+      `SELECT i.defect_key, i.revision, json_extract(v.data, '$.key') AS case_key FROM cycle_items i
+         JOIN case_versions v ON v.case_id = i.case_id AND v.version = i.case_version
+        WHERE i.cycle_id = ? AND i.case_id = ?`,
+    );
+    const update = db.prepare(
+      `UPDATE cycle_items SET status = ?, note = ?, defect_key = ?, executed_at = ?, executed_by = ?, executed_by_name = ?,
+              revision = revision + 1, step_results = COALESCE(?, step_results)
+        WHERE cycle_id = ? AND case_id = ? AND revision = ?`,
+    );
+    const history = db.prepare("INSERT INTO cycle_item_history (cycle_id, case_id, status, executed_by, executed_by_name, at) VALUES (?, ?, ?, ?, ?, ?)");
+    const link = db.prepare(
+      `INSERT INTO defects (id, project_id, key, url, title, case_key, run_id, created_at)
+       SELECT ?, ?, ?, NULL, ?, ?, NULL, ? WHERE NOT EXISTS (SELECT 1 FROM defects WHERE project_id = ? AND case_key = ? AND key = ?)`,
+    );
+    const caseIds: string[] = [];
     for (const result of results) {
       if (!ITEM_STATUSES.includes(result.status as ItemStatus)) throw new InputError("status", "invalid");
       const defectKey = result.defectKey ? text(result.defectKey, "defectKey", 60) : null;
-      const changed = db
-        .prepare(
-          "UPDATE cycle_items SET status = ?, note = ?, defect_key = ?, executed_at = ?, step_results = COALESCE(?, step_results) WHERE cycle_id = ? AND case_id = ?",
-        )
-        .run(
-          result.status as string,
-          multilineText(result.note, "note", 4000, false),
-          defectKey,
-          result.status === "untested" ? null : new Date().toISOString(),
-          result.steps === undefined ? null : JSON.stringify(stepResults(result.steps)),
-          cycleId,
-          String(result.caseId),
-        );
-      if (!changed.changes) throw new InputError("caseId", "not-in-cycle");
+      const note = multilineText(result.note, "note", 4000, false);
+      const steps = result.steps === undefined ? null : JSON.stringify(stepResults(result.steps));
+      if (result.revision != null && !(Number.isSafeInteger(result.revision) && (result.revision as number) >= 0)) throw new InputError("revision", "invalid");
+      const caseId = String(result.caseId);
+      const row = stored.get(cycleId, caseId) as Row | undefined;
+      if (!row) throw new InputError("caseId", "not-in-cycle");
+      if (result.revision != null && result.revision !== row.revision) throw new ConflictError("conflict");
+      // Re-saving or clearing the key a lead linked needs no defects.write; naming another one does.
+      if (defectKey && defectKey !== row.defect_key && !actor.mayLinkDefects) throw new InputError("defectKey", "forbidden");
+      const untested = result.status === "untested";
+      const changed = update.run(
+        result.status as string,
+        note,
+        defectKey,
+        untested ? null : now,
+        untested ? null : actor.executedBy,
+        untested ? null : actor.executedByName,
+        steps,
+        cycleId,
+        caseId,
+        row.revision as number,
+      );
+      if (!changed.changes) throw new ConflictError("conflict");
+      // The reset row names who reset the item.
+      history.run(cycleId, caseId, result.status as string, actor.executedBy, actor.executedByName, now);
+      // Without defects.write the key is the stored one: its row exists already (linked by whoever typed it, or backfilled).
+      if (defectKey && actor.mayLinkDefects) {
+        const id = randomUUID();
+        const caseKey = row.case_key as string;
+        if (link.run(id, cycle.projectId, defectKey, defectKey, caseKey, now, cycle.projectId, caseKey, defectKey).changes)
+          audit(db, "defect.link", id, { projectId: cycle.projectId, key: defectKey });
+      }
+      caseIds.push(caseId);
     }
+    return caseIds;
   });
   audit(db, "cycle.record", cycleId, { projectId: cycle.projectId, results: results.length });
-  return getCycle(db, cycleId);
+  const history = itemHistory(db, cycleId, saved);
+  const rows = db
+    .prepare("SELECT * FROM cycle_items WHERE cycle_id = ? AND case_id IN (SELECT value FROM json_each(?))")
+    .all(cycleId, JSON.stringify(saved)) as Row[];
+  const byCase = new Map(rows.map((row) => [row.case_id as string, row]));
+  return { ...getCycle(db, cycleId), saved: saved.map((caseId) => ({ ...toItemResult(byCase.get(caseId)!), history: history.get(caseId)! })) };
 }
 
 export function closeCycle(db: Db, id: string) {

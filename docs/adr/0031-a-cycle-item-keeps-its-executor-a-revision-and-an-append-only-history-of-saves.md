@@ -32,6 +32,7 @@ a project (section 6, "Hidden even when a member").
 - Next numbered migration in `packages/core/src/db.ts` (step 16, after TB-050's 15).
 
 ## Consequences
+- `revision` stays optional for API callers (scripts, older clients); the web runner always sends it, and a request naming the same case twice is refused.
 - Easier: reports count executors from data; a conflict is detected without locks; the runner patches one item instead of
   reloading 2,000.
 - Harder: every save writes one more row (bounded: at most 2,000 per request); a history table to keep in mind when items

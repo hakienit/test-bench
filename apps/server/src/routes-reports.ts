@@ -76,6 +76,7 @@ async function exportReport(c: ApiContext, target: Target, params: URLSearchPara
     author,
     shownRecord: (run) => shownRun(c, run).record,
     shownResults: (results) => shownSteps(c, results),
+    external: c.user?.kind === "external",
   });
   let buffer: Buffer;
   if (format === "html") buffer = Buffer.from(renderHtml(target.kind, style, data), "utf8");

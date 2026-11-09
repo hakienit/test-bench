@@ -81,6 +81,7 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", new RegExp(`^${P}/(plans|cycles)$`), "manual.execute"],
   ["DELETE", new RegExp(`^(plans|cycles)/${ID}$`), "manual.execute"],
   ["POST", new RegExp(`^cycles/${ID}/(results|close)$`), "manual.execute"],
+  ["GET", new RegExp(`^cycles/${ID}/items/${ID}$`), "view"],
   ["POST", new RegExp(`^${P}/(defects|defects/create)$`), "defects.write"],
   ["DELETE", new RegExp(`^defects/${ID}$`), "defects.write"],
 

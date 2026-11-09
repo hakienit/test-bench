@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Bug, CheckCheck, Download, Lock, Plus } from "lucide-react";
 import {
   Badge,
@@ -22,8 +22,8 @@ import {
   Select,
   TextField,
 } from "@test-bench/ui";
-import { api, errorMessage } from "../api";
-import { type Cycle, type CycleItem, type ItemStatus, type StepResult, testApi } from "../api-testing";
+import { api, ApiError, errorMessage, MESSAGES } from "../api";
+import { type Cycle, type CycleItem, type HistoryEntry, type ItemResult, type ItemStatus, type StepResult, testApi } from "../api-testing";
 import { ConfirmDialog, FormDialog, formatTime, LoadState, NoProject } from "../components";
 import { ExportDialog } from "../export-dialog";
 import { useResource } from "../hooks";
@@ -264,6 +264,7 @@ export interface Draft {
 }
 
 const EMPTY_DRAFT: Draft = { steps: [], note: "", defect: "", status: null };
+const NO_ITEMS: CycleItem[] = [];
 const LEAVE = "You have unsaved marks in this cycle. Leave anyway? They will be lost.";
 
 export const blankSteps = (item: CycleItem) =>
@@ -297,6 +298,36 @@ export const nextStep = (steps: StepResult[], from: number) => {
   return at === -1 ? from : at;
 };
 
+/** The items with the results a save just returned laid over them, so a save does not reload the whole list. */
+export function mergeSaved(items: CycleItem[], saved: ItemResult[]): CycleItem[] {
+  const byCase = new Map(saved.map((result) => [result.caseId, result]));
+  return items.map((item) => {
+    const result = byCase.get(item.caseId);
+    if (!result) return item;
+    const { status, note, defectKey, executedAt, executedBy, executedByName, revision, stepResults } = result;
+    return { ...item, status, note, defectKey, executedAt, executedBy, executedByName, revision, stepResults };
+  });
+}
+
+/** Where a failed save shows: 409 as a conflict to reload, a bad or refused Defect key next to its box, anything else as "Not saved". */
+export function saveFailure(error: unknown, item: CycleItem, defect: string): { kind: "conflict" | "defect" | "other"; message: string } {
+  if (error instanceof ApiError) {
+    if (error.status === 409 && error.message === "conflict") return { kind: "conflict", message: errorMessage(error) };
+    if (error.status === 403 && error.message === "forbidden" && defect !== (item.defectKey ?? "")) return { kind: "defect", message: MESSAGES["defect-forbidden"]! };
+    if (error.field === "defectKey") return { kind: "defect", message: errorMessage(error) };
+  }
+  return { kind: "other", message: errorMessage(error) };
+}
+
+/** The 409 text once the winning save is known: who and when (a null name, as for external accounts, reads "someone"). */
+export function conflictMessage(theirs: CycleItem & { history?: HistoryEntry[] }): string {
+  const at = theirs.executedAt ?? theirs.history?.[0]?.at;
+  return `Saved by ${theirs.executedByName ?? theirs.executedBy ?? "someone"}${at ? " at " + formatTime(at) : ""}. Your marks are kept; save again to replace them.`;
+}
+
+/** A name from the server; null (external account, no tester name) reads as a dash. */
+const who = (name: string | null | undefined) => name || "—";
+
 /** Prefill of the defect dialog: a title cut to 250 and a text cut to 20,000 characters (the server's limits). */
 export function defectDraft(item: CycleItem, results: StepResult[], note: string, failedAt: number | null) {
   const { key, title, steps } = item.case;
@@ -323,6 +354,12 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [onlyLeft, setOnlyLeft] = useState(false);
   const [failure, setFailure] = useState<string>();
+  /** The failed save was a 409: the case offers Reload and keeps the marks. */
+  const [conflict, setConflict] = useState(false);
+  const [defectError, setDefectError] = useState<string>();
+  const [showHistory, setShowHistory] = useState(false);
+  /** Results returned by saves since the last load, laid over the loaded items. */
+  const [saved, setSaved] = useState<{ counts: Cycle["counts"]; results: Record<string, ItemResult> } | null>(null);
   const [defect, setDefect] = useState<{ caseId: string; caseKey: string; title: string; description: string; draft: Draft } | null>(null);
   const [noTracker, setNoTracker] = useState<string>();
   const [announcement, setAnnouncement] = useState("");
@@ -340,8 +377,15 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const skipStep = useRef(false);
   /** Cases saved since the last reload; their drafts go once the saved item is back. */
   const savedIds = useRef(new Set<string>());
-  const items = cycle.data?.items ?? [];
+  /** Revision fetched after a 409, per case: the next save sends it and replaces the other result. */
+  const freshRevision = useRef<Record<string, number>>({});
+  /** The 409 message per case with the revision it was found at, for a case that was left meanwhile. */
+  const conflicts = useRef<Record<string, { revision: number; message: string }>>({});
+  /** The open case, readable after an await. */
+  const openId = useRef<string | undefined>(undefined);
+  const items = useMemo(() => (saved && cycle.data ? mergeSaved(cycle.data.items, Object.values(saved.results)) : (cycle.data?.items ?? NO_ITEMS)), [cycle.data, saved]);
   const current: CycleItem | undefined = items[index];
+  openId.current = current?.caseId;
   const closed = cycle.data?.status === "closed";
   const draft = current ? (drafts[current.caseId] ?? freshDraft(current)) : EMPTY_DRAFT;
   const setDraft = (value: Draft) => current && setDrafts((all) => ({ ...all, [current.caseId]: value }));
@@ -349,7 +393,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const unsaved = unsavedIds.size;
   // The current step belongs to one case and save; a new case or a saved one starts on its first open step. Derived
   // in render, not set in an effect, so that a key pressed right after a switch never acts on the old case's step.
-  const stepKey = current ? current.caseId + ":" + current.executedAt : "";
+  const stepKey = current ? current.caseId + ":" + current.revision + ":" + current.executedAt : "";
   const step = stepState?.key === stepKey ? stepState.step : Math.max(draft.steps.findIndex((item) => item.status === "untested"), 0);
   const setStep = (value: number) => setStepState({ key: stepKey, step: value });
 
@@ -363,17 +407,26 @@ function CyclePage({ cycleId }: { cycleId: string }) {
 
   useEffect(() => {
     if (!current) return;
-    setFailure(undefined);
+    // A conflict found while another case was open is shown again when this case comes back, until the case is saved or reloaded.
+    const kept = conflicts.current[current.caseId];
+    const live = kept?.revision === current.revision ? kept : undefined;
+    if (!live) delete conflicts.current[current.caseId];
+    setFailure(live?.message);
+    setConflict(!!live);
+    setDefectError(undefined);
     setNoTracker(undefined);
     pending.current = false;
-  }, [current?.caseId, current?.executedAt]);
+  }, [current?.caseId, current?.executedAt, current?.revision]);
+
+  // A fresh load already holds every save.
+  useEffect(() => setSaved(null), [cycle.data]);
 
   useEffect(() => {
     if (!savedIds.current.size) return;
     const gone = savedIds.current;
     savedIds.current = new Set();
     setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !gone.has(id))));
-  }, [cycle.data]);
+  }, [cycle.data, saved]);
 
   // Closing the tab or following a link away asks first, but only while marks or text are unsaved.
   useEffect(() => {
@@ -396,25 +449,54 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const next = current ? nextUntested(statuses, index) : -1;
   const statusOf = (value: Draft) => (current && current.case.steps.length ? caseStatus(value.steps, current.case.steps.length) : (value.status ?? current?.status ?? "untested"));
 
+  const keepSaved = (response: Cycle & { saved: ItemResult[] }) =>
+    setSaved((all) => ({ counts: response.counts, results: { ...all?.results, ...Object.fromEntries(response.saved.map((result) => [result.caseId, result])) } }));
+
   // "stay" keeps the case open; "auto" opens the next untested case when auto-advance is on; "next" is Save & next.
   const save = async (value: Draft, advance: Advance = "stay") => {
     if (!current || saving.current) return;
     saving.current = true;
     try {
-      await testApi.record(cycleId, [
-        { caseId: current.caseId, status: statusOf(value), note: value.note, defectKey: value.defect || null, steps: current.case.steps.length ? value.steps : undefined },
+      const known = freshRevision.current[current.caseId];
+      const response = await testApi.record(cycleId, [
+        {
+          caseId: current.caseId,
+          status: statusOf(value),
+          note: value.note,
+          defectKey: value.defect || null,
+          steps: current.case.steps.length ? value.steps : undefined,
+          revision: known === undefined ? current.revision : Math.max(current.revision, known),
+        },
       ]);
+      delete freshRevision.current[current.caseId];
+      delete conflicts.current[current.caseId];
       setFailure(undefined);
+      setConflict(false);
+      setDefectError(undefined);
       pending.current = false;
       savedIds.current.add(current.caseId);
-      cycle.reload();
+      keepSaved(response);
       if (advance !== "stay") {
         if (autoAdvance && next !== -1) setIndex(next);
         else if (advance === "next" && index < items.length - 1) setIndex(index + 1);
       }
     } catch (error) {
-      // The case stays current with every mark and text.
-      setFailure(errorMessage(error));
+      // The case stays current with every mark and text; a conflict offers Reload and keeps them.
+      const failed = saveFailure(error, current, value.defect);
+      if (failed.kind === "conflict") {
+        // Name the account that saved first and take its revision, so that the next save replaces theirs; without the answer the plain message stays.
+        const theirs = await testApi.cycleItem(cycleId, current.caseId).catch(() => null);
+        if (theirs) {
+          freshRevision.current[current.caseId] = theirs.revision;
+          failed.message = conflictMessage(theirs);
+        }
+        conflicts.current[current.caseId] = { revision: current.revision, message: failed.message };
+      }
+      // The tester may have moved on while the answer came; the message waits for the case to be opened again.
+      if (openId.current !== current.caseId) return;
+      setConflict(failed.kind === "conflict");
+      setDefectError(failed.kind === "defect" ? failed.message : undefined);
+      setFailure(failed.kind === "defect" ? undefined : failed.message);
     } finally {
       saving.current = false;
     }
@@ -539,7 +621,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
       </>
     );
   const data = cycle.data;
-  const counts = data?.counts ?? { passed: 0, failed: 0, blocked: 0, skipped: 0, untested: 0 };
+  const counts = saved?.counts ?? data?.counts ?? { passed: 0, failed: 0, blocked: 0, skipped: 0, untested: 0 };
   const all = items.length;
   const done = all - counts.untested;
   const failedStep = draft.steps.findIndex((item) => item.status === "failed");
@@ -789,13 +871,24 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                   placeholder="PROJ-123"
                   spellCheck="false"
                   value={draft.defect}
-                  onChange={(defect) => setDraft({ ...draft, defect })}
+                  onChange={(defect) => (setDefectError(undefined), setDraft({ ...draft, defect }))}
                   isDisabled={closed}
+                  isInvalid={!!defectError}
+                  errorMessage={defectError}
                   description={noTracker === current.caseId ? "No tracker configured: type a defect key" : undefined}
                 />
               </div>
-              {failure && (
-                <ErrorBlock onRetry={() => void save(draft)}>Not saved: {failure}</ErrorBlock>
+              {failure && conflict ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <ErrorBlock>{failure}</ErrorBlock>
+                  </div>
+                  <Button variant="secondary" onPress={cycle.reload}>
+                    Reload case
+                  </Button>
+                </div>
+              ) : (
+                failure && <ErrorBlock onRetry={() => void save(draft)}>Not saved: {failure}</ErrorBlock>
               )}
               {!closed && (
                 <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -822,11 +915,15 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                         void testApi
                           .record(
                             cycleId,
-                            rest.map((item) => ({ caseId: item.caseId, status: key as ItemStatus, note: item.note, defectKey: item.defectKey })),
+                            rest.map((item) => ({ caseId: item.caseId, status: key as ItemStatus, note: item.note, defectKey: item.defectKey, revision: item.revision })),
                           )
                           .then(
-                            () => (rest.forEach((item) => savedIds.current.add(item.caseId)), cycle.reload()),
-                            (error) => setFailure(errorMessage(error)),
+                            (response) => (rest.forEach((item) => savedIds.current.add(item.caseId)), keepSaved(response)),
+                            (error) => {
+                              const failed = saveFailure(error, current, current.defectKey ?? "");
+                              setConflict(failed.kind === "conflict");
+                              setFailure(failed.kind === "conflict" ? MESSAGES["batch-conflict"] : failed.message);
+                            },
                           );
                       }}
                     >
@@ -843,7 +940,17 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                   </Button>
                 </div>
               )}
-              {current.executedAt && <p className="text-[11px] text-fg-muted">Last saved {formatTime(current.executedAt)}</p>}
+              <div className="flex flex-wrap items-center gap-x-3 text-[11px] text-fg-muted">
+                {current.executedAt && (
+                  <p>
+                    Executed by {who(current.executedByName)} · {formatTime(current.executedAt)}
+                  </p>
+                )}
+                <Button variant="ghost" size="sm" aria-expanded={showHistory} onPress={() => setShowHistory(!showHistory)}>
+                  {showHistory ? "Hide history" : "Show history"}
+                </Button>
+              </div>
+              {showHistory && <CaseHistory cycleId={cycleId} item={current} />}
             </section>
           )}
         </div>
@@ -874,6 +981,37 @@ function CyclePage({ cycleId }: { cycleId: string }) {
         }}
       />
     </>
+  );
+}
+
+/** Who saved which result and when, newest first; read from the server (at most 50) and again after each save of the case. */
+function CaseHistory({ cycleId, item }: { cycleId: string; item: CycleItem }) {
+  const history = useResource(() => testApi.cycleItem(cycleId, item.caseId), `${cycleId}:${item.caseId}:${item.revision}`);
+  const entries = history.data?.history ?? [];
+  return (
+    <div className="min-h-16 text-xs">
+      <SectionLabel>History</SectionLabel>
+      {history.error ? (
+        <ErrorBlock onRetry={history.reload}>{errorMessage(history.error)}</ErrorBlock>
+      ) : history.loading && !history.data ? (
+        <Loading />
+      ) : !entries.length ? (
+        <p className="mt-1 text-fg-muted">No result saved for this case yet.</p>
+      ) : (
+        <>
+          <ol aria-label={`History of ${item.case.key}`} className="mt-1 flex flex-col gap-1">
+            {entries.map((entry, at) => (
+              <li key={at} className="flex flex-wrap items-center gap-x-2">
+                <Badge tone={ITEM[entry.status][0]}>{ITEM[entry.status][1]}</Badge>
+                <span className="min-w-0 [overflow-wrap:anywhere]">{who(entry.executedByName)}</span>
+                <span className="text-fg-muted">{formatTime(entry.at)}</span>
+              </li>
+            ))}
+          </ol>
+          {entries.length >= 50 && <p className="mt-1 text-fg-muted">Showing the latest 50 entries.</p>}
+        </>
+      )}
+    </div>
   );
 }
 

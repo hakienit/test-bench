@@ -17,9 +17,12 @@ import {
   deleteRequirement,
   getCase,
   getCycle,
+  getCycleItem,
   getProject,
   getRun,
+  getTesterName,
   getTracker,
+  type HistoryEntry,
   latestAutomatedResult,
   importCanonicalCases,
   InputError,
@@ -37,6 +40,7 @@ import {
   setQuarantine,
   setTracker,
   multilineText,
+  projectAccess,
   text,
   traceability,
   updateCase,
@@ -68,6 +72,18 @@ export function withoutLink<T extends { automation?: unknown }>(c: ApiContext, i
   if (c.user?.kind !== "external") return item;
   const { automation: _, ...rest } = item;
   return rest;
+}
+
+/** External accounts never learn who works on a project (ADR 0031): executor and history names become null. */
+export function withoutPeople<T extends { executedBy: string | null; executedByName: string | null; history?: HistoryEntry[] }>(c: ApiContext, item: T): T {
+  if (c.user?.kind !== "external") return item;
+  const history = item.history?.map((entry) => ({ ...entry, executedBy: null, executedByName: null }));
+  return { ...item, executedBy: null, executedByName: null, ...(history && { history }) };
+}
+
+/** The cycle's free-text tester names a person too: null for external accounts, like withoutPeople. */
+export function withoutTester<T extends { tester: string }>(c: ApiContext, cycle: T): Omit<T, "tester"> & { tester: string | null } {
+  return c.user?.kind === "external" ? { ...cycle, tester: null } : cycle;
 }
 
 function format(value: string | null): ExportFormat {
@@ -183,7 +199,7 @@ export const managementRoutes: Route[] = [
     },
     204,
   ],
-  ["GET", new RegExp(`^/api/v1/projects/${ID}/cycles$`), (c, [id]) => listCycles(c.db, id!)],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/cycles$`), (c, [id]) => listCycles(c.db, id!).map((cycle) => withoutTester(c, cycle))],
   [
     "POST",
     new RegExp(`^/api/v1/projects/${ID}/cycles$`),
@@ -202,13 +218,33 @@ export const managementRoutes: Route[] = [
     new RegExp(`^/api/v1/cycles/${ID}$`),
     (c, [id]) => {
       const cycle = getCycle(c.db, id!);
-      return { ...cycle, items: cycleItems(c.db, id!), trackerConfigured: getTracker(c.db, cycle.projectId) !== null };
+      return { ...withoutTester(c, cycle), items: cycleItems(c.db, id!).map((item) => withoutPeople(c, item)), trackerConfigured: getTracker(c.db, cycle.projectId) !== null };
     },
   ],
+  ["GET", new RegExp(`^/api/v1/cycles/${ID}/items/${ID}$`), (c, [id, caseId]) => withoutPeople(c, getCycleItem(c.db, id!, caseId!))],
   [
     "POST",
     new RegExp(`^/api/v1/cycles/${ID}/results$`),
-    async (c, [id], r) => recordResults(c.db, id!, ((await readJson(r)).results ?? []) as never),
+    async (c, [id], r) => {
+      const results = ((await readJson(r)).results ?? []) as never;
+      // The executor comes from the session (hosted) or the install's tester name (local), never from the body.
+      const user = c.user;
+      const tester = user ? null : getTesterName(c.db);
+      const actor = user
+        ? {
+            executedBy: user.username,
+            executedByName: user.name || user.username,
+            mayLinkDefects: projectAccess(c.db, user).get(getCycle(c.db, id!).projectId)?.has("defects.write") ?? false,
+          }
+        : { executedBy: tester, executedByName: tester, mayLinkDefects: true };
+      try {
+        const cycle = recordResults(c.db, id!, results, actor);
+        return { ...withoutTester(c, cycle), saved: cycle.saved.map((item) => withoutPeople(c, item)) };
+      } catch (error) {
+        if (error instanceof InputError && error.code === "forbidden") throw new HttpError(403, "forbidden");
+        throw error;
+      }
+    },
   ],
   ["POST", new RegExp(`^/api/v1/cycles/${ID}/close$`), (c, [id]) => closeCycle(c.db, id!)],
   [

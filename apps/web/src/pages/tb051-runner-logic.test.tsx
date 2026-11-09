@@ -13,6 +13,9 @@ function item(stepResults: StepResult[] = [], over: Partial<CycleItem> = {}): Cy
     note: "",
     defectKey: null,
     executedAt: null,
+    executedBy: null,
+    executedByName: null,
+    revision: 0,
     stepResults,
     case: {
       key: "TC-1",

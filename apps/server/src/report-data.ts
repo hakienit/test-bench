@@ -17,6 +17,7 @@ import {
   listCases,
   listCycles,
   listDefects,
+  listItemArtifacts,
   listJobs,
   listQuarantine,
   listRuns,
@@ -48,6 +49,8 @@ export interface ReportRequest {
   shownRecord?: (run: Run) => ShownRecord | null;
   /** The run's results as the exporting account may read them (step error text is withheld from external accounts). */
   shownResults?: (results: Result[]) => Result[];
+  /** An external account: cycle executor names and evidence file names are withheld (null, empty). */
+  external?: boolean;
 }
 
 const baseKey = (caseId: string) => caseId.replace(/-[A-F0-9]{6}$/, "");
@@ -235,9 +238,14 @@ export function buildReportData(db: Db, request: ReportRequest): ReportData {
     const items = cycleItems(db, cycleId);
     const counts = { passed: 0, failed: 0, blocked: 0, skipped: 0, untested: 0 };
     for (const item of items) counts[item.status] += 1;
+    // File names only (80); an external account sees no executor or evidence name (82 keeps the Viewer's export as before).
+    const evidence = new Map<string, string[]>();
+    if (!request.external) for (const artifact of listItemArtifacts(db, cycleId)) evidence.set(artifact.caseId!, [...(evidence.get(artifact.caseId!) ?? []), artifact.name]);
+    const executor = (item: (typeof items)[number]) => (request.external ? null : item.executedByName ?? item.executedBy);
     cycle = {
       name: header.name,
-      tester: header.tester,
+      // The free-text tester names a person: withheld from an external account like the executors.
+      tester: request.external ? "" : header.tester,
       environment: environmentName(db, header.environmentId),
       createdAt: header.createdAt,
       status: header.status,
@@ -249,6 +257,8 @@ export function buildReportData(db: Db, request: ReportRequest): ReportData {
         priority: item.case.priority,
         status: item.status,
         executedAt: item.executedAt,
+        executedBy: executor(item),
+        evidence: evidence.get(item.caseId) ?? [],
         defectKey: item.defectKey,
         note: item.note,
         steps: item.case.steps.map((step, index) => ({ action: step.action, expected: step.expected, status: item.stepResults[index]?.status ?? "untested", actual: item.stepResults[index]?.actual ?? "" })),
@@ -260,11 +270,18 @@ export function buildReportData(db: Db, request: ReportRequest): ReportData {
       row[item.status as keyof typeof counts] += 1;
       byModule.set(item.module, row);
     }
-    manual = {
-      counts,
-      byModule: [...byModule.values()],
-      testers: header.tester ? [{ name: header.tester, executed: items.length - counts.untested, failed: counts.failed }] : [],
-    };
+    // Testers are who saved results (77, 79): one entry per name, "not recorded" for results saved before executors were kept;
+    // an external account gets one "withheld" entry, not names and not a false "not recorded".
+    const testers = new Map<string, { name: string; executed: number; failed: number }>();
+    for (const item of cycle.items) {
+      if (item.status === "untested") continue;
+      const name = request.external ? "withheld" : item.executedBy ?? "not recorded";
+      const tester = testers.get(name) ?? { name, executed: 0, failed: 0 };
+      tester.executed += 1;
+      if (item.status === "failed") tester.failed += 1;
+      testers.set(name, tester);
+    }
+    manual = { counts, byModule: [...byModule.values()], testers: [...testers.values()].sort((a, b) => b.executed - a.executed || a.name.localeCompare(b.name)) };
   }
 
   // Risks Test Bench can see for itself; people add their own in the exported document.

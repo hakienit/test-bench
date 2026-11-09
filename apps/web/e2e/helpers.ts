@@ -177,7 +177,7 @@ export const caller =
       },
       [method, path, body] as const,
     );
-    expect(result.status, method + " " + path).toBeLessThan(300);
+    expect(result.status, method + " " + path + " " + JSON.stringify(result.data)).toBeLessThan(300);
     return result.data;
   };
 

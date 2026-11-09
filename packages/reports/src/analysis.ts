@@ -1,7 +1,7 @@
 // Engineering analysis: dense and diagnostic, for developers and QA engineers. Prints landscape.
 import { type Facts, runParts, VERDICT } from "./facts.ts";
 import { CATEGORY, COLOR, duration, esc, legend, type Part, pctText, raw, stacked, status, strip, sum, table, tag, trend, when, type Cell } from "./html.ts";
-import { KIND_TITLES, type FailureCategory, type ReportData, type ReportKind } from "./model.ts";
+import { executorText, KIND_TITLES, notExecuted, type FailureCategory, type ReportData, type ReportKind } from "./model.ts";
 
 export const ANALYSIS_CSS = `
 body{background:#0d1520}
@@ -115,6 +115,7 @@ export function analysis(kind: ReportKind, d: ReportData, f: Facts) {
     headline = `${esc(c.name)} · ${esc(pctText(all - c.counts.untested, all))} executed`;
     side.push(`<dl>${Object.entries(c.counts).map(([key, value]) => `<dt>${esc(key === "untested" ? "not run" : key)}</dt><dd>${value}</dd>`).join("")}</dl>`);
     if (d.manual?.testers.length) side.push(`<h3>Testers</h3>${d.manual.testers.map((x) => `<div>${esc(x.name)}: ${x.executed} executed, ${x.failed} failed</div>`).join("")}`);
+    if (notExecuted(c)) side.push(`<h3>Not executed</h3><div>${esc(notExecuted(c))}</div>`);
     panels.push(
       panel(
         "Step failures",
@@ -128,14 +129,15 @@ export function analysis(kind: ReportKind, d: ReportData, f: Facts) {
       ),
     );
     panels.push(panel("By module", "", table("", ["Module", "Passed", "Failed", "Blocked", "Skipped", "Not run"], (d.manual?.byModule ?? []).map((m) => [m.name, m.passed, m.failed, m.blocked, m.skipped, m.untested]))));
+    const proof = c.items.some((i) => i.evidence.length);
     panels.push(
       panel(
         "Cases",
         c.items.length,
         table(
           "",
-          ["Case", "Title", "Steps", "Result", "Executed"],
-          c.items.map((i) => [mono(i.key), i.title, raw(strip(i.steps.map((s) => ({ passed: "P", failed: "F", blocked: "B", skipped: "N", untested: "N" })[s.status] ?? "N").join(""))), raw(status(i.status)), i.executedAt ? when(i.executedAt) : "—"]),
+          ["Case", "Title", "Steps", "Result", "Executed", "Executed by", "Defect", ...(proof ? ["Evidence"] : [])],
+          c.items.map((i) => [mono(i.key), i.title, raw(strip(i.steps.map((s) => ({ passed: "P", failed: "F", blocked: "B", skipped: "N", untested: "N" })[s.status] ?? "N").join(""))), raw(status(i.status)), i.executedAt ? when(i.executedAt) : "—", executorText(i), i.defectKey ?? "—", ...(proof ? [i.evidence.join(", ") || "—"] : [])]),
         ),
       ),
     );

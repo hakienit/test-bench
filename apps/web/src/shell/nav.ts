@@ -5,6 +5,7 @@ import {
   CircleX,
   ClipboardCheck,
   FileBarChart,
+  FileText,
   FolderKanban,
   History,
   Inbox,
@@ -69,6 +70,7 @@ export function navGroups(summary: Summary | undefined): NavGroup[] {
         { label: "Never run", to: href("cases", { view: "never-run" }), icon: CircleDashed, sub: true, count: summary?.views.neverRun, current: view("never-run") },
         { label: "Flaky", to: href("cases", { view: "flaky" }), icon: Shuffle, sub: true, count: summary?.views.flaky, current: view("flaky") },
         { label: "Import", to: href("import"), icon: Upload, need: "cases.write", current: at("import") },
+        { label: "Documents", to: href("documents"), icon: FileText, need: "cases.write", current: at("documents") },
       ],
     },
     {
@@ -123,6 +125,8 @@ export function crumbs(location: Location): string[] {
       return viewName ? ["Library", "Test cases", viewName] : ["Library", "Test cases"];
     case "import":
       return ["Library", "Import"];
+    case "documents":
+      return ["Library", "Documents"];
     case "workbench":
       return id ? ["AI", "Jobs", "#" + id.slice(0, 8)] : ["AI", "Feed idea"];
     case "ai":

@@ -7,6 +7,7 @@ import { agentRoutes } from "./routes-agent.ts";
 import { artifactRoutes } from "./routes-artifacts.ts";
 import { browserRoutes } from "./routes-browser.ts";
 import { dashboardRoutes } from "./routes-dashboard.ts";
+import { documentRoutes } from "./routes-documents.ts";
 import { managementRoutes } from "./routes-management.ts";
 import { reportRoutes } from "./routes-reports.ts";
 
@@ -103,11 +104,18 @@ const EXPECTED: Record<string, string> = {
   "POST cycles/:id/items": "manual.execute",
   "DELETE cycles/:id/items/:id": "manual.execute",
   "PUT cycles/:id/assignee": "manual.execute",
+  // TB-058a: loading a document and confirming its requirements follow cases.write; documents and requirement text are internal reads
+  // (the generic requirement-list rule below stays `view`, so an external account gets blanked fields there and 403 here).
+  "POST projects/:id/documents/extract": "cases.write",
+  "PUT projects/:id/documents/previews/:id": "cases.write",
+  "POST projects/:id/documents/previews/:id/confirm": "cases.write",
+  "GET projects/:id/documents": "view-internal",
+  "GET requirements/:id": "view-internal",
 };
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {
   const seen: string[] = [];
-  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes]) {
+  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes]) {
     const path = sample(pattern);
     const name = method + " " + path.replaceAll("00000000-0000-4000-8000-000000000000", ":id").replace(/RUN-\w+-\w+/, "RUN");
     const need = needOf(method, path);

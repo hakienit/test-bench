@@ -499,6 +499,26 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE cycle_items ADD COLUMN assignee_id TEXT REFERENCES users(id) ON DELETE SET NULL;
   `,
+  // Requirement documents (TB-058, ADR 0039): the document's name, hash and size, never the file; requirements gain
+  // their document, anchor and text. Constant defaults, so no row is rewritten; deleting a document keeps its rows.
+  `
+  CREATE TABLE documents (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    format TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    prefix TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (project_id, name)
+  );
+  ALTER TABLE requirements ADD COLUMN document_id TEXT REFERENCES documents(id) ON DELETE SET NULL;
+  ALTER TABLE requirements ADD COLUMN anchor TEXT NOT NULL DEFAULT '';
+  ALTER TABLE requirements ADD COLUMN body TEXT NOT NULL DEFAULT '';
+  CREATE INDEX requirements_document ON requirements (document_id);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

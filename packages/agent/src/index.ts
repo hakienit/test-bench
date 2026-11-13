@@ -21,3 +21,4 @@ export {
 export { type AgentName, type Capability, chooseProvider, detectProviders, type Provider, recordVerification } from "./providers.ts";
 export * from "./scenarios.ts";
 export * from "./commit-policy.ts";
+export { instructionLike } from "./text-guard.ts";

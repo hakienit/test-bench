@@ -13,6 +13,12 @@ export const LIMITS = Object.freeze({
   pdfPages: 20,
   documentTextBytes: 2 * 1024 * 1024,
   docxParagraphsAndRows: 1_000,
+  // Document mode (TB-058, ADR 0039): requirements documents run longer than a case file.
+  documentPdfPages: 100,
+  documentSheets: 10,
+  documentParagraphsAndRows: 20_000,
+  documentDeadlineMs: 15_000,
+  documentOutputBytes: 4 * 1024 * 1024,
 });
 
 // Template v1 columns: a table with exactly these still imports (ADR 0030).

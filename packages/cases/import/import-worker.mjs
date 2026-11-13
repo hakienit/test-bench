@@ -13,9 +13,11 @@ import {
   assertExpandedBytes,
   assertPdfPages,
   assertRowCount,
+  assertSheetCount,
   assertUploadBytes,
   assertZipEntryCount,
 } from "./import-limits.mjs";
+import { cleanText, docxBlocks, markdownBlocks, pdfHeadingLevel, xmlAttr } from "./document-model.mjs";
 import "./network-guard.mjs";
 
 const MESSAGES = {
@@ -48,15 +50,22 @@ const MESSAGES = {
   DOCX_STRUCTURE: "DOCX exceeds the paragraph and table-row limit.",
   PDF_ENCRYPTED: "Encrypted PDFs are not supported.",
   PDF_SIZE: "PDF text exceeds the 2 MiB limit.",
-  PDF_PAGES: "PDF exceeds the 20-page limit.",
+  PDF_PAGES: "PDF exceeds the page limit.",
   PDF_ACTIVE_CONTENT: "PDF JavaScript and embedded files are not allowed.",
   PDF_SCAN: "Scanned PDFs without selectable text are not supported.",
   PDF_INVALID:
     "PDF could not be parsed. Encrypted files and password prompts are unsupported.",
   TIMEOUT: "Import exceeded the 5-second processing limit.",
+  TEXT_INVALID: "The file is not valid UTF-8 text.",
+  TEXT_SIZE: "The document text exceeds the 2 MiB limit.",
+  SHEET_COUNT: "XLSX exceeds the 10 visible-sheet limit.",
+  DOCUMENT_EMPTY: "The document has no text to read.",
 };
 
-const formats = new Set(["json", "csv", "xlsx", "pdf", "docx", "pdf-text", "docx-text"]);
+const formats = new Set([
+  "json", "csv", "xlsx", "pdf", "docx", "pdf-text", "docx-text",
+  "document-pdf", "document-docx", "document-md", "document-xlsx",
+]);
 
 function fail(code) {
   throw new ImportError(code);
@@ -96,7 +105,8 @@ async function readZipEntry(zip, entry, counter, keep) {
   return keep ? Buffer.concat(chunks, size).toString("utf8") : "";
 }
 
-async function preflightOffice(buffer, kind) {
+// mode "cases": a case file (one Cases sheet, 1,000 paragraphs); "document": a requirements document (TB-058).
+async function preflightOffice(buffer, kind, mode = "cases") {
   const yauzl = await import("yauzl");
   let zip;
   try {
@@ -107,7 +117,7 @@ async function preflightOffice(buffer, kind) {
     });
     const seen = new Set();
     const files = new Map();
-    const counter = { entries: 0, expanded: 0, compressed: 0 };
+    const counter = { entries: 0, expanded: 0, compressed: 0, media: 0 };
     for await (const entry of zip.eachEntry()) {
       counter.entries += 1;
       assertZipEntryCount(counter.entries);
@@ -124,6 +134,7 @@ async function preflightOffice(buffer, kind) {
       assertCompressionRatio(entry.uncompressedSize, entry.compressedSize);
       counter.compressed += entry.compressedSize;
       const lower = name.toLowerCase();
+      if (lower.startsWith("xl/media/") && !name.endsWith("/")) counter.media += 1;
       if (
         lower.endsWith("/vbaproject.bin") ||
         lower.includes("/externallinks/") ||
@@ -141,6 +152,7 @@ async function preflightOffice(buffer, kind) {
           name.startsWith("xl/worksheets/") ||
           name.startsWith("xl/_rels/") ||
           name === "word/document.xml" ||
+          name === "word/styles.xml" ||
           name.startsWith("word/_rels/"));
       const storedXml = isXml && keep;
       let xml = "";
@@ -149,7 +161,8 @@ async function preflightOffice(buffer, kind) {
       } else {
         xml = await readZipEntry(zip, entry, counter, isXml);
       }
-      if (isXml && /<!DOCTYPE|<!ENTITY/i.test(xml)) fail("ZIP_INVALID");
+      if (isXml && /<!DOCTYPE|<!ENTITY/i.test(xml))
+        fail(mode === "document" && kind === "docx" ? "DOCX_EXTERNAL_CONTENT" : "ZIP_INVALID");
       if (isXml && /TargetMode\s*=\s*["']External["']/i.test(xml))
         fail(kind === "xlsx" ? "XLSX_ACTIVE_CONTENT" : "DOCX_EXTERNAL_CONTENT");
       if (
@@ -168,8 +181,9 @@ async function preflightOffice(buffer, kind) {
         // Cell formulas live in sheetData; <xm:f> in extLst (dropdown lists, conditional formats) is not a cell formula.
         const sheetData = /<((?:\w+:)?)sheetData\b[\s\S]*?<\/\1sheetData>/.exec(xml)?.[0] ?? "";
         if (/<(?:\w+:)?f(?:\s|\/|>)/i.test(sheetData)) fail("XLSX_ACTIVE_CONTENT");
+        // A document counts its data rows over the visible sheets once read; hidden sheets are not read.
         const rowTags = xml.match(/<(?:\w+:)?row(?:\s[^>]*)?\/?>/gi) ?? [];
-        assertRowCount(Math.max(0, rowTags.length - 1));
+        if (mode === "cases") assertRowCount(Math.max(0, rowTags.length - 1));
         for (const row of xml.matchAll(
           /<(?:\w+:)?row(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?row>/gi,
         )) {
@@ -178,7 +192,7 @@ async function preflightOffice(buffer, kind) {
         }
         for (const cell of xml.matchAll(/<(?:\w+:)?c(?:\s[^>]*)?\/?>/g)) {
           const reference = /\br=["']([A-Z]+)\d+["']/.exec(cell[0]);
-          if (!reference) fail("XLSX_TEMPLATE");
+          if (!reference) fail(mode === "document" ? "PARSE_FAILED" : "XLSX_TEMPLATE");
           let column = 0;
           for (const letter of reference[1])
             column = column * 26 + letter.charCodeAt(0) - 64;
@@ -190,7 +204,10 @@ async function preflightOffice(buffer, kind) {
       if (storedXml) files.set(name, xml);
     }
     assertCompressionRatio(counter.expanded, counter.compressed);
-    if (kind === "xlsx") {
+    files.set("media", counter.media);
+    if (kind === "xlsx" && mode === "document") {
+      if (!files.has("xl/workbook.xml")) fail("FORMAT_INVALID");
+    } else if (kind === "xlsx") {
       const workbook = files.get("xl/workbook.xml") ?? "";
       const sheets = workbook.match(/<sheet(?:\s|>)/gi) ?? [];
       const worksheetFiles = files.get("worksheets") ?? [];
@@ -204,10 +221,14 @@ async function preflightOffice(buffer, kind) {
     }
     if (kind === "docx") {
       const document = files.get("word/document.xml") ?? "";
-      if (!document) fail("DOCX_EXTERNAL_CONTENT");
+      if (!document) fail(mode === "document" ? "FORMAT_INVALID" : "DOCX_EXTERNAL_CONTENT");
       const paragraphs = document.match(/<w:p(?:\s|\/|>)/g) ?? [];
       const rows = document.match(/<w:tr(?:\s|\/|>)/g) ?? [];
-      assertDocumentStructure(paragraphs.length, rows.length);
+      assertDocumentStructure(
+        paragraphs.length,
+        rows.length,
+        mode === "document" ? LIMITS.documentParagraphsAndRows : LIMITS.docxParagraphsAndRows,
+      );
     }
     return files;
   } catch (error) {
@@ -247,10 +268,18 @@ async function parsePdf(buffer) {
 }
 
 async function pdfText(buffer) {
+  return (await readPdf(buffer)).pages.map((lines) => lines.join("\n") + "\n").join("");
+}
+
+// Text of each page: one line per page for case files and requirement files; for a document (TB-058) its
+// lines, split where pdfjs marks a line end or the baseline moves, and the number of images it holds.
+async function readPdf(buffer, document = false) {
   // pdfjs builds one DOMMatrix at load time for rendering, which text extraction never
   // uses; the sandbox blocks the native canvas addon that would otherwise supply it.
   globalThis.DOMMatrix ??= class DOMMatrix {};
   const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  // The bytes with name escapes decoded (/#4A#61vaScript is /JavaScript), for the scans below.
+  const raw = buffer.toString("latin1").replace(/#([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
   let loadingTask;
   try {
     loadingTask = getDocument({
@@ -263,34 +292,59 @@ async function pdfText(buffer) {
       useSystemFonts: false,
       verbosity: 0,
     });
-    const document = await loadingTask.promise;
+    const pdf = await loadingTask.promise;
     try {
-      assertPdfPages(document.numPages);
-      const scripts = await document.getJavaScript?.();
-      const attachments = await document.getAttachments?.();
+      assertPdfPages(pdf.numPages, document ? LIMITS.documentPdfPages : LIMITS.pdfPages);
+      // Document JavaScript (name tree, open action, document actions) and embedded files. pdfjs drops a
+      // link's JavaScript action from its API, so a JavaScript action written in the clear is refused by its bytes
+      // too (shortcut: misses one inside a compressed object stream, whose bytes are not inflated here; pdfjs never
+      // runs it either way, so inflate object streams only if the result ever leaves the sandbox as a script).
+      const scripts = await pdf.getJSActions();
+      const attachments = await pdf.getAttachments();
       if (
-        (scripts?.length ?? 0) > 0 ||
+        /\/S\s*\/JavaScript\b/.test(raw) ||
+        Object.keys(scripts ?? {}).length > 0 ||
         Object.keys(attachments ?? {}).length > 0
       )
         fail("PDF_ACTIVE_CONTENT");
-      let text = "";
+      const pages = [];
+      let bytes = 0;
+      // Image XObjects, counted from their dictionaries without decoding them (a stream is never inside an object
+      // stream, so the dictionary is in the clear); soft and stencil masks are part of another image. Inline images
+      // in compressed page content are not counted.
+      const images = document
+        ? Math.max(0, (raw.match(/\/Subtype\s*\/Image\b/g) ?? []).length - (raw.match(/\/S?Mask\s+\d+\s+\d+\s+R\b/g) ?? []).length)
+        : 0;
       for (
         let pageNumber = 1;
-        pageNumber <= document.numPages;
+        pageNumber <= pdf.numPages;
         pageNumber += 1
       ) {
-        const page = await document.getPage(pageNumber);
+        const page = await pdf.getPage(pageNumber);
+        // Page actions, and annotations that run JavaScript or carry a file (type 17, file attachment).
+        if (
+          Object.keys((await page.getJSActions()) ?? {}).length > 0 ||
+          (await page.getAnnotations()).some(
+            (annotation) =>
+              Object.keys(annotation.actions ?? {}).length > 0 ||
+              annotation.annotationType === 17 ||
+              /^\s*javascript:/i.test(annotation.unsafeUrl ?? ""),
+          )
+        )
+          fail("PDF_ACTIVE_CONTENT");
         const content = await page.getTextContent();
-        text +=
-          content.items
-            .map((item) => ("str" in item ? item.str : ""))
-            .join(" ") + "\n";
-        assertDocumentTextBytes(Buffer.byteLength(text, "utf8"), "PDF_SIZE");
+        const lines = document
+          ? pdfLines(content.items)
+          : [content.items.map((item) => ("str" in item ? item.str : "")).join(" ")];
+        pages.push(lines);
+        bytes += Buffer.byteLength(lines.join("\n") + "\n", "utf8");
+        assertDocumentTextBytes(bytes, "PDF_SIZE");
+        page.cleanup();
       }
-      if (!text.trim()) fail("PDF_SCAN");
-      return text;
+      if (!pages.some((lines) => lines.some((line) => line.trim()))) fail("PDF_SCAN");
+      return { pages, images };
     } finally {
-      await document.destroy();
+      await pdf.destroy();
     }
   } catch (error) {
     if (error instanceof ImportError) throw error;
@@ -299,6 +353,149 @@ async function pdfText(buffer) {
   } finally {
     await loadingTask?.destroy?.();
   }
+}
+
+function pdfLines(items) {
+  const lines = [];
+  let line = "";
+  let baseline = null;
+  for (const item of items) {
+    if (!("str" in item)) continue;
+    const y = item.transform?.[5];
+    if (line && baseline !== null && typeof y === "number" && Math.abs(y - baseline) > 1) {
+      lines.push(line);
+      line = "";
+    }
+    line += item.str;
+    if (typeof y === "number") baseline = y;
+    if (item.hasEOL) {
+      lines.push(line);
+      line = "";
+    }
+  }
+  if (line) lines.push(line);
+  return lines.map((text) => cleanText(text).replace(/[ \t]+/g, " ").trim()).filter(Boolean);
+}
+
+function isZip(buffer) {
+  return buffer.length >= 4 && buffer.readUInt32LE(0) === 0x04034b50;
+}
+
+function textBytes(texts, code) {
+  let bytes = 0;
+  for (const text of texts) bytes += Buffer.byteLength(text, "utf8") + 1;
+  assertDocumentTextBytes(bytes, code);
+}
+
+// Requirements documents (TB-058, ADR 0039): blocks of text (PDF, DOCX, MD) or sheet rows (XLSX) for the
+// server to turn into requirement candidates. The bytes must be the format the file name claims.
+async function documentPdf(buffer) {
+  if (buffer.subarray(0, 1024).indexOf("%PDF-") === -1) fail("FORMAT_INVALID");
+  const { pages, images } = await readPdf(buffer, true);
+  const blocks = pages.flatMap((lines, index) =>
+    lines.map((text) => ({ text, level: pdfHeadingLevel(text), page: index + 1 })),
+  );
+  return { format: "pdf", pages: pages.length, hiddenRuns: 0, images, blocks, sheets: null };
+}
+
+async function documentDocx(buffer) {
+  if (!isZip(buffer)) fail("FORMAT_INVALID");
+  const files = await preflightOffice(buffer, "docx", "document");
+  const { blocks, hiddenRuns, images } = docxBlocks(files.get("word/document.xml"), files.get("word/styles.xml") ?? "");
+  textBytes(blocks.map((block) => block.text), "DOCX_SIZE");
+  if (!blocks.length) fail("DOCUMENT_EMPTY");
+  return { format: "docx", pages: null, hiddenRuns, images, blocks, sheets: null };
+}
+
+function documentMd(buffer) {
+  if (buffer.includes(0)) fail("FORMAT_INVALID");
+  const bom = buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf ? 3 : 0;
+  assertDocumentTextBytes(buffer.length - bom, "TEXT_SIZE");
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  } catch {
+    fail("TEXT_INVALID");
+  }
+  const { blocks, hiddenRuns, images } = markdownBlocks(text);
+  if (!blocks.some((block) => block.text)) fail("DOCUMENT_EMPTY");
+  return { format: "md", pages: null, hiddenRuns, images, blocks, sheets: null };
+}
+
+function cellText(value) {
+  if (value === null || value === undefined) return "";
+  if (value instanceof Date) {
+    const iso = value.toISOString();
+    return iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : iso;
+  }
+  return cleanText(value).trim();
+}
+
+// Visible sheets in workbook order, each with the rows and columns Excel hides; their text is not read.
+function visibleSheets(files) {
+  const rels = files.get("xl/_rels/workbook.xml.rels") ?? "";
+  const targets = new Map(
+    [...rels.matchAll(/<(?:[\w.-]+:)?Relationship\b([^>]*)>/g)].map((match) => [
+      xmlAttr(match[1], "Id"),
+      xmlAttr(match[1], "Target") ?? "",
+    ]),
+  );
+  const sheets = [];
+  for (const match of (files.get("xl/workbook.xml") ?? "").matchAll(/<(?:[\w.-]+:)?sheet\b([^>]*)>/g)) {
+    const name = xmlAttr(match[1], "name");
+    const state = xmlAttr(match[1], "state");
+    if (name === null || state === "hidden" || state === "veryHidden") continue;
+    const target = targets.get(xmlAttr(match[1], "id")) ?? "";
+    const xml = files.get(target.startsWith("/") ? target.slice(1) : "xl/" + target.replace(/^\.\//, "")) ?? "";
+    const rows = new Set();
+    const columns = new Set();
+    for (const row of xml.matchAll(/<(?:[\w.-]+:)?row\b([^>]*)>/g))
+      if (/^(?:1|true)$/.test(xmlAttr(row[1], "hidden") ?? "")) rows.add(Number(xmlAttr(row[1], "r")));
+    for (const column of xml.matchAll(/<(?:[\w.-]+:)?col\b([^>]*)>/g)) {
+      if (!/^(?:1|true)$/.test(xmlAttr(column[1], "hidden") ?? "")) continue;
+      const last = Math.min(Number(xmlAttr(column[1], "max")), LIMITS.columns);
+      for (let index = Number(xmlAttr(column[1], "min")); index <= last; index += 1) columns.add(index - 1);
+    }
+    // `source` is the name as the parser knows it; `name` goes out clean.
+    sheets.push({ name: cleanText(name), source: name, rows, columns });
+  }
+  return sheets;
+}
+
+async function documentXlsx(buffer) {
+  if (!isZip(buffer)) fail("FORMAT_INVALID");
+  const files = await preflightOffice(buffer, "xlsx", "document");
+  const visible = visibleSheets(files);
+  assertSheetCount(visible.length);
+  const readExcelFile = (await import("read-excel-file/node")).default;
+  const workbook = await readExcelFile(buffer);
+  const sheets = [];
+  const texts = [];
+  let dataRows = 0;
+  let hiddenRuns = 0;
+  for (const { name, source, rows: hiddenRows, columns: hiddenColumns } of visible) {
+    const data = workbook.find((sheet) => sheet.sheet === source)?.data ?? [];
+    let header = null;
+    const rows = [];
+    // read-excel-file fills the gaps from row 1, so data[i] is sheet row i + 1.
+    data.forEach((values, index) => {
+      const row = index + 1;
+      const cells = values.map(cellText);
+      hiddenRuns += cells.filter((cell, column) => cell && (hiddenRows.has(row) || hiddenColumns.has(column))).length;
+      if (hiddenRows.has(row)) return;
+      const shown = cells.map((cell, column) => (hiddenColumns.has(column) ? "" : cell));
+      if (!shown.some(Boolean)) return;
+      texts.push(...shown);
+      if (header) rows.push({ row, cells: shown });
+      else header = shown;
+    });
+    dataRows += rows.length;
+    assertRowCount(dataRows);
+    if (header) sheets.push({ name, header, rows });
+  }
+  textBytes(texts, "TEXT_SIZE");
+  if (!dataRows) fail("DOCUMENT_EMPTY");
+  return { format: "xlsx", pages: null, hiddenRuns, images: files.get("media"), blocks: null, sheets };
 }
 
 async function parseCsv(buffer) {
@@ -351,6 +548,10 @@ async function main() {
   else if (format === "docx") result = await parseDocx(buffer);
   else if (format === "pdf-text") result = { text: await pdfText(buffer) };
   else if (format === "docx-text") result = { text: await docxText(buffer) };
+  else if (format === "document-pdf") result = await documentPdf(buffer);
+  else if (format === "document-docx") result = await documentDocx(buffer);
+  else if (format === "document-md") result = documentMd(buffer);
+  else if (format === "document-xlsx") result = await documentXlsx(buffer);
   else result = await parsePdf(buffer);
   process.stdout.write(JSON.stringify({ ok: true, result }));
 }

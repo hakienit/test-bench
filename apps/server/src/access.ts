@@ -80,6 +80,12 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", new RegExp(`^${P}/(cases|cases/import|requirements)$`), "cases.write"],
   ["PATCH DELETE", new RegExp(`^cases/${ID}$`), "cases.write"],
   ["DELETE", new RegExp(`^requirements/${ID}$`), "cases.write"],
+  // TB-058: requirement documents; documents and requirement text are internal, before the "view" rules below (ADR 0039).
+  ["POST", new RegExp(`^${P}/documents/extract$`), "cases.write"],
+  ["PUT", new RegExp(`^${P}/documents/previews/${ID}$`), "cases.write"],
+  ["POST", new RegExp(`^${P}/documents/previews/${ID}/confirm$`), "cases.write"],
+  ["GET", new RegExp(`^${P}/documents$`), "view-internal"],
+  ["GET", new RegExp(`^requirements/${ID}$`), "view-internal"],
   ["POST", new RegExp(`^${P}/(plans|cycles)$`), "manual.execute"],
   ["DELETE", new RegExp(`^(plans|cycles)/${ID}$`), "manual.execute"],
   ["POST", new RegExp(`^cycles/${ID}/(results|close)$`), "manual.execute"],

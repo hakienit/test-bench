@@ -21,6 +21,7 @@ import {
   getCycle,
   getCycleItem,
   getProject,
+  getRequirement,
   getRun,
   getTesterName,
   getTracker,
@@ -48,6 +49,7 @@ import {
   traceability,
   updateCase,
 } from "@test-bench/core";
+import { instructionLike } from "@test-bench/agent";
 import { caseTemplate, EXPORT_FORMATS, type ExportFormat, importCases } from "@test-bench/cases";
 import { type ApiContext, Download, query, type Route, shownSteps } from "./api.ts";
 import { HttpError, readBuffer, readJson } from "./http.ts";
@@ -183,7 +185,21 @@ export const managementRoutes: Route[] = [
   ["POST", /^\/api\/v1\/share\/join$/, joinShare, 201],
 
   // Requirements and traceability
-  ["GET", new RegExp(`^/api/v1/projects/${ID}/requirements$`), (c, [id]) => listRequirements(c.db, id!)],
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/requirements$`),
+    // External accounts never see which document a requirement came from, nor its text (TB-058, ADR 0039).
+    (c, [id]) =>
+      listRequirements(c.db, id!).map((item) => (c.user?.kind === "external" ? { ...item, documentId: null, source: "", anchor: "", textLength: 0 } : item)),
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/requirements/${ID}$`),
+    (c, [id]) => {
+      const item = getRequirement(c.db, id!);
+      return { ...item, instructionLike: instructionLike(item.text) };
+    },
+  ],
   ["POST", new RegExp(`^/api/v1/projects/${ID}/requirements$`), async (c, [id], r) => createRequirement(c.db, id!, await readJson(r)), 201],
   ["DELETE", new RegExp(`^/api/v1/requirements/${ID}$`), (c, [id]) => deleteRequirement(c.db, id!), 204],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/traceability$`), (c, [id]) => traceability(c.db, id!)],

@@ -47,18 +47,23 @@ export function assertDocumentTextBytes(bytes, code) {
     reject(code);
 }
 
-export function assertDocumentStructure(paragraphs, tableRows) {
+export function assertDocumentStructure(paragraphs, tableRows, max = LIMITS.docxParagraphsAndRows) {
   if (
     !Number.isSafeInteger(paragraphs) ||
     !Number.isSafeInteger(tableRows) ||
     paragraphs < 0 ||
     tableRows < 0 ||
-    paragraphs + tableRows > LIMITS.docxParagraphsAndRows
+    paragraphs + tableRows > max
   )
     reject("DOCX_STRUCTURE");
 }
 
-export function assertPdfPages(pages) {
-  if (!Number.isSafeInteger(pages) || pages < 0 || pages > LIMITS.pdfPages)
+export function assertPdfPages(pages, max = LIMITS.pdfPages) {
+  if (!Number.isSafeInteger(pages) || pages < 0 || pages > max)
     reject("PDF_PAGES");
+}
+
+export function assertSheetCount(sheets) {
+  if (!Number.isSafeInteger(sheets) || sheets < 0 || sheets > LIMITS.documentSheets)
+    reject("SHEET_COUNT");
 }

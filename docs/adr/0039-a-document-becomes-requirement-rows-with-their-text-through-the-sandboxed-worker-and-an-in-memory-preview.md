@@ -20,8 +20,11 @@ with document content in the data directory (criterion 25). External accounts mu
   tracked deletions, comments, headers and footers, counts what it dropped and the images it did not read, and returns
   sections (or sheet rows) as JSON. The server never parses document bytes.
 - The upload is read into memory as today; the preview (candidates with their text) is kept in a server-side map with
-  a random id, bound to the project and, on hosted instances, to the account; it expires after 30 minutes, at most 10
-  are kept (oldest dropped) and nothing is written to disk. A restart loses open previews: the person uploads again.
+  a random id, bound to the project and, on hosted instances, to the account; it expires after 30 minutes and nothing is
+  written to disk. Each account keeps at most 5 (its own oldest is dropped); the server keeps at most 100 and then
+  answers 429 `too-many-previews`, never dropping another account's preview. At most 2 extractions run at once and 8 wait;
+  beyond that the upload answers 429 `extraction-busy`. Accepted bound: 100 previews of up to 4 MiB worker output
+  each can hold about 1 GB of server memory for 30 minutes. A restart loses open previews: the person uploads again.
 - Confirm writes, in one transaction, one `documents` row (name, format, sha256 and size of the upload, key prefix;
   never the file) and one requirement per candidate. A new numbered migration adds the `documents` table and three
   columns on `requirements`: `document_id` (null, `ON DELETE SET NULL`), `anchor` and `body` (both `NOT NULL DEFAULT ''`).

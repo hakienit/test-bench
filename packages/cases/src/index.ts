@@ -1,7 +1,28 @@
-import { CASE_HEADERS, CASE_HEADERS_V1, type CanonicalCase, rowsFromCases } from "../import/case-model.mjs";
-import { runImportWorker } from "../import/worker-process.mjs";
+import { CASE_HEADERS, CASE_HEADERS_V1, type CanonicalCase, LIMITS, rowsFromCases } from "../import/case-model.mjs";
+import {
+  blockCandidates,
+  defaultColumns,
+  defaultPrefix,
+  type DocumentBlock,
+  type DocumentFormat,
+  type DocumentSheet,
+  documentFormat,
+  type SheetColumns,
+  xlsxCandidates,
+} from "../import/document-model.mjs";
+import { runImportWorker, sandboxDeadlineMs } from "../import/worker-process.mjs";
 
 export { sandboxDeadlineMs, useTestDeadline } from "../import/worker-process.mjs";
+export {
+  blockCandidates,
+  defaultColumns,
+  defaultPrefix,
+  DOCUMENT_TEXT_MAX,
+  documentFormat,
+  validateCandidates,
+  xlsxCandidates,
+} from "../import/document-model.mjs";
+export type { CandidateError, DocumentBlock, DocumentCandidate, DocumentFormat, DocumentSheet, SheetColumns } from "../import/document-model.mjs";
 
 export type { CanonicalCase };
 export const IMPORT_FORMATS = ["json", "csv", "xlsx", "pdf", "docx"] as const;
@@ -34,6 +55,75 @@ export async function extractText(format: string, buffer: Buffer): Promise<{ ok:
   if (format !== "pdf" && format !== "docx") return { ok: false, code: "FORMAT_INVALID" };
   const result = (await runImportWorker(format + "-text", buffer)) as { ok: boolean; code?: string; result?: { text?: string } };
   return result.ok && typeof result.result?.text === "string" ? { ok: true, text: result.result.text } : { ok: false, code: result.code ?? "PARSE_FAILED" };
+}
+
+/** What the worker reads from a requirements document, plus the default prefix and columns. */
+export interface DocumentExtract {
+  format: DocumentFormat;
+  pages: number | null;
+  /** DOCX hidden or deleted runs, MD comments, XLSX cells in hidden rows or columns: dropped, counted. */
+  hiddenRuns: number;
+  images: number;
+  /** PDF, DOCX, MD; null for XLSX. */
+  blocks: DocumentBlock[] | null;
+  /** XLSX only. */
+  sheets: DocumentSheet[] | null;
+  prefix: string;
+  /** XLSX only: the default ID and text columns per sheet. */
+  columns: SheetColumns[] | null;
+}
+
+// Output over the worker's output limit means the text was too large for the format's own code.
+const SIZE_CODES: Record<DocumentFormat, string> = { pdf: "PDF_SIZE", docx: "DOCX_SIZE", md: "TEXT_SIZE", xlsx: "TEXT_SIZE" };
+
+// At most 2 document workers at once; up to 8 more wait here (each holds its upload), and each worker's deadline starts when it starts.
+// shortcut: a queued job whose client has gone still runs; pass an AbortSignal and drop it from `waiting` if that shows up.
+const DOCUMENT_WORKERS = 2;
+const DOCUMENT_QUEUE = 8;
+let documentWorkers = 0;
+const waiting: Array<() => void> = [];
+
+/** True when 8 or more document jobs wait for a worker; running jobs do not count. */
+export function documentQueueFull() {
+  return waiting.length >= DOCUMENT_QUEUE;
+}
+
+async function documentSlot<T>(job: () => Promise<T>): Promise<T> {
+  // A finished job hands its slot to the next waiting one, so the count only drops when nobody waits.
+  if (documentWorkers < DOCUMENT_WORKERS) documentWorkers += 1;
+  else await new Promise<void>((resolve) => waiting.push(resolve));
+  try {
+    return await job();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else documentWorkers -= 1;
+  }
+}
+
+/**
+ * Reads a requirements document (TB-058, ADR 0039) in the sandboxed worker, document mode: format from the file
+ * name's extension, checked again by its bytes; 100 PDF pages, 10 visible sheets, 20,000 DOCX paragraphs and table
+ * rows, at least 15 s; at most 2 at once, 8 more wait, past that EXTRACTION_BUSY. Errors are the worker's codes;
+ * DOCUMENT_EMPTY when the text gives no candidate. The caller builds the candidates from `blocks` or `sheets`.
+ */
+export async function extractDocument(name: string, buffer: Buffer): Promise<{ ok: true; result: DocumentExtract } | { ok: false; code: string }> {
+  const format = documentFormat(name);
+  if (!format) return { ok: false, code: "FORMAT_INVALID" };
+  // No await between this check and `documentSlot`, so the queue never grows past its bound.
+  if (documentQueueFull()) return { ok: false, code: "EXTRACTION_BUSY" };
+  const run = (await documentSlot(() =>
+    runImportWorker("document-" + format, buffer, {
+      timeoutMs: Math.max(LIMITS.documentDeadlineMs!, sandboxDeadlineMs()),
+      maxOutputBytes: LIMITS.documentOutputBytes!,
+    }),
+  )) as { ok: true; result: Omit<DocumentExtract, "prefix" | "columns"> } | { ok: false; code?: string };
+  if (!run.ok) return { ok: false, code: run.code === "CANONICAL_SIZE" ? SIZE_CODES[format] : (run.code ?? "PARSE_FAILED") };
+  const prefix = defaultPrefix(name);
+  const { sheets, blocks } = run.result;
+  const columns = sheets ? sheets.map((sheet) => ({ name: sheet.name, ...defaultColumns(sheet) })) : null;
+  if (!(sheets ? xlsxCandidates(sheets, columns, prefix) : blockCandidates(blocks ?? [], format, prefix)).length) return { ok: false, code: "DOCUMENT_EMPTY" };
+  return { ok: true, result: { ...run.result, prefix, columns } };
 }
 
 // Spreadsheet apps run cells that start with = + - @ as formulas.

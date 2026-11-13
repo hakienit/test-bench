@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
-import { Badge, Button, Cell, Column, Panel, Row, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
+import { FileUp, Plus, Trash2 } from "lucide-react";
+import { Badge, Button, Cell, Column, LinkButton, Panel, Row, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
 import { ApiError } from "../api";
 import { EXECUTION_TYPES, type ExecutionType, type TestCase, testApi, type TraceCase } from "../api-testing";
 import { FormDialog, formatTime, list, LoadState } from "../components";
 import { useResource } from "../hooks";
 import { helpText } from "../help-texts";
+import { useMe } from "../me-context";
+import { href } from "../router";
 import { StatusBadge } from "../run-ui";
 import { FormChecklist } from "./case-checklist";
 import { newRow, rowIncomplete, type StepRow, StepTable } from "./step-table";
@@ -270,19 +272,28 @@ export function CaseDialog({
 export function Requirements({ projectId }: { projectId: string }) {
   const requirements = useResource(() => testApi.requirements(projectId), projectId);
   const [adding, setAdding] = useState(false);
+  const { can } = useMe();
   return (
     <div className="flex flex-col gap-4">
-      <div>
+      <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" onPress={() => setAdding(true)}>
           <Plus aria-hidden="true" />
           Add requirement
         </Button>
+        {can(projectId, "cases.write") && (
+          <LinkButton size="sm" variant="secondary" href={href("documents")}>
+            <FileUp aria-hidden="true" />
+            Load from document
+          </LinkButton>
+        )}
       </div>
       <LoadState loading={requirements.loading} error={requirements.error} empty={!requirements.data?.length} onRetry={requirements.reload} emptyText="No requirements. Add the FRD sections or tickets your cases cover.">
         <Table aria-label="Requirements">
           <TableHeader>
             <Column isRowHeader>Key</Column>
             <Column>Title</Column>
+            <Column>Source</Column>
+            <Column>Anchor</Column>
             <Column>
               <span className="sr-only">Actions</span>
             </Column>
@@ -300,6 +311,8 @@ export function Requirements({ projectId }: { projectId: string }) {
                   )}
                 </Cell>
                 <Cell>{item.title}</Cell>
+                <Cell className="text-fg-muted [overflow-wrap:anywhere]">{item.source}</Cell>
+                <Cell className="text-fg-muted [overflow-wrap:anywhere]">{item.anchor}</Cell>
                 <Cell className="text-right">
                   <Button
                     variant="ghost"

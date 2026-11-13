@@ -87,6 +87,11 @@ export interface Requirement {
   key: string;
   title: string;
   url: string | null;
+  /** The document it was loaded from (TB-058); null, "" and 0 for a requirement typed by hand and for external accounts. */
+  documentId: string | null;
+  source: string;
+  anchor: string;
+  textLength: number;
 }
 
 export type ItemStatus = "untested" | "passed" | "failed" | "blocked" | "skipped";
@@ -216,7 +221,7 @@ export interface Traceability {
   unlinkedCases: TraceCase[];
 }
 
-async function upload<T>(path: string, file: File): Promise<T> {
+export async function upload<T>(path: string, file: File): Promise<T> {
   const response = await fetch("/api/v1" + path, {
     method: "POST",
     credentials: "same-origin",

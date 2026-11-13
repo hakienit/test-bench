@@ -46,12 +46,16 @@ export function runImportWorker(format, input, options = {}) {
 }
 
 /** Runs a script from this folder in the sandbox; exported for the sandbox tests. */
-export async function runSandboxed(script, args, input, { timeoutMs = deadlineMs } = {}) {
+export async function runSandboxed(
+  script,
+  args,
+  input,
+  { timeoutMs = deadlineMs, maxOutputBytes = LIMITS.canonicalBytes + 64 * 1024 } = {},
+) {
   const sandbox = process.allowedNodeEnvironmentFlags.has("--permission")
     ? ["--permission", ...(await dependencyRoots()).map((root) => "--allow-fs-read=" + root)]
     : [];
   const env = Object.fromEntries(BASE_KEYS.filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
-  const maxOutputBytes = LIMITS.canonicalBytes + 64 * 1024;
   return new Promise((resolve) => {
     const child = spawn(
       process.execPath,

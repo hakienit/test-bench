@@ -38,6 +38,8 @@ const ALLOWED_ADDITIONS: string[] = [
   "All",
   "Choose a member…", // criterion 75: the assignee picker of a Lead or Member
   "Assign this case",
+  "Documents", // TB-058 criterion 1: the Library nav item to load a document (accounts with cases.write)
+  "Load from document", // TB-058: the same entry as a link on the Requirements tab
 ];
 
 /** Criterion 44: each "Export…" button now names its report; the old name stands in the baseline. */

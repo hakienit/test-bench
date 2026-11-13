@@ -143,7 +143,7 @@ directories of repositories connected to GitLab, ADR 0007; never edited by hand)
 
 ### Schema
 
-The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 12 steps). Each step runs
+The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 20 steps). Each step runs
 under `BEGIN IMMEDIATE` and is skipped if another process already applied it. `projects`, `users` and
 `roles` carry a `workspace_id` (default `local`); every other table hangs off a project, so a later
 multi-workspace mode can partition data from there.
@@ -152,7 +152,7 @@ multi-workspace mode can partition data from there.
 | ---- | ------ |
 | Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine` |
-| Test management | `cases`, `case_versions`, `requirements`, `case_requirements`, `plans`, `cycles`, `cycle_items`, `defects` |
+| Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans`, `cycles`, `cycle_items`, `defects` |
 | AI | `agent_jobs`, `agent_events` |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
 | System | `meta` (vault salt, wrapped data key, settings), `audit_log` |
@@ -186,6 +186,12 @@ asked for, `state`, `reason`, `cleanup` (what a failed clone must undo, set only
 `folder_id` (the target folder's device and inode, so cleanup never touches a folder replaced since), the
 checked-out branch, the commit and `updated_at`). It holds no
 credential column, and `state` has no CHECK so later states need no migration. No existing row changes.
+
+Migration 20 (TB-058, [ADR 0039](adr/0039-a-document-becomes-requirement-rows-with-their-text-through-the-sandboxed-worker-and-an-in-memory-preview.md))
+creates `documents` (one row per loaded FRD or spec: name unique per project, format, size, SHA-256, key prefix) and
+adds `requirements.document_id` (set to null when its document is deleted), `anchor` and `body` (the requirement
+text, read only by `GET /api/v1/requirements/:id`; lists give its length). Existing requirements read with no
+document, an empty anchor and empty text; no row is rewritten.
 
 Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
 latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run

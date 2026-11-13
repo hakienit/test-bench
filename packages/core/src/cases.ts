@@ -75,6 +75,11 @@ export interface Requirement {
   key: string;
   title: string;
   url: string | null;
+  /** TB-058: the document it was loaded from (null when typed in), that document's name ("" when none), its section anchor and the length of its text. */
+  documentId: string | null;
+  source: string;
+  anchor: string;
+  textLength: number;
 }
 
 type Row = Record<string, string | number | null>;
@@ -542,19 +547,34 @@ export function canonicalCases(cases: Array<Omit<TestCase, "automation"> & { aut
 
 export function listRequirements(db: Db, projectId: string): Requirement[] {
   getProject(db, projectId);
-  return (db.prepare("SELECT * FROM requirements WHERE project_id = ? ORDER BY key").all(projectId) as Row[]).map((row) => ({
+  return (db.prepare(REQUIREMENT_SELECT + " WHERE r.project_id = ? ORDER BY r.key").all(projectId) as Row[]).map(requirementRow);
+}
+
+/** A requirement with its document's name; the text stays out, its length only (ADR 0039). */
+export const REQUIREMENT_SELECT = `SELECT r.id, r.project_id, r.key, r.title, r.url, r.document_id, COALESCE(d.name, '') AS source, r.anchor,
+  length(r.body) AS text_length FROM requirements r LEFT JOIN documents d ON d.id = r.document_id`;
+
+export function requirementRow(row: Record<string, string | number | null>): Requirement {
+  return {
     id: row.id as string,
     projectId: row.project_id as string,
     key: row.key as string,
     title: row.title as string,
     url: row.url as string | null,
-  }));
+    documentId: row.document_id as string | null,
+    source: row.source as string,
+    anchor: row.anchor as string,
+    textLength: row.text_length as number,
+  };
 }
+
+/** The requirement key rule, shared with the requirement documents (`documents.ts`). */
+export const REQUIREMENT_KEY = /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/;
 
 /** The requirements API's rules, shared with the shared-folder sync. */
 export function requirementFields(input: Record<string, unknown>) {
   const key = text(input.key, "key", 60);
-  if (!/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(key)) throw new InputError("key", "invalid");
+  if (!REQUIREMENT_KEY.test(key)) throw new InputError("key", "invalid");
   const url = input.url ? httpUrl(input.url, "url") : null;
   return { key, title: text(input.title, "title", 300), url };
 }

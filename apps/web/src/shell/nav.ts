@@ -126,7 +126,7 @@ export function crumbs(location: Location): string[] {
     case "import":
       return ["Library", "Import"];
     case "documents":
-      return ["Library", "Documents"];
+      return sub === "coverage" ? ["Library", "Documents", "Coverage"] : ["Library", "Documents"];
     case "workbench":
       return id ? ["AI", "Jobs", "#" + id.slice(0, 8)] : ["AI", "Feed idea"];
     case "ai":

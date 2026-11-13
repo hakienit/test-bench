@@ -3,6 +3,7 @@ import { audit } from "./audit.ts";
 import type { Db } from "./db.ts";
 import { getMeta, transaction } from "./db.ts";
 import { getProject, NotFoundError } from "./projects.ts";
+import { deleteRequirementRow } from "./proposals.ts";
 import { ConflictError, httpUrl, InputError, multilineText, text } from "./validate.ts";
 
 export const CATEGORIES = ["functional", "authentication", "authorization", "security", "accessibility", "performance", "visual", "regression"];
@@ -604,7 +605,7 @@ export function deleteRequirement(db: Db, id: string) {
   const row = db.prepare("SELECT project_id, key FROM requirements WHERE id = ?").get(id) as Row | undefined;
   if (!row) throw new NotFoundError("requirement");
   transaction(db, () => {
-    db.prepare("DELETE FROM requirements WHERE id = ?").run(id);
+    deleteRequirementRow(db, id);
     markShareDeleted(db, row.project_id as string, "requirement", row.key as string, row.key as string);
   });
   audit(db, "requirement.delete", id, { projectId: row.project_id as string, key: row.key as string });

@@ -119,7 +119,18 @@ const EXPECTED: Record<string, string> = {
   // TB-061a: the automatic case review reads case text and requirement text, so it is internal only (the generic `view` rules would admit external accounts).
   "GET cases/:id/checks": "view-internal",
   "GET projects/:id/checks": "view-internal",
+  // TB-058c (ADR 0050): accepting a draft writes a case, so it needs ai.use and cases.write (all of); rejecting and the report follow ai.use;
+  // the matrix shows requirements and cases, so it is an internal read.
+  "POST proposals/:id/accept": "all:ai.use,cases.write",
+  "POST proposals/:id/reject": "ai.use",
+  "POST projects/:id/proposals/accept-clean": "all:ai.use,cases.write",
+  "GET jobs/:id/report": "ai.use",
+  "GET projects/:id/documents/:id/coverage": "view-internal",
 };
+
+// A need that every permission must meet is `{ all: [...] }`; a list stays any-of.
+const shown = (need: unknown): string =>
+  Array.isArray(need) ? need.join(",") : typeof need === "object" && need !== null ? "all:" + (need as { all: string[] }).all.join(",") : String(need);
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {
   const seen: string[] = [];
@@ -131,7 +142,21 @@ test("every API route has an explicit rule; admin-only routes are exactly the li
     if (ADMIN.has(name)) assert.equal(need, "admin", name);
     else assert.notEqual(need, "admin", name + " falls through to admin-only: add a rule in access.ts");
     // A need that any of several permissions meets is a list; it is compared as "a,b".
-    if (EXPECTED[name]) assert.equal(String(need), EXPECTED[name], name);
+    if (EXPECTED[name]) assert.equal(shown(need), EXPECTED[name], name);
   }
   for (const name of [...ADMIN, ...Object.keys(EXPECTED)]) assert.ok(seen.includes(name), name + " is not a route any more");
+});
+
+test("TB-058c: the all-of need is an object with both permissions; lists elsewhere stay any-of, and the proposal rules come before the generic project reads", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  assert.deepEqual(needOf("POST", `proposals/${id}/accept`), { all: ["ai.use", "cases.write"] });
+  assert.deepEqual(needOf("POST", `projects/${id}/proposals/accept-clean`), { all: ["ai.use", "cases.write"] });
+  assert.deepEqual(needOf("POST", `repositories/${id}/git/jobs`), ["runs.start", "settings.manage"]);
+  // The matrix would otherwise fall to the generic `view` GET rule, which admits external accounts.
+  assert.equal(needOf("GET", `projects/${id}/documents/${id}/coverage`), "view-internal");
+  assert.equal(needOf("GET", `jobs/${id}/report`), "ai.use");
+  // Other methods on the same paths are not opened by these rules.
+  assert.equal(needOf("GET", `proposals/${id}/accept`), "admin");
+  assert.equal(needOf("DELETE", `proposals/${id}/reject`), "admin");
+  assert.equal(needOf("POST", `jobs/${id}/report`), "admin");
 });

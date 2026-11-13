@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Copy, Pencil, Play, Plus, Trash2, Upload } from "lucide-react";
 import {
   Badge,
@@ -420,6 +420,8 @@ function CaseDrawer({
   onDeleted: () => void;
 }) {
   const suites = useResource(() => runsApi.suites(projectId), projectId + "-suites");
+  // One request for the anchor lines ("FR-012 §3.2.1, p.7"), made only while a case is open.
+  const requirements = useResource(() => (isOpen ? testApi.requirements(projectId) : Promise.resolve([])), projectId + "-drawer-requirements-" + isOpen);
   const { hosted, can } = useMe();
   const [message, setMessage] = useState<{ ok: boolean; text: string; runId?: string }>();
   const [deleting, setDeleting] = useState(false);
@@ -512,7 +514,24 @@ function CaseDrawer({
               {item?.requirementKeys.length ? (
                 <>
                   <dt className="text-fg-muted">Requirements</dt>
-                  <dd>{item.requirementKeys.join(", ")}</dd>
+                  <dd className="[overflow-wrap:anywhere]">
+                    {item.requirementKeys.map((key, at) => {
+                      const found = requirements.data?.find((requirement) => requirement.key === key);
+                      const line = found?.anchor ? key + " " + found.anchor : key;
+                      return (
+                        <Fragment key={key}>
+                          {at > 0 && ", "}
+                          {found?.documentId ? (
+                            <a href={href("documents/" + found.documentId + "/coverage", { requirement: key })} className="font-bold text-accent-fg underline">
+                              {line}
+                            </a>
+                          ) : (
+                            <span>{line}</span>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                  </dd>
                 </>
               ) : null}
               {item?.riskKeys.length ? (

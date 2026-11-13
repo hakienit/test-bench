@@ -16,7 +16,22 @@ import {
   type Technique,
   TECHNIQUE_IDS,
 } from "@test-bench/agent";
-import { addJobEvent, type AgentJob, audit, createJob, type Db, getProject, InputError, insertProposals, type ProposalContent, transaction, updateJob } from "@test-bench/core";
+import {
+  addJobEvent,
+  type AgentJob,
+  audit,
+  createJob,
+  type Db,
+  getProject,
+  InputError,
+  insertProposals,
+  type ProposalContent,
+  rejectedTitles,
+  settleJob,
+  titleHash,
+  transaction,
+  updateJob,
+} from "@test-bench/core";
 import type { AgentManager } from "./agent.ts";
 import { HttpError } from "./http.ts";
 import { claudeOnly, runBatches, splitBatches, type StopReason, textJobGate } from "./text-batches.ts";
@@ -171,6 +186,7 @@ export class Generations {
           estimatedTokens: estimate,
           calls: selection.batches.length,
           budgetUsd,
+          instructionLike: selection.instructionLike,
         },
       });
       audit(this.db, "agent.generate-documents", created.id, {
@@ -199,7 +215,7 @@ export class Generations {
   private async run(job: AgentJob, provider: Provider, selection: Selection, budgetUsd: number, model: string, signal: AbortSignal) {
     const db = this.db;
     // Replaced, never changed in place: the counts on the job always match what the database committed.
-    let output = { calls: [] as CallEntry[], kept: 0, dropped: { notSelected: 0, cut: 0, invalid: 0 }, stopReason: null as StopReason };
+    let output = { calls: [] as CallEntry[], kept: 0, dropped: { notSelected: 0, cut: 0, invalid: 0, rejected: 0 }, stopReason: null as StopReason };
     let keptPer = new Map<string, number>();
     const idByKey = new Map(selection.items.map((item) => [item.key, item.id]));
     let costUsd = 0;
@@ -216,6 +232,8 @@ export class Generations {
           dropped: countList(output.dropped),
           stopReason: output.stopReason,
         });
+        // Every proposal may already be decided while the job ran (ADR 0050).
+        if (status === "review") settleJob(db, job.id);
       });
     try {
       addJobEvent(db, job.id, "agent-started", { provider: provider.id, calls: selection.batches.length });
@@ -250,7 +268,16 @@ export class Generations {
               entry.status = "done";
               next.dropped.notSelected += parsed.dropped.notSelected;
               next.dropped.invalid += parsed.dropped.invalid;
+              // Read per call: a person may reject proposals of an earlier call while this job still runs (criterion 67).
+              const rejected = rejectedTitles(
+                db,
+                batch.map((item) => item.id),
+              );
               for (const { requirementKey, technique, flags, ...content } of parsed.proposals) {
+                if (rejected.has(`${idByKey.get(requirementKey)}:${titleHash(content.title)}`)) {
+                  next.dropped.rejected++;
+                  continue;
+                }
                 const kept = nextKept.get(requirementKey) ?? 0;
                 if (kept >= PER_REQUIREMENT) {
                   next.dropped.cut++;

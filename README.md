@@ -41,6 +41,7 @@ The hosted team instance (`deploy/`) is not part of 0.1.0.
   CTRF with project tokens; `test-bench ingest` and a read-only `test-bench mcp` server for agents.
 - M5: AI workbench ([`packages/agent`](packages/agent)). Text jobs (cases from a requirement file, cases
   by technique from a loaded requirements document, redacted, with an admin switch on hosted instances,
+  reviewed one by one with duplicate and rule checks, a rules report and a coverage matrix per document,
   coverage gaps, failure triage) return proposals that a person accepts; code jobs (automate cases, fix
   tests) work in their own git worktree on an agent branch and move on only by hand: diff review,
   a verification run of the suite on the worktree, commit (allowed only after it passes), push,

@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { audit } from "./audit.ts";
-import { REQUIREMENT_KEY, REQUIREMENT_SELECT, type Requirement, requirementRow } from "./cases.ts";
+import { listRequirements, REQUIREMENT_KEY, REQUIREMENT_SELECT, type Requirement, requirementRow } from "./cases.ts";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
 import { getProject, NotFoundError } from "./projects.ts";
+import { traceability } from "./quality.ts";
 import { ConflictError, InputError, text } from "./validate.ts";
 
 /** A loaded requirements document (TB-058, ADR 0039): its name, hash and size; the file itself is never kept. */
@@ -124,4 +125,89 @@ export function createDocument(
     audit(db, "requirement.import", id, { projectId, documentId: id, created: rows.length });
   });
   return document(db.prepare(DOCUMENT_SELECT + " WHERE d.id = ?").get(id) as Row);
+}
+
+/** One requirement of a document's coverage matrix (TB-058c). */
+export interface CoverageRow {
+  id: string;
+  key: string;
+  title: string;
+  anchor: string;
+  /** Non-deprecated linked cases; pending proposals never count. */
+  cases: number;
+  caseKeys: string[];
+  /** The ids of the cases' `technique:<id>` tags, sorted. */
+  techniques: string[];
+  latest: null | { status: string; at: string; caseKey: string; source: "automated" | "manual" };
+  pending: number;
+  flag: null | "No cases";
+}
+
+export interface DocumentCoverage {
+  schemaVersion: 1;
+  document: { id: string; name: string };
+  covered: number;
+  total: number;
+  summary: string;
+  requirements: CoverageRow[];
+}
+
+/**
+ * The coverage matrix of one document (criteria 78, 79, 83): its requirements in key order with their non-deprecated linked
+ * cases, technique tags, newest automated or manual result and pending proposals apart. A fixed number of queries.
+ */
+export function documentCoverage(db: Db, projectId: string, documentId: string): DocumentCoverage {
+  getProject(db, projectId);
+  const found = db.prepare("SELECT id, name FROM documents WHERE id = ? AND project_id = ?").get(documentId, projectId) as { id: string; name: string } | undefined;
+  if (!found) throw new NotFoundError("document");
+  // shortcut: traceability() reads every case, link and result of the project, so the matrix scales with the project, not the
+  // document; a document-scoped variant is the upgrade when big projects make the matrix slow.
+  const traced = new Map(traceability(db, projectId).requirements.map((item) => [item.key, item.cases]));
+  const techniques = new Map<string, string[]>();
+  for (const row of db
+    .prepare(
+      `SELECT DISTINCT c.key, t.value AS tag FROM cases c JOIN case_requirements cr ON cr.case_id = c.id JOIN requirements r ON r.id = cr.requirement_id, json_each(c.tags) t
+        WHERE c.project_id = ? AND r.document_id = ? AND t.value LIKE 'technique:%'`,
+    )
+    .all(projectId, documentId) as Row[])
+    techniques.set(row.key as string, [...(techniques.get(row.key as string) ?? []), (row.tag as string).slice("technique:".length)]);
+  const pending = new Map(
+    (
+      db
+        .prepare(
+          "SELECT requirement_id, COUNT(*) AS n FROM case_proposals WHERE status = 'pending' AND requirement_id IN (SELECT id FROM requirements WHERE document_id = ?) GROUP BY requirement_id",
+        )
+        .all(documentId) as Row[]
+    ).map((row) => [row.requirement_id as string, row.n as number]),
+  );
+  const requirements = listRequirements(db, projectId)
+    .filter((item) => item.documentId === documentId)
+    .map((item): CoverageRow => {
+      const cases = (traced.get(item.key) ?? []).filter((one) => one.status !== "deprecated");
+      let latest: CoverageRow["latest"] = null;
+      for (const one of cases)
+        for (const [source, result] of [["automated", one.automated], ["manual", one.manual]] as const)
+          if (result && (!latest || result.at > latest.at)) latest = { status: result.status, at: result.at, caseKey: one.key, source };
+      return {
+        id: item.id,
+        key: item.key,
+        title: item.title,
+        anchor: item.anchor,
+        cases: cases.length,
+        caseKeys: cases.map((one) => one.key),
+        techniques: [...new Set(cases.flatMap((one) => techniques.get(one.key) ?? []))].sort(),
+        latest,
+        pending: pending.get(item.id) ?? 0,
+        flag: cases.length ? null : "No cases",
+      };
+    });
+  const covered = requirements.filter((item) => item.cases > 0).length;
+  return {
+    schemaVersion: 1,
+    document: { id: found.id, name: found.name },
+    covered,
+    total: requirements.length,
+    summary: `${covered} of ${requirements.length} requirements covered`,
+    requirements,
+  };
 }

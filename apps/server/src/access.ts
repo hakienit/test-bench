@@ -13,11 +13,12 @@ import { HttpError } from "./http.ts";
  * - view-internal: internal members of the route's project (external accounts never see it)
  * - a permission: members whose project role grants it
  * - a list of permissions: members whose project role grants any of them
+ * - { all: permissions }: members whose project role grants every one of them
  *
  * Rules are checked in order on the path after /api/v1/. A route that matches none is for admins only,
  * so a new route stays closed until it is listed here.
  */
-type Need = "user" | "internal" | "admin" | "view" | "view-internal" | Permission | Permission[];
+type Need = "user" | "internal" | "admin" | "view" | "view-internal" | Permission | Permission[] | { all: Permission[] };
 
 const ID = "[0-9a-f-]{36}";
 const RUN = "RUN-[0-9TZ]+-[A-F0-9]{8}";
@@ -118,6 +119,12 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   // TB-058b: generation from a document and its proposals (ADR 0040); before the "view" rules below.
   ["POST", new RegExp(`^${P}/generations(/estimate)?$`), "ai.use"],
   ["GET", new RegExp(`^${P}/proposals$`), "ai.use"],
+  // TB-058c (ADR 0050): accepting writes a case, so it needs cases.write as well; the matrix shows requirements and cases (internal).
+  ["POST", new RegExp(`^proposals/${ID}/accept$`), { all: ["ai.use", "cases.write"] }],
+  ["POST", new RegExp(`^proposals/${ID}/reject$`), "ai.use"],
+  ["POST", new RegExp(`^${P}/proposals/accept-clean$`), { all: ["ai.use", "cases.write"] }],
+  ["GET", new RegExp(`^jobs/${ID}/report$`), "ai.use"],
+  ["GET", new RegExp(`^${P}/documents/${ID}/coverage$`), "view-internal"],
 
   // Everything else a member reads
   ["GET", new RegExp(`^${P}(/[a-z-]+(/[a-z-]+)?)?$`), "view"],
@@ -140,6 +147,7 @@ const TABLES: Record<string, string> = {
   "ingest-tokens": "ingest_tokens",
   jobs: "agent_jobs",
   artifacts: "artifacts",
+  proposals: "case_proposals",
 };
 
 function projectOf(c: ApiContext, path: string): string | null {
@@ -175,8 +183,10 @@ export function authorize(c: ApiContext, method: string, fullPath: string) {
   const granted = projectId ? projectAccess(c.db, user).get(projectId) : undefined;
   if (!granted) throw new HttpError(404, "not-found");
   if (need === "view") return;
-  if (need === "view-internal" ? user.kind !== "internal" : !(Array.isArray(need) ? need : [need]).some((permission) => granted.has(permission)))
-    throw new HttpError(403, "forbidden");
+  const has = (permission: Permission) => granted.has(permission);
+  const allowed =
+    need === "view-internal" ? user.kind === "internal" : Array.isArray(need) ? need.some(has) : typeof need === "object" ? need.all.length > 0 && need.all.every(has) : has(need);
+  if (!allowed) throw new HttpError(403, "forbidden");
 }
 
 /** The projects a list may show: null for everything (local instance or admin). */

@@ -1,6 +1,6 @@
-import { documentQueueFull, extractDocument } from "@test-bench/cases";
-import { getProject, listDocuments } from "@test-bench/core";
-import { query, type Route } from "./api.ts";
+import { csvTable, documentQueueFull, extractDocument } from "@test-bench/cases";
+import { coverageCsvRows, documentCoverage, getProject, InputError, listDocuments } from "@test-bench/core";
+import { Download, query, type Route } from "./api.ts";
 import { addPreview, checkPreviewRoom, confirmPreview, updatePreview, uploadName } from "./documents.ts";
 import { HttpError, readBuffer, readJson } from "./http.ts";
 
@@ -39,4 +39,17 @@ export const documentRoutes: Route[] = [
     async (c, [id, preview], r) => confirmPreview(c.db, id!, c.user?.id, preview!, await readJson(r, 1024 * 1024)), // key and title overrides of up to 500 rows
   ],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/documents$`), (c, [id]) => listDocuments(c.db, id!)],
+  // TB-058c: the coverage matrix of one document; downloads named from the id only.
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/documents/${ID}/coverage$`),
+    async (c, [id, document], r) => {
+      const format = query(r).get("format");
+      if (format !== null && format !== "json" && format !== "csv") throw new InputError("format", "invalid");
+      const coverage = documentCoverage(c.db, id!, document!);
+      if (format === "json") return new Download(Buffer.from(JSON.stringify(coverage, null, 2), "utf8"), "application/json; charset=utf-8", `coverage-${document!.slice(0, 8)}.json`);
+      if (format === "csv") return new Download(await csvTable(coverageCsvRows(coverage)), "text/csv; charset=utf-8", `coverage-${document!.slice(0, 8)}.csv`);
+      return coverage;
+    },
+  ],
 ];

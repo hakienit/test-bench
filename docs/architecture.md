@@ -440,6 +440,14 @@ logs hold keys, hashes and counts, never text. The scratch folder of every text 
 `<data>/tmp`, removed after the call and swept at start. On hosted instances an admin turns on "Send documents to
 Claude" first (off by default).
 
+Proposals are decided one at a time on the job page ([ADR 0050](adr/0050-document-proposals-are-decided-one-at-a-time-and-their-job-closes-when-its-queue-is-empty.md)):
+accept creates a draft case keyed `<prefix>-TC-<nn>` with server-set source, status, requirement link and technique tag,
+in the same transaction as the decision; a rejected title is not queued again for that requirement; the job leaves
+`review` when no proposal is pending. Each proposal is checked by the case-check module (S1-S7, B1) and compared with
+the cases of its requirement and earlier drafts of the job for duplicates, on read. The job's rules report (JSON or
+CSV) maps Test Bench fields to the ISO/IEC/IEEE 29119-3 test case items, and each document has a coverage matrix;
+every CSV cell is formula-neutralised and neither export carries test data or requirement text.
+
 ### Reports
 
 Reports render to HTML (single offline file), PDF (printed by a Chromium-family browser found on the
@@ -507,7 +515,7 @@ once for the instance by admins and used in every project.
 | `defects.write` | Link and open defects |
 | `quarantine.manage` | Quarantine cases (affects the release gate) |
 | `suites.manage` | Add, change and delete suites (their commands run with project secrets) |
-| `ai.use` | AI jobs: start, review, accept or reject proposals |
+| `ai.use` | AI jobs: start, review, accept or reject proposals; accepting a proposal from a document job also needs `cases.write` |
 | `ai.deliver` | Verify, commit, push and open merge requests for AI code jobs |
 | `settings.manage` | Project details, environments, repositories and remotes (hosted: connect, change and disconnect GitLab, retry clone or install, update now), tracker, project export |
 | `secrets.manage` | List secret names, set and delete secrets |
@@ -520,7 +528,7 @@ creating and deleting projects, the audit log, AI provider verification and the 
 ### Enforcement
 
 `apps/server/src/access.ts` holds one rule per route: who may call it (any account, internal accounts,
-admins, project members, internal project members, a permission, or any of several permissions) and how the project is found from
+admins, project members, internal project members, a permission, any of several permissions, or all of several) and how the project is found from
 the path. A route without a rule is admin-only, so new routes stay closed until they are classified.
 `apps/server/src/access.test.ts` walks every route of the server and fails when one falls
 through to admin-only by accident. Lists that span projects (projects, overview, runs, queue, live runs)

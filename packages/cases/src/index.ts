@@ -142,6 +142,9 @@ async function table(format: "csv" | "xlsx", sheet: string, rows: unknown[][]): 
   return writeExcelFile([{ sheet, data: rows.map((row) => row.map((value) => String(value ?? ""))) }] as never).toBuffer();
 }
 
+/** CSV with every cell quoted and formula-like cells neutralised, for reports built elsewhere (TB-058c). */
+export const csvTable = (rows: unknown[][]) => table("csv", "", rows);
+
 interface PdfDoc {
   on(event: string, listener: (value: Buffer) => void): void;
   font(name: string): PdfDoc;

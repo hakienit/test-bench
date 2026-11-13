@@ -332,6 +332,7 @@ function Intake({ projectId }: { projectId: string }) {
               <Column className="text-right">Size</Column>
               <Column className="text-right">Requirements</Column>
               <Column>Loaded</Column>
+              <Column>Coverage</Column>
               {mayGenerate && <Column>Cases</Column>}
             </TableHeader>
             <TableBody items={documents.data ?? []}>
@@ -342,6 +343,11 @@ function Intake({ projectId }: { projectId: string }) {
                   <Cell className="text-right tabular-nums">{formatSize(item.size)}</Cell>
                   <Cell className="text-right tabular-nums">{number.format(item.requirementCount)}</Cell>
                   <Cell>{formatTime(item.createdAt)}</Cell>
+                  <Cell>
+                    <LinkButton size="sm" variant="secondary" href={href("documents/" + item.id + "/coverage")} aria-label={"Coverage of " + item.name}>
+                      Coverage
+                    </LinkButton>
+                  </Cell>
                   {mayGenerate && (
                     <Cell>
                       <LinkButton size="sm" variant="secondary" href={href("ai/generate", { document: item.id })} aria-label={"Generate cases from " + item.name}>

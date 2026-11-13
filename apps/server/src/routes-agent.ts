@@ -1,6 +1,30 @@
-import { aiEnabled, codeJobsAllowed, type Db, documentsAllowed, getJob, setCodeJobsAllowed, setDocumentsAllowed, setToolIsolationAllowed, toolIsolationAllowed, getProject, getRemote, getRepository, listJobEvents, listJobs, listProposals, setAiEnabled, setRemote } from "@test-bench/core";
-import { extractText } from "@test-bench/cases";
-import { number, query, type Route } from "./api.ts";
+import {
+  acceptClean,
+  acceptProposal,
+  aiEnabled,
+  codeJobsAllowed,
+  type Db,
+  documentsAllowed,
+  generationReport,
+  getJob,
+  getProject,
+  getRemote,
+  getRepository,
+  InputError,
+  listJobEvents,
+  listJobs,
+  listProposals,
+  rejectProposal,
+  reportCsvRows,
+  setAiEnabled,
+  setCodeJobsAllowed,
+  setDocumentsAllowed,
+  setRemote,
+  setToolIsolationAllowed,
+  toolIsolationAllowed,
+} from "@test-bench/core";
+import { csvTable, extractText } from "@test-bench/cases";
+import { Download, number, query, type Route } from "./api.ts";
 import { HttpError, readBuffer, readJson } from "./http.ts";
 
 const ID = "([0-9a-f-]{36})";
@@ -59,6 +83,23 @@ export const agentRoutes: Route[] = [
     (c, [id], r) => {
       const params = query(r);
       return listProposals(c.db, id!, { jobId: params.get("jobId"), status: params.get("status"), limit: number(params.get("limit")), offset: number(params.get("offset")) });
+    },
+  ],
+  // TB-058c (ADR 0050): a person decides each proposal; accepting writes a draft case in the same transaction.
+  ["POST", new RegExp(`^/api/v1/proposals/${ID}/accept$`), async (c, [id], r) => acceptProposal(c.db, id!, (await readJson(r)).edits), 201],
+  ["POST", new RegExp(`^/api/v1/proposals/${ID}/reject$`), (c, [id]) => rejectProposal(c.db, id!), 204],
+  ["POST", new RegExp(`^/api/v1/projects/${ID}/proposals/accept-clean$`), async (c, [id], r) => acceptClean(c.db, id!, (await readJson(r)).jobId)],
+  [
+    "GET",
+    new RegExp(`^/api/v1/jobs/${ID}/report$`),
+    async (c, [id], r) => {
+      const format = query(r).get("format");
+      if (format !== null && format !== "json" && format !== "csv") throw new InputError("format", "invalid");
+      const report = generationReport(c.db, id!);
+      // File names from the id only: a document name is user text.
+      if (format === "json") return new Download(Buffer.from(JSON.stringify(report, null, 2), "utf8"), "application/json; charset=utf-8", `rules-report-${id!.slice(0, 8)}.json`);
+      if (format === "csv") return new Download(await csvTable(reportCsvRows(report)), "text/csv; charset=utf-8", `rules-report-${id!.slice(0, 8)}.csv`);
+      return report;
     },
   ],
   ["GET", new RegExp(`^/api/v1/jobs/${ID}$`), (c, [id]) => ({ ...getJob(c.db, id!), events: listJobEvents(c.db, id!) })],

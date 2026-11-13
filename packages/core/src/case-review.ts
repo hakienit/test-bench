@@ -5,7 +5,7 @@ import { getCase, listCases, type TestCase } from "./cases.ts";
 import {
   caseScore,
   indexRequirement,
-  MAX_COMPARED,
+  nearest,
   type RequirementIndex,
   caseVerdict,
   type Check,
@@ -49,30 +49,6 @@ const NO_SCORES: CaseChecks["groupScores"] = { structure: null, business: null, 
 interface Candidate {
   key: string;
   bigrams: Set<string>;
-}
-
-/** Up to MAX_COMPARED candidates of a size that can reach the duplicate level, the closest in size first, from a list sorted by size. */
-function nearest(sorted: Candidate[], size: number, selfKey: string): Candidate[] {
-  let low = 0;
-  let high = sorted.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (sorted[middle]!.bigrams.size < size) low = middle + 1;
-    else high = middle;
-  }
-  const smallest = Math.ceil((size * 2) / 3);
-  const largest = Math.floor((size * 3) / 2);
-  let left = low - 1;
-  let right = low;
-  const picked: Candidate[] = [];
-  while (picked.length < MAX_COMPARED) {
-    const before = left >= 0 && sorted[left]!.bigrams.size >= smallest ? sorted[left]! : null;
-    const after = right < sorted.length && sorted[right]!.bigrams.size <= largest ? sorted[right]! : null;
-    if (!before && !after) break;
-    const next = before && (!after || size - before.bigrams.size <= after.bigrams.size - size) ? sorted[left--]! : sorted[right++]!;
-    if (next.key !== selfKey) picked.push(next);
-  }
-  return picked;
 }
 
 /** One pass for every case of the scope: the project's keys, the linked requirement texts and the duplicate candidates are each one query. */
@@ -126,7 +102,7 @@ function review(db: Db, projectId: string, scope: TestCase[], group: CheckGroup 
 
     const linked = item.requirementKeys.flatMap((key) => indexes.get(key) ?? []);
     const own = candidates.get(item.key)?.bigrams;
-    const similar = own ? [...new Set(item.requirementKeys.flatMap((key) => nearest(byRequirement.get(key) ?? [], own.size, item.key)))] : [];
+    const similar = own ? [...new Set(item.requirementKeys.flatMap((key) => nearest(byRequirement.get(key) ?? [], own.size, (other) => other.key !== item.key)))] : [];
     const context: CheckContext = {
       requirementTexts: item.requirementKeys.length ? linked.map((index) => index.text) : null,
       requirementIndexes: linked,

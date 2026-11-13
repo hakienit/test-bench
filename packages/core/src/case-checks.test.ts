@@ -444,8 +444,8 @@ test("C3: 5,000 near-same-size cases under one requirement review through the si
     const { cases: reviewed } = projectChecks(db, projectId, { folder: "adv" });
     const took = cpuMs() - start;
     assert.equal(reviewed.length, 5000);
-    // About 1.3 s of CPU time; pairwise comparison took 10 s. CPU time, not wall time, so a busy machine does not fail it.
-    assert.ok(took < 4000, `took ${Math.round(took)} ms`);
+    // About 1.3 s of CPU time on a quiet laptop, 5 s with an emulator running beside it; pairwise comparison took 10 s quiet.
+    assert.ok(took < 8000, `took ${Math.round(took)} ms`);
     // The first case has a twin: same text as TC-40 (same seeds).
     assert.equal(reviewed[0]!.checks.find((item) => item.id === "C3")!.outcome, "not-met");
   });

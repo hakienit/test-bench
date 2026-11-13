@@ -169,6 +169,49 @@ export const indexRequirement = (text: string): RequirementIndex => ({ text, num
 // Callers that give texts only (a proposal, a test) pay the indexing once per array.
 const indexed = new WeakMap<string[], RequirementIndex[]>();
 
+/**
+ * The most similar item of `pool` at or above DUPLICATE_AT, the first of equals; null when none. C3 and the duplicate flag of
+ * a proposal (TB-058c) share it.
+ */
+export function closest<T extends { bigrams: Set<string> }>(own: Set<string>, pool: T[]): { item: T; score: number } | null {
+  // shortcut: at most MAX_COMPARED candidates, the closest in size first; more near-twins under one requirement need an index.
+  let list = pool.filter((other) => couldMatch(own, other.bigrams));
+  if (list.length > MAX_COMPARED) list = list.sort((x, y) => Math.abs(x.bigrams.size - own.size) - Math.abs(y.bigrams.size - own.size)).slice(0, MAX_COMPARED);
+  let best: { item: T; score: number } | null = null;
+  for (const item of list) {
+    const score = similarity(own, item.bigrams, DUPLICATE_AT);
+    if (score >= DUPLICATE_AT && score > (best?.score ?? 0)) best = { item, score };
+  }
+  return best;
+}
+
+/**
+ * Up to MAX_COMPARED items of `sorted` (ascending bigram count) whose size can reach the duplicate level, the closest in size
+ * first, found by binary search; `accept` leaves out the case itself or a later proposal.
+ */
+export function nearest<T extends { bigrams: Set<string> }>(sorted: T[], size: number, accept: (item: T) => boolean): T[] {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (sorted[middle]!.bigrams.size < size) low = middle + 1;
+    else high = middle;
+  }
+  const smallest = Math.ceil((size * 2) / 3);
+  const largest = Math.floor((size * 3) / 2);
+  let left = low - 1;
+  let right = low;
+  const picked: T[] = [];
+  while (picked.length < MAX_COMPARED) {
+    const before = left >= 0 && sorted[left]!.bigrams.size >= smallest ? sorted[left]! : null;
+    const after = right < sorted.length && sorted[right]!.bigrams.size <= largest ? sorted[right]! : null;
+    if (!before && !after) break;
+    const next = before && (!after || size - before.bigrams.size <= after.bigrams.size - size) ? sorted[left--]! : sorted[right++]!;
+    if (accept(next)) picked.push(next);
+  }
+  return picked;
+}
+
 /** All catalogue checks for one case, in catalogue order. Pure: the same case and context give the same results. */
 export function checkCase(c: CheckCase, ctx: CheckContext = NO_CONTEXT): Check[] {
   const out = new Map<CheckId, Check>();
@@ -302,15 +345,11 @@ export function checkCase(c: CheckCase, ctx: CheckContext = NO_CONTEXT): Check[]
   if (unlinked) set("C3", "not-applicable", "no requirement linked");
   else {
     const own = ctx.ownBigrams ?? bigrams(similarityText({ title: c.title, steps: c.steps }));
-    let best = { key: "", score: 0 };
-    // shortcut: at most MAX_COMPARED candidates, the closest in size first; more near-twins under one requirement need an index.
-    let pool = ctx.similar.filter((other) => other.key !== c.key && couldMatch(own, other.bigrams));
-    if (pool.length > MAX_COMPARED) pool = pool.sort((x, y) => Math.abs(x.bigrams.size - own.size) - Math.abs(y.bigrams.size - own.size)).slice(0, MAX_COMPARED);
-    for (const other of pool) {
-      const score = similarity(own, other.bigrams, DUPLICATE_AT);
-      if (score > best.score) best = { key: other.key, score };
-    }
-    if (best.score >= DUPLICATE_AT) set("C3", "not-met", `similar to ${best.key} (${Math.round(best.score * 100)}%)`);
+    const best = closest(
+      own,
+      ctx.similar.filter((other) => other.key !== c.key),
+    );
+    if (best) set("C3", "not-met", `similar to ${best.item.key} (${Math.round(best.score * 100)}%)`);
     else set("C3", "met");
   }
 

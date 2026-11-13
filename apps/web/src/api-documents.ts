@@ -1,4 +1,5 @@
 import { MESSAGES, request } from "./api";
+import type { Technique } from "./api-agent";
 import { upload } from "./api-testing";
 
 export type DocumentFormat = "pdf" | "docx" | "md" | "xlsx";
@@ -59,6 +60,27 @@ export interface Preview {
   expiresAt: string;
 }
 
+/** The requirement matrix of one document (TB-058c). Pending drafts are counted apart; they are not coverage. */
+export interface Coverage {
+  schemaVersion: 1;
+  document: { id: string; name: string };
+  covered: number;
+  total: number;
+  summary: string;
+  requirements: Array<{
+    id: string;
+    key: string;
+    title: string;
+    anchor: string;
+    cases: number;
+    caseKeys: string[];
+    techniques: Technique[];
+    latest: null | { status: string; at: string; caseKey: string; source: "automated" | "manual" };
+    pending: number;
+    flag: null | "No cases";
+  }>;
+}
+
 export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
 export const DOCUMENT_ACCEPT = ".pdf,.docx,.md,.markdown,.xlsx";
 
@@ -70,6 +92,9 @@ export const documentsApi = {
   /** Recomputes the preview: `prefix` for keys without their own ID, `sheets` for XLSX candidates. */
   update: (projectId: string, previewId: string, input: { prefix?: string; sheets?: Array<{ name: string; idColumn: number | null; textColumns: number[] }> }) =>
     request<Preview>("PUT", `${base(projectId)}/previews/${previewId}`, input),
+  coverage: (projectId: string, documentId: string) => request<Coverage>("GET", `${base(projectId)}/${documentId}/coverage`),
+  /** A plain link: the server answers with an attachment. */
+  coverageUrl: (projectId: string, documentId: string) => `/api/v1${base(projectId)}/${documentId}/coverage?format=csv`,
   confirm: (projectId: string, previewId: string, input: { keys?: Record<string, string>; titles?: Record<string, string> }) =>
     request<{ document: LoadedDocument; created: number }>("POST", `${base(projectId)}/previews/${previewId}/confirm`, input),
 };

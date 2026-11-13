@@ -1,5 +1,6 @@
 import { ApiError, type Input, MESSAGES, request } from "./api";
-import type { Step } from "./api-testing";
+import type { Check } from "./api-review";
+import type { Step, TestCase } from "./api-testing";
 
 export type Scenario = "cases-from-requirements" | "cases-from-documents" | "automate-cases" | "triage-failures" | "fix-tests" | "coverage-gaps";
 export type JobStatus = "running" | "review" | "accepted" | "rejected" | "committed" | "pushed" | "merge-request" | "failed" | "cancelled";
@@ -65,7 +66,7 @@ export interface Job {
     /** Generation from documents (TB-058): one entry per model call. */
     calls?: GenerationCall[];
     kept?: number;
-    dropped?: { notSelected: number; cut: number; invalid: number };
+    dropped?: { notSelected: number; cut: number; invalid: number; rejected?: number };
     stopReason?: null | "budget" | "cancelled";
   } | null;
   errorCode: string | null;
@@ -128,7 +129,15 @@ export interface Proposal {
   anchor: string;
   technique: Technique;
   status: "pending" | "accepted" | "rejected";
-  flags: Array<"unsupported" | "secret-like" | "assumption">;
+  flags: Array<"unsupported" | "secret-like" | "assumption" | "duplicate">;
+  /** Whole percent; `caseKey` or `proposalId` names what it resembles. Null on decided rows. */
+  duplicateOf: null | { caseKey: string | null; proposalId: string | null; similarity: number };
+  /** S1-S7 and B1 (criterion 73); empty on decided rows. */
+  checks: Check[];
+  /** The server's word: no flag and no unmet or secret-like check. */
+  clean: boolean;
+  /** Accepted rows: the key of the created case, null once it was deleted. */
+  caseKey: string | null;
   title?: string;
   objective?: string;
   priority?: string;
@@ -140,6 +149,51 @@ export interface Proposal {
   basis?: string;
   assumptions?: string[];
   createdAt: string;
+}
+
+/** What a person may change when accepting; every other key is ignored by the server. */
+export interface ProposalEdits {
+  title?: string;
+  objective?: string;
+  priority?: string;
+  category?: string;
+  folder?: string;
+  preconditions?: string[];
+  testData?: string[];
+  steps?: Array<{ action: string; data?: string; expected: string }>;
+  postconditions?: string[];
+}
+
+export interface RuleResult {
+  rule: number;
+  checks: string[];
+  outcome: "met" | "not-met" | "flag" | "not-checked";
+  heuristic: boolean;
+  label: null | "secret-like";
+  hint: string;
+}
+
+/** The rules report of a document job (TB-058c); titles are model-written plain text. */
+export interface GenerationReport {
+  schemaVersion: 1;
+  jobId: string;
+  documentId: string | null;
+  document: string;
+  generatedAt: string;
+  summary: { meetEveryComputedRule: number; cases: number; pending: number; accepted: number; rejected: number; text: string };
+  rules: Array<{ rule: number; text: string; kind: "computed" | "computed-and-heuristic" | "heuristic" | "person" }>;
+  rows: Array<{
+    proposalId: string;
+    status: "pending" | "accepted";
+    caseKey: string | null;
+    requirementKey: string;
+    anchor: string;
+    technique: Technique;
+    title: string;
+    results: RuleResult[];
+  }>;
+  mapping: Array<{ item: string; field: string }>;
+  mappingNote: string;
 }
 
 export interface AgentSettings {
@@ -172,6 +226,13 @@ export const agentApi = {
   generate: (projectId: string, input: GenerationSelection & { noticeConfirmed: true; budgetUsd: number }) => request<Job>("POST", `/projects/${projectId}/generations`, input),
   proposals: (projectId: string, query: { jobId?: string; status?: Proposal["status"] }) =>
     request<Proposal[]>("GET", `/projects/${projectId}/proposals?` + new URLSearchParams(Object.entries(query).filter((entry): entry is [string, string] => Boolean(entry[1])))),
+  acceptProposal: (id: string, edits?: ProposalEdits) => request<TestCase>("POST", `/proposals/${id}/accept`, edits ? { edits } : {}),
+  rejectProposal: (id: string) => request<void>("POST", `/proposals/${id}/reject`),
+  acceptClean: (projectId: string, jobId: string) =>
+    request<{ created: string[]; failed: Array<{ id: string; error: string; field?: string }>; skipped: number }>("POST", `/projects/${projectId}/proposals/accept-clean`, { jobId }),
+  report: (jobId: string) => request<GenerationReport>("GET", `/jobs/${jobId}/report`),
+  /** A plain link: the server answers with an attachment. */
+  reportUrl: (jobId: string, format: "csv" | "json") => `/api/v1/jobs/${jobId}/report?format=${format}`,
   job: (id: string) => request<Job>("GET", `/jobs/${id}`),
   cancel: (id: string) => request<void>("POST", `/jobs/${id}/cancel`, {}),
   accept: (id: string, indexes: number[]) => request<{ created: string[]; failed: Array<{ key: string; code: string }> }>("POST", `/jobs/${id}/accept`, { indexes }),
@@ -218,6 +279,8 @@ Object.assign(MESSAGES, {
   "no-proposals": "The model answered, but no draft passed the checks. Choose other techniques or requirements and generate again.",
   "claude-only": "Documents go only to Claude Code, through your own Claude subscription.",
   "one-document": "Choose requirements of one document at a time.",
+  "already-decided": "This draft was already decided, here or by someone else. The list is reloaded.",
+  "not-a-document-job": "Only a job that generated cases from a document has this report.",
   "no-text": "A chosen requirement has no text to work from. Choose requirements that have text.",
   "unknown-requirement": "A chosen requirement no longer exists. Reload the page and choose again.",
   "provider-unavailable": "That provider is not installed here.",

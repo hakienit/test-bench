@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, CircleDot, GitBranch, GitCommitHorizontal, GitPullRequest, Loader, Play, Sparkles, Square, Trash2, X } from "lucide-react";
+import { Check, CircleDot, GitBranch, GitCommitHorizontal, GitPullRequest, Loader, Play, Sparkles, Square, Trash2, TriangleAlert, X } from "lucide-react";
 import { Badge, Button, cx, ErrorBlock, Loading, PageHeader, PageTitle, Panel, ScrollArea, SectionLabel, Select, StatusIcon, TextField } from "@test-bench/ui";
 import { ApiError, errorMessage, runsApi, type Run } from "../api";
 import { agentApi, type Job, type ProposedCase, SCENARIOS, TECHNIQUES } from "../api-agent";
@@ -8,6 +8,7 @@ import { useResource } from "../hooks";
 import { href, navigate } from "../router";
 import { runTag, StatusBadge, usePolling } from "../run-ui";
 import { CaseChecklist } from "./case-checklist";
+import { ProposalQueue, RulesReport } from "./proposal-queue";
 import { JOB_STATUS } from "./workbench";
 
 const CATEGORY_TONE = { defect: "danger", flaky: "warning", environment: "neutral", "intended-change": "accent" } as const;
@@ -226,7 +227,7 @@ export function JobPage({ jobId }: { jobId: string }) {
         </div>
       ) : data.scenario === "cases-from-documents" ? (
         <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3 xl:grid-cols-[minmax(0,1fr)_280px]">
-          <DocumentJob job={data} />
+          <DocumentJob job={data} onDecided={job.reload} />
           <AgentLog job={data} />
         </div>
       ) : (
@@ -298,10 +299,12 @@ function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) =>
 }
 
 const CALL_RESULT = { done: "Done", "output-invalid": "Answer did not match the format", failed: "Failed" } as const;
-const DROPPED_WHY = { notSelected: "named a requirement you did not choose", cut: "over the limit of 15 per requirement", invalid: "did not match the format" } as const;
+const DROPPED_WHY = { notSelected: "named a requirement you did not choose", cut: "over the limit of 15 per requirement", invalid: "did not match the format", rejected: "rejected before" } as const;
 
 /** A generation from a document (TB-058): counts per model call and what was kept or dropped. Never text. */
-function DocumentJob({ job }: { job: Job }) {
+function DocumentJob({ job, onDecided }: { job: Job; onDecided: () => void }) {
+  // Counts decisions, so the rules report reloads when a draft is decided.
+  const [round, setRound] = useState(0);
   const output = job.output;
   const calls = output?.calls ?? [];
   const requirements = Array.isArray(job.input.requirements) ? job.input.requirements.map((item) => String((item as { key?: unknown }).key ?? "")) : [];
@@ -313,6 +316,14 @@ function DocumentJob({ job }: { job: Job }) {
   const number = new Intl.NumberFormat();
   return (
     <div className="flex min-w-0 flex-col gap-3">
+      {job.input.instructionLike === true && (
+        <p className="flex items-start gap-2 rounded-lg border border-warning-fg bg-warning-subtle px-3 py-2 text-xs text-warning-fg">
+          <TriangleAlert aria-hidden="true" className="mt-px size-4 shrink-0" />
+          <span>
+            <b>This document contains text that looks like instructions to an AI</b> Read every draft before you accept it.
+          </span>
+        </p>
+      )}
       <Panel title="Generation" help={false}>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
           <dt className="text-fg-muted">Requirements</dt>
@@ -338,8 +349,17 @@ function DocumentJob({ job }: { job: Job }) {
           )}
           {cancelled && <p className="text-fg-muted">Cancelled. Drafts already received stay in the queue.</p>}
           {job.status === "review" && !budgetStop && <p className="text-fg-muted">Drafts wait in the queue. Nothing becomes a case until you accept it.</p>}
+          {(job.status === "accepted" || job.status === "rejected") && <p className="text-fg-muted">Every draft is decided.</p>}
         </div>
       </Panel>
+      <ProposalQueue
+        job={job}
+        onDecided={() => {
+          setRound((value) => value + 1);
+          onDecided();
+        }}
+      />
+      <RulesReport job={job} round={round} />
       <Panel title={`Model calls · ${calls.length}`} padding="none" help={false}>
         {calls.length ? (
           <ScrollArea label="Model calls">

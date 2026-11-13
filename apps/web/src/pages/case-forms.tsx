@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { FileUp, Plus, Trash2 } from "lucide-react";
 import { Badge, Button, Cell, Column, LinkButton, Panel, Row, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
-import { ApiError } from "../api";
-import { EXECUTION_TYPES, type ExecutionType, type TestCase, testApi, type TraceCase } from "../api-testing";
+import { ApiError, type Input } from "../api";
+import { EXECUTION_TYPES, type ExecutionType, type Step, type TestCase, testApi, type TraceCase } from "../api-testing";
 import { FormDialog, formatTime, list, LoadState } from "../components";
 import { useResource } from "../hooks";
 import { helpText } from "../help-texts";
@@ -25,17 +25,25 @@ const wholeNumber = (value: string | undefined) => (/^\d+$/.test((value ?? "").t
 export function CaseDialog({
   projectId,
   value,
+  draft,
+  onSave,
   onClose,
   onSaved,
 }: {
   projectId: string;
   value: TestCase | "new" | null;
+  /** Starting values of a new case without a key: an AI draft being accepted. */
+  draft?: Partial<Pick<TestCase, "title" | "objective" | "priority" | "category" | "folder" | "preconditions" | "testData" | "postconditions">> & { steps?: Array<Pick<Step, "action" | "data" | "expected">> };
+  /** Replaces create and update: "Edit and accept". Shows only the fields a person may change on a draft. */
+  onSave?: (input: Input) => Promise<void>;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const item = value === "new" ? null : value;
+  const seed: typeof draft = item ?? draft;
+  const edit = Boolean(onSave);
   const versions = useResource(() => (item ? testApi.versions(item.id) : Promise.resolve([])), item?.id ?? "new");
-  const [rows, setRows] = useState<StepRow[]>(() => (item?.steps ?? []).map(newRow));
+  const [rows, setRows] = useState<StepRow[]>(() => (seed?.steps ?? []).map(newRow));
   const [execution, setExecution] = useState<ExecutionType>(item?.executionType ?? "manual");
   const [specFile, setSpecFile] = useState(item?.automation?.specFile ?? "");
   const [testTitle, setTestTitle] = useState(item?.automation?.testTitle ?? "");
@@ -44,8 +52,8 @@ export function CaseDialog({
   const isAutomated = execution === "automated";
   return (
     <FormDialog
-      title={item ? item.key + " · v" + item.version : "New case"}
-      submitLabel={item ? "Save new version" : "Create case"}
+      title={edit ? "Edit and accept" : item ? item.key + " · v" + item.version : "New case"}
+      submitLabel={edit ? "Accept with edits" : item ? "Save new version" : "Create case"}
       isOpen={value !== null}
       onOpenChange={(open) => !open && onClose()}
       onSubmit={async (values) => {
@@ -83,33 +91,38 @@ export function CaseDialog({
           estimateMinutes: estimate ? wholeNumber(estimate) : null,
           automation,
         };
-        if (item) await testApi.updateCase(item.id, input);
+        if (onSave) await onSave(input);
+        else if (item) await testApi.updateCase(item.id, input);
         else await testApi.createCase(projectId, input);
         onSaved();
       }}
     >
       {(errors) => (
         <>
-          <div className="grid grid-cols-[10rem_1fr] gap-3">
-            <TextField name="key" label="Key" placeholder="L01" defaultValue={item?.key} autoFocus={!item} isInvalid={!!errors.key} errorMessage={errors.key} />
-            <TextField name="title" label="Title" defaultValue={item?.title} isInvalid={!!errors.title} errorMessage={errors.title} />
+          <div className={edit ? "grid gap-3" : "grid grid-cols-[10rem_1fr] gap-3"}>
+            {!edit && <TextField name="key" label="Key" placeholder="L01" defaultValue={item?.key} autoFocus={!item} isInvalid={!!errors.key} errorMessage={errors.key} />}
+            <TextField name="title" label="Title" defaultValue={seed?.title} autoFocus={edit} isInvalid={!!errors.title} errorMessage={errors.title} />
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <TextField name="folder" label="Folder" placeholder="Authentication" defaultValue={item?.folder} />
+            <TextField name="folder" label="Folder" placeholder="Authentication" defaultValue={seed?.folder} />
             <Select
               name="priority"
               label="Priority"
               items={["blocker", "critical", "high", "medium", "low"].map((id) => ({ id, label: id }))}
-              defaultSelectedKey={item?.priority ?? "medium"}
+              defaultSelectedKey={seed?.priority ?? "medium"}
             />
             <Select
               name="category"
               label="Category"
               items={["functional", "authentication", "authorization", "security", "accessibility", "performance", "visual", "regression"].map((id) => ({ id, label: id }))}
-              defaultSelectedKey={item?.category ?? "functional"}
+              defaultSelectedKey={seed?.category ?? "functional"}
             />
-            <Select name="status" label="Status" items={["draft", "ready", "deprecated"].map((id) => ({ id, label: id }))} defaultSelectedKey={item?.status ?? "ready"} />
-            <TextField name="owner" label="Owner" placeholder="Who looks after this case" defaultValue={item?.owner} isInvalid={!!errors.owner} errorMessage={errors.owner} />
+            {!edit && (
+              <>
+                <Select name="status" label="Status" items={["draft", "ready", "deprecated"].map((id) => ({ id, label: id }))} defaultSelectedKey={item?.status ?? "ready"} />
+                <TextField name="owner" label="Owner" placeholder="Who looks after this case" defaultValue={item?.owner} isInvalid={!!errors.owner} errorMessage={errors.owner} />
+              </>
+            )}
           </div>
           <TextField
             name="objective"
@@ -118,11 +131,11 @@ export function CaseDialog({
             description="What this case proves. Up to 1000 characters."
             multiline
             rows={2}
-            defaultValue={item?.objective}
+            defaultValue={seed?.objective}
             isInvalid={!!errors.objective}
             errorMessage={errors.objective}
           />
-          <TextField name="preconditions" label="Preconditions" description="One per line." multiline rows={2} defaultValue={item?.preconditions.join("\n")} />
+          <TextField name="preconditions" label="Preconditions" description="One per line." multiline rows={2} defaultValue={seed?.preconditions?.join("\n")} />
           <TextField
             name="testData"
             label="Test data"
@@ -130,7 +143,7 @@ export function CaseDialog({
             description="One per line. Do not type passwords or tokens."
             multiline
             rows={2}
-            defaultValue={item?.testData.join("\n")}
+            defaultValue={seed?.testData?.join("\n")}
             isInvalid={!!errors.testData}
             errorMessage={errors.testData}
           />
@@ -142,10 +155,12 @@ export function CaseDialog({
             description="One per line: the end state and what to clean up."
             multiline
             rows={2}
-            defaultValue={item?.postconditions.join("\n")}
+            defaultValue={seed?.postconditions?.join("\n")}
             isInvalid={!!errors.postconditions}
             errorMessage={errors.postconditions}
           />
+          {!edit && (
+            <>
           <div className="grid grid-cols-2 gap-3">
             <TextField name="tags" label="Tags" description="Comma-separated." defaultValue={item?.tags.join(", ")} />
             <TextField
@@ -250,6 +265,8 @@ export function CaseDialog({
               </p>
             )}
           </fieldset>
+            </>
+          )}
           {item && versions.data && versions.data.length > 1 && (
             <details className="text-sm">
               <summary className="cursor-pointer font-semibold text-fg">History ({versions.data.length} versions)</summary>

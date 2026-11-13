@@ -7,6 +7,7 @@ import { setHelpOn, useHelpOn } from "./help";
 import { useResource } from "./hooks";
 import { MeProvider, useMe } from "./me-context";
 import { CasesPage } from "./pages/cases";
+import { CoveragePage } from "./pages/coverage";
 import { DocumentsPage } from "./pages/documents";
 import { HistoryPage } from "./pages/history";
 import { ImportPage } from "./pages/import";
@@ -44,7 +45,7 @@ function PageContent({ location }: { location: Location }) {
     case "import":
       return <ImportPage />;
     case "documents":
-      return <DocumentsPage />;
+      return id && sub === "coverage" ? <CoveragePage documentId={id} query={location.query} /> : <DocumentsPage />;
     case "ai":
       return <WorkbenchPage view={id} jobId={id === "jobs" ? sub : undefined} />;
     case "workbench":

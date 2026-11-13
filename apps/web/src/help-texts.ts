@@ -82,6 +82,8 @@ export const HELP_TEXTS = {
   "documents.page": "Load a requirements document. You check the keys and titles first; nothing is saved until you confirm. Each section becomes one requirement.",
   "documents.prefix": "Starts the key of every section that has no ID of its own, for example REQ gives REQ-3.4. The file name suggests one.",
   "documents.idColumn": "The column that holds each row's requirement ID. Choose None to number the rows with the prefix instead.",
+  "queue.drafts": "Drafts the AI wrote, waiting for a person. Accepting one creates a draft case; rejecting it keeps the same title from coming back for that requirement. Nothing is created without a decision.",
+  "coverage.page": "For each requirement of one loaded document: the cases linked to it and their latest result. Drafts waiting for review are shown apart because they are not coverage yet.",
   "generate.page": "Pick requirements of one loaded document and the techniques to use. The AI drafts cases into a queue; nothing becomes a test case until a person accepts it.",
   "generate.techniques": "A technique is a method for choosing test inputs. The AI drafts cases only for requirements where the technique applies. All six are on by default.",
   "generate.redaction": "Replaces emails, phone numbers, card numbers, private keys, passwords and tokens with placeholders before the text leaves this installation. Turn it off only when the document holds none.",

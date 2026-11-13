@@ -7,6 +7,7 @@ import { audit } from "./audit.ts";
 import { type AutomationLink, CASE_KEY, caseFields, caseInCycle, deleteCaseRow, getCase, linkRequirements, requirementFields, type TestCase } from "./cases.ts";
 import { type Db, getMeta, setMeta, transaction } from "./db.ts";
 import { createProject, getProject, NotFoundError, type Project } from "./projects.ts";
+import { deleteRequirementRow } from "./proposals.ts";
 import { InputError, text } from "./validate.ts";
 
 // Shared folders between local installs (TB-032, ADR 0018): one JSON file per case and requirement, merged three-way
@@ -700,7 +701,7 @@ async function syncRequirement(db: Db, projectId: string, folder: string, key: s
     if (remote.deleted) {
       if (state?.base !== mine) return writeLocal(local);
       transaction(db, () => {
-        db.prepare("DELETE FROM requirements WHERE id = ?").run(local.id);
+        deleteRequirementRow(db, local.id);
         dropState(db, projectId, "requirement", key);
         audit(db, "requirement.delete", local.id, { projectId, key, source: "share", by: remote.by });
       });

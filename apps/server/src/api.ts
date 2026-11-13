@@ -44,6 +44,7 @@ import { agentRoutes } from "./routes-agent.ts";
 import { dashboardRoutes } from "./routes-dashboard.ts";
 import { documentRoutes } from "./routes-documents.ts";
 import { reportRoutes } from "./routes-reports.ts";
+import { reviewRoutes } from "./routes-review.ts";
 import { artifactRoutes } from "./routes-artifacts.ts";
 import type { BrowserRelay } from "./browser.ts";
 import { browserRoutes } from "./routes-browser.ts";
@@ -461,7 +462,7 @@ export const routes: Route[] = [
 
 export async function handleApi(context: ApiContext, request: IncomingMessage, response: ServerResponse, path: string) {
   let pathMatched = false;
-  for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...documentRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes]) {
+  for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...documentRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...reviewRoutes, ...artifactRoutes, ...browserRoutes]) {
     const match = pattern.exec(path);
     if (!match) continue;
     pathMatched = true;

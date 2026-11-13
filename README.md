@@ -33,7 +33,8 @@ The hosted team instance (`deploy/`) is not part of 0.1.0.
   timeout or cancel. The server queues runs, reruns failed Playwright cases, lists screenshots, finds
   flaky cases; the web app adds Overview, Runs, run detail and History.
 - M4: test management. Versioned case repository with requirements and a traceability matrix
-  (requirement, case, latest automated and manual result, defects); case import and export in JSON,
+  (requirement, case, latest automated and manual result, defects); automatic case checks with a
+  score and verdict on each case's Review tab; case import and export in JSON,
   CSV, XLSX, PDF and DOCX through a sandboxed parser ([`packages/cases`](packages/cases)); plans,
   cycles and keyboard-first manual execution; run comparison and failure groups; quarantine with a
   gate; defects linked or opened in GitLab or Jira; run and cycle reports; CI uploads of JUnit XML or

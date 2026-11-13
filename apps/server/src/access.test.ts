@@ -10,6 +10,7 @@ import { dashboardRoutes } from "./routes-dashboard.ts";
 import { documentRoutes } from "./routes-documents.ts";
 import { managementRoutes } from "./routes-management.ts";
 import { reportRoutes } from "./routes-reports.ts";
+import { reviewRoutes } from "./routes-review.ts";
 
 // One concrete path per route pattern, so every route the server has is checked against the policy.
 function sample(pattern: RegExp): string {
@@ -111,11 +112,14 @@ const EXPECTED: Record<string, string> = {
   "POST projects/:id/documents/previews/:id/confirm": "cases.write",
   "GET projects/:id/documents": "view-internal",
   "GET requirements/:id": "view-internal",
+  // TB-061a: the automatic case review reads case text and requirement text, so it is internal only (the generic `view` rules would admit external accounts).
+  "GET cases/:id/checks": "view-internal",
+  "GET projects/:id/checks": "view-internal",
 };
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {
   const seen: string[] = [];
-  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes]) {
+  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes, ...reviewRoutes]) {
     const path = sample(pattern);
     const name = method + " " + path.replaceAll("00000000-0000-4000-8000-000000000000", ":id").replace(/RUN-\w+-\w+/, "RUN");
     const need = needOf(method, path);

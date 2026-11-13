@@ -380,6 +380,16 @@ The upload goes to a sandboxed Node worker (`--permission`, read access only to 
 upload, row, column and field limits, no formulas). The whole file is imported in one transaction: one
 invalid case leaves nothing imported.
 
+### Case checks
+
+`GET cases/:id/checks` and `GET projects/:id/checks` (`view-internal`) score a case against 16 checks
+(structure, business, flow, coverage, automation) computed on read by `packages/core/src/case-checks.ts`, a
+browser-safe module with no imports beyond `case-rules.ts` and `case-similarity.ts` ([ADR 0046](adr/0046-case-checks-are-computed-on-read-by-one-browser-safe-module-and-never-stored.md)).
+`case-review.ts` loads one scope with a fixed number of queries, writes nothing and stores no result.
+Heuristic checks answer `flag`, never block; hints name step and line numbers and mask credential-like
+values. Work per request is bounded: number tokens of requirement text are indexed once, and the
+duplicate check compares at most 50 same-requirement candidates per case.
+
 ### Shared folder (local mode)
 
 Testers on separate installs share cases and requirements through a folder they already share: a folder in the

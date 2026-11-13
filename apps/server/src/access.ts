@@ -86,6 +86,9 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", new RegExp(`^${P}/documents/previews/${ID}/confirm$`), "cases.write"],
   ["GET", new RegExp(`^${P}/documents$`), "view-internal"],
   ["GET", new RegExp(`^requirements/${ID}$`), "view-internal"],
+  // TB-061: the automatic case review reads requirement text and other cases; internal members only, before the "view" rules below.
+  ["GET", new RegExp(`^cases/${ID}/checks$`), "view-internal"],
+  ["GET", new RegExp(`^${P}/checks$`), "view-internal"],
   ["POST", new RegExp(`^${P}/(plans|cycles)$`), "manual.execute"],
   ["DELETE", new RegExp(`^(plans|cycles)/${ID}$`), "manual.execute"],
   ["POST", new RegExp(`^cycles/${ID}/(results|close)$`), "manual.execute"],

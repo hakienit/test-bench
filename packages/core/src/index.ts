@@ -8,6 +8,8 @@ export * from "./runs.ts";
 export * from "./suites.ts";
 export { importLegacyState, parseEnvFile } from "./legacy.ts";
 export * from "./cases.ts";
+export * from "./case-checks.ts";
+export * from "./case-review.ts";
 export * from "./documents.ts";
 export * from "./cycles.ts";
 export * from "./quality.ts";

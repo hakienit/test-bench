@@ -77,6 +77,7 @@ export const HELP_TEXTS = {
   "manual.evidence": "Screenshots and files that show what you saw while testing this case. They stay with the case in this cycle and show in its report.",
   "manual.includeDrafts": "Draft cases are still being written. Leave this off to run only cases that are ready; deprecated cases are never included.",
   "manual.assign": "Pick a project member who may run manual tests. Their name shows on each case you assign, and they can filter the list to their own cases.",
+  "case.review": "Automatic checks of how well this case is written. They read the case and never change it. A flag is a hint to look again; it lowers the score like an unmet check, and a person decides.",
   "members.add.role": "The role decides what this person may change in the project. Every role can view the project.",
   "documents.page": "Load a requirements document. You check the keys and titles first; nothing is saved until you confirm. Each section becomes one requirement.",
   "documents.prefix": "Starts the key of every section that has no ID of its own, for example REQ gives REQ-3.4. The file name suggests one.",

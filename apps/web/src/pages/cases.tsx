@@ -15,6 +15,10 @@ import {
   SegmentedControl,
   Select,
   StatusIcon,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   TextField,
 } from "@test-bench/ui";
 import { dashboardApi, errorMessage, runsApi, type CatalogEntry } from "../api";
@@ -28,6 +32,7 @@ import { ago, runTag } from "../run-ui";
 import { environmentName, needsConfirmation, ProductionConfirm } from "../production-confirm";
 import { AutomatedSummary, StepStatus, storedSteps, useCaseAutomated } from "./case-automated";
 import { CaseDialog, Requirements, TraceabilityView } from "./case-forms";
+import { CaseReview } from "./case-review";
 import { OfflineBanner, useShareStatus } from "./share";
 import { LineBlock } from "./step-table";
 
@@ -422,7 +427,8 @@ function CaseDrawer({
   const [confirming, setConfirming] = useState<string | null>(null);
   const automated = useCaseAutomated(item?.id);
   const automatedSteps = storedSteps(automated.data);
-  useEffect(() => setMessage(undefined), [openKey]);
+  const [tab, setTab] = useState("details");
+  useEffect(() => (setMessage(undefined), setTab("details")), [openKey]);
   const suite = entry && suites.data?.find((candidate) => candidate.kind === "playwright" && candidate.name === entry.suite);
   const runnable = suite && /^[A-Z][A-Z0-9]{0,9}(?:-[A-Z0-9]{1,12}){0,2}[a-z]?$/.test(entry!.key);
   const [tone, word] = entry ? lastResult(entry) : (["neutral", ""] as [BadgeTone, string]);
@@ -433,214 +439,225 @@ function CaseDrawer({
     <Dialog title={openKey ?? "Case"} placement="drawer" isOpen={isOpen} onOpenChange={(value) => !value && onClose()}>
       {missing && <p>No case {openKey} in this project.</p>}
       {entry && (
-        <div className="flex flex-col gap-3 text-xs text-fg">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone={tone}>
-              Last: {word}
-              {entry.latestAt ? " · " + ago(entry.latestAt) : ""}
-            </Badge>
-            {entry.manual && <Badge tone="neutral">Manual: {entry.manual.status}</Badge>}
-            <ShareMarks mark={mark} />
-            {mark?.state === "conflict" && (
-              <a href={href("projects/" + projectId, { tab: "share" })} className="font-bold text-accent-fg hover:underline">
-                Resolve
-              </a>
-            )}
-          </div>
-          <h3 className="text-[15px] leading-snug font-extrabold text-heading">{entry.title}</h3>
-          <dl className="grid grid-cols-[96px_1fr] gap-x-2.5 gap-y-1">
-            <dt className="text-fg-muted">Module</dt>
-            <dd>{module(entry)}</dd>
-            <dt className="text-fg-muted">Owner</dt>
-            <dd>{entry.owner || "Nobody yet"}</dd>
-            <dt className="text-fg-muted">Type</dt>
-            <dd>
-              {typeLabel(entry)}
-              {entry.suite ? ` (${entry.suite})` : ""}
-            </dd>
-            {item && (
-              <>
-                <dt className="text-fg-muted">Priority</dt>
-                <dd>{item.priority}</dd>
-                <dt className="text-fg-muted">Version</dt>
-                <dd>
-                  v{item.version} · {item.status}
-                </dd>
-                {item.updatedBy && (
-                  <>
-                    <dt className="text-fg-muted">Last change by</dt>
-                    <dd>{item.updatedBy}</dd>
-                  </>
-                )}
-                <dt className="text-fg-muted">Execution</dt>
-                <dd>
-                  {EXECUTION_TYPES.find((type) => type.id === item.executionType)?.label ?? item.executionType}
-                  {item.estimateMinutes ? ` · ${item.estimateMinutes} min` : ""}
-                </dd>
-                {item.automation && (
-                  <>
-                    <dt className="text-fg-muted">Automation</dt>
-                    <dd className="[overflow-wrap:anywhere]">
-                      <span className="font-mono text-[11px]">{item.automation.specFile}</span>
-                      <span className="block">{item.automation.testTitle}</span>
-                      {item.automation.commit && <span className="block font-mono text-[11px] text-fg-muted">{item.automation.commit}</span>}
-                      {item.automation.forVersion < item.version && (
-                        <span className="block text-warning-fg">{`Automation written for v${item.automation.forVersion}, case is v${item.version}`}</span>
-                      )}
-                    </dd>
-                  </>
-                )}
-              </>
-            )}
-            {entry.file && (
-              <>
-                <dt className="text-fg-muted">Spec</dt>
-                <dd className="font-mono text-[11px] [overflow-wrap:anywhere]">{entry.file}</dd>
-              </>
-            )}
-            {item?.requirementKeys.length ? (
-              <>
-                <dt className="text-fg-muted">Requirements</dt>
-                <dd>{item.requirementKeys.join(", ")}</dd>
-              </>
-            ) : null}
-            {item?.riskKeys.length ? (
-              <>
-                <dt className="text-fg-muted">Risks</dt>
-                <dd>{item.riskKeys.join(", ")}</dd>
-              </>
-            ) : null}
-          </dl>
-          {item?.objective ? (
-            <>
-              <SectionLabel>Objective</SectionLabel>
-              <p className="whitespace-pre-line [overflow-wrap:anywhere]">{item.objective}</p>
-            </>
-          ) : null}
-          {item?.preconditions.length ? (
-            <>
-              <SectionLabel>Precondition</SectionLabel>
-              <ul className="list-disc pl-4">
-                {item.preconditions.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            </>
-          ) : null}
-          {item && <LineBlock title="Test data" lines={item.testData} />}
-          <SectionLabel>Steps</SectionLabel>
-          {item?.steps.length ? (
-            <ol>
-              {item.steps.map((step) => (
-                <li key={step.number} className="flex items-start gap-2.5 py-1.5">
-                  <span aria-hidden="true" className="inline-grid size-5 shrink-0 place-items-center rounded-full bg-surface-muted text-[11px] font-extrabold text-fg-muted">
-                    {step.number}
-                  </span>
-                  <span className="min-w-0 [overflow-wrap:anywhere]">
-                    <b>{step.action}</b>
-                    {step.data && <span className="block text-fg-muted">Test data: {step.data}</span>}
-                    <span className="block text-fg-muted">Expected: {step.expected}</span>
-                  </span>
-                  <StepStatus step={automatedSteps.get(step.number)} />
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <p className="text-fg-muted">{entry.source === "auto" ? "Automated only: the steps live in the spec file." : "No steps written yet."}</p>
-          )}
-          <AutomatedSummary result={automated.data} error={automated.error} version={item?.version} stepNumbers={item?.steps.map((step) => step.number) ?? []} />
-          {item && <LineBlock title="Postconditions" lines={item.postconditions} />}
-          <SectionLabel>Last 10 runs · oldest → newest</SectionLabel>
-          {entry.history.length ? (
-            <>
-              <HistoryStrip label={`Last ${entry.history.length} runs`} items={strip(entry)} />
-              <p className="text-[11px] text-fg-muted">
-                {flips} flip{flips === 1 ? "" : "s"} in {entry.history.length}
-                {isFlaky(entry) ? ", flaky (2 or more flips, or a pass on retry)" : ", not flaky"}
-                {entry.latestRunId && (
-                  <>
-                    {" · "}
-                    <a href={href("runs/" + entry.latestRunId)} className="font-bold text-accent-fg hover:underline">
-                      latest run {runTag(entry.latestRunId)}
-                    </a>
-                  </>
-                )}
-              </p>
-            </>
-          ) : (
-            <p className="text-fg-muted">Never run by a suite.</p>
-          )}
-          {message && (
-            <p role={message.ok ? "status" : "alert"} className={message.ok ? "text-success-fg" : "text-danger-fg"}>
-              {message.text}{" "}
-              {message.runId && (
-                <a href={href("runs/" + message.runId)} className="font-bold underline">
-                  Open run
+        <Tabs selectedKey={tab} onSelectionChange={(key) => setTab(String(key))}>
+          <TabList aria-label="Case sections">
+            <Tab id="details">Details</Tab>
+            {item && <Tab id="review">Review</Tab>}
+          </TabList>
+          <TabPanel id="details" className="flex flex-col gap-3 text-xs text-fg">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={tone}>
+                Last: {word}
+                {entry.latestAt ? " · " + ago(entry.latestAt) : ""}
+              </Badge>
+              {entry.manual && <Badge tone="neutral">Manual: {entry.manual.status}</Badge>}
+              <ShareMarks mark={mark} />
+              {mark?.state === "conflict" && (
+                <a href={href("projects/" + projectId, { tab: "share" })} className="font-bold text-accent-fg hover:underline">
+                  Resolve
                 </a>
               )}
-            </p>
-          )}
-          <div className="mt-1 flex flex-wrap gap-2">
-            {runnable && can(projectId, "runs.start") && (
+            </div>
+            <h3 className="text-[15px] leading-snug font-extrabold text-heading">{entry.title}</h3>
+            <dl className="grid grid-cols-[96px_1fr] gap-x-2.5 gap-y-1">
+              <dt className="text-fg-muted">Module</dt>
+              <dd>{module(entry)}</dd>
+              <dt className="text-fg-muted">Owner</dt>
+              <dd>{entry.owner || "Nobody yet"}</dd>
+              <dt className="text-fg-muted">Type</dt>
+              <dd>
+                {typeLabel(entry)}
+                {entry.suite ? ` (${entry.suite})` : ""}
+              </dd>
+              {item && (
+                <>
+                  <dt className="text-fg-muted">Priority</dt>
+                  <dd>{item.priority}</dd>
+                  <dt className="text-fg-muted">Version</dt>
+                  <dd>
+                    v{item.version} · {item.status}
+                  </dd>
+                  {item.updatedBy && (
+                    <>
+                      <dt className="text-fg-muted">Last change by</dt>
+                      <dd>{item.updatedBy}</dd>
+                    </>
+                  )}
+                  <dt className="text-fg-muted">Execution</dt>
+                  <dd>
+                    {EXECUTION_TYPES.find((type) => type.id === item.executionType)?.label ?? item.executionType}
+                    {item.estimateMinutes ? ` · ${item.estimateMinutes} min` : ""}
+                  </dd>
+                  {item.automation && (
+                    <>
+                      <dt className="text-fg-muted">Automation</dt>
+                      <dd className="[overflow-wrap:anywhere]">
+                        <span className="font-mono text-[11px]">{item.automation.specFile}</span>
+                        <span className="block">{item.automation.testTitle}</span>
+                        {item.automation.commit && <span className="block font-mono text-[11px] text-fg-muted">{item.automation.commit}</span>}
+                        {item.automation.forVersion < item.version && (
+                          <span className="block text-warning-fg">{`Automation written for v${item.automation.forVersion}, case is v${item.version}`}</span>
+                        )}
+                      </dd>
+                    </>
+                  )}
+                </>
+              )}
+              {entry.file && (
+                <>
+                  <dt className="text-fg-muted">Spec</dt>
+                  <dd className="font-mono text-[11px] [overflow-wrap:anywhere]">{entry.file}</dd>
+                </>
+              )}
+              {item?.requirementKeys.length ? (
+                <>
+                  <dt className="text-fg-muted">Requirements</dt>
+                  <dd>{item.requirementKeys.join(", ")}</dd>
+                </>
+              ) : null}
+              {item?.riskKeys.length ? (
+                <>
+                  <dt className="text-fg-muted">Risks</dt>
+                  <dd>{item.riskKeys.join(", ")}</dd>
+                </>
+              ) : null}
+            </dl>
+            {item?.objective ? (
+              <>
+                <SectionLabel>Objective</SectionLabel>
+                <p className="whitespace-pre-line [overflow-wrap:anywhere]">{item.objective}</p>
+              </>
+            ) : null}
+            {item?.preconditions.length ? (
+              <>
+                <SectionLabel>Precondition</SectionLabel>
+                <ul className="list-disc pl-4">
+                  {item.preconditions.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+            {item && <LineBlock title="Test data" lines={item.testData} />}
+            <SectionLabel>Steps</SectionLabel>
+            {item?.steps.length ? (
+              <ol>
+                {item.steps.map((step) => (
+                  <li key={step.number} className="flex items-start gap-2.5 py-1.5">
+                    <span aria-hidden="true" className="inline-grid size-5 shrink-0 place-items-center rounded-full bg-surface-muted text-[11px] font-extrabold text-fg-muted">
+                      {step.number}
+                    </span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      <b>{step.action}</b>
+                      {step.data && <span className="block text-fg-muted">Test data: {step.data}</span>}
+                      <span className="block text-fg-muted">Expected: {step.expected}</span>
+                    </span>
+                    <StepStatus step={automatedSteps.get(step.number)} />
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="text-fg-muted">{entry.source === "auto" ? "Automated only: the steps live in the spec file." : "No steps written yet."}</p>
+            )}
+            <AutomatedSummary result={automated.data} error={automated.error} version={item?.version} stepNumbers={item?.steps.map((step) => step.number) ?? []} />
+            {item && <LineBlock title="Postconditions" lines={item.postconditions} />}
+            <SectionLabel>Last 10 runs · oldest → newest</SectionLabel>
+            {entry.history.length ? (
+              <>
+                <HistoryStrip label={`Last ${entry.history.length} runs`} items={strip(entry)} />
+                <p className="text-[11px] text-fg-muted">
+                  {flips} flip{flips === 1 ? "" : "s"} in {entry.history.length}
+                  {isFlaky(entry) ? ", flaky (2 or more flips, or a pass on retry)" : ", not flaky"}
+                  {entry.latestRunId && (
+                    <>
+                      {" · "}
+                      <a href={href("runs/" + entry.latestRunId)} className="font-bold text-accent-fg hover:underline">
+                        latest run {runTag(entry.latestRunId)}
+                      </a>
+                    </>
+                  )}
+                </p>
+              </>
+            ) : (
+              <p className="text-fg-muted">Never run by a suite.</p>
+            )}
+            {message && (
+              <p role={message.ok ? "status" : "alert"} className={message.ok ? "text-success-fg" : "text-danger-fg"}>
+                {message.text}{" "}
+                {message.runId && (
+                  <a href={href("runs/" + message.runId)} className="font-bold underline">
+                    Open run
+                  </a>
+                )}
+              </p>
+            )}
+            <div className="mt-1 flex flex-wrap gap-2">
+              {runnable && can(projectId, "runs.start") && (
+                <Button
+                  onPress={() =>
+                    runsApi.start(suite!.id, { caseIds: [entry.key] }).then(queued, async (error) => {
+                      // A production environment answers 409; ask for its name, then start again with the confirmation.
+                      // The 409 carries no ID: the retry confirms with the suite's environment.
+                      const name = needsConfirmation(error) ? await environmentName(projectId, suite!.environmentId) : null;
+                      if (name === null) setMessage({ ok: false, text: errorMessage(error, hosted) });
+                      else setConfirming(name);
+                    })
+                  }
+                >
+                  <Play aria-hidden="true" />
+                  Run this case
+                </Button>
+              )}
+              {item && can(projectId, "cases.write") && (
+                <Button variant="secondary" onPress={() => onEdit(item)}>
+                  <Pencil aria-hidden="true" />
+                  Edit
+                </Button>
+              )}
               <Button
-                onPress={() =>
-                  runsApi.start(suite!.id, { caseIds: [entry.key] }).then(queued, async (error) => {
-                    // A production environment answers 409; ask for its name, then start again with the confirmation.
-                    // The 409 carries no ID: the retry confirms with the suite's environment.
-                    const name = needsConfirmation(error) ? await environmentName(projectId, suite!.environmentId) : null;
-                    if (name === null) setMessage({ ok: false, text: errorMessage(error, hosted) });
-                    else setConfirming(name);
-                  })
-                }
+                variant="secondary"
+                onPress={() => void navigator.clipboard?.writeText(brief(entry, item)).then(() => setMessage({ ok: true, text: "Copied the agent brief." }))}
               >
-                <Play aria-hidden="true" />
-                Run this case
+                <Copy aria-hidden="true" />
+                Copy agent brief
               </Button>
-            )}
-            {item && can(projectId, "cases.write") && (
-              <Button variant="secondary" onPress={() => onEdit(item)}>
-                <Pencil aria-hidden="true" />
-                Edit
-              </Button>
-            )}
-            <Button
-              variant="secondary"
-              onPress={() => void navigator.clipboard?.writeText(brief(entry, item)).then(() => setMessage({ ok: true, text: "Copied the agent brief." }))}
-            >
-              <Copy aria-hidden="true" />
-              Copy agent brief
-            </Button>
-            {item && (
-              <LinkButton variant="secondary" href={href("manual")}>
-                Open in Manual QC
-              </LinkButton>
-            )}
-            {item && can(projectId, "cases.write") && (
-              <Button variant="ghost" onPress={() => setDeleting(true)}>
-                <Trash2 aria-hidden="true" />
-                Delete
-              </Button>
-            )}
-          </div>
-          <ProductionConfirm
-            environment={confirming}
-            title="Run on production?"
-            confirmLabel="Run this case"
-            onConfirm={() => runsApi.start(suite!.id, { caseIds: [entry.key], confirmProduction: suite!.environmentId ?? undefined }).then(queued)}
-            onClose={() => setConfirming(null)}
-          />
-          <ConfirmDialog
-            title={"Delete " + entry.key + "?"}
-            body="Its versions are deleted too. A case that is in a cycle cannot be deleted; mark it deprecated instead."
-            confirmLabel="Delete"
-            isOpen={deleting}
-            onOpenChange={setDeleting}
-            onConfirm={async () => {
-              await testApi.deleteCase(item!.id);
-              onDeleted();
-            }}
-          />
-        </div>
+              {item && (
+                <LinkButton variant="secondary" href={href("manual")}>
+                  Open in Manual QC
+                </LinkButton>
+              )}
+              {item && can(projectId, "cases.write") && (
+                <Button variant="ghost" onPress={() => setDeleting(true)}>
+                  <Trash2 aria-hidden="true" />
+                  Delete
+                </Button>
+              )}
+            </div>
+            <ProductionConfirm
+              environment={confirming}
+              title="Run on production?"
+              confirmLabel="Run this case"
+              onConfirm={() => runsApi.start(suite!.id, { caseIds: [entry.key], confirmProduction: suite!.environmentId ?? undefined }).then(queued)}
+              onClose={() => setConfirming(null)}
+            />
+            <ConfirmDialog
+              title={"Delete " + entry.key + "?"}
+              body="Its versions are deleted too. A case that is in a cycle cannot be deleted; mark it deprecated instead."
+              confirmLabel="Delete"
+              isOpen={deleting}
+              onOpenChange={setDeleting}
+              onConfirm={async () => {
+                await testApi.deleteCase(item!.id);
+                onDeleted();
+              }}
+            />
+          </TabPanel>
+          {item && (
+            <TabPanel id="review">
+              <CaseReview key={item.id + "-" + item.version} caseId={item.id} version={item.version} />
+            </TabPanel>
+          )}
+        </Tabs>
       )}
     </Dialog>
   );

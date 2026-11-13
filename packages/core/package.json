@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./case-rules": "./src/case-rules.ts"
+    "./case-rules": "./src/case-rules.ts",
+    "./case-checks": "./src/case-checks.ts",
+    "./case-similarity": "./src/case-similarity.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

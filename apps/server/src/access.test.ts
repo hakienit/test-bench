@@ -112,6 +112,10 @@ const EXPECTED: Record<string, string> = {
   "POST projects/:id/documents/previews/:id/confirm": "cases.write",
   "GET projects/:id/documents": "view-internal",
   "GET requirements/:id": "view-internal",
+  // TB-058b: generating cases from a document and reading its proposals follow ai.use (the generic project-read rule would let any member, external accounts included, read proposals).
+  "POST projects/:id/generations": "ai.use",
+  "POST projects/:id/generations/estimate": "ai.use",
+  "GET projects/:id/proposals": "ai.use",
   // TB-061a: the automatic case review reads case text and requirement text, so it is internal only (the generic `view` rules would admit external accounts).
   "GET cases/:id/checks": "view-internal",
   "GET projects/:id/checks": "view-internal",

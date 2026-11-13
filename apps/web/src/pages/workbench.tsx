@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
-import { FileUp, ShieldCheck, Sparkles } from "lucide-react";
+import { FileText, FileUp, ShieldCheck, Sparkles } from "lucide-react";
 import {
   Badge,
   type BadgeTone,
@@ -25,6 +25,7 @@ import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href, navigate } from "../router";
 import { ago, usePolling } from "../run-ui";
+import { GeneratePage } from "./generate";
 import { JobPage } from "./job";
 
 export const JOB_STATUS: Record<JobStatus, [BadgeTone, string]> = {
@@ -42,10 +43,11 @@ export const JOB_STATUS: Record<JobStatus, [BadgeTone, string]> = {
 const CODE_JOBS_WARNING =
   "Code jobs let an AI change files in a worktree and run your suite on them. They have known isolation risks that are not fixed in this version; turn them on only for repositories and models you trust.";
 
-/** `#/ai/new`, `#/ai/drafts` and `#/ai/jobs/:id` (older `#workbench/:id` links too). */
+/** `#/ai/new`, `#/ai/drafts`, `#/ai/generate` and `#/ai/jobs/:id` (older `#workbench/:id` links too). */
 export function WorkbenchPage({ view, jobId }: { view?: string; jobId?: string }) {
   const { projectId } = useProject();
   if (jobId) return <JobPage jobId={jobId} />;
+  if (view === "generate") return <GeneratePage />;
   if (!projectId)
     return (
       <>
@@ -204,14 +206,20 @@ function FeedIdea({ projectId }: { projectId: string }) {
         title="Feed idea"
         description="AI proposes; you decide. Text jobs return drafts, code jobs work in their own worktree and stop at the review gate."
         actions={
-          settings.data &&
-          (canChangeAi ? (
-            <Switch className="h-8" isSelected={settings.data.enabled} onChange={(enabled) => agentApi.setSettings({ enabled }).then(settings.reload, (error) => setNotice(errorMessage(error)))}>
-              AI enabled
-            </Switch>
-          ) : (
-            <span className="text-xs text-fg-muted">AI enabled: {settings.data.enabled ? "On" : "Off"}</span>
-          ))
+          <>
+            <LinkButton variant="secondary" href={href("ai/generate")}>
+              <FileText aria-hidden="true" />
+              Generate from a document
+            </LinkButton>
+            {settings.data &&
+              (canChangeAi ? (
+                <Switch className="h-8" isSelected={settings.data.enabled} onChange={(enabled) => agentApi.setSettings({ enabled }).then(settings.reload, (error) => setNotice(errorMessage(error)))}>
+                  AI enabled
+                </Switch>
+              ) : (
+                <span className="text-xs text-fg-muted">AI enabled: {settings.data.enabled ? "On" : "Off"}</span>
+              ))}
+          </>
         }
       />
       {notice && (
@@ -225,7 +233,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-1.5 text-xs font-semibold text-fg">What should the agent do?</legend>
               <div className="grid gap-2 md:grid-cols-2">
-                {SCENARIOS.map((item) => {
+                {SCENARIOS.filter((item) => item.id !== "cases-from-documents").map((item) => {
                   const off = item.capability === "write" && codeOff;
                   return (
                     <label

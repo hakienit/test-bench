@@ -519,6 +519,30 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE requirements ADD COLUMN body TEXT NOT NULL DEFAULT '';
   CREATE INDEX requirements_document ON requirements (document_id);
   `,
+  // Case proposals (TB-058, ADR 0040): one row per proposal a document generation kept, never a case until a person
+  // accepts it; the content (`data`) is nulled once decided, the title hash stays so a rejection is remembered. Status and
+  // flags are checked in code. A deleted job or case leaves the row (SET NULL); a deleted requirement or project removes it.
+  // The job and case indexes serve the foreign keys' SET NULL lookups and the per-job list.
+  `
+  CREATE TABLE case_proposals (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    job_id TEXT REFERENCES agent_jobs(id) ON DELETE SET NULL,
+    requirement_id TEXT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    technique TEXT NOT NULL,
+    title_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    data TEXT,
+    flags TEXT NOT NULL DEFAULT '[]',
+    case_id TEXT REFERENCES cases(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+  );
+  CREATE INDEX case_proposals_queue ON case_proposals (project_id, status, requirement_id);
+  CREATE INDEX case_proposals_seen ON case_proposals (requirement_id, title_hash);
+  CREATE INDEX case_proposals_job ON case_proposals (job_id);
+  CREATE INDEX case_proposals_case ON case_proposals (case_id);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

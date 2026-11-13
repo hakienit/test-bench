@@ -18,6 +18,8 @@ export interface AgentRequest {
   signal: AbortSignal;
   /** Claude Code streams every event, so its tool calls can be read (the escape probe); output is larger. */
   trace?: boolean;
+  /** Where the job's scratch folder (and a text job's empty working folder) is made; the OS temp folder when unset. */
+  scratchRoot?: string;
 }
 
 export interface AgentResult {
@@ -30,7 +32,14 @@ export interface AgentResult {
   tools: string[];
 }
 
-export class AgentError extends Error {}
+export class AgentError extends Error {
+  /** What the CLI reported as spent before it failed (Claude Code's total_cost_usd); 0 when unknown. */
+  readonly costUsd: number;
+  constructor(code: string, costUsd = 0) {
+    super(code);
+    this.costUsd = costUsd;
+  }
+}
 
 const MAX_OUTPUT = 8 * 1024 * 1024;
 // Claude Code sandbox: no command may leave it and the network allowlist is empty.
@@ -56,7 +65,8 @@ function killTree(child: ChildProcess) {
   }
 }
 
-function args(request: AgentRequest, files: { schema: string; answer: string }, capability: Capability): string[] {
+/** The CLI arguments of a job, after its command; exported for the exact-list test of a text job (TB-058 criterion 36). */
+export function agentArgs(request: AgentRequest, files: { schema: string; answer: string }, capability: Capability): string[] {
   const model = request.model ? ["--model", request.model] : [];
   if (request.provider.agent === "claude") {
     // No settings files at all: a worktree's .claude/settings.json is agent-writable and its hooks run outside the sandbox.
@@ -100,7 +110,8 @@ function args(request: AgentRequest, files: { schema: string; answer: string }, 
 export async function runAgent(request: AgentRequest): Promise<AgentResult> {
   const command = request.provider.command;
   if (!command) throw new AgentError("agent-not-installed");
-  const scratch = await mkdtemp(join(tmpdir(), "tb-agent-"));
+  if (request.scratchRoot) await mkdir(request.scratchRoot, { recursive: true });
+  const scratch = await mkdtemp(join(request.scratchRoot ?? tmpdir(), "tb-agent-"));
   const files = { schema: join(scratch, "schema.json"), answer: join(scratch, "answer.txt") };
   try {
     await writeFile(files.schema, JSON.stringify(request.schema ?? {}), { mode: 0o600 });
@@ -111,7 +122,7 @@ export async function runAgent(request: AgentRequest): Promise<AgentResult> {
     const env = { ...safeEnvironment(process.env), TEST_BENCH_AGENT_CAPABILITY: capability };
     if (request.signal.aborted) throw new AgentError("agent-cancelled");
     const stdout = await new Promise<string>((resolve, reject) => {
-      const child = spawn(command[0]!, [...command.slice(1), ...args(request, files, capability)], {
+      const child = spawn(command[0]!, [...command.slice(1), ...agentArgs(request, files, capability)], {
         cwd,
         env,
         shell: false,
@@ -202,11 +213,12 @@ async function parse(request: AgentRequest, stdout: string, answerFile: string):
     } catch {
       throw new AgentError("agent-output-invalid");
     }
-    if (result.is_error) throw new AgentError(result.subtype === "error_max_budget_usd" ? "agent-budget-exceeded" : "agent-failed");
-    const costUsd = typeof result.total_cost_usd === "number" ? result.total_cost_usd : 0;
+    // Read first: a failed or budget-stopped call has spent money too, and the job's budget counts it.
+    const costUsd = typeof result.total_cost_usd === "number" && Number.isFinite(result.total_cost_usd) && result.total_cost_usd > 0 ? result.total_cost_usd : 0;
+    if (result.is_error) throw new AgentError(result.subtype === "error_max_budget_usd" ? "agent-budget-exceeded" : "agent-failed", costUsd);
     const denials = Array.isArray(result.permission_denials) ? result.permission_denials.length : 0;
     if (capability === "text") {
-      if (result.structured_output === undefined) throw new AgentError("agent-output-invalid");
+      if (result.structured_output === undefined) throw new AgentError("agent-output-invalid", costUsd);
       return { output: result.structured_output, costUsd, summary: "", denials, tools };
     }
     return { output: null, costUsd, summary: String(result.result ?? "").slice(0, 4000), denials, tools };

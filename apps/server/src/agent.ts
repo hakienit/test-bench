@@ -1,3 +1,4 @@
+import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   addJobEvent,
@@ -61,6 +62,7 @@ import {
   worktreeDiff,
 } from "@test-bench/agent";
 import type { Vault } from "@test-bench/vault";
+import { Generations } from "./generation.ts";
 import { HttpError } from "./http.ts";
 import type { RunManager } from "./runs.ts";
 
@@ -90,6 +92,8 @@ export class AgentManager {
   private cached: { at: number; providers: Provider[] } | null = null;
   /** Tests replace provider detection. */
   providerSource: () => Promise<Provider[]>;
+  /** Document generations (TB-058b): their own start path, run as jobs of this manager. */
+  readonly generations: Generations;
 
   constructor(db: Db, vault: Vault, runs: RunManager, dataDir: string) {
     this.db = db;
@@ -97,6 +101,13 @@ export class AgentManager {
     this.runs = runs;
     this.dataDir = dataDir;
     this.providerSource = () => detectProviders(this.db);
+    this.generations = new Generations(db, this);
+    // Text jobs work in `<data>/tmp/tb-agent-*` (ADR 0040); folders left by a process that died go before any job starts.
+    try {
+      for (const name of readdirSync(this.scratchRoot)) if (name.startsWith("tb-agent-")) rmSync(join(this.scratchRoot, name), { recursive: true, force: true });
+    } catch {
+      // No tmp folder yet.
+    }
     // Jobs cut off by a restart cannot resume; a cut-off rework keeps the reviewed change, as a failed rework does.
     db.prepare("UPDATE agent_jobs SET status = 'review', error_code = 'server-restarted' WHERE status = 'running' AND worktree IS NOT NULL AND output IS NOT NULL").run();
     db.prepare("UPDATE agent_jobs SET status = 'failed', error_code = 'server-restarted' WHERE status = 'running'").run();
@@ -142,7 +153,8 @@ export class AgentManager {
     if (this.active.size >= MAX_ACTIVE) throw new InputError("ai", "agent-busy");
     const scenario = input.scenario as ScenarioId;
     const definition = SCENARIO_DEFINITIONS[scenario];
-    if (!definition) throw new InputError("scenario", "invalid");
+    // Document generations start through their own routes (redaction, calls, the documents switch).
+    if (!definition || scenario === "cases-from-documents") throw new InputError("scenario", "invalid");
     if (definition.capability === "write" && !codeJobsAllowed(this.db)) throw new InputError("scenario", "code-jobs-off");
     const agent = input.agent === "codex" || input.agent === "claude" ? input.agent : undefined;
     const provider = chooseProvider(await this.providers(), definition.capability, agent, toolIsolationAllowed(this.db));
@@ -183,6 +195,25 @@ export class AgentManager {
     this.active.set(job.id, controller);
     void this.execute(job, provider, controller.signal).finally(() => this.active.delete(job.id));
     return job;
+  }
+
+  /** Where text jobs make their scratch and empty working folders: inside the data directory, not the OS temp folder. */
+  get scratchRoot() {
+    return join(this.dataDir, "tmp");
+  }
+
+  /** Whether another agent may start now (at most MAX_ACTIVE at once). */
+  hasRoom() {
+    return this.active.size < MAX_ACTIVE;
+  }
+
+  /** Runs a job started elsewhere (document generation) as one of this manager's: it counts toward MAX_ACTIVE; cancel and stop abort it. */
+  track(id: string, work: (signal: AbortSignal) => Promise<void>) {
+    const controller = new AbortController();
+    this.active.set(id, controller);
+    void work(controller.signal)
+      .catch(() => undefined)
+      .finally(() => this.active.delete(id));
   }
 
   /** IDs of the jobs whose agent is running in this process. */
@@ -270,6 +301,9 @@ export class AgentManager {
           instructions: typeof input.instructions === "string" ? input.instructions.slice(0, 4000) : "",
         });
       }
+      case "cases-from-documents":
+        // Built per call by generation.ts; `start` refuses this scenario, so no job of it reaches here.
+        throw new InputError("scenario", "invalid");
     }
   }
 
@@ -285,7 +319,7 @@ export class AgentManager {
           : "");
       addJobEvent(this.db, job.id, "agent-started", { provider: provider.id });
       if (definition.capability === "text") {
-        const result = await runAgent({ provider, prompt, schema: definition.schema, model: job.model || undefined, budgetUsd: Number(job.input.budgetUsd), signal });
+        const result = await runAgent({ provider, prompt, schema: definition.schema, model: job.model || undefined, budgetUsd: Number(job.input.budgetUsd), signal, scratchRoot: this.scratchRoot });
         updateJob(this.db, job.id, { status: "review", output: result.output as Record<string, unknown>, costUsd: result.costUsd });
         addJobEvent(this.db, job.id, "proposal-ready", { costUsd: result.costUsd });
         return;
@@ -350,7 +384,8 @@ export class AgentManager {
   /** Text jobs: creates the chosen proposed cases (marked AI) and closes the job. */
   accept(id: string, indexes: unknown): { created: string[]; failed: Array<{ key: string; code: string }> } {
     const job = getJob(this.db, id);
-    if (job.status !== "review" || SCENARIO_DEFINITIONS[job.scenario].capability !== "text") throw new InputError("job", "wrong-state");
+    // Document proposals are decided one by one (058c), never as a whole job.
+    if (job.status !== "review" || SCENARIO_DEFINITIONS[job.scenario].capability !== "text" || job.scenario === "cases-from-documents") throw new InputError("job", "wrong-state");
     // Each proposal travels with the requirement keys of its job (or gap): the model's own keys are not used.
     const jobKeys = Array.isArray(job.input.requirementKeys) ? job.input.requirementKeys.map(String) : [];
     const proposals: Array<{ proposal: Record<string, unknown>; requirementKeys: string[] }> =
@@ -383,7 +418,8 @@ export class AgentManager {
   /** Also discards a failed or cancelled write job, so its worktree and agent branch do not stay behind. */
   async reject(id: string) {
     const job = getJob(this.db, id);
-    if (!["review", "accepted"].includes(job.status) && !(["failed", "cancelled"].includes(job.status) && job.worktree)) throw new InputError("job", "wrong-state");
+    if (job.scenario === "cases-from-documents" || (!["review", "accepted"].includes(job.status) && !(["failed", "cancelled"].includes(job.status) && job.worktree)))
+      throw new InputError("job", "wrong-state");
     this.assertWorktreeIdle(job);
     this.busy.add(id);
     try {
@@ -592,7 +628,7 @@ export class AgentManager {
   /** Marks a text job without proposals to create (triage) as reviewed. */
   acknowledge(id: string) {
     const job = getJob(this.db, id);
-    if (job.status !== "review") throw new InputError("job", "wrong-state");
+    if (job.status !== "review" || job.scenario === "cases-from-documents") throw new InputError("job", "wrong-state");
     updateJob(this.db, id, { status: "accepted" });
     addJobEvent(this.db, id, "acknowledged");
     return getJob(this.db, id);

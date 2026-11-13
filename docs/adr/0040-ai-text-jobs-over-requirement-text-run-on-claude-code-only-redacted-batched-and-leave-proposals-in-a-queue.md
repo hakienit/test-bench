@@ -49,6 +49,9 @@ and may use Codex. `scenarios.ts` breaks up `</data` but not `<data name=`. The 
 - Security: the Claude CLI's tool switch remains the boundary for text jobs (as today); the working folder now sits
   inside the data directory, so a CLI that ignored `--tools ""` would sit next to the database. The escape probe per
   CLI version stays the guard.
+- Watch: the `unsupported` flag only checks that a proposal's basis appears in the text as sent. Text a reader cannot see
+  (white or off-page PDF text) is part of that text, so a proposal planted through it can quote it and pass unflagged;
+  the person who reviews each proposal is the control, not the flag.
 
 ## Alternatives
 - Reuse `POST projects/:id/jobs` and keep proposals in `agent_jobs.output`: no migration, but the job would hold

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { FileUp, TriangleAlert } from "lucide-react";
-import { Button, Cell, Checkbox, Column, EmptyState, PageHeader, Panel, Row, ScrollArea, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
+import { Button, Cell, Checkbox, Column, EmptyState, LinkButton, PageHeader, Panel, Row, ScrollArea, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
 import { ApiError, errorMessage, MESSAGES } from "../api";
 import { DOCUMENT_ACCEPT, documentsApi, MAX_DOCUMENT_BYTES, type Preview, type SheetPreview } from "../api-documents";
 import { type Requirement, testApi } from "../api-testing";
@@ -80,6 +80,7 @@ export function DocumentsPage() {
 function Intake({ projectId }: { projectId: string }) {
   const { can, hosted } = useMe();
   const mayWrite = can(projectId, "cases.write");
+  const mayGenerate = can(projectId, "ai.use");
   const documents = useResource(() => documentsApi.list(projectId), projectId + "-documents");
   // The keys the project already has; a row with one of them is in error.
   const requirements = useResource(() => (mayWrite ? testApi.requirements(projectId) : Promise.resolve<Requirement[]>([])), projectId + "-requirements-" + mayWrite);
@@ -87,7 +88,7 @@ function Intake({ projectId }: { projectId: string }) {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState<"read" | "apply" | "confirm" | null>(null);
   const [failure, setFailure] = useState<string>();
-  const [done, setDone] = useState<{ name: string; created: number }>();
+  const [done, setDone] = useState<{ id: string; name: string; created: number }>();
   const [preview, setPreview] = useState<Preview | null>(null);
   const [keys, setKeys] = useState<Record<number, string>>({});
   const [titles, setTitles] = useState<Record<number, string>>({});
@@ -170,7 +171,7 @@ function Intake({ projectId }: { projectId: string }) {
     setFailure(undefined);
     try {
       const { document, created } = await documentsApi.confirm(projectId, preview.previewId, { keys: sent(keys), titles: sent(titles) });
-      setDone({ name: document.name, created });
+      setDone({ id: document.id, name: document.name, created });
       setPreview(null);
       setKeys({});
       setTitles({});
@@ -228,6 +229,14 @@ function Intake({ projectId }: { projectId: string }) {
                 <a href={href("cases", { tab: "requirements" })} className="font-bold underline">
                   Open Requirements
                 </a>
+                {mayGenerate && (
+                  <>
+                    {" · "}
+                    <a href={href("ai/generate", { document: done.id })} className="font-bold underline">
+                      Generate cases
+                    </a>
+                  </>
+                )}
               </span>
             )}
           </p>
@@ -323,6 +332,7 @@ function Intake({ projectId }: { projectId: string }) {
               <Column className="text-right">Size</Column>
               <Column className="text-right">Requirements</Column>
               <Column>Loaded</Column>
+              {mayGenerate && <Column>Cases</Column>}
             </TableHeader>
             <TableBody items={documents.data ?? []}>
               {(item) => (
@@ -332,6 +342,13 @@ function Intake({ projectId }: { projectId: string }) {
                   <Cell className="text-right tabular-nums">{formatSize(item.size)}</Cell>
                   <Cell className="text-right tabular-nums">{number.format(item.requirementCount)}</Cell>
                   <Cell>{formatTime(item.createdAt)}</Cell>
+                  {mayGenerate && (
+                    <Cell>
+                      <LinkButton size="sm" variant="secondary" href={href("ai/generate", { document: item.id })} aria-label={"Generate cases from " + item.name}>
+                        Generate cases
+                      </LinkButton>
+                    </Cell>
+                  )}
                 </Row>
               )}
             </TableBody>

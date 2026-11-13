@@ -1,4 +1,5 @@
-export { AgentError, type AgentRequest, type AgentResult, runAgent } from "./agents.ts";
+export { AgentError, agentArgs, type AgentRequest, type AgentResult, runAgent } from "./agents.ts";
+export * from "./document-cases.ts";
 export { findCommand } from "./command.ts";
 export { type ProbeResult, runEscapeProbe } from "./escape.ts";
 export {
@@ -21,4 +22,4 @@ export {
 export { type AgentName, type Capability, chooseProvider, detectProviders, type Provider, recordVerification } from "./providers.ts";
 export * from "./scenarios.ts";
 export * from "./commit-policy.ts";
-export { instructionLike } from "./text-guard.ts";
+export { instructionLike, quoteFound, REDACTION_KINDS, type RedactionKind, redactor, secretLike } from "./text-guard.ts";

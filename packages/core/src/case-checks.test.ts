@@ -7,6 +7,9 @@ import { type CheckCase, type CheckContext, caseScore, indexRequirement, caseVer
 import { type Db, transaction, caseChecks, createCase, createProject, createRequirement, getCase, listAudit, NotFoundError, openDb, prepareDataDir, projectChecks } from "./index.ts";
 import { bigrams, couldMatch, DUPLICATE_AT, similarity, similarityText } from "./case-similarity.ts";
 
+// Process CPU time in ms: timing bounds measure the work done, not how busy the machine is.
+const cpuMs = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000; };
+
 const good: CheckCase = {
   key: "TC-1",
   status: "ready",
@@ -307,9 +310,9 @@ test("500 cases with 3 requirements of 20,000 characters review in under 2 secon
       db.prepare("UPDATE requirements SET body = ? WHERE key = ?").run(("The account locks after 3 attempts and shows 15 minutes. " + key + " ").repeat(350), key);
     }
     for (let index = 0; index < 500; index++) createCase(db, projectId, input("TC-" + index, { folder: "big", title: "Case number " + index + " locks the account", requirementKeys: ["FR-1", "FR-2", "FR-3"] }));
-    const start = performance.now();
+    const start = cpuMs();
     const { cases } = projectChecks(db, projectId, { folder: "big" });
-    const took = performance.now() - start;
+    const took = cpuMs() - start;
     assert.equal(cases.length, 500);
     assert.ok(took < 2000, `took ${Math.round(took)} ms`);
   });
@@ -328,9 +331,9 @@ test("B3 masks a quoted value that follows a secret's name, not only a value tha
 test("B3 stays fast on a 100,000-digit requirement and 100 steps of numbers; the hint still names five values", () => {
   const digits = [normaliseText("7".repeat(100_000))];
   const steps = Array.from({ length: 100 }, (_, index) => ({ action: "a", expected: Array.from({ length: 20 }, () => "1").join(" ") + ` ${index}` }));
-  const start = performance.now();
+  const start = cpuMs();
   const result = run({ steps }, { requirementTexts: digits }).B3!;
-  const took = performance.now() - start;
+  const took = cpuMs() - start;
   assert.equal(result.outcome, "flag");
   assert.equal((result.hint.match(/\(step /g) ?? []).length, 5);
   assert.ok(took < 500, `took ${Math.round(took)} ms`);
@@ -345,14 +348,14 @@ test("C3 stays fast for 500 long cases under one requirement and keeps results f
     return bigrams(similarityText({ title: words.join(" "), steps: [] }));
   };
   const candidates = Array.from({ length: 500 }, (_, index) => ({ key: "TC-" + index, bigrams: long(index % 5) }));
-  const start = performance.now();
+  const start = cpuMs();
   for (const own of candidates.slice(0, 100)) {
     const results = checkCase({ ...good, key: own.key, title: "x", steps: [{ action: "a", expected: "b" }] }, { ...NO_CONTEXT, similar: candidates });
     assert.ok(results.length === 16);
   }
   // A case equal to the candidates' text: the cap leaves it flagged, naming one of them.
   const flagged = checkCase({ ...good, key: "NEW", title: Array.from({ length: 400 }, (_, index) => "w" + ((index * 7) % 97) + (index % 13)).join(" "), steps: [] }, { ...NO_CONTEXT, similar: candidates }).find((item) => item.id === "C3")!;
-  const took = performance.now() - start;
+  const took = cpuMs() - start;
   assert.equal(flagged.outcome, "not-met");
   assert.match(flagged.hint, /^similar to TC-\d+ \(100%\)$/);
   assert.ok(took < 1000, `took ${Math.round(took)} ms`);
@@ -400,9 +403,9 @@ test("B3: 51 requirements of 100,000 characters, every case linking a different 
       })),
     }));
     bulk(db, projectId, keys.map((key, index) => ({ key, body: body(index) })), cases);
-    const start = performance.now();
+    const start = cpuMs();
     const { cases: reviewed } = projectChecks(db, projectId, { folder: "adv" });
-    const took = performance.now() - start;
+    const took = cpuMs() - start;
     assert.equal(reviewed.length, 240);
     assert.ok(took < 2000, `took ${Math.round(took)} ms`);
     const b3 = reviewed[0]!.checks.find((item) => item.id === "B3")!;
@@ -437,12 +440,12 @@ test("C3: 5,000 near-same-size cases under one requirement review through the si
       steps: [{ action: words(index % 40, 60 + (index % 9)), expected: words(index % 40 + 1, 60) }],
     }));
     bulk(db, projectId, [{ key: "FR-1", body: "text" }], cases);
-    const start = performance.now();
+    const start = cpuMs();
     const { cases: reviewed } = projectChecks(db, projectId, { folder: "adv" });
-    const took = performance.now() - start;
+    const took = cpuMs() - start;
     assert.equal(reviewed.length, 5000);
-    // About 1.3 s on a quiet laptop, 6.8 s with the whole suite running in parallel; pairwise comparison took 10 s quiet.
-    assert.ok(took < 9000, `took ${Math.round(took)} ms`);
+    // About 1.3 s of CPU time; pairwise comparison took 10 s. CPU time, not wall time, so a busy machine does not fail it.
+    assert.ok(took < 4000, `took ${Math.round(took)} ms`);
     // The first case has a twin: same text as TC-40 (same seeds).
     assert.equal(reviewed[0]!.checks.find((item) => item.id === "C3")!.outcome, "not-met");
   });

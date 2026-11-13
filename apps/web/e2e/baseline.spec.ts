@@ -40,6 +40,7 @@ const ALLOWED_ADDITIONS: string[] = [
   "Assign this case",
   "Documents", // TB-058 criterion 1: the Library nav item to load a document (accounts with cases.write)
   "Load from document", // TB-058: the same entry as a link on the Requirements tab
+  "Generate from a document", // TB-058b: the Feed idea page links to the Generate screen
 ];
 
 /** Criterion 44: each "Export…" button now names its report; the old name stands in the baseline. */

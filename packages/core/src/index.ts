@@ -11,6 +11,7 @@ export * from "./cases.ts";
 export * from "./case-checks.ts";
 export * from "./case-review.ts";
 export * from "./documents.ts";
+export * from "./proposals.ts";
 export * from "./cycles.ts";
 export * from "./quality.ts";
 export * from "./agent-jobs.ts";

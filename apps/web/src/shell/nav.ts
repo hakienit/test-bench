@@ -131,6 +131,7 @@ export function crumbs(location: Location): string[] {
       return id ? ["AI", "Jobs", "#" + id.slice(0, 8)] : ["AI", "Feed idea"];
     case "ai":
       if (id === "drafts") return ["AI", "Drafts inbox"];
+      if (id === "generate") return ["AI", "Generate cases"];
       if (id === "jobs" && sub) return ["AI", "Jobs", "#" + sub.slice(0, 8)];
       return ["AI", "Feed idea"];
     case "history":

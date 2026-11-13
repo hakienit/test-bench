@@ -1,13 +1,15 @@
 import { ApiError, type Input, MESSAGES, request } from "./api";
 import type { Step } from "./api-testing";
 
-export type Scenario = "cases-from-requirements" | "automate-cases" | "triage-failures" | "fix-tests" | "coverage-gaps";
+export type Scenario = "cases-from-requirements" | "cases-from-documents" | "automate-cases" | "triage-failures" | "fix-tests" | "coverage-gaps";
 export type JobStatus = "running" | "review" | "accepted" | "rejected" | "committed" | "pushed" | "merge-request" | "failed" | "cancelled";
 
 export const CODE_JOBS_OFF = "Code jobs are off. An admin can turn them on in AI settings.";
 
 export const SCENARIOS: Array<{ id: Scenario; label: string; capability: "text" | "write"; description: string }> = [
   { id: "cases-from-requirements", label: "Write cases from a requirement", capability: "text", description: "Paste or load an FRD section; review the proposed cases before any is created." },
+  // Started from the Generate screen, not from Feed idea.
+  { id: "cases-from-documents", label: "Generate cases from a document", capability: "text", description: "Draft cases by technique from the requirements of a loaded document." },
   { id: "coverage-gaps", label: "Find coverage gaps", capability: "text", description: "Compare requirements with their cases and propose the missing ones." },
   { id: "triage-failures", label: "Triage a failed run", capability: "text", description: "Classify each failure as defect, flaky, environment or intended change." },
   { id: "automate-cases", label: "Automate approved cases", capability: "write", description: "The agent writes tests in its own worktree; you review, verify and deliver." },
@@ -60,6 +62,11 @@ export interface Job {
     summary?: string;
     files?: Array<{ path: string; added: number; removed: number }>;
     truncated?: boolean;
+    /** Generation from documents (TB-058): one entry per model call. */
+    calls?: GenerationCall[];
+    kept?: number;
+    dropped?: { notSelected: number; cut: number; invalid: number };
+    stopReason?: null | "budget" | "cancelled";
   } | null;
   errorCode: string | null;
   branch: string | null;
@@ -72,8 +79,73 @@ export interface Job {
   events?: Array<{ seq: number; at: string; code: string; detail: Record<string, unknown> }>;
 }
 
+export const TECHNIQUES = [
+  { id: "equivalence-partitioning", label: "Equivalence partitioning" },
+  { id: "boundary-values", label: "Boundary values" },
+  { id: "decision-table", label: "Decision table" },
+  { id: "state-transition", label: "State transition" },
+  { id: "negative", label: "Negative testing" },
+  { id: "security", label: "Security" },
+] as const;
+export type Technique = (typeof TECHNIQUES)[number]["id"];
+export type RedactionKind = "email" | "phone" | "card" | "private-key" | "password" | "token" | "api-key";
+
+export interface GenerationCall {
+  index: number;
+  requirements: number;
+  status: "done" | "output-invalid" | "failed";
+  kept: number;
+  costUsd: number;
+}
+
+export interface GenerationSelection {
+  requirementIds: string[];
+  techniques: Technique[];
+  redaction?: boolean;
+  agent?: "claude";
+}
+
+export interface GenerationEstimate {
+  documentId: string;
+  requirementCount: number;
+  characters: number;
+  estimatedTokens: number;
+  /** Always true: the token count is a guess, not a measurement. */
+  estimate: true;
+  calls: number;
+  redaction: boolean;
+  /** Counts per kind; never the values. */
+  redactions: Partial<Record<RedactionKind, number>>;
+  instructionLike: boolean;
+}
+
+/** Model-written plain text in every string field (TB-058 criterion 49); a decided row has no content fields. */
+export interface Proposal {
+  id: string;
+  jobId: string | null;
+  requirementId: string;
+  requirementKey: string;
+  anchor: string;
+  technique: Technique;
+  status: "pending" | "accepted" | "rejected";
+  flags: Array<"unsupported" | "secret-like" | "assumption">;
+  title?: string;
+  objective?: string;
+  priority?: string;
+  category?: string;
+  preconditions?: string[];
+  testData?: string[];
+  steps?: Array<{ action: string; data: string; expected: string }>;
+  postconditions?: string[];
+  basis?: string;
+  assumptions?: string[];
+  createdAt: string;
+}
+
 export interface AgentSettings {
   enabled: boolean;
+  /** Hosted only: an admin allows sending documents to the server's Claude. */
+  documents: boolean;
   allowToolIsolation: boolean;
   codeJobs: boolean;
 }
@@ -96,6 +168,10 @@ export const agentApi = {
   setSettings: (input: Partial<AgentSettings>) => request<AgentSettings>("PUT", "/agent/settings", input),
   jobs: (projectId: string) => request<Job[]>("GET", `/projects/${projectId}/jobs`),
   start: (projectId: string, input: Input) => request<Job>("POST", `/projects/${projectId}/jobs`, input),
+  estimate: (projectId: string, input: GenerationSelection) => request<GenerationEstimate>("POST", `/projects/${projectId}/generations/estimate`, input),
+  generate: (projectId: string, input: GenerationSelection & { noticeConfirmed: true; budgetUsd: number }) => request<Job>("POST", `/projects/${projectId}/generations`, input),
+  proposals: (projectId: string, query: { jobId?: string; status?: Proposal["status"] }) =>
+    request<Proposal[]>("GET", `/projects/${projectId}/proposals?` + new URLSearchParams(Object.entries(query).filter((entry): entry is [string, string] => Boolean(entry[1])))),
   job: (id: string) => request<Job>("GET", `/jobs/${id}`),
   cancel: (id: string) => request<void>("POST", `/jobs/${id}/cancel`, {}),
   accept: (id: string, indexes: number[]) => request<{ created: string[]; failed: Array<{ key: string; code: string }> }>("POST", `/jobs/${id}/accept`, { indexes }),
@@ -134,6 +210,16 @@ Object.assign(MESSAGES, {
   "no-text-provider": "No verified AI provider. Verify one in the provider list first.",
   "no-write-provider":
     "No code-changing provider is ready: verify Claude Code restricted mode and allow tool-level isolation, or install Codex CLI or use Claude Code on macOS, Linux or WSL2.",
+  // Generation from documents (TB-058). `invalid` with a field is worded by the Generate screen.
+  "notice-not-confirmed": "Tick the box that says the text goes to Claude, then start again.",
+  "too-large": "The selected text is too long: up to 30,000 characters per requirement and 300,000 in all. Choose fewer requirements.",
+  "documents-off": "Sending documents to Claude is switched off on this instance. An admin can turn it on.",
+  "generation-running": "A generation for this document is already running. Wait for it to finish, or cancel it from its job page.",
+  "no-proposals": "The model answered, but no draft passed the checks. Choose other techniques or requirements and generate again.",
+  "claude-only": "Documents go only to Claude Code, through your own Claude subscription.",
+  "one-document": "Choose requirements of one document at a time.",
+  "no-text": "A chosen requirement has no text to work from. Choose requirements that have text.",
+  "unknown-requirement": "A chosen requirement no longer exists. Reload the page and choose again.",
   "provider-unavailable": "That provider is not installed here.",
   "suite-needs-repository": "Choose a suite that has a repository.",
   "not-running": "The job is not running.",

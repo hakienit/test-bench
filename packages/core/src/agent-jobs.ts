@@ -5,7 +5,7 @@ import { getMeta, setMeta } from "./db.ts";
 import { getProject, getRepository, NotFoundError } from "./projects.ts";
 import { httpUrl, InputError, secretName, text } from "./validate.ts";
 
-export const SCENARIOS = ["cases-from-requirements", "automate-cases", "triage-failures", "fix-tests", "coverage-gaps"] as const;
+export const SCENARIOS = ["cases-from-requirements", "automate-cases", "triage-failures", "fix-tests", "coverage-gaps", "cases-from-documents"] as const;
 export type Scenario = (typeof SCENARIOS)[number];
 
 /**
@@ -106,6 +106,19 @@ export function codeJobsAllowed(db: Db): boolean {
 export function setCodeJobsAllowed(db: Db, allowed: boolean) {
   setMeta(db, "ai.codeJobs", allowed ? "true" : "false");
   audit(db, allowed ? "ai.code-jobs.allow" : "ai.code-jobs.forbid", "workspace");
+}
+
+/**
+ * Hosted instances: whether requirement text from documents may be sent to the server's Claude login (TB-058, ADR 0040).
+ * Off until an admin turns it on; local instances have no switch, only the notice ticked per start.
+ */
+export function documentsAllowed(db: Db): boolean {
+  return getMeta(db, "ai.documents") === "true";
+}
+
+export function setDocumentsAllowed(db: Db, allowed: boolean) {
+  setMeta(db, "ai.documents", allowed ? "true" : "false");
+  audit(db, allowed ? "ai.documents.allow" : "ai.documents.forbid", "workspace");
 }
 
 export function createJob(

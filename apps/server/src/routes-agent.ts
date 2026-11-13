@@ -1,11 +1,11 @@
-import { aiEnabled, codeJobsAllowed, type Db, getJob, setCodeJobsAllowed, setToolIsolationAllowed, toolIsolationAllowed, getProject, getRemote, getRepository, listJobEvents, listJobs, setAiEnabled, setRemote } from "@test-bench/core";
+import { aiEnabled, codeJobsAllowed, type Db, documentsAllowed, getJob, setCodeJobsAllowed, setDocumentsAllowed, setToolIsolationAllowed, toolIsolationAllowed, getProject, getRemote, getRepository, listJobEvents, listJobs, listProposals, setAiEnabled, setRemote } from "@test-bench/core";
 import { extractText } from "@test-bench/cases";
-import { query, type Route } from "./api.ts";
+import { number, query, type Route } from "./api.ts";
 import { HttpError, readBuffer, readJson } from "./http.ts";
 
 const ID = "([0-9a-f-]{36})";
 
-const settings = (db: Db) => ({ enabled: aiEnabled(db), allowToolIsolation: toolIsolationAllowed(db), codeJobs: codeJobsAllowed(db) });
+const settings = (db: Db) => ({ enabled: aiEnabled(db), allowToolIsolation: toolIsolationAllowed(db), codeJobs: codeJobsAllowed(db), documents: documentsAllowed(db) });
 
 export const agentRoutes: Route[] = [
   [
@@ -39,11 +39,28 @@ export const agentRoutes: Route[] = [
       if (typeof body.enabled === "boolean") setAiEnabled(c.db, body.enabled);
       if (typeof body.allowToolIsolation === "boolean") setToolIsolationAllowed(c.db, body.allowToolIsolation);
       if (typeof body.codeJobs === "boolean") setCodeJobsAllowed(c.db, body.codeJobs);
+      if (typeof body.documents === "boolean") setDocumentsAllowed(c.db, body.documents);
       return settings(c.db);
     },
   ],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/jobs$`), (c, [id]) => (getProject(c.db, id!), listJobs(c.db, id!))],
   ["POST", new RegExp(`^/api/v1/projects/${ID}/jobs$`), async (c, [id], r) => c.agent.start(id!, await readJson(r)), 201],
+  // TB-058b (ADR 0040): cases from a loaded document; the job runs in the background (202) and leaves proposals.
+  ["POST", new RegExp(`^/api/v1/projects/${ID}/generations/estimate$`), async (c, [id], r) => c.agent.generations.estimate(id!, await readJson(r))],
+  [
+    "POST",
+    new RegExp(`^/api/v1/projects/${ID}/generations$`),
+    async (c, [id], r) => c.agent.generations.start(id!, await readJson(r), { hosted: c.user !== undefined, accountId: c.user?.id }),
+    202,
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/proposals$`),
+    (c, [id], r) => {
+      const params = query(r);
+      return listProposals(c.db, id!, { jobId: params.get("jobId"), status: params.get("status"), limit: number(params.get("limit")), offset: number(params.get("offset")) });
+    },
+  ],
   ["GET", new RegExp(`^/api/v1/jobs/${ID}$`), (c, [id]) => ({ ...getJob(c.db, id!), events: listJobEvents(c.db, id!) })],
   ["POST", new RegExp(`^/api/v1/jobs/${ID}/cancel$`), (c, [id]) => c.agent.cancel(id!), 204],
   ["POST", new RegExp(`^/api/v1/jobs/${ID}/accept$`), async (c, [id], r) => c.agent.accept(id!, (await readJson(r)).indexes)],

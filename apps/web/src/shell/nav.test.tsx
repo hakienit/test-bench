@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { navGroups } from "./nav";
+import { readLocation } from "../router";
+import { crumbs, navGroups } from "./nav";
 
 // Criterion 19: sibling items must not share an icon ("Failing", "Never run", "Flaky" all used Star).
 describe("sidebar icons", () => {
@@ -18,5 +19,15 @@ describe("sidebar icons", () => {
     const views = groups.flatMap((g) => g.items).filter((i) => ["Failing", "Never run", "Flaky"].includes(i.label));
     expect(views).toHaveLength(3);
     expect(new Set(views.map((v) => v.icon)).size).toBe(3);
+  });
+});
+
+describe("#/ai/generate", () => {
+  it("has its own breadcrumb and no sidebar item claims it", () => {
+    location.hash = "#/ai/generate?document=d1";
+    const here = readLocation();
+    expect(crumbs(here)).toEqual(["AI", "Generate cases"]);
+    expect(navGroups(undefined).flatMap((g) => g.items).filter((item) => item.current(here))).toEqual([]);
+    location.hash = "";
   });
 });

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Check, CircleDot, GitBranch, GitCommitHorizontal, GitPullRequest, Loader, Play, Sparkles, Square, Trash2, X } from "lucide-react";
 import { Badge, Button, cx, ErrorBlock, Loading, PageHeader, PageTitle, Panel, ScrollArea, SectionLabel, Select, StatusIcon, TextField } from "@test-bench/ui";
 import { ApiError, errorMessage, runsApi, type Run } from "../api";
-import { agentApi, type Job, type ProposedCase, SCENARIOS } from "../api-agent";
+import { agentApi, type Job, type ProposedCase, SCENARIOS, TECHNIQUES } from "../api-agent";
 import { busyRef, ConfirmDialog, FormDialog } from "../components";
 import { useResource } from "../hooks";
 import { href, navigate } from "../router";
@@ -64,7 +64,7 @@ function stages(job: Job, verify: Run | null | undefined, reviewed: boolean): St
   const write = SCENARIOS.find((item) => item.id === job.scenario)?.capability === "write";
   const stopped = job.status === "failed" || job.status === "cancelled";
   const files = job.output?.files ?? [];
-  const drafted = job.output?.cases?.length ?? job.output?.gaps?.reduce((sum, gap) => sum + gap.cases.length, 0) ?? job.output?.items?.length ?? 0;
+  const drafted = job.output?.cases?.length ?? job.output?.gaps?.reduce((sum, gap) => sum + gap.cases.length, 0) ?? job.output?.items?.length ?? job.output?.kept ?? 0;
   const delivered = ["committed", "pushed", "merge-request"].includes(job.status);
   if (!write)
     return [
@@ -224,6 +224,11 @@ export function JobPage({ jobId }: { jobId: string }) {
           <Triage job={data} act={act} />
           <AgentLog job={data} />
         </div>
+      ) : data.scenario === "cases-from-documents" ? (
+        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3 xl:grid-cols-[minmax(0,1fr)_280px]">
+          <DocumentJob job={data} />
+          <AgentLog job={data} />
+        </div>
       ) : (
         <TextJob job={data} onDone={job.reload} />
       )}
@@ -289,6 +294,85 @@ function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) =>
         </div>
       )}
     </Panel>
+  );
+}
+
+const CALL_RESULT = { done: "Done", "output-invalid": "Answer did not match the format", failed: "Failed" } as const;
+const DROPPED_WHY = { notSelected: "named a requirement you did not choose", cut: "over the limit of 15 per requirement", invalid: "did not match the format" } as const;
+
+/** A generation from a document (TB-058): counts per model call and what was kept or dropped. Never text. */
+function DocumentJob({ job }: { job: Job }) {
+  const output = job.output;
+  const calls = output?.calls ?? [];
+  const requirements = Array.isArray(job.input.requirements) ? job.input.requirements.map((item) => String((item as { key?: unknown }).key ?? "")) : [];
+  const techniques = Array.isArray(job.input.techniques) ? job.input.techniques.map((id) => TECHNIQUES.find((item) => item.id === id)?.label ?? String(id)) : [];
+  const dropped = Object.entries(output?.dropped ?? {}).filter(([, count]) => count > 0) as Array<[keyof typeof DROPPED_WHY, number]>;
+  const budgetStop = output?.stopReason === "budget";
+  const cancelled = job.status === "cancelled" || output?.stopReason === "cancelled";
+  const kept = output?.kept ?? 0;
+  const number = new Intl.NumberFormat();
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      <Panel title="Generation" help={false}>
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
+          <dt className="text-fg-muted">Requirements</dt>
+          <dd className="[overflow-wrap:anywhere]">
+            {number.format(requirements.length)}
+            {requirements.length ? ": " + requirements.slice(0, 12).join(", ") + (requirements.length > 12 ? "…" : "") : ""}
+          </dd>
+          <dt className="text-fg-muted">Techniques</dt>
+          <dd>{techniques.join(", ") || "none"}</dd>
+          <dt className="text-fg-muted">Redaction</dt>
+          <dd>{job.input.redaction === false ? "Off" : "On"}</dd>
+          <dt className="text-fg-muted">Drafts kept</dt>
+          <dd className="tabular-nums">{number.format(kept)}</dd>
+          <dt className="text-fg-muted">Dropped</dt>
+          <dd>{dropped.length ? dropped.map(([why, count]) => `${number.format(count)} ${DROPPED_WHY[why] ?? why}`).join("; ") : "none"}</dd>
+        </dl>
+        <div className="min-h-5 text-xs" role="status">
+          {job.status === "running" && <p className="text-fg-muted">The agent is working, call by call. This page updates by itself.</p>}
+          {budgetStop && (
+            <p className="text-warning-fg">
+              <b>stopped: budget</b> The budget was reached. Finished calls kept their drafts and no more calls started.
+            </p>
+          )}
+          {cancelled && <p className="text-fg-muted">Cancelled. Drafts already received stay in the queue.</p>}
+          {job.status === "review" && !budgetStop && <p className="text-fg-muted">Drafts wait in the queue. Nothing becomes a case until you accept it.</p>}
+        </div>
+      </Panel>
+      <Panel title={`Model calls · ${calls.length}`} padding="none" help={false}>
+        {calls.length ? (
+          <ScrollArea label="Model calls">
+            <table aria-label="Model calls" className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-fg-muted">
+                  {["Call", "Requirements", "Result", "Drafts kept", "Cost"].map((label, at) => (
+                    <th key={label} scope="col" className={cx("border-b border-border px-2.5 py-[7px] font-bold", (at === 1 || at > 2) && "text-right")}>
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {calls.map((call, at) => (
+                  <tr key={call.index}>
+                    <td className="border-b border-border px-2.5 py-2 tabular-nums">{at + 1}</td>
+                    <td className="border-b border-border px-2.5 py-2 text-right tabular-nums">{number.format(call.requirements)}</td>
+                    <td className="border-b border-border px-2.5 py-2">
+                      <Badge tone={call.status === "done" ? "success" : call.status === "failed" ? "danger" : "warning"}>{CALL_RESULT[call.status] ?? call.status}</Badge>
+                    </td>
+                    <td className="border-b border-border px-2.5 py-2 text-right tabular-nums">{number.format(call.kept)}</td>
+                    <td className="border-b border-border px-2.5 py-2 text-right tabular-nums">${call.costUsd.toFixed(3)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </ScrollArea>
+        ) : (
+          <p className="px-4 pb-3 text-xs text-fg-muted">{job.status === "running" ? "No call has finished yet." : "No call finished."}</p>
+        )}
+      </Panel>
+    </div>
   );
 }
 

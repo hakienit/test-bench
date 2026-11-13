@@ -115,6 +115,9 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["GET POST", new RegExp(`^${P}/jobs$`), "ai.use"],
   ["GET", new RegExp(`^jobs/${ID}(/diff)?$`), "ai.use"],
   ["POST", new RegExp(`^jobs/${ID}/(cancel|accept|acknowledge|reject|revert-hunks|request-changes)$`), "ai.use"],
+  // TB-058b: generation from a document and its proposals (ADR 0040); before the "view" rules below.
+  ["POST", new RegExp(`^${P}/generations(/estimate)?$`), "ai.use"],
+  ["GET", new RegExp(`^${P}/proposals$`), "ai.use"],
 
   // Everything else a member reads
   ["GET", new RegExp(`^${P}(/[a-z-]+(/[a-z-]+)?)?$`), "view"],

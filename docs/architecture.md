@@ -143,7 +143,7 @@ directories of repositories connected to GitLab, ADR 0007; never edited by hand)
 
 ### Schema
 
-The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 20 steps). Each step runs
+The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 21 steps). Each step runs
 under `BEGIN IMMEDIATE` and is skipped if another process already applied it. `projects`, `users` and
 `roles` carry a `workspace_id` (default `local`); every other table hangs off a project, so a later
 multi-workspace mode can partition data from there.
@@ -153,7 +153,7 @@ multi-workspace mode can partition data from there.
 | Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine` |
 | Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans`, `cycles`, `cycle_items`, `defects` |
-| AI | `agent_jobs`, `agent_events` |
+| AI | `agent_jobs`, `agent_events`, `case_proposals` (v21) |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
 | System | `meta` (vault salt, wrapped data key, settings), `audit_log` |
 
@@ -192,6 +192,12 @@ creates `documents` (one row per loaded FRD or spec: name unique per project, fo
 adds `requirements.document_id` (set to null when its document is deleted), `anchor` and `body` (the requirement
 text, read only by `GET /api/v1/requirements/:id`; lists give its length). Existing requirements read with no
 document, an empty anchor and empty text; no row is rewritten.
+
+Migration 21 (TB-058, [ADR 0040](adr/0040-ai-text-jobs-over-requirement-text-run-on-claude-code-only-redacted-batched-and-leave-proposals-in-a-queue.md))
+creates `case_proposals`: one AI-drafted case per row, tied to its project and requirement (deleted with them), its
+job (set to null when the job is deleted) and, once accepted, its case (set to null when the case is deleted); content
+as JSON, status and flags checked in code. Indexes serve the review queue, the per-requirement title hash, the job and
+the case. No existing row changes.
 
 Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
 latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run
@@ -423,6 +429,17 @@ agent's `.gitattributes` cannot hide code from review. Commit records exactly th
 run checked; files written later, including by the run itself, are not committed. Details: README, "AI
 workbench".
 
+Cases from a document (`apps/server/src/generation.ts`) is a text job over the text of one loaded document's
+requirements: Claude Code only, after a notice the person confirms; the text is redacted by default (counts are
+recorded, never values) and sent in calls of at most 30,000 characters and 5 requirements, one call at a time until the
+budget is spent or the job is cancelled. Requirement text is wrapped as data with its markers neutralised. Each answer
+is checked against the strict schema passed to the CLI; fields the model may not set are dropped, keys outside the call
+are dropped, a basis not found in the text is flagged `unsupported`, and at most 15 proposals per requirement are kept.
+Model output only ever becomes `case_proposals` rows that a person reviews. Job records, events, audit entries and
+logs hold keys, hashes and counts, never text. The scratch folder of every text job is an empty folder under
+`<data>/tmp`, removed after the call and swept at start. On hosted instances an admin turns on "Send documents to
+Claude" first (off by default).
+
 ### Reports
 
 Reports render to HTML (single offline file), PDF (printed by a Chromium-family browser found on the
@@ -532,7 +549,7 @@ the account may do; the server checks every call regardless.
 | GitLab clone (local) | ADR 0022: the user's own git, `~/.ssh` and agent; Test Bench reads, passes on and stores no credential. Only the clone's git children get the agent socket (`--ssh-auth-sock`), never suites or agents; `BatchMode=yes` and `GIT_TERMINAL_PROMPT=0`, stdin closed; hooks, fsmonitor, LFS filters, submodules, credential helpers, signature checks (`merge.verifySignatures=false`) and every transport but ssh off on the command line; never `push`. A `.git/config` of the same user can still name filter drivers, `core.sshCommand` or a `ProxyCommand` (accepted). Routes absent on hosted instances |
 | Uploaded files | Parsed in a permission-restricted worker with limits |
 | PDF printing (hosted) | Chromium sandbox on, in the separate `pdf` container: no network, data or secrets, no capability except `SYS_CHROOT` (unusable by uid 1000), read-only; `app` reaches its socket over a read-only mount; `app` keeps Docker's default seccomp |
-| AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates |
+| AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates. Document text goes to Claude Code only, redacted by default, after a confirmed notice; on hosted instances only when an admin allowed it; model output becomes review rows only |
 
 ## 8. Configuration reference
 

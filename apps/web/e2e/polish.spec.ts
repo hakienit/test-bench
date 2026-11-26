@@ -244,7 +244,7 @@ test("Import: Choose file shows a focus ring; the page fits at 375", async ({ pa
   expect(ring).toEqual({ focused: true, shadow: true });
 });
 
-test("Feed idea at 375: every field has a visible label and Start agent is reachable", async ({ page }) => {
+test("AI workbench at 375: every field has a visible label and Start agent is reachable", async ({ page }) => {
   await open(page, 375, 812, "light");
   await go(page, "ai/new");
   await noPageScroll(page);

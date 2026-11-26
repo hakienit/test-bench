@@ -19,8 +19,10 @@ const requirement = (n: number, extra: Record<string, unknown> = {}) => ({
 });
 const ESTIMATE = {
   documentId: D, requirementCount: 2, characters: 12345, estimatedTokens: 4000, estimate: true, calls: 1, redaction: true,
-  redactions: { email: 2, phone: 1 }, instructionLike: false,
+  redactions: { email: 2, phone: 1 }, instructionLike: false, cost: { generations: 0, perRequirementUsd: null, estimateUsd: null },
 };
+// TB-067a: Start is disabled unless Claude Code's text provider is verified, so the default stub verifies it.
+const VERIFIED_CLAUDE = { id: "claude-text", label: "Claude Code, no tools", agent: "claude", capability: "text", isolation: "tool", available: true, version: "2.1.0", verified: true, detail: "" };
 const account = (admin = false) => ({ id: "u1", username: "lee", name: "Lee", kind: "internal", admin, disabled: false, expiresAt: null, mustChangePassword: false, createdAt: "2026-01-01T00:00:00Z", lastLoginAt: null });
 const hostedMe = (permissions: string[], admin = false) => ({ mode: "hosted", user: account(admin), projects: { [P]: permissions }, permissions: [] });
 
@@ -35,6 +37,7 @@ interface Stub {
   documents?: unknown[] | (() => Response);
   requirements?: unknown[];
   settings?: Record<string, unknown>;
+  providers?: unknown[];
   estimate?: (body: unknown) => Response;
   generate?: (body: unknown) => Response;
   job?: unknown;
@@ -53,6 +56,7 @@ function stubServer(stub: Stub = {}) {
       if (path === `/projects/${P}/documents`) return typeof stub.documents === "function" ? stub.documents() : reply(200, stub.documents ?? [DOCUMENT]);
       if (path === `/projects/${P}/requirements`) return reply(200, stub.requirements ?? [requirement(1), requirement(2), requirement(3)]);
       if (path === "/agent/settings") return reply(200, { enabled: true, allowToolIsolation: false, codeJobs: false, documents: true, ...stub.settings });
+      if (path === "/agent/providers") return reply(200, stub.providers ?? [VERIFIED_CLAUDE]);
       if (path === `/projects/${P}/generations/estimate`) return stub.estimate?.(body) ?? reply(200, ESTIMATE);
       if (path === `/projects/${P}/generations`) return stub.generate?.(body) ?? reply(202, { id: "job-1", scenario: "cases-from-documents", status: "running" });
       if (path === "/jobs/job-9") return reply(200, stub.job);
@@ -247,7 +251,7 @@ describe("Generate screen", () => {
   it.each([
     [400, { error: "documents-off", field: "ai" }, "Sending documents to Claude is switched off on this instance. An admin can turn it on."],
     [400, { error: "ai-disabled", field: "ai" }, "AI is switched off for this workspace."],
-    [400, { error: "no-text-provider", field: "provider" }, "No verified AI provider. Verify one in the provider list first."],
+    [400, { error: "no-text-provider", field: "provider" }, "Claude Code is not verified yet. Verify it in the AI workbench, then start again."],
     [400, { error: "too-large", field: "requirements" }, "The selected text is too long"],
     [400, { error: "invalid", field: "budgetUsd" }, "Enter a budget from 0.01 to 50 USD."],
     [400, { error: "invalid", field: "techniques" }, "Choose at least one technique."],
@@ -306,6 +310,7 @@ describe("Generate screen", () => {
         if (path === "/projects") return reply(200, [PROJECT]);
         if (path === `/projects/${P}/documents`) return reply(200, [DOCUMENT]);
         if (path === `/projects/${P}/requirements`) return reply(200, [requirement(1)]);
+        if (path === "/agent/providers") return reply(200, [VERIFIED_CLAUDE]);
         if (path === "/agent/settings") {
           if (init?.method === "PUT") documents = body.documents;
           return reply(200, { enabled: true, allowToolIsolation: false, codeJobs: false, documents });

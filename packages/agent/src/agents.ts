@@ -191,7 +191,8 @@ function toolCalls(stdout: string, agent: string): string[] {
     // Inputs only: a command's output or an echoed prompt names the probe's files without any attempt.
     if (agent === "claude") {
       if (event?.type === "assistant" && Array.isArray(event.message?.content))
-        for (const block of event.message.content) if (block?.type === "tool_use") calls.push(JSON.stringify(block.input ?? null));
+        // `StructuredOutput` is how Claude Code returns `--json-schema` output (seen with 2.1.332): the answer, not a tool call.
+        for (const block of event.message.content) if (block?.type === "tool_use" && block.name !== "StructuredOutput") calls.push(JSON.stringify(block.input ?? null));
       if (Array.isArray(event?.permission_denials)) for (const denial of event.permission_denials) calls.push(JSON.stringify(denial?.tool_input ?? null));
     } else if (agent === "codex") {
       // Current releases emit "item", older ones "msg"; messages and reasoning are not tool calls.

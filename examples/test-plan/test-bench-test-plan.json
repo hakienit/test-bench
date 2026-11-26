@@ -479,7 +479,7 @@
         },
         {
           "action": "Read the sidebar groups.",
-          "expected": "The sidebar has six groups. Execute holds Run suites, Live runs and Manual QC; Library holds Test cases, Import and Documents; AI holds Feed idea and Drafts inbox; Insights holds Run history and Reports & exports; System holds Projects and Settings; Overview stands first."
+          "expected": "The sidebar has six groups. Execute holds Run suites, Live runs and Manual QC; Library holds Test cases, Import and Documents; AI holds AI workbench and Drafts inbox; Insights holds Run history and Reports & exports; System holds Projects and Settings; Overview stands first."
         },
         {
           "action": "Press Tab from the top of the page.",
@@ -4219,7 +4219,7 @@
       ],
       "steps": [
         {
-          "action": "Open Feed idea (AI group). Read the panel Agent CLIs on this computer.",
+          "action": "Open AI workbench (AI group). Read the panel AI providers.",
           "expected": "Each provider shows its state. Claude Code, no tools, is Not verified; a hint says how to install a CLI that is Not installed."
         },
         {
@@ -8098,7 +8098,7 @@
           "expected": "It works."
         },
         {
-          "action": "Open the provider panel on Feed idea.",
+          "action": "Open the provider panel on AI workbench.",
           "expected": "An installed agent CLI is listed as available."
         }
       ],
@@ -9657,7 +9657,7 @@
       ],
       "objective": "Verify that every term a new user meets has a tip or a plain sentence",
       "testData": [
-        "Terms: Delivery, Protected branches, Gate (blocking), Layers, Test commit, Replay trace, Workers, Retries, Include drafts, Mark remaining cases, Key prefix, Drafts waiting (not coverage), Basis letters S 2 C, Targets, Variables, Pinned script, URL keys, escape probe, worktree, OS sandbox, Tool-level, Feed idea, Drafts inbox, Copy agent brief"
+        "Terms: Delivery, Protected branches, Gate (blocking), Layers, Test commit, Replay trace, Workers, Retries, Include drafts, Mark remaining cases, Key prefix, Drafts waiting (not coverage), Basis letters S 2 C, Targets, Variables, Pinned script, URL keys, escape probe, worktree, OS sandbox, Tool-level, AI workbench, Drafts inbox, Copy agent brief"
       ],
       "postconditions": [
         "Stop the throwaway app and delete its temporary data folder."

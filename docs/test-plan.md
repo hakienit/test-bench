@@ -332,14 +332,14 @@ Setup once: Node 24.15 or newer, `corepack enable`, then `pnpm install` from the
 | Performance tier | `pnpm test:perf` | Runs only tests titled `PERF:`. Not blocking; run before a release. |
 | Manual release checklist | open `apps/desktop/e2e/RELEASE-CHECKLIST.md` and `MANUAL.md` | Copy the tables into the ticket log and fill them per OS. |
 | Manual scenarios | import `examples/test-plan/test-bench-test-plan.json` and run a cycle | See [`examples/test-plan/README.md`](../examples/test-plan/README.md). |
-| Provider check | the Verify button on Feed idea, in the throwaway app | A real, paid probe call. `doctor --verify claude-text` does the same but records the result in the default data directory, so it is not for throwaway tests. |
+| Provider check | the Verify button on AI workbench, in the throwaway app | A real, paid probe call. `doctor --verify claude-text` does the same but records the result in the default data directory, so it is not for throwaway tests. |
 
 ### Real Claude
 
 A real run is a deliberate, small, approved spend (about 0.1 USD): the probe, an estimate and one generation.
 
 1. Throwaway data directory and port as above. Claude Code installed and logged in. Do not read its history files.
-2. On Feed idea, press Verify on the card Claude Code, no tools. Note the time and the cost.
+2. On AI workbench, press Verify on the card Claude Code, no tools. Note the time and the cost.
 3. Load a short document of three requirements that contain a fake email and phone number (made up), press Estimate
    and read the counts, then tick the consent and start with a budget of 1 USD and all six techniques.
 4. Read the queue, accept, edit and reject some drafts, open the rules report and the coverage page.

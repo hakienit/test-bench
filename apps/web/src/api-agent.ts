@@ -9,7 +9,7 @@ export const CODE_JOBS_OFF = "Code jobs are off. An admin can turn them on in AI
 
 export const SCENARIOS: Array<{ id: Scenario; label: string; capability: "text" | "write"; description: string }> = [
   { id: "cases-from-requirements", label: "Write cases from a requirement", capability: "text", description: "Paste or load an FRD section; review the proposed cases before any is created." },
-  // Started from the Generate screen, not from Feed idea.
+  // Started from the Generate screen, not from the AI workbench.
   { id: "cases-from-documents", label: "Generate cases from a document", capability: "text", description: "Draft cases by technique from the requirements of a loaded document." },
   { id: "coverage-gaps", label: "Find coverage gaps", capability: "text", description: "Compare requirements with their cases and propose the missing ones." },
   { id: "triage-failures", label: "Triage a failed run", capability: "text", description: "Classify each failure as defect, flaky, environment or intended change." },
@@ -118,6 +118,8 @@ export interface GenerationEstimate {
   /** Counts per kind; never the values. */
   redactions: Partial<Record<RedactionKind, number>>;
   instructionLike: boolean;
+  /** Measured history of this project's finished generations: both numbers are null below 3 of them. */
+  cost: { generations: number; perRequirementUsd: number | null; estimateUsd: number | null };
 }
 
 /** Model-written plain text in every string field (TB-058 criterion 49); a decided row has no content fields. */
@@ -270,7 +272,7 @@ Object.assign(MESSAGES, {
   "ai-disabled": "AI is switched off for this workspace.",
   "agent-busy": "Two agent jobs are already running. Wait for one to finish.",
   "code-jobs-off": CODE_JOBS_OFF,
-  "no-text-provider": "No verified AI provider. Verify one in the provider list first.",
+  "no-text-provider": "No text provider is verified. Verify one in the AI providers panel of the AI workbench.",
   "no-write-provider":
     "No code-changing provider is ready: verify Claude Code restricted mode and allow tool-level isolation, or install Codex CLI or use Claude Code on macOS, Linux or WSL2.",
   // Generation from documents (TB-058). `invalid` with a field is worded by the Generate screen.
@@ -284,7 +286,6 @@ Object.assign(MESSAGES, {
   "already-decided": "This draft was already decided, here or by someone else. The list is reloaded.",
   "not-a-document-job": "Only a job that generated cases from a document has this report.",
   "no-text": "A chosen requirement has no text to work from. Choose requirements that have text.",
-  "unknown-requirement": "A chosen requirement no longer exists. Reload the page and choose again.",
   "provider-unavailable": "That provider is not installed here.",
   "suite-needs-repository": "Choose a suite that has a repository.",
   "not-running": "The job is not running.",

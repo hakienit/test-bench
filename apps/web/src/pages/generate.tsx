@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { ShieldCheck, Sparkles, TriangleAlert } from "lucide-react";
 import { Button, Checkbox, LinkButton, PageHeader, Panel, Select, Switch, TextField } from "@test-bench/ui";
 import { ApiError, errorMessage, MESSAGES } from "../api";
@@ -37,9 +37,28 @@ const FIELD_TEXT: Record<string, string> = {
   budgetUsd: "Enter a budget from 0.01 to 50 USD.",
 };
 
-function failureText(error: unknown, hosted: boolean) {
+/** Each screen words `unknown-requirement` itself: the shared table serves import, share and the case form. */
+const UNKNOWN_REQUIREMENT = "A chosen requirement no longer exists. Reload the page and choose again.";
+
+/** Only an admin can verify on a hosted instance; everyone else is sent to the admin, not to a page they cannot use. */
+function NotVerified({ canVerify, tail }: { canVerify: boolean; tail: string }) {
+  if (!canVerify) return <>Claude Code is not verified yet. Ask an admin to verify it.</>;
+  return (
+    <>
+      Claude Code is not verified yet. Verify it in the{" "}
+      <a href={href("ai/new")} className="rounded font-semibold underline outline-none focus-visible:ring-2 focus-visible:ring-focus">
+        AI workbench
+      </a>
+      {tail}
+    </>
+  );
+}
+
+function failureText(error: unknown, hosted: boolean, canVerify: boolean): ReactNode {
   if (error instanceof ApiError && error.message === "invalid" && error.field && FIELD_TEXT[error.field]) return FIELD_TEXT[error.field]!;
   if (error instanceof ApiError && error.message === "invalid" && error.field === "agent") return MESSAGES["claude-only"]!;
+  if (error instanceof ApiError && error.message === "no-text-provider") return <NotVerified canVerify={canVerify} tail=", then start again." />;
+  if (error instanceof ApiError && error.message === "unknown-requirement") return UNKNOWN_REQUIREMENT;
   return errorMessage(error, hosted);
 }
 
@@ -62,6 +81,7 @@ function Generate({ projectId }: { projectId: string }) {
   const documents = useResource(() => (mayUse ? documentsApi.list(projectId) : Promise.resolve([])), projectId + "-documents-" + mayUse);
   const requirements = useResource(() => (mayUse ? testApi.requirements(projectId) : Promise.resolve<Requirement[]>([])), projectId + "-requirements-" + mayUse);
   const settings = useResource(agentApi.settings, "ai-settings");
+  const providers = useResource(() => (mayUse ? agentApi.providers() : Promise.resolve([])), "providers-" + mayUse);
   // A document opened from the Documents page arrives as `?document=<id>`.
   const [documentId, setDocumentId] = useState(() => readLocation().query.get("document"));
   const [chosen, setChosen] = useState<string[]>([]);
@@ -71,7 +91,7 @@ function Generate({ projectId }: { projectId: string }) {
   const [notice, setNotice] = useState(false);
   const [estimate, setEstimate] = useState<{ key: string; data: GenerationEstimate }>();
   const [busy, setBusy] = useState<"estimate" | "start" | null>(null);
-  const [failure, setFailure] = useState<string>();
+  const [failure, setFailure] = useState<ReactNode>();
 
   const docs = documents.data ?? [];
   const current = docs.find((item) => item.id === documentId) ?? docs[0];
@@ -82,6 +102,9 @@ function Generate({ projectId }: { projectId: string }) {
   const full = chosen.length >= MAX_REQUIREMENTS;
 
   const canChangeAi = Boolean(user?.admin);
+  const canVerify = !hosted || canChangeAi;
+  // Judged only once the list has loaded, so Start is not disabled for a moment on every visit.
+  const notVerified = Boolean(providers.data) && !providers.data!.some((p) => p.agent === "claude" && p.capability === "text" && p.available && p.verified);
   const documentsOff = hosted && settings.data?.documents === false;
   const aiOff = settings.data?.enabled === false;
   const blocked = documentsOff ? (canChangeAi ? "Sending documents to Claude is off. Turn on Send documents to Claude at the top of this page." : MESSAGES["documents-off"]!) : aiOff ? MESSAGES["ai-disabled"]! : undefined;
@@ -106,7 +129,7 @@ function Generate({ projectId }: { projectId: string }) {
     try {
       setEstimate({ key, data: await agentApi.estimate(projectId, selection) });
     } catch (error) {
-      setFailure(failureText(error, hosted));
+      setFailure(failureText(error, hosted, canVerify));
     } finally {
       setBusy(null);
     }
@@ -123,7 +146,7 @@ function Generate({ projectId }: { projectId: string }) {
       const job = await agentApi.generate(projectId, { ...selection, noticeConfirmed: true, budgetUsd: budgetNumber });
       navigate("ai/jobs/" + job.id);
     } catch (error) {
-      setFailure(failureText(error, hosted));
+      setFailure(failureText(error, hosted, canVerify));
     } finally {
       setBusy(null);
     }
@@ -154,6 +177,13 @@ function Generate({ projectId }: { projectId: string }) {
           <p className="text-xs text-fg-muted">Generating cases needs permission to use AI. Ask a Lead or an admin.</p>
         </Panel>
       ) : (
+        <>
+        {/* Above LoadState: a new tester with no document yet still learns that no provider is verified. */}
+        {notVerified && (
+          <p id="generate-provider" role="status" className="mb-3.5 rounded-lg bg-warning-subtle px-3 py-2 text-xs text-warning-fg">
+            <NotVerified canVerify={canVerify} tail=" before you generate." />
+          </p>
+        )}
         <LoadState
           loading={documents.loading}
           error={documents.error}
@@ -259,9 +289,9 @@ function Generate({ projectId }: { projectId: string }) {
                 </Button>
               </div>
               {/* One region that stays mounted, so the estimate appearing or going stale never moves the notice below. */}
-              <div aria-live="polite" className="flex min-h-28 flex-col gap-2 text-xs">
+              <div aria-live="polite" className="flex min-h-36 flex-col gap-2 text-xs">
                 {shown ? (
-                  <EstimateView estimate={shown} />
+                  <EstimateView estimate={shown} budget={budgetOk ? budget.trim() : undefined} />
                 ) : (
                   <p className="text-fg-muted">{estimate ? "The choice changed. Estimate again to see what will be sent." : "Estimate first to see how much text goes to Claude and what redaction replaces."}</p>
                 )}
@@ -279,7 +309,13 @@ function Generate({ projectId }: { projectId: string }) {
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-2.5">
-                <Button type="submit" size="lg" isDisabled={busy !== null || Boolean(blocked)} aria-describedby={blocked ? "generate-blocked" : undefined} {...busyRef(busy === "start")}>
+                <Button
+                  type="submit"
+                  size="lg"
+                  isDisabled={busy !== null || Boolean(blocked) || notVerified}
+                  aria-describedby={[notVerified && "generate-provider", blocked && "generate-blocked"].filter(Boolean).join(" ") || undefined}
+                  {...busyRef(busy === "start")}
+                >
                   <Sparkles aria-hidden="true" />
                   {busy === "start" ? "Starting…" : "Start generating"}
                 </Button>
@@ -294,14 +330,17 @@ function Generate({ projectId }: { projectId: string }) {
             </Panel>
           </form>
         </LoadState>
+        </>
       )}
     </>
   );
 }
 
 /** Counts only: the server never sends the redacted values and neither does this view show them. */
-function EstimateView({ estimate }: { estimate: GenerationEstimate }) {
+function EstimateView({ estimate, budget }: { estimate: GenerationEstimate; budget?: string }) {
   const kinds = (Object.entries(estimate.redactions) as Array<[RedactionKind, number]>).filter(([, count]) => count > 0);
+  const { cost } = estimate;
+  const stop = budget ? ` The generation stops at your budget of ${budget} USD.` : "";
   return (
     <>
       <dl className="grid max-w-md grid-cols-[1fr_auto] gap-x-4 gap-y-1">
@@ -314,6 +353,12 @@ function EstimateView({ estimate }: { estimate: GenerationEstimate }) {
         <dt className="text-fg-muted">Model calls</dt>
         <dd className="text-right tabular-nums">{number.format(estimate.calls)}</dd>
       </dl>
+      <p>
+        {cost.estimateUsd === null || cost.perRequirementUsd === null
+          ? "Cost estimate: not available yet."
+          : `Cost estimate: about ${cost.estimateUsd.toFixed(3)} USD (typical of your last ${number.format(cost.generations)} generations: ${cost.perRequirementUsd.toFixed(3)} USD per requirement).`}
+        {stop}
+      </p>
       {!estimate.redaction ? (
         <p className="text-warning-fg">Redaction is off: nothing is replaced.</p>
       ) : kinds.length ? (

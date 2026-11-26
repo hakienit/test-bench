@@ -76,7 +76,7 @@ export function navGroups(summary: Summary | undefined): NavGroup[] {
     {
       label: "AI",
       items: [
-        { label: "Feed idea", to: href("ai/new"), icon: Sparkles, need: "ai.use", current: (l) => at("ai", "new")(l) || (l.path[0] === "ai" && !l.path[1]) },
+        { label: "AI workbench", to: href("ai/new"), icon: Sparkles, need: "ai.use", current: (l) => at("ai", "new")(l) || (l.path[0] === "ai" && !l.path[1]) },
         { label: "Drafts inbox", to: href("ai/drafts"), icon: Inbox, need: "ai.use", count: summary?.aiReview || undefined, current: at("ai", "drafts") },
         ...(job
           ? [
@@ -128,12 +128,12 @@ export function crumbs(location: Location): string[] {
     case "documents":
       return sub === "coverage" ? ["Library", "Documents", "Coverage"] : ["Library", "Documents"];
     case "workbench":
-      return id ? ["AI", "Jobs", "#" + id.slice(0, 8)] : ["AI", "Feed idea"];
+      return id ? ["AI", "Jobs", "#" + id.slice(0, 8)] : ["AI", "AI workbench"];
     case "ai":
       if (id === "drafts") return ["AI", "Drafts inbox"];
       if (id === "generate") return ["AI", "Generate cases"];
       if (id === "jobs" && sub) return ["AI", "Jobs", "#" + sub.slice(0, 8)];
-      return ["AI", "Feed idea"];
+      return ["AI", "AI workbench"];
     case "history":
       return ["Insights", "Run history"];
     case "reports":

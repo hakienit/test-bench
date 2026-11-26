@@ -117,6 +117,23 @@ const countList = (counts: Record<string, number>) =>
     .map(([kind, count]) => `${kind}=${count}`)
     .join(",");
 
+const round3 = (value: number) => Math.round(value * 1000) / 1000;
+
+/**
+ * Cost of a generation from measured history (decision 9 of TB-067): `perRequirement` holds cost divided by requirement
+ * count of recent finished jobs. Below 3 no number; else the median (even count: mean of the middle two), rounded first,
+ * and the estimate is that rounded value times the requirements chosen, rounded again.
+ */
+export function generationCost(perRequirement: number[], requirementCount: number) {
+  const generations = perRequirement.length;
+  if (generations < 3) return { generations, perRequirementUsd: null, estimateUsd: null };
+  const sorted = [...perRequirement].sort((a, b) => a - b);
+  const middle = Math.floor(generations / 2);
+  const median = generations % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+  const perRequirementUsd = round3(median);
+  return { generations, perRequirementUsd, estimateUsd: round3(perRequirementUsd * requirementCount) };
+}
+
 interface CallEntry {
   index: number;
   requirements: number;
@@ -139,6 +156,14 @@ export class Generations {
   estimate(projectId: string, body: Record<string, unknown>) {
     const selection = select(this.db, projectId, body);
     if (selection.tooLarge) throw new InputError("requirements", "too-large");
+    // Numbers only: the last 10 finished generations of this project that cost something.
+    const history = this.db
+      .prepare(
+        `SELECT cost_usd / json_array_length(input, '$.requirements') AS per FROM agent_jobs
+         WHERE project_id = ? AND scenario = 'cases-from-documents' AND status != 'running' AND cost_usd > 0 AND json_array_length(input, '$.requirements') > 0
+         ORDER BY created_at DESC, rowid DESC LIMIT 10`,
+      )
+      .all(projectId) as Array<{ per: number }>;
     return {
       documentId: selection.document.id,
       requirementCount: selection.items.length,
@@ -149,6 +174,10 @@ export class Generations {
       redaction: selection.redaction,
       redactions: selection.redactions,
       instructionLike: selection.instructionLike,
+      cost: generationCost(
+        history.map((row) => row.per),
+        selection.items.length,
+      ),
     };
   }
 

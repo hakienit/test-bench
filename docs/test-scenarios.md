@@ -262,7 +262,7 @@ Preconditions:
 | # | Step | Expected result |
 | - | ---- | --------------- |
 | 1 | Open the Overview of an empty install. | One heading, the sentence "No project yet" and one primary button, Go to Projects. |
-| 2 | Read the sidebar groups. | The sidebar has six groups. Execute holds Run suites, Live runs and Manual QC; Library holds Test cases, Import and Documents; AI holds Feed idea and Drafts inbox; Insights holds Run history and Reports & exports; System holds Projects and Settings; Overview stands first. |
+| 2 | Read the sidebar groups. | The sidebar has six groups. Execute holds Run suites, Live runs and Manual QC; Library holds Test cases, Import and Documents; AI holds AI workbench and Drafts inbox; Insights holds Run history and Reports & exports; System holds Projects and Settings; Overview stands first. |
 | 3 | Press Tab from the top of the page. | Focus goes to every control in reading order, each with a visible focus ring. |
 | 4 | Open Run suites, Manual QC and Test cases with no project. | Each page shows the same "create a project first" block with a link to Projects. |
 
@@ -1877,7 +1877,7 @@ Preconditions:
 
 ## AI: AI drafting
 
-Test Bench can ask Claude (through the person's own Claude Code login) to draft cases from the requirements of a loaded document. A draft is only a proposal: no draft turns into a case without a person's decision. The text of the requirements leaves the computer, so the product asks for consent each time, redacts emails, phone numbers, card numbers and secrets by default, runs Claude with every tool turned off in an empty folder, and records only counts and keys. This area also covers the older text and code jobs of the Feed idea page. Scenarios marked real-ai need a real Claude login and cost a few cents; the automated tests use a scripted stand-in for Claude.
+Test Bench can ask Claude (through the person's own Claude Code login) to draft cases from the requirements of a loaded document. A draft is only a proposal: no draft turns into a case without a person's decision. The text of the requirements leaves the computer, so the product asks for consent each time, redacts emails, phone numbers, card numbers and secrets by default, runs Claude with every tool turned off in an empty folder, and records only counts and keys. This area also covers the older text and code jobs of the AI workbench page. Scenarios marked real-ai need a real Claude login and cost a few cents; the automated tests use a scripted stand-in for Claude.
 
 | ID | Title | Priority | Type | Coverage |
 | -- | ----- | -------- | ---- | -------- |
@@ -1917,7 +1917,7 @@ Preconditions:
 
 | # | Step | Expected result |
 | - | ---- | --------------- |
-| 1 | Open Feed idea (AI group). Read the panel Agent CLIs on this computer. | Each provider shows its state. Claude Code, no tools, is Not verified; a hint says how to install a CLI that is Not installed. |
+| 1 | Open AI workbench (AI group). Read the panel AI providers. | Each provider shows its state. Claude Code, no tools, is Not verified; a hint says how to install a CLI that is Not installed. |
 | 2 | Read the tip of the Verify button on the card Claude Code, no tools, then press it. | The tip says Verify makes one short paid call with your own Claude login (open finding D8: it does not say so today). The button turns to Probing and then the card reads Verified. |
 | 3 | Open the details of the result. | Each of the probe's seven checks and its cost are listed (open finding D8: the API returns them, the screen shows only Verified). |
 | 4 | Reload the page and read the card again. | It still reads Verified for this CLI version. (`test-bench doctor --verify` runs the same probe but always uses the default data directory, so it is not for a throwaway test.) |
@@ -3410,7 +3410,7 @@ Preconditions:
 | - | ---- | --------------- |
 | 1 | Quit the app. Open it from the Dock, Start menu or launcher (never a terminal). | Opens. |
 | 2 | Add a git repository and use a git action (fetch, branch list). | It works. |
-| 3 | Open the provider panel on Feed idea. | An installed agent CLI is listed as available. |
+| 3 | Open the provider panel on AI workbench. | An installed agent CLI is listed as available. |
 
 ### TS-DESK-17 The app icon and window icons show the mark, not the default Electron icon
 
@@ -4026,7 +4026,7 @@ Preconditions:
 
 Test data:
 
-- Terms: Delivery, Protected branches, Gate (blocking), Layers, Test commit, Replay trace, Workers, Retries, Include drafts, Mark remaining cases, Key prefix, Drafts waiting (not coverage), Basis letters S 2 C, Targets, Variables, Pinned script, URL keys, escape probe, worktree, OS sandbox, Tool-level, Feed idea, Drafts inbox, Copy agent brief
+- Terms: Delivery, Protected branches, Gate (blocking), Layers, Test commit, Replay trace, Workers, Retries, Include drafts, Mark remaining cases, Key prefix, Drafts waiting (not coverage), Basis letters S 2 C, Targets, Variables, Pinned script, URL keys, escape probe, worktree, OS sandbox, Tool-level, AI workbench, Drafts inbox, Copy agent brief
 
 | # | Step | Expected result |
 | - | ---- | --------------- |

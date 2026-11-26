@@ -51,7 +51,7 @@ const NO_PROJECT_PAGES: Array<[string, string]> = [
   ["Manual QC", "manual"],
   ["Test cases", "cases"],
   ["Import", "import"],
-  ["Feed idea", "ai/new"],
+  ["AI workbench", "ai/new"],
   ["Drafts inbox", "ai/drafts"],
   ["Run history", "history"],
   ["Reports & exports", "reports"],
@@ -134,9 +134,10 @@ test.describe.serial("an empty project", () => {
     await expect(page.getByRole("dialog", { name: "New case" })).toBeVisible();
   });
 
-  test("Drafts inbox offers Feed idea as a link beside the text (38)", async ({ page }) => {
+  test("Drafts inbox offers the AI workbench as a link beside the text, and says what a draft is (38, TB-067 82)", async ({ page }) => {
     await open(page, "ai/drafts");
-    await expect(main(page).getByRole("link", { name: "Feed idea" })).toHaveCount(2);
+    await expect(main(page).getByRole("link", { name: "AI workbench" })).toHaveCount(2);
+    await expect(main(page).getByText("Nothing waits for you. A draft is a case an AI proposed; it becomes a case only when you accept it.")).toBeVisible();
   });
 
   test("Live runs: both panels use the shared empty style and the same padding (27)", async ({ page }) => {

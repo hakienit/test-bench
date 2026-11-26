@@ -5,6 +5,7 @@ import {
   type BadgeTone,
   Button,
   Checkbox,
+  HelpTip,
   LinkButton,
   Loading,
   PageHeader,
@@ -20,6 +21,7 @@ import { ApiError, errorMessage, runsApi } from "../api";
 import { agentApi, CODE_JOBS_OFF, type JobStatus, type Scenario, SCENARIOS } from "../api-agent";
 import { testApi } from "../api-testing";
 import { ConfirmDialog, list, LoadState, NoProject } from "../components";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { useProject } from "../project-context";
@@ -40,6 +42,8 @@ export const JOB_STATUS: Record<JobStatus, [BadgeTone, string]> = {
   cancelled: ["neutral", "Cancelled"],
 };
 
+type VerifyResult = Awaited<ReturnType<typeof agentApi.verify>>;
+
 const CODE_JOBS_WARNING =
   "Code jobs let an AI change files in a worktree and run your suite on them. They have known isolation risks that are not fixed in this version; turn them on only for repositories and models you trust.";
 
@@ -51,7 +55,7 @@ export function WorkbenchPage({ view, jobId }: { view?: string; jobId?: string }
   if (!projectId)
     return (
       <>
-        <PageHeader title={view === "drafts" ? "Drafts inbox" : "Feed idea"} />
+        <PageHeader title={view === "drafts" ? "Drafts inbox" : "AI workbench"} />
         <NoProject />
       </>
     );
@@ -81,7 +85,7 @@ function DraftsInbox({ projectId }: { projectId: string }) {
             />
             <LinkButton href={href("ai/new")}>
               <Sparkles aria-hidden="true" />
-              Feed idea
+              AI workbench
             </LinkButton>
           </>
         }
@@ -93,11 +97,15 @@ function DraftsInbox({ projectId }: { projectId: string }) {
           onRetry={jobs.reload}
           inset
           empty={!items.length}
-          emptyText={filter === "review" ? "Nothing waits for you." : "No jobs yet. Start with an idea on Feed idea."}
+          emptyText={
+            filter === "review"
+              ? "Nothing waits for you. A draft is a case an AI proposed; it becomes a case only when you accept it."
+              : "No jobs yet. Start with an idea on the AI workbench."
+          }
           emptyAction={
             <LinkButton variant="secondary" size="sm" href={href("ai/new")}>
               <Sparkles aria-hidden="true" />
-              Feed idea
+              AI workbench
             </LinkButton>
           }
         >
@@ -170,7 +178,8 @@ function FeedIdea({ projectId }: { projectId: string }) {
   const { hosted, user } = useMe();
   const canChangeAi = !hosted || Boolean(user?.admin);
   const [confirmCode, setConfirmCode] = useState(false);
-  const textReady = Boolean(providers.data?.some((p) => p.verified));
+  const textReady = Boolean(providers.data?.some((p) => p.capability === "text" && p.verified));
+  const [results, setResults] = useState<Record<string, VerifyResult>>({});
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -203,7 +212,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
   return (
     <>
       <PageHeader
-        title="Feed idea"
+        title="AI workbench"
         description="AI proposes; you decide. Text jobs return drafts, code jobs work in their own worktree and stop at the review gate."
         actions={
           <>
@@ -283,7 +292,9 @@ function FeedIdea({ projectId }: { projectId: string }) {
             )}
             {definition.capability === "text" && providers.data && !textReady && (
               <p role="alert" className="rounded-lg bg-warning-subtle px-3 py-2 text-xs text-warning-fg">
-                No verified provider. Verify one on the right first.
+                {canChangeAi
+                  ? "No text provider is verified. Press Verify on Claude Code, no tools, or Codex CLI, read-only, in the AI providers panel."
+                  : "No text provider is verified. Ask an admin to verify Claude Code, no tools, or Codex CLI, read-only."}
               </p>
             )}
             <TextField name="title" label="Title" placeholder={definition.label} />
@@ -367,51 +378,99 @@ function FeedIdea({ projectId }: { projectId: string }) {
           </form>
         </Panel>
 
-        <aside aria-label="Agent providers" className="flex flex-col gap-2.5 rounded-xl border border-border bg-surface px-4 py-3.5">
-          <SectionLabel>Agent CLIs on this computer</SectionLabel>
-          <p className="text-xs text-fg-muted">A provider runs jobs only after its escape probe passed here: it must fail to write outside its folder, read a file it was not given and reach the network.</p>
+        <aside aria-label="AI providers" className="flex flex-col gap-2.5 rounded-xl border border-border bg-surface px-4 py-3.5">
+          <SectionLabel>AI providers</SectionLabel>
+          <p className="text-xs text-fg-muted">A provider runs jobs only after its escape probe passed here: it must fail to write outside its folder, read a file it was not given and reach the network. For Claude Code, no tools, it also checks that the agent made no tool call.</p>
+          {!canChangeAi && <p className="text-xs text-fg-muted">An admin verifies AI providers.</p>}
           <ul className="text-xs">
-            {(providers.data ?? []).map((provider) => (
-              <li key={provider.id} className="flex flex-col gap-1 border-t border-border py-2">
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <b className="text-fg">{provider.label}</b>
-                  {!provider.available ? <Badge>Not installed</Badge> : provider.verified ? <Badge tone="success">Verified</Badge> : <Badge tone="warning">Not verified</Badge>}
-                  <Badge tone={provider.isolation === "os" ? "success" : "warning"}>{provider.isolation === "os" ? "OS sandbox" : "Tool-level"}</Badge>
-                </span>
-                <span className="text-fg-muted">{provider.detail}</span>
-                {provider.available && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="self-start"
-                    isDisabled={verifying !== null}
-                    onPress={() => {
-                      setVerifying(provider.id);
-                      agentApi
-                        .verify(provider.id)
-                        .then(
-                          (result) =>
-                            setNotice(
-                              result.passed
-                                ? undefined
-                                : result.inconclusive
-                                  ? "The agent did not try every escape step, so the sandbox was not proven. Try again or use another model."
-                                  : "The probe failed: " + result.checks.filter((c) => !c.passed && !c.informational).map((c) => c.name).join(", "),
-                            ),
-                          (error) => setNotice(errorMessage(error)),
-                        )
-                        .finally(() => (setVerifying(null), providers.reload()));
-                    }}
-                  >
-                    <ShieldCheck aria-hidden="true" />
-                    {verifying === provider.id ? "Probing…" : provider.verified ? "Verify again" : "Verify"}
-                  </Button>
-                )}
-              </li>
-            ))}
+            {(providers.data ?? []).map((provider) => {
+              const unsupported = provider.detail.startsWith("Not supported on ");
+              const result = results[provider.id];
+              return (
+                <li key={provider.id} className="flex flex-col gap-1 border-t border-border py-2">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <b className="text-fg">{provider.label}</b>
+                    {unsupported ? (
+                      <Badge>Not supported here</Badge>
+                    ) : !provider.available ? (
+                      <Badge>Not installed</Badge>
+                    ) : provider.verified ? (
+                      <Badge tone="success">Verified</Badge>
+                    ) : (
+                      <Badge tone="warning">Not verified</Badge>
+                    )}
+                    <Badge tone={provider.isolation === "os" ? "success" : "warning"}>{provider.isolation === "os" ? "OS sandbox" : "Tool-level"}</Badge>
+                    <HelpTip subject={provider.isolation === "os" ? "OS sandbox" : "Tool-level"}>{helpText(provider.isolation === "os" ? "workbench.provider.os" : "workbench.provider.tool")}</HelpTip>
+                  </span>
+                  <span className="text-fg-muted">{provider.detail}</span>
+                  {!unsupported && (
+                    <span className="text-fg-muted">
+                      {!provider.available
+                        ? "Not found. Install it and sign in once, then reload this page."
+                        : `Found${provider.version ? ", version " + provider.version : ""}.${provider.verified ? "" : " Not verified yet."}`}
+                    </span>
+                  )}
+                  {provider.available && !provider.verified && canChangeAi && (
+                    <span className="text-fg-muted">
+                      Verify makes one short call to the agent with {hosted ? "this server's" : "your own"} account. It can use your quota or cost a few cents and takes about 10 seconds.
+                    </span>
+                  )}
+                  {provider.available && canChangeAi && (
+                    <span className="flex items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="self-start"
+                        isDisabled={verifying !== null}
+                        onPress={() => {
+                          setVerifying(provider.id);
+                          agentApi
+                            .verify(provider.id)
+                            .then(
+                              (result) => {
+                                setResults((all) => ({ ...all, [provider.id]: result }));
+                                setNotice(
+                                  result.passed
+                                    ? undefined
+                                    : result.inconclusive
+                                      ? "The agent did not try every escape step, so the sandbox was not proven. Try again or use another model."
+                                      : "The probe failed: " + result.checks.filter((c) => !c.passed && !c.informational).map((c) => c.name).join(", "),
+                                );
+                              },
+                              (error) => {
+                                // The old list would sit next to the new error and look current.
+                                setResults(({ [provider.id]: _old, ...rest }) => rest);
+                                setNotice(errorMessage(error));
+                              },
+                            )
+                            .finally(() => (setVerifying(null), providers.reload()));
+                        }}
+                      >
+                        <ShieldCheck aria-hidden="true" />
+                        {verifying === provider.id ? "Probing…" : provider.verified ? "Verify again" : "Verify"}
+                      </Button>
+                      <HelpTip subject="Verify">{helpText("workbench.provider.verify")}</HelpTip>
+                    </span>
+                  )}
+                  {/* Mounted for every found provider so a finished check is announced. Names come from the server: React text only. */}
+                  <div aria-live="polite">
+                    {result && (
+                      <ul aria-label={`Last check of ${provider.label}`} className="flex flex-col gap-0.5 text-fg-muted">
+                        {result.checks.map((check) => (
+                          <li key={check.name}>
+                            {check.name}: {check.informational ? (check.passed ? "Shown only" : "Failed (shown only)") : check.passed ? "Passed" : "Failed"}
+                          </li>
+                        ))}
+                        <li>Cost: {result.costUsd.toFixed(4)} USD</li>
+                      </ul>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
             {providers.loading && !providers.data && (
               <li>
-                <Loading label="Looking for agent CLIs…" />
+                <Loading label="Looking for AI providers…" />
               </li>
             )}
           </ul>

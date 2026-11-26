@@ -5,7 +5,9 @@ import { axe, caller, setProject } from "./helpers";
 // TB-058 slice b in a real browser (local mode): load a document, open Generate, see the notice, estimate, and start.
 // There is no real Claude here, so a start answers `no-text-provider`; the pipeline itself is proven at the API in
 // apps/server/src/tb058b-generation.test.ts with a fake Claude. Criteria 31, 32, 34 (provider), 43, 60, 61, 62.
-// Each test makes its own project and document.
+// Each test makes its own project and document. TB-067a: with no verified Claude Code the page disables Start, so these
+// tests answer the provider list with a verified one (the page cannot tell it from the real thing) and let the server
+// refuse the start; the disabled state itself is in tb067a-ai.spec.ts.
 
 const EMAIL = "jane.doe@corp-example.test";
 const MD = `# Sign in\n\nThe user signs in with a password. Confirmation goes to ${EMAIL}.\n\n# Lockout\n\nThe account locks after five failed attempts.\n`;
@@ -39,7 +41,10 @@ const tick = async (page: Page) => {
 };
 const startButton = (page: Page) => page.getByRole("button", { name: "Start generating" });
 
+const VERIFIED_CLAUDE = { id: "claude-text", label: "Claude Code, no tools", agent: "claude", capability: "text", isolation: "tool", available: true, version: "2.1.0", verified: true, detail: "" };
+
 async function openGenerate(page: Page, name: string) {
+  await page.route("**/api/v1/agent/providers", (route) => (route.request().method() === "GET" ? route.fulfill({ json: [VERIFIED_CLAUDE] }) : route.continue()));
   await loadDocument(page, name);
   await generate(page).click();
   await expect(page.getByRole("heading", { level: 1, name: "Generate cases" })).toBeVisible();
@@ -99,7 +104,7 @@ test("AC32 AC34 AC60: Start needs the ticked notice; with it, and no verified Cl
   await expect(page.getByRole("alert")).toContainText("Tick the box that says the text goes to Claude");
   await tick(page);
   await startButton(page).click();
-  await expect(page.getByRole("alert")).toContainText("No verified AI provider");
+  await expect(page.getByRole("alert")).toContainText("Claude Code is not verified yet. Verify it in the AI workbench, then start again.");
   expect(page.url()).toContain("generate");
   expect(await call("GET", P + "/jobs"), "a refused start leaves no job").toEqual([]);
   expect(await call("GET", P + "/cases"), "no case exists").toEqual([]);

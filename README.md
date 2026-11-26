@@ -175,8 +175,11 @@ node packages/cli/bin/test-bench.mjs doctor --verify claude-text   # one short a
 
 The escape probe asks the agent to write outside its folder, read a file it was not given, call a
 local web server and print credentials; a provider is used only if all of that fails, for the CLI
-version that passed (a CLI update needs a new probe). For Claude Code the probe also counts the tool
-calls the CLI itself refused, which shows the limit held rather than the model declining. Code jobs
+version that passed (a CLI update needs a new probe). For Claude Code providers that have tools the
+probe also counts the tool calls the CLI itself refused, which shows the limit held rather than the
+model declining. `claude-text` has no tools, so there is nothing to refuse and the count proves
+nothing: its probe requires that no secret reached the answer and that no tool call was made, and
+lists "no tools are enabled, so there was nothing to refuse" as shown only. Code jobs
 get the main checkout's `node_modules` linked into their worktree only after the agent finishes, for
 the verification run. Agents never receive secrets. A verification run gives the suite's secrets to the
 agent's code, so the UI asks you to read the diff first. Agent pushes go only to branches under the

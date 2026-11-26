@@ -89,6 +89,9 @@ export const HELP_TEXTS = {
   "generate.redaction": "Replaces emails, phone numbers, card numbers, private keys, passwords and tokens with placeholders before the text leaves this installation. Turn it off only when the document holds none.",
   "generate.budget": "The most this generation may cost in US dollars. When it is reached, the batches that already finished keep their drafts and no more start.",
   "generate.documentsSwitch": "Hosted instances only. While off, no document text is sent to the server's Claude and nobody can start a generation.",
+  "workbench.provider.os": "The operating system itself keeps the agent inside its folder.",
+  "workbench.provider.tool": "The agent program limits its own tools; the operating system does not enforce it. Fine for text drafts, which use no tools.",
+  "workbench.provider.verify": "Runs one short test call to check the agent cannot write outside its folder, read files it was not given or reach the network. For Claude Code, no tools, it also checks that the agent made no tool call. It uses your account; may cost cents.",
 } as const satisfies Record<string, string>;
 
 export type HelpKey = keyof typeof HELP_TEXTS;

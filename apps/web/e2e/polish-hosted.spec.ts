@@ -232,7 +232,7 @@ test.describe("accounts that may not act", () => {
         const page = await as(browser, username, width, 900);
         await go(page, "overview");
         const links = await page.getByRole("navigation", { name: nav, exact: true }).getByRole("link").allInnerTexts();
-        for (const hidden of ["Feed idea", "Drafts inbox", "AI"]) expect(links.map((text) => text.trim()), nav).not.toContain(hidden);
+        for (const hidden of ["AI workbench", "Drafts inbox", "AI"]) expect(links.map((text) => text.trim()), nav).not.toContain(hidden);
         await page.context().close();
       }
     });

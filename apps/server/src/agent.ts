@@ -90,6 +90,7 @@ export class AgentManager {
   /** Jobs whose worktree is being changed by a person's action (revert, verify, commit, push, reject), one at a time. */
   private readonly busy = new Set<string>();
   private cached: { at: number; providers: Provider[] } | null = null;
+  private verifying = false;
   /** Tests replace provider detection. */
   providerSource: () => Promise<Provider[]>;
   /** Document generations (TB-058b): their own start path, run as jobs of this manager. */
@@ -119,13 +120,20 @@ export class AgentManager {
   }
 
   async verifyProvider(id: string, model?: string) {
-    const provider = (await this.providers(true)).find((item) => item.id === id);
-    if (!provider?.available) throw new InputError("provider", "provider-unavailable");
-    const result = await runEscapeProbe(provider, { model, dataDir: this.dataDir });
-    recordVerification(this.db, provider, result.passed);
-    audit(this.db, "isolation.verify", id, { passed: result.passed ? "yes" : result.inconclusive ? "inconclusive" : "no", version: provider.version });
-    await this.providers(true);
-    return result;
+    // One probe at a time: each may spend up to 0.5 USD, and two would overwrite each other's verification.
+    if (this.verifying) throw new InputError("ai", "agent-busy");
+    this.verifying = true;
+    try {
+      const provider = (await this.providers(true)).find((item) => item.id === id);
+      if (!provider?.available) throw new InputError("provider", "provider-unavailable");
+      const result = await runEscapeProbe(provider, { model, dataDir: this.dataDir });
+      recordVerification(this.db, provider, result.passed);
+      audit(this.db, "isolation.verify", id, { passed: result.passed ? "yes" : result.inconclusive ? "inconclusive" : "no", version: provider.version });
+      await this.providers(true);
+      return result;
+    } finally {
+      this.verifying = false;
+    }
   }
 
   private worktreePath(job: AgentJob) {

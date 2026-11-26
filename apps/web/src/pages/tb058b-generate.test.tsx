@@ -17,7 +17,9 @@ const reply = (status: number, body: unknown) => new Response(JSON.stringify(bod
 const NOTICE = "The text of the selected requirements is sent to Claude through your own Claude subscription. Test Bench sends it nowhere else and stores it only in this installation's data folder.";
 const DOCUMENT = { id: D, projectId: P, name: "frd.docx", format: "docx", size: 2048, sha256: "x", prefix: "FRD", requirementCount: 3, createdAt: "2026-05-01T09:00:00Z", updatedAt: "2026-05-01T09:00:00Z" };
 const requirement = (n: number, extra: Record<string, unknown> = {}) => ({ id: "r" + n, key: "FR-" + n, title: "Title " + n, url: null, documentId: D, source: "frd.docx", anchor: "§" + n, textLength: 100 + n, ...extra });
-const ESTIMATE = { documentId: D, requirementCount: 2, characters: 12345, estimatedTokens: 4000, estimate: true, calls: 1, redaction: true, redactions: { email: 2, phone: 1 }, instructionLike: false };
+const ESTIMATE = { documentId: D, requirementCount: 2, characters: 12345, estimatedTokens: 4000, estimate: true, calls: 1, redaction: true, redactions: { email: 2, phone: 1 }, instructionLike: false, cost: { generations: 0, perRequirementUsd: null, estimateUsd: null } };
+// TB-067a: Start is disabled unless Claude Code's text provider is verified, so the default stub verifies it.
+const VERIFIED_CLAUDE = { id: "claude-text", label: "Claude Code, no tools", agent: "claude", capability: "text", isolation: "tool", available: true, version: "2.1.0", verified: true, detail: "" };
 const SIX = ["equivalence-partitioning", "boundary-values", "decision-table", "state-transition", "negative", "security"];
 const account = (admin = false) => ({ id: "u1", username: "lee", name: "Lee", kind: "internal", admin, disabled: false, expiresAt: null, mustChangePassword: false, createdAt: "2026-01-01T00:00:00Z", lastLoginAt: null });
 const hostedMe = (permissions: string[], admin = false) => ({ mode: "hosted", user: account(admin), projects: { [P]: permissions }, permissions: [] });
@@ -32,6 +34,7 @@ interface Stub {
   me?: unknown;
   requirements?: unknown[];
   settings?: Record<string, unknown>;
+  providers?: unknown[];
   estimate?: () => Response;
   generate?: () => Response;
   job?: unknown;
@@ -49,6 +52,7 @@ function stubServer(stub: Stub = {}) {
       if (path === `/projects/${P}/documents`) return reply(200, [DOCUMENT]);
       if (path === `/projects/${P}/requirements`) return reply(200, stub.requirements ?? [requirement(1), requirement(2), requirement(3)]);
       if (path === "/agent/settings") return reply(200, { enabled: true, allowToolIsolation: false, codeJobs: false, documents: true, ...stub.settings });
+      if (path === "/agent/providers") return reply(200, stub.providers ?? [VERIFIED_CLAUDE]);
       if (path === `/projects/${P}/generations/estimate`) return stub.estimate?.() ?? reply(200, ESTIMATE);
       if (path === `/projects/${P}/generations`) return stub.generate?.() ?? reply(202, { id: "job-1", scenario: "cases-from-documents", status: "running" });
       if (path === "/jobs/job-9") return reply(200, stub.job);
@@ -270,7 +274,7 @@ describe("AC33, AC34, AC35, AC55: what the server refuses is said in words, neve
     [400, { error: "too-large", field: "requirements" }, /too long/i, "too-large"],
     [400, { error: "ai-disabled", field: "ai" }, /AI is switched off/, "ai-disabled"],
     [400, { error: "documents-off", field: "ai" }, /documents to Claude is switched off/, "documents-off"],
-    [400, { error: "no-text-provider", field: "provider" }, /No verified AI provider/, "no-text-provider"],
+    [400, { error: "no-text-provider", field: "provider" }, /Claude Code is not verified yet\. Verify it in the AI workbench, then start again\./, "no-text-provider"],
     [400, { error: "invalid", field: "agent" }, /only to Claude Code/, "invalid"],
     [409, { error: "generation-running" }, /already running/, "generation-running"],
   ])("%i %j", async (status, body, words, code) => {

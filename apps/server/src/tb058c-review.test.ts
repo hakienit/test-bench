@@ -328,7 +328,8 @@ both("AC63 AC64: reading the queue creates no case; each draft carries its requi
   assert.equal(caseCount(env), 0);
   assert.deepEqual(shown.map((item) => item.requirementKey), ["R-1", "R-2"], "grouped by requirement key");
   const second = shown.find((item) => item.id === a)!;
-  assert.deepEqual([second.requirementKey, second.anchor, second.technique, second.status, second.caseKey, second.duplicateOf, second.clean], ["R-2", "§2", "boundary-values", "pending", null, null, false]);
+  // TB-067: the assumption flag is information and no longer blocks clean.
+  assert.deepEqual([second.requirementKey, second.anchor, second.technique, second.status, second.caseKey, second.duplicateOf, second.clean], ["R-2", "§2", "boundary-values", "pending", null, null, true]);
   assert.deepEqual(second.flags, ["assumption"]);
   assert.ok(second.title && second.objective && Array.isArray(second.steps) && second.steps[0].action && second.steps[0].expected);
   assert.deepEqual(second.checks.map((check: Json) => check.id), ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "B1"]);
@@ -638,7 +639,8 @@ both("AC69: accept all clean is 400 invalid jobId on a bad id, 404 not-found for
 both("AC71: a draft is flagged duplicate when a case of its requirement or an earlier draft of the job is 0.8 alike; the later twin only; not stored", async (env) => {
   const f = fx(env);
   const same = content("dup");
-  const caseLike = { title: same.title, steps: same.steps, preconditions: ["p"], postconditions: ["q"], testData: ["d"], objective: "o" };
+  // Equal data on both sides (TB-067): different data is never a duplicate.
+  const caseLike = { title: same.title, steps: same.steps, preconditions: ["p"], postconditions: ["q"], testData: same.testData, objective: "o" };
   createCase(env.db, f.pid, { key: "TC-14", ...caseLike, requirementKeys: ["R-1"] });
   const [vsCase, first, second, elsewhere] = add(f, [
     { req: "R-1", content: content("dup") },

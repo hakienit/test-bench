@@ -3,14 +3,45 @@
 /** Two cases at or above this overlap count as duplicates. */
 export const DUPLICATE_AT = 0.8;
 
-/** Title plus each step's action and expected result, lower-cased, everything but letters and digits as one space. */
-export function similarityText(c: { title: string; steps: Array<{ action: string; expected: string }> }): string {
-  return [c.title, ...c.steps.flatMap((step) => [step.action, step.expected])]
+const normalise = (parts: string[]) =>
+  parts
     .join(" ")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+
+/** Title plus each step's action and expected result, lower-cased, everything but letters and digits as one space. */
+export function similarityText(c: { title: string; steps: Array<{ action: string; expected: string }> }): string {
+  return normalise([c.title, ...c.steps.flatMap((step) => [step.action, step.expected])]);
 }
+
+/** Test data lines then each step's data, normalised like `similarityText`. */
+export function dataText(c: { testData?: string[]; steps: Array<{ data?: string }> }): string {
+  return normalise([...(c.testData ?? []), ...c.steps.map((step) => step.data ?? "")]);
+}
+
+/** FNV-1a, 32 bits, as 8 hex digits. */
+function fnv1a(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++) hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, "0");
+}
+
+/**
+ * The bigrams duplicates are measured on (TB-067): those of `similarityText`, each prefixed by a hash of `dataText`, so two
+ * cases with different data share no gram and score 0; no prefix when the case has no data.
+ */
+export function caseBigrams(c: { title: string; testData?: string[]; steps: Array<{ action: string; expected: string; data?: string }> }): Set<string> {
+  const grams = bigrams(similarityText(c));
+  const data = dataText(c);
+  if (!data) return grams;
+  const prefix = fnv1a(data) + "|";
+  return new Set([...grams].map((gram) => prefix + gram));
+}
+
+/** `caseBigrams` of a stored case from its title and its `steps` and `test_data` JSON columns. */
+export const storedCaseBigrams = (title: string, steps: string, testData: string | null) =>
+  caseBigrams({ title, steps: JSON.parse(steps), testData: JSON.parse(testData || "[]") });
 
 /** The first words that count: a case longer than this is compared by its start. */
 const MAX_WORDS = 600;

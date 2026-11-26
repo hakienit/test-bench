@@ -1,7 +1,7 @@
 // The automatic case review (TB-061a, ADR 0046): a fixed catalogue of checks computed from the case and its context, never
 // stored and never sent to a model. Browser-safe: it imports only `case-rules.ts` and `case-similarity.ts`.
-import { CASE_RULES, type RuleCase } from "./case-rules.ts";
-import { bigrams, couldMatch, DUPLICATE_AT, similarity, similarityText } from "./case-similarity.ts";
+import { CASE_RULES, type RuleCase, statedPreconditions } from "./case-rules.ts";
+import { caseBigrams, couldMatch, DUPLICATE_AT, similarity } from "./case-similarity.ts";
 
 export const GROUPS = ["structure", "business", "flow", "coverage", "automation"] as const;
 export type CheckGroup = (typeof GROUPS)[number];
@@ -90,9 +90,9 @@ const rule = (id: number) => CASE_RULES.find((item) => item.id === id)!.check!;
 export const normaliseText = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim();
 
 // Credentials: assignments of a secret-looking name, and well-known token shapes.
-const SECRET_PATTERNS = [
-  /(?<![A-Za-z])(?:password|passwd|pwd|passcode|pass|pin|secret|token|api[\s_-]?key|private[\s_-]?key|client[\s_-]?secret)["']?\s*[=:]\s*["']?\S/i,
-  /\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]{5,}/,
+const SECRET_NAME = String.raw`(?<![A-Za-z])(?:password|passwd|pwd|passcode|pass|pin|secret|token|api[\s_-]?key|private[\s_-]?key|client[\s_-]?secret)["']?\s*[=:]`;
+const TOKEN_SHAPES = [
+  /(?<![\w-])eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]{5,}/, // no start inside a run of "eyJ-": linear on hostile text
   /\bghp_\w{8,}/,
   /\bgithub_pat_\w{8,}/,
   /\bglpat-[\w-]{6,}/,
@@ -103,9 +103,38 @@ const SECRET_PATTERNS = [
   /\bBasic\s+(?![a-z]+\b)[A-Za-z0-9+/=]{12,}/, // not "Basic authentication"
   /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/,
 ];
+const SECRET_PATTERNS = [new RegExp(SECRET_NAME + String.raw`\s*["']?\S`, "i"), ...TOKEN_SHAPES];
 
-/** True when the text looks like a credential. A heuristic: callers flag, never block. */
+/** True when the text looks like a credential. A heuristic: callers flag, never block. Strict: masking uses it. */
 export const secretLike = (value: string) => SECRET_PATTERNS.some((pattern) => pattern.test(value));
+
+// Each name assignment with a value after it; the lookahead leaves the value, so a second assignment on the line is found too.
+const ASSIGNMENTS = new RegExp(SECRET_NAME + String.raw`(?=\s*["']?\S)`, "gi");
+// A word of letters or of digits between quotes and punctuation; anchored at the start, so one pass per word.
+const PLAIN_WORD = /^[("'“‘]*(?:\p{L}+|\p{N}+)[)"'”’,.;:!?]*$/u;
+const DESCRIBING = /\b(?:vault|stored|from|characters?|chars|digits?|letters?|length|empty|blank|generated|random)\b/i;
+
+/**
+ * The value after `=` or `:` describes the secret instead of being one (TB-067 decision 5): the rest of its line (up to a next
+ * assignment), one trailing "(...)" dropped, has 3 or more words and a describing word; and every word of the whole value,
+ * the parentheses included, is all letters or all digits once its surrounding quotes and punctuation are set aside.
+ */
+function described(line: string): boolean {
+  const value = line.trim();
+  const rest = value.replace(/\([^()]*\)$/, "").trim();
+  return rest.split(/\s+/).length >= 3 && DESCRIBING.test(rest) && value.split(/\s+/).every((word) => PLAIN_WORD.test(word));
+}
+
+/**
+ * `secretLike` minus values that describe the secret ("password: stored in the test vault", "Password: 7 characters, letters
+ * and digits"): what S4 and the draft flag use. Token shapes always count.
+ */
+export function credentialLike(value: string): boolean {
+  if (TOKEN_SHAPES.some((pattern) => pattern.test(value))) return true;
+  const matches = [...value.matchAll(ASSIGNMENTS)];
+  // A value ends at its line's end or at the next assignment, which is judged on its own: linear on long lines.
+  return matches.some((match, index) => !described(value.slice(match.index + match[0].length, matches[index + 1]?.index).split("\n", 1)[0]!));
+}
 
 const stepList = (numbers: number[]) => "steps " + numbers.join(", ");
 
@@ -250,10 +279,10 @@ export function checkCase(c: CheckCase, ctx: CheckContext = NO_CONTEXT): Check[]
     const named: string[] = [];
     const dataSteps: number[] = [];
     c.testData.forEach((line, index) => {
-      if (secretLike(line)) named.push(`test data line ${index + 1} looks like a credential`);
+      if (credentialLike(line)) named.push(`test data line ${index + 1} looks like a credential`);
     });
     for (const step of steps)
-      if (secretLike(step.data ?? "")) {
+      if (credentialLike(step.data ?? "")) {
         named.push(`step ${step.number} data looks like a credential`);
         dataSteps.push(step.number);
       }
@@ -263,7 +292,7 @@ export function checkCase(c: CheckCase, ctx: CheckContext = NO_CONTEXT): Check[]
 
   // S5
   if (!rule(5)(c)) {
-    const missing = [anyFilled(c.preconditions) ? "" : "preconditions", anyFilled(c.postconditions) ? "" : "postconditions"].filter(Boolean);
+    const missing = [statedPreconditions(c.preconditions).length ? "" : "preconditions", anyFilled(c.postconditions) ? "" : "postconditions"].filter(Boolean);
     set("S5", "not-met", missing.join(" and ") + " empty");
   } else set("S5", "met");
 
@@ -344,7 +373,7 @@ export function checkCase(c: CheckCase, ctx: CheckContext = NO_CONTEXT): Check[]
   // C3
   if (unlinked) set("C3", "not-applicable", "no requirement linked");
   else {
-    const own = ctx.ownBigrams ?? bigrams(similarityText({ title: c.title, steps: c.steps }));
+    const own = ctx.ownBigrams ?? caseBigrams(c);
     const best = closest(
       own,
       ctx.similar.filter((other) => other.key !== c.key),

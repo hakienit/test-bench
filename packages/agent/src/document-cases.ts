@@ -2,7 +2,7 @@
 // parser that turns one call's output into proposals. Model output is untrusted: it only ever becomes proposal rows.
 import { CATEGORIES, PRIORITIES } from "@test-bench/core";
 import { AUTHORING, data, DATA_RULE } from "./scenarios.ts";
-import { quoteFound, secretLike } from "./text-guard.ts";
+import { credentialLike, quoteFound } from "./text-guard.ts";
 
 export const TECHNIQUES = {
   "equivalence-partitioning": "Equivalence partitioning: split each input into classes the requirement treats alike (valid and invalid) and test one value per class.",
@@ -98,6 +98,7 @@ export function documentCasesPrompt(input: { requirements: DocumentRequirement[]
     AUTHORING,
     "Rule: state only what the requirement says; mark anything else `assumption`: every behaviour, value or rule a case uses that the requirement does not state goes into its assumptions list.",
     "Set basis to the sentence or phrase of the requirement text the case rests on, copied word for word, at most 300 characters.",
+    "Never write a literal password, token or key in a case. Describe it, for example: a password of 7 characters with no digit.",
     ...input.requirements.map((item) => data("requirement", `Key: ${item.key}\nSection: ${item.anchor}\nTitle: ${item.title}\n\n${item.text}`)),
   ].join("\n\n");
 }
@@ -155,7 +156,8 @@ export function parseProposals(
     }
     const flags: ProposalFlag[] = [];
     if (!quoteFound(item.basis, text)) flags.push("unsupported");
-    if ([...item.testData, ...item.preconditions, ...item.steps.map((step) => step.data)].some(secretLike)) flags.push("secret-like");
+    // Assumptions are scanned too: they become precondition lines of the case on accept (ADR 0052).
+    if ([...item.testData, ...item.preconditions, ...item.steps.map((step) => step.data), ...item.assumptions].some(credentialLike)) flags.push("secret-like");
     if (item.assumptions.length) flags.push("assumption");
     // An explicit field list: nothing else of the model's object travels on.
     const { requirementKey, technique, title, objective, priority, category, preconditions, testData, steps, postconditions, basis, assumptions } = item;

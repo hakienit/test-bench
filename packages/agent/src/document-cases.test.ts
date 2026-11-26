@@ -102,3 +102,24 @@ test("parseProposals: anything outside the strict schema fails the whole call", 
   ];
   for (const output of bad) assert.deepEqual(parseProposals(output, ["FR-1"], [TEXT]), { ok: false }, JSON.stringify(output)?.slice(0, 80));
 });
+
+test("TB-067: the prompt forbids literal secrets and gives the described form", () => {
+  const prompt = documentCasesPrompt({ requirements: [{ key: "FR-1", anchor: "", title: "T", text: TEXT }], techniques: ["boundary-values"] });
+  const rule = "Never write a literal password, token or key in a case. Describe it, for example: a password of 7 characters with no digit.";
+  assert.ok(prompt.includes(rule));
+  assert.ok(prompt.indexOf(rule) < prompt.indexOf(`name="requirement"`), "the rule comes before the requirement blocks");
+});
+
+test("TB-067: the secret-like flag follows credentialLike over test data, preconditions, step data and assumptions", () => {
+  const flags = (over: Record<string, unknown>) => {
+    const parsed = parseProposals({ proposals: [proposal(over)] }, ["FR-1"], [TEXT]);
+    assert.ok(parsed.ok);
+    return parsed.proposals[0]!.flags;
+  };
+  assert.ok(!flags({ testData: ["Password: 7 characters, letters and digits"] }).includes("secret-like"));
+  assert.ok(!flags({ steps: [{ action: "Sign in", data: "Password: from the test vault", expected: "Signed in" }] }).includes("secret-like"));
+  assert.ok(flags({ testData: ["Password: abcdefg1 (synthetic)"] }).includes("secret-like"));
+  assert.ok(flags({ preconditions: ["password: hunter2"] }).includes("secret-like"));
+  assert.deepEqual(flags({ assumptions: ["The admin token=ghp_abcdefgh12 is valid"] }), ["secret-like", "assumption"]);
+  assert.deepEqual(flags({ assumptions: ["Password: stored in the test vault"] }), ["assumption"]);
+});

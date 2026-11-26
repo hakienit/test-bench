@@ -23,6 +23,18 @@ export const RULE_BASIS: Record<RuleBasis, string> = {
 const filled = (value: string | undefined) => !!value?.trim();
 const anyFilled = (values: string[]) => values.some(filled);
 
+/** The start of a precondition line that records an AI draft's assumption (ADR 0052). */
+export const ASSUMPTION_PREFIX = "Assumption: ";
+
+/** The preconditions followed by one prefixed line per assumption, whitespace collapsed; empty assumptions skipped. */
+export function withAssumptions(preconditions: string[] = [], assumptions: string[] = []): string[] {
+  const lines = assumptions.map((item) => item.replace(/\s+/g, " ").trim()).filter(Boolean);
+  return [...preconditions, ...lines.map((item) => ASSUMPTION_PREFIX + item)];
+}
+
+/** The filled precondition lines that are not assumptions: what rule 5 and S5 count. */
+export const statedPreconditions = (lines: string[]) => lines.filter((line) => filled(line) && !line.trimStart().startsWith(ASSUMPTION_PREFIX));
+
 /** `check` is set for rules a computer can judge; the others are tick boxes that are never stored. */
 export const CASE_RULES: ReadonlyArray<{ id: number; text: string; basis: RuleBasis; check?: (c: RuleCase) => boolean }> = [
   {
@@ -48,7 +60,7 @@ export const CASE_RULES: ReadonlyArray<{ id: number; text: string; basis: RuleBa
     id: 5,
     text: "Preconditions state the state and role, not a procedure; postconditions say what to clean up.",
     basis: "S",
-    check: (c) => anyFilled(c.preconditions) && anyFilled(c.postconditions),
+    check: (c) => statedPreconditions(c.preconditions).length > 0 && anyFilled(c.postconditions),
   },
   { id: 6, text: "Cases are independent: each runs alone, in any order, repeatedly; cases that change data restore it.", basis: "C" },
   {

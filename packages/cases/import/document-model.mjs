@@ -250,10 +250,19 @@ export function documentFormat(name) {
   return { pdf: "pdf", docx: "docx", md: "md", markdown: "md", xlsx: "xlsx" }[extension] ?? null;
 }
 
-/** Key prefix from a file name: its letters and digits, upper case, the first 8; "REQ" when none. */
+/**
+ * Key prefix from a file name: its words of letters and digits, upper case, joined whole while the total stays within 10;
+ * "REQ" when none is left or the first word alone is longer (TB-067). Leading digits and signs are skipped, so the prefix
+ * starts with a letter as a case key stem needs ("2026-plan.docx" gives PLAN).
+ */
 export function defaultPrefix(name) {
   const base = String(name).replace(/\.[^.]*$/, "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[đĐ]/g, "D");
-  return base.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 8) || "REQ";
+  let prefix = "";
+  for (const word of base.toUpperCase().replace(/^[^A-Z]+/, "").match(/[A-Z0-9]+/g) ?? []) {
+    if (prefix.length + word.length > 10) break;
+    prefix += word;
+  }
+  return prefix || "REQ";
 }
 
 function oneLine(text) {

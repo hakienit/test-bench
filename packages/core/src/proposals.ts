@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { addJobEvent, updateJob } from "./agent-jobs.ts";
 import { audit } from "./audit.ts";
-import { type Check, type CheckCase, type CheckContext, checkCase, closest, nearest } from "./case-checks.ts";
-import { bigrams, similarityText } from "./case-similarity.ts";
+import { type Check, type CheckCase, type CheckContext, checkCase, closest, credentialLike, nearest } from "./case-checks.ts";
+import { withAssumptions } from "./case-rules.ts";
+import { caseBigrams, storedCaseBigrams } from "./case-similarity.ts";
 import { createCase, type TestCase } from "./cases.ts";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
@@ -55,6 +56,8 @@ export interface Proposal extends Partial<ProposalContent> {
   clean: boolean;
   /** Accepted: the key of the case it became, null once that case is deleted. */
   caseKey: string | null;
+  /** Pending rows: the folder the case gets on accept (`proposalFolder`). */
+  folder?: string;
 }
 
 /** The title as dedupe compares it: lower case, whitespace collapsed, hashed. */
@@ -116,9 +119,12 @@ export const proposalContext = (otherCaseKeys: Set<string>, ownBigrams?: Set<str
 /** The checks of decision 5 on a proposal or a case. */
 export const proposalChecks = (c: CheckCase, ctx: CheckContext) => checkCase(c, ctx).filter((check) => PROPOSAL_CHECKS.includes(check.id));
 
-/** Decision 7: what "Accept all clean" takes. Heuristic flags of the checks never block; the proposal's own flags do. */
+/**
+ * Decision 7: what "Accept all clean" takes. Heuristic flags of the checks never block; the proposal's own flags do, except
+ * `assumption` (TB-067: the assumptions become precondition lines of the case).
+ */
 export const isClean = (flags: string[], checks: Check[]) =>
-  !flags.length && !checks.some((check) => check.outcome === "not-met" || check.label === "secret-like");
+  !flags.some((flag) => flag !== "assumption") && !checks.some((check) => check.outcome === "not-met" || check.label === "secret-like");
 
 export interface Twin {
   caseKey: string | null;
@@ -143,8 +149,6 @@ function duplicateOf(own: Set<string>, cases: Twin[], drafts: Draft[], order: nu
   return best && { caseKey: best.item.caseKey, proposalId: best.item.proposalId, similarity: Math.round(best.score * 100) };
 }
 
-const contentBigrams = (content: ProposalContent) => bigrams(similarityText(content));
-
 /** Duplicate candidates loaded per requirement. */
 const MAX_LINKED = 300;
 
@@ -156,7 +160,7 @@ export function linkedCases(db: Db, projectId: string, requirementIds: string[])
   // shortcut: the MAX_LINKED most recently changed cases of a requirement are candidates; beyond that a stored index is needed.
   for (const row of db
     .prepare(
-      `SELECT c.key, c.title, c.steps, w.requirement_id FROM (
+      `SELECT c.key, c.title, c.steps, c.test_data, w.requirement_id FROM (
          SELECT cr.case_id, cr.requirement_id, ROW_NUMBER() OVER (PARTITION BY cr.requirement_id ORDER BY c.updated_at DESC, c.key) AS n
            FROM cases c JOIN case_requirements cr ON cr.case_id = c.id
           WHERE c.project_id = ? AND c.status <> 'deprecated' AND cr.requirement_id IN (SELECT value FROM json_each(?))
@@ -165,7 +169,7 @@ export function linkedCases(db: Db, projectId: string, requirementIds: string[])
     .all(projectId, JSON.stringify(requirementIds), MAX_LINKED) as Row[]) {
     let twin = once.get(row.key as string);
     if (!twin) {
-      twin = { caseKey: row.key as string, proposalId: null, bigrams: bigrams(similarityText({ title: row.title as string, steps: JSON.parse(row.steps as string) })) };
+      twin = { caseKey: row.key as string, proposalId: null, bigrams: storedCaseBigrams(row.title as string, row.steps as string, row.test_data as string | null) };
       once.set(twin.caseKey!, twin);
     }
     const list = byRequirement.get(row.requirement_id as string) ?? [];
@@ -210,8 +214,8 @@ export function listProposals(
   const offset = Math.max(Math.trunc(filter.offset ?? 0), 0);
   const rows = db
     .prepare(
-      `SELECT p.*, p.rowid AS row_order, r.key AS requirement_key, r.anchor, c.key AS case_key FROM case_proposals p JOIN requirements r ON r.id = p.requirement_id
-        LEFT JOIN cases c ON c.id = p.case_id
+      `SELECT p.*, p.rowid AS row_order, r.key AS requirement_key, r.anchor, c.key AS case_key, d.name AS document FROM case_proposals p
+        JOIN requirements r ON r.id = p.requirement_id LEFT JOIN documents d ON d.id = r.document_id LEFT JOIN cases c ON c.id = p.case_id
         WHERE ${where.join(" AND ")} ORDER BY r.key, p.created_at, p.rowid LIMIT ? OFFSET ?`,
     )
     .all(...values, limit, offset) as Row[];
@@ -232,7 +236,7 @@ export function listProposals(
       )
       .all(JSON.stringify(jobIds), last.created_at as string, last.created_at as string, last.row_order as number) as Row[]) {
       if (!row.data) continue;
-      const draft: Draft = { caseKey: null, proposalId: row.id as string, bigrams: contentBigrams(JSON.parse(row.data as string)), order: drafts.size };
+      const draft: Draft = { caseKey: null, proposalId: row.id as string, bigrams: caseBigrams(JSON.parse(row.data as string)), order: drafts.size };
       drafts.set(draft.proposalId, draft);
       const list = jobDrafts.get(row.job_id as string) ?? [];
       list.push(draft);
@@ -255,14 +259,29 @@ export function listProposals(
       return { ...head, flags, createdAt: row.created_at as string, duplicateOf: null, checks: [], clean: false, caseKey: (row.case_key as string | null) ?? null };
     const content = JSON.parse(row.data as string) as ProposalContent;
     const draft = drafts.get(head.id);
-    const own = draft?.bigrams ?? contentBigrams(content);
+    const own = draft?.bigrams ?? caseBigrams(content);
     // A proposal without a job has no earlier drafts.
     const twin = duplicateOf(own, cases.get(head.requirementId) ?? [], draft ? (jobDrafts.get(row.job_id as string) ?? []) : [], draft?.order ?? 0);
+    // Drafts parsed before TB-067 never had their assumptions scanned, which now become case text.
+    if (!flags.includes("secret-like") && content.assumptions?.some(credentialLike)) flags.push("secret-like");
     const shown = twin ? [...flags, "duplicate"] : flags;
     const checks = proposalChecks(proposalAsCase(content, head.requirementKey), proposalContext(otherCaseKeys, own));
-    return { ...head, flags: shown, ...content, createdAt: row.created_at as string, duplicateOf: twin, checks, clean: isClean(shown, checks), caseKey: null };
+    return {
+      ...head,
+      flags: shown,
+      ...content,
+      folder: proposalFolder(row.document),
+      createdAt: row.created_at as string,
+      duplicateOf: twin,
+      checks,
+      clean: isClean(shown, checks),
+      caseKey: null,
+    };
   });
 }
+
+/** The folder a proposal's case gets on accept: the document name without its extension, cut to 120; "" without a document. */
+export const proposalFolder = (document: unknown) => (typeof document === "string" ? document.replace(/\.[^.]*$/, "").slice(0, 120) : "");
 
 /** The fields a person may change before accepting (decision 4); anything else in `edits` is ignored. */
 export const PROPOSAL_EDITS = ["title", "objective", "priority", "category", "folder", "preconditions", "testData", "steps", "postconditions"] as const;
@@ -343,8 +362,9 @@ export function acceptProposal(db: Db, id: string, edits?: unknown): TestCase {
       objective: stored.objective,
       priority: stored.priority,
       category: stored.category,
-      folder: typeof row.document === "string" ? row.document.replace(/\.[^.]*$/, "").slice(0, 120) : "",
-      preconditions: stored.preconditions,
+      folder: proposalFolder(row.document),
+      // ADR 0052: the assumptions become prefixed precondition lines; edited preconditions are taken as sent.
+      preconditions: withAssumptions(stored.preconditions, stored.assumptions),
       testData: stored.testData,
       steps: stored.steps,
       postconditions: stored.postconditions,

@@ -1,8 +1,9 @@
 // Guards over untrusted requirement text (TB-058, ADR 0039/0040); shared by document intake, generation and case review.
-import { normaliseText, secretLike } from "@test-bench/core/case-checks";
+import { credentialLike, normaliseText, secretLike } from "@test-bench/core/case-checks";
 
-// One definition of a credential shape for the case review and the proposal flags (TB-061a).
-export { secretLike };
+// One definition of a credential shape for the case review and the proposal flags (TB-061a); `credentialLike` for the flag
+// (TB-067), the strict `secretLike` wherever a value is masked.
+export { credentialLike, secretLike };
 
 // Phrases that address a model rather than a reader: overrides, role play, role tags at a line start and tool-call text.
 const INSTRUCTION_LIKE = new RegExp(

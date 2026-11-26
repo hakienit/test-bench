@@ -1,5 +1,6 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Check, Pencil, X } from "lucide-react";
+import { withAssumptions } from "@test-bench/core/case-rules";
 import { Badge, type BadgeTone, Button, LinkButton, Panel, ScrollArea, SectionLabel } from "@test-bench/ui";
 import { ApiError, errorMessage } from "../api";
 import { agentApi, type GenerationReport, type Job, type Proposal, type ProposalEdits, TECHNIQUES } from "../api-agent";
@@ -24,7 +25,7 @@ const FIELD_LABEL: Record<string, string> = {
   objective: "Objective",
   priority: "Priority",
   category: "Category",
-  folder: "Folder",
+  folder: "Module",
   preconditions: "Preconditions",
   testData: "Test data",
   steps: "Steps",
@@ -37,6 +38,12 @@ export function decisionFailure(error: unknown, hosted = false): string {
   if (error instanceof ApiError && error.field && FIELD_LABEL[error.field]) return `${FIELD_LABEL[error.field]}: ${errorMessage(error, hosted)}`;
   return errorMessage(error, hosted);
 }
+
+const FLAG_LABEL: Record<string, string> = {
+  assumption: "assumption",
+  "secret-like": "looks like a password or token",
+  unsupported: "basis not found in the document",
+};
 
 const techniqueLabel = (id: string) => TECHNIQUES.find((item) => item.id === id)?.label ?? id;
 
@@ -88,7 +95,7 @@ function Draft({ proposal, mayAccept, disabled, drafts, onAccept, onEdit, onReje
             {proposal.flags.map((flag) =>
               flag !== "duplicate" ? (
                 <Badge key={flag} tone="warning">
-                  {flag}
+                  {FLAG_LABEL[flag] ?? flag}
                 </Badge>
               ) : twin && proposal.duplicateOf ? (
                 <Button key={flag} variant="secondary" size="sm" onPress={jump}>
@@ -109,6 +116,13 @@ function Draft({ proposal, mayAccept, disabled, drafts, onAccept, onEdit, onReje
             <p className="[overflow-wrap:anywhere]">{proposal.objective}</p>
           </>
         )}
+        {proposal.basis && (
+          <>
+            <SectionLabel>Basis (from the document)</SectionLabel>
+            <p className="text-fg-muted [overflow-wrap:anywhere]">{proposal.basis}</p>
+          </>
+        )}
+        <List title="Assumptions" lines={proposal.assumptions} />
         <List title="Precondition" lines={proposal.preconditions} />
         <List title="Test data" lines={proposal.testData} />
         <SectionLabel>Steps</SectionLabel>
@@ -297,7 +311,7 @@ export function ProposalQueue({ job, onDecided }: { job: Pick<Job, "id" | "proje
         key={editing?.id ?? "none"}
         projectId={job.projectId}
         value={editing ? "new" : null}
-        draft={editing ? { title: editing.title, objective: editing.objective, priority: editing.priority, category: editing.category, preconditions: editing.preconditions, testData: editing.testData, steps: editing.steps, postconditions: editing.postconditions } : undefined}
+        draft={editing ? { title: editing.title, objective: editing.objective, priority: editing.priority, category: editing.category, folder: editing.folder, preconditions: withAssumptions(editing.preconditions ?? [], editing.assumptions ?? []), testData: editing.testData, steps: editing.steps, postconditions: editing.postconditions } : undefined}
         onSave={async (input) => {
           const { title, objective, priority, category, folder, preconditions, testData, steps, postconditions } = input as ProposalEdits;
           // An empty folder would replace the server's default (the document's name).
@@ -348,14 +362,28 @@ function ReportLinks({ id }: { id: string }) {
 
 function Report({ report }: { report: GenerationReport }) {
   const { summary } = report;
+  const table = useRef<HTMLTableElement>(null);
+  const [wide, setWide] = useState(false);
+  // The scroll region is the table's parent (ScrollArea).
+  useEffect(() => {
+    const box = table.current?.parentElement;
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const measure = () => setWide(box.scrollWidth > box.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    observer.observe(table.current!);
+    return () => observer.disconnect();
+  }, [report.rows.length, report.rules.length]);
   return (
     <div className="flex flex-col gap-3 text-xs">
       <p className="font-bold text-heading">{summary.text}</p>
       <p className="text-fg-muted tabular-nums">
         {summary.pending} waiting · {summary.accepted} accepted · {summary.rejected} rejected
       </p>
+      {wide && <p className="text-fg-muted">The table is wider than the screen: scroll sideways to see the rest.</p>}
       <ScrollArea label="Rules report">
-        <table aria-label="Rules report" className="w-full min-w-[56rem] border-separate border-spacing-0">
+        <table ref={table} aria-label="Rules report" className="w-full min-w-[56rem] border-separate border-spacing-0">
           <thead>
             <tr className="text-left text-fg-muted">
               <th scope="col" className="border-b border-border px-2 py-1.5 font-bold">

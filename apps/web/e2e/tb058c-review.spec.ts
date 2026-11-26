@@ -145,7 +145,7 @@ test("AC64 AC66 AC69 AC41 AC49: review a document job with the keyboard: accept,
   await expect(fr2.getByRole("heading", { name: /FR-2.*§4\.1/ })).toBeVisible();
   await expect(fr1.getByText("First clean draft", { exact: true })).toBeVisible();
   await expect(fr1.getByText("Negative testing").first()).toBeVisible();
-  await expect(fr2.getByText("unsupported")).toBeVisible();
+  await expect(fr2.getByText("basis not found in the document")).toBeVisible();
   await expect(page.getByRole("button", { name: "Accept all clean (3)" })).toBeVisible();
 
   // Criterion 49: the title is text; nothing ran, no element was made from it.

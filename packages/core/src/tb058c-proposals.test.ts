@@ -9,7 +9,7 @@ import test from "node:test";
 import {
   acceptClean,
   acceptProposal,
-  bigrams,
+  caseBigrams,
   CASE_KEY,
   ConflictError,
   createCase,
@@ -35,7 +35,6 @@ import {
   rejectProposal,
   settleJob,
   similarity,
-  similarityText,
   updateJob,
 } from "./index.ts";
 
@@ -482,7 +481,8 @@ const twin = (replace: number[], suffix: string) => ({
   title: WORDS.map((word, index) => (replace.includes(index + 1) ? `${word}${suffix}` : word)).join(" "),
   steps: [{ action: "act", data: "", expected: "exp" }],
 });
-const dice = (a: Json, b: Json) => similarity(bigrams(similarityText(a)), bigrams(similarityText(b)));
+// The measure with equal data on both sides (TB-067): the data prefix is the same, so only the words decide.
+const dice = (a: Json, b: Json) => similarity(caseBigrams({ ...a, testData: ["d"] }), caseBigrams({ ...b, testData: ["d"] }));
 
 test("AC71: similarity of 0.8 is a duplicate and 0.7 is not (the fixture is checked against core's own measure)", async () => {
   const base = twin([], "");
@@ -493,7 +493,8 @@ test("AC71: similarity of 0.8 is a duplicate and 0.7 is not (the fixture is chec
   await withDb((db) => {
     const w = world(db);
     createCase(db, w.pid, { key: "TC-14", ...base, preconditions: ["p"], postconditions: ["q"], testData: ["d"], objective: "o", requirementKeys: ["R-1"] });
-    const [limit, under] = add(w, [{ content: content("l", atLimit) }, { content: content("u", below) }]);
+    // Equal data on both sides (TB-067): different data is never a duplicate.
+    const [limit, under] = add(w, [{ content: content("l", { ...atLimit, testData: ["d"] }) }, { content: content("u", { ...below, testData: ["d"] }) }]);
     const limitRow = find(w, limit!);
     assert.ok(limitRow.flags.includes("duplicate"));
     assert.deepEqual(limitRow.duplicateOf, { caseKey: "TC-14", proposalId: null, similarity: 80 });
@@ -507,7 +508,7 @@ test("AC71: a case of the same requirement is compared; a case of another requir
   await withDb((db) => {
     const w = world(db);
     const same = content("same");
-    const shared = { steps: same.steps.map((step: Json) => ({ ...step })), title: same.title, preconditions: ["p"], postconditions: ["q"], testData: ["d"], objective: "o" };
+    const shared = { steps: same.steps.map((step: Json) => ({ ...step })), title: same.title, preconditions: ["p"], postconditions: ["q"], testData: same.testData, objective: "o" };
     createCase(db, w.pid, { key: "TC-20", ...shared, requirementKeys: ["R-2"] });
     createCase(db, w.pid, { key: "TC-21", ...shared, status: "deprecated", requirementKeys: ["R-1"] });
     const [id] = add(w, [{ req: "R-1", content: same }]);
@@ -594,6 +595,7 @@ test("AC69: accept all clean accepts only clean drafts: no flag, no unmet comput
       // A heuristic flag of a check (S6, S3) never blocks: still clean.
       { content: content("h", { preconditions: ["Case TC-14 has run before"], steps: [{ action: "Open", data: "", expected: "It works correctly" }] }) },
       { flags: ["unsupported"], content: content("u") },
+      // TB-067: the assumption flag is information; the draft stays clean and is taken.
       { flags: ["assumption"], content: content("a") },
       { flags: ["secret-like"], content: content("s1") },
       { content: content("s2", { testData: ["password=Hunter2!planted"] }) },
@@ -602,19 +604,19 @@ test("AC69: accept all clean accepts only clean drafts: no flag, no unmet comput
       { content: { ...same } },
     ]);
     const before = list(w);
-    assert.deepEqual(before.filter((item) => item.clean).map((item) => item.id).sort(), [clean1, clean2, heuristic, twinA].sort());
+    assert.deepEqual(before.filter((item) => item.clean).map((item) => item.id).sort(), [clean1, clean2, heuristic, assumption, twinA].sort());
     const result = acceptClean(db, w.pid, w.jobId) as Json;
     assert.deepEqual(result.failed, []);
-    assert.equal(result.created.length, 4);
-    assert.equal(result.skipped, 6);
-    assert.equal(new Set(result.created).size, 4);
+    assert.equal(result.created.length, 5);
+    assert.equal(result.skipped, 5);
+    assert.equal(new Set(result.created).size, 5);
     for (const key of result.created) assert.ok(CASE_KEY.test(key), key);
     assert.deepEqual(
       (listCases(db, w.pid) as Json[]).filter((made) => made.source === "ai").map((made) => made.key).sort(),
       [...result.created].sort(),
     );
-    for (const id of [clean1, clean2, heuristic, twinA]) assert.equal(row(db, id!).status, "accepted", id);
-    for (const id of [unsupported, assumption, secretFlag, secretData, noExpected, twinB]) assert.equal(row(db, id!).status, "pending", id);
+    for (const id of [clean1, clean2, heuristic, assumption, twinA]) assert.equal(row(db, id!).status, "accepted", id);
+    for (const id of [unsupported, secretFlag, secretData, noExpected, twinB]) assert.equal(row(db, id!).status, "pending", id);
     assert.equal(statusOf(db, w.jobId), "review", "undecided drafts keep the job open");
   });
 });
@@ -638,7 +640,7 @@ test("AC69: a clean draft whose content the case rules refuse is listed in faile
 test("AC69: with nothing clean it creates nothing and counts every pending draft as skipped; run again it creates nothing more", async () => {
   await withDb((db) => {
     const w = world(db);
-    add(w, [{ flags: ["unsupported"] }, { flags: ["assumption"] }]);
+    add(w, [{ flags: ["unsupported"] }, { flags: ["secret-like"] }]);
     assert.deepEqual(acceptClean(db, w.pid, w.jobId), { created: [], failed: [], skipped: 2 });
     const clean = world(db);
     add(clean, [{}]);

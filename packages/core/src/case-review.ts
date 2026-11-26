@@ -16,7 +16,7 @@ import {
   groupScores,
   normaliseText,
 } from "./case-checks.ts";
-import { bigrams, similarityText } from "./case-similarity.ts";
+import { storedCaseBigrams } from "./case-similarity.ts";
 import { InputError } from "./validate.ts";
 
 export interface CaseChecks {
@@ -70,14 +70,14 @@ function review(db: Db, projectId: string, scope: TestCase[], group: CheckGroup 
   const byRequirement = new Map<string, Candidate[]>();
   for (const row of db
     .prepare(
-      `SELECT c.key, c.title, c.steps, r.key AS requirement FROM cases c
+      `SELECT c.key, c.title, c.steps, c.test_data, r.key AS requirement FROM cases c
        JOIN case_requirements cr ON cr.case_id = c.id JOIN requirements r ON r.id = cr.requirement_id
        WHERE c.project_id = ? AND c.status <> 'deprecated' AND r.key IN (SELECT value FROM json_each(?))`,
     )
     .all(projectId, requirementKeys) as Row[]) {
     let candidate = candidates.get(row.key as string);
     if (!candidate) {
-      candidate = { key: row.key as string, bigrams: bigrams(similarityText({ title: row.title as string, steps: JSON.parse(row.steps as string) })) };
+      candidate = { key: row.key as string, bigrams: storedCaseBigrams(row.title as string, row.steps as string, row.test_data as string | null) };
       candidates.set(candidate.key, candidate);
     }
     const list = byRequirement.get(row.requirement as string) ?? [];

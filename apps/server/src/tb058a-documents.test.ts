@@ -478,7 +478,7 @@ test("AC19: own IDs (FR-012, REQ-3.4) are the keys; a candidate without one gets
   const pid = await project(hosted);
   const text = "# Access\n\n## 2.1 Sessions\n\nA session ends after 30 minutes of inactivity.\n\nFR-012 The system shall lock the account after five failed attempts.\n\nREQ-3.4 The system shall log every sign-in.\n";
   const body = await preview(hosted, pid, "loginfrd-spec.md", md(text));
-  assert.equal(body.prefix, "LOGINFRD", "its letters and digits, upper case, first 8");
+  assert.equal(body.prefix, "LOGINFRD", "its whole words of letters and digits, upper case, at most 10 (TB-067)");
   const own = Object.fromEntries(body.candidates.filter((item: Json) => item.ownKey).map((item: Json) => [item.key, item]));
   assert.deepEqual(Object.keys(own).sort(), ["FR-012", "REQ-3.4"]);
   const sessions = body.candidates.find((item: Json) => item.title === "Sessions");
@@ -492,10 +492,10 @@ test("AC19: own IDs (FR-012, REQ-3.4) are the keys; a candidate without one gets
   assert.ok(changed.json.candidates.filter((item: Json) => !item.ownKey).every((item: Json) => item.key.startsWith("SPEC-")));
 });
 
-test("AC19: the default prefix is REQ when the file name has no letter or digit, and 8 characters at most", async () => {
+test("AC19: the default prefix is REQ when the file name has no letter or digit, and 10 characters at most (whole words, TB-067)", async () => {
   const pid = await project(hosted);
   assert.equal((await preview(hosted, pid, "__--.md", md())).prefix, "REQ");
-  assert.equal((await preview(hosted, pid, "requirements-for-login-v2.md", md())).prefix, "REQUIREM");
+  assert.equal((await preview(hosted, pid, "requirements-for-login-v2.md", md())).prefix, "REQ", "the first word alone is longer than 10");
 });
 
 test("AC19: a prefix must match ^[A-Za-z0-9][A-Za-z0-9._/-]*$ and be 1 to 40 characters", async () => {

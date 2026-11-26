@@ -142,6 +142,8 @@ export interface Proposal {
   objective?: string;
   priority?: string;
   category?: string;
+  /** The Module the case gets on accept (the document's name); pending rows only. */
+  folder?: string;
   preconditions?: string[];
   testData?: string[];
   steps?: Array<{ action: string; data: string; expected: string }>;

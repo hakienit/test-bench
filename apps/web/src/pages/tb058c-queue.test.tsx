@@ -156,7 +156,7 @@ describe("AC64: the review queue on the job page", () => {
     expect(within(fr1).getByText(/user: locked\.one/)).toBeTruthy();
     expect(within(fr1).getByText(/The message Account locked shows/)).toBeTruthy();
     // Flags are words.
-    expect(within(fr1).getByText("unsupported")).toBeTruthy();
+    expect(within(fr1).getByText("basis not found in the document")).toBeTruthy();
     expect(within(fr1).getByText("assumption")).toBeTruthy();
     // The rules result: outcome as text with the rule number and the hint.
     expect(within(fr1).getAllByText("Met").length).toBeGreaterThan(0);

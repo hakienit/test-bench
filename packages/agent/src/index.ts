@@ -22,4 +22,4 @@ export {
 export { type AgentName, type Capability, chooseProvider, detectProviders, type Provider, recordVerification } from "./providers.ts";
 export * from "./scenarios.ts";
 export * from "./commit-policy.ts";
-export { instructionLike, quoteFound, REDACTION_KINDS, type RedactionKind, redactor, secretLike } from "./text-guard.ts";
+export { credentialLike, instructionLike, quoteFound, REDACTION_KINDS, type RedactionKind, redactor, secretLike } from "./text-guard.ts";

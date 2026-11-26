@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { type CheckCase, type CheckContext, caseScore, indexRequirement, caseVerdict, CHECKS, checkCase, groupScores, GROUPS, NO_CONTEXT, normaliseText, secretLike } from "./case-checks.ts";
 import { type Db, transaction, caseChecks, createCase, createProject, createRequirement, getCase, listAudit, NotFoundError, openDb, prepareDataDir, projectChecks } from "./index.ts";
-import { bigrams, couldMatch, DUPLICATE_AT, similarity, similarityText } from "./case-similarity.ts";
+import { bigrams, caseBigrams, couldMatch, DUPLICATE_AT, similarity, similarityText } from "./case-similarity.ts";
 
 // Process CPU time in ms: timing bounds measure the work done, not how busy the machine is.
 const cpuMs = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000; };
@@ -160,7 +160,7 @@ test("B3: at most 5 values, a secret-like value is masked, n/a without a require
 });
 
 test("C3: similarity of 0.8 or more with another case is not met and names the closest; below is met; no link is n/a", () => {
-  const other = bigrams(similarityText({ title: good.title, steps: good.steps }));
+  const other = caseBigrams(good);
   const result = run({}, { similar: [{ key: "TC-1", bigrams: other }, { key: "TC-14", bigrams: other }] });
   assert.equal(result.C3!.outcome, "not-met");
   assert.equal(result.C3!.hint, "similar to TC-14 (100%)");
@@ -349,7 +349,7 @@ test("B3 stays fast on a 100,000-digit requirement and 100 steps of numbers; the
 function c3LongCases(count: number, loops: number, boundMs?: number) {
   const long = (seed: number) => {
     const words = Array.from({ length: 400 }, (_, index) => "w" + ((index * 7 + seed) % 97) + (index % 13));
-    return bigrams(similarityText({ title: words.join(" "), steps: [] }));
+    return caseBigrams({ title: words.join(" "), testData: good.testData, steps: [] });
   };
   const candidates = Array.from({ length: count }, (_, index) => ({ key: "TC-" + index, bigrams: long(index % 5) }));
   const start = cpuMs();

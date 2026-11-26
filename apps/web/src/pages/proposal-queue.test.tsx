@@ -81,7 +81,7 @@ describe("ProposalQueue", () => {
     queue();
     expect(await screen.findByRole("heading", { name: "FR-1 §3.2, p.7" })).toBeTruthy();
     const first = await row("Draft 1");
-    expect(first.getByText("unsupported")).toBeTruthy();
+    expect(first.getByText("basis not found in the document")).toBeTruthy();
     expect(first.getByText("duplicate of TC-12 (86%)")).toBeTruthy();
     expect(first.getByText("Not met")).toBeTruthy();
     expect(first.getByText("Rule 2")).toBeTruthy();
@@ -92,6 +92,26 @@ describe("ProposalQueue", () => {
     // The twin draft is a button that moves the cursor to its row.
     await userEvent.click((await row("Draft 2")).getByRole("button", { name: "duplicate of another draft (91%)" }));
     expect(document.activeElement?.id).toBe("proposal-p1");
+  });
+
+  it("TB-067: shows the basis and assumptions as literal text, keeps the assumption badge beside clean, and prefills the dialog", async () => {
+    const markup = "<img src=x onerror=alert(1)> https://example.com/x";
+    stubServer({ proposals: () => [draft(1, { flags: ["assumption", "secret-like"], basis: markup, assumptions: ["Expiry day is inclusive", markup], folder: "coupons-frd", preconditions: ["A coupon exists"] })] });
+    queue();
+    const first = await row("Draft 1");
+    expect(first.getByText("Basis (from the document)")).toBeTruthy();
+    expect(first.getAllByText(markup)).toHaveLength(2);
+    expect(first.getByText("Assumptions")).toBeTruthy();
+    expect(first.getByText("Expiry day is inclusive")).toBeTruthy();
+    expect(first.getByText("assumption")).toBeTruthy();
+    expect(first.getByText("looks like a password or token")).toBeTruthy();
+    expect(first.queryByRole("link")).toBeNull();
+    expect(document.querySelector("img")).toBeNull();
+    await userEvent.click(first.getByRole("button", { name: "Edit and accept" }));
+    const dialog = await screen.findByRole("dialog");
+    // By name, not label: the dialog's "Folder" label is renamed in another slice.
+    expect(dialog.querySelector<HTMLInputElement>('[name="folder"]')!.value).toBe("coupons-frd");
+    expect(dialog.querySelector<HTMLTextAreaElement>('[name="preconditions"]')!.value).toBe(["A coupon exists", "Assumption: Expiry day is inclusive", "Assumption: " + markup].join("\n"));
   });
 
   it("accepts one draft, says which case it became and reloads", async () => {

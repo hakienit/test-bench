@@ -201,19 +201,21 @@ test("settleJob: cancelled and running jobs keep their status; their proposals s
   });
 });
 
-test("clean: stored flags, an unmet check and a secret-like label block; heuristic flags and the duplicate flag as stated", async () => {
+test("clean: stored flags, an unmet check and a secret-like label block; heuristic flags, the assumption flag and the duplicate flag as stated", async () => {
   await withProject((db, projectId) => {
     const { r1, r2, job } = seed(db, projectId);
     add(db, projectId, job.id, r1.id, "Transfer of the smallest amount");
     add(db, projectId, job.id, r1.id, "Short"); // S1 heuristic flag only
-    add(db, projectId, job.id, r1.id, "Refund of a partial amount is shown", {}, ["assumption"]);
+    add(db, projectId, job.id, r1.id, "Refund of a partial amount is shown", {}, ["assumption"]); // TB-067: information, no block
+    add(db, projectId, job.id, r1.id, "Refund of a partial amount is cited", {}, ["assumption", "unsupported"]);
     add(db, projectId, job.id, r2.id, "Refund without postconditions here", { postconditions: [] }); // S5 not met
     add(db, projectId, job.id, r2.id, "Refund with a credential in its data", { testData: ["password=hunter22"] }); // S4 secret-like
     const byTitle = new Map(listProposals(db, projectId, { jobId: job.id }).map((item) => [item.title, item]));
     assert.equal(byTitle.get("Transfer of the smallest amount")!.clean, true);
     assert.equal(byTitle.get("Short")!.clean, true);
     assert.equal(byTitle.get("Short")!.checks.find((check) => check.id === "S1")!.outcome, "flag");
-    assert.equal(byTitle.get("Refund of a partial amount is shown")!.clean, false);
+    assert.equal(byTitle.get("Refund of a partial amount is shown")!.clean, true);
+    assert.equal(byTitle.get("Refund of a partial amount is cited")!.clean, false);
     assert.equal(byTitle.get("Refund without postconditions here")!.clean, false);
     assert.equal(byTitle.get("Refund with a credential in its data")!.clean, false);
     assert.deepEqual(
@@ -252,7 +254,7 @@ test("duplicates: only the later of two twin drafts is flagged; a twin of a link
 
     // An existing case of r1 with the same text: the proposal of r1 names it; the r2 proposal does not see it.
     const steps = content(twin).steps;
-    const live = createCase(db, projectId, { key: "OLD-1", title: twin, steps, requirementKeys: ["FR-1"] });
+    const live = createCase(db, projectId, { key: "OLD-1", title: twin, steps, testData: ["amount 5"], requirementKeys: ["FR-1"] });
     rejectProposal(db, first);
     rows = read();
     assert.equal(rows.get(second)!.duplicateOf!.caseKey, "OLD-1");

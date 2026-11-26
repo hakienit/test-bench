@@ -30,9 +30,10 @@ const pick = (items: DocumentCandidate[]) => items.map(({ key, ownKey, title, an
 
 test("format by extension and a key prefix from the file name", () => {
   assert.deepEqual(["a.PDF", "b.docx", "c.md", "d.markdown", "e.xlsx", "f.doc", "g.pptx", "h", "i.md.exe"].map(documentFormat), ["pdf", "docx", "md", "md", "xlsx", null, null, null, null]);
-  assert.equal(defaultPrefix("Login spec v2.docx"), "LOGINSPE");
+  assert.equal(defaultPrefix("Login spec v2.docx"), "LOGINSPEC");
   assert.equal(defaultPrefix("Đặc tả.md"), "DACTA");
   assert.equal(defaultPrefix("___.pdf"), "REQ");
+  assert.equal(defaultPrefix("2026-plan.docx"), "PLAN", "leading digits are skipped: a key stem starts with a letter");
 });
 
 test("headings start candidates: own number, else outline counters from the top level used; empty sections skipped", () => {

@@ -24,6 +24,8 @@ function stub() {
       const path = new URL(url, "http://localhost").pathname.replace("/api/v1", "");
       calls.push({ method: init?.method ?? "GET", path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       if (path === "/me") return reply(200, { mode: "local", user: null, projects: null, permissions: [] });
+      // TB-067: the Requirements field lists the project's requirements.
+      if (path === `/projects/${P}/requirements`) return reply(200, [{ id: "r1", key: "REQ-1", title: "Sign in", url: null, documentId: null, source: "", anchor: "", textLength: 0 }]);
       return reply(init?.method === "POST" ? 201 : 200, init?.method === "POST" ? {} : []);
     }),
   );
@@ -117,12 +119,14 @@ describe("TB-050 authoring checklist", () => {
     await waitFor(() => expect(verdict(dialog, 7)).toBe("Met"));
     await user.clear(field(dialog, /^Risks/));
     await waitFor(() => expect(verdict(dialog, 7)).toBe("Not met"));
-    await user.type(field(dialog, /^Requirements/), "REQ-1");
+    await user.click(await within(dialog).findByRole("checkbox", { name: /^REQ-1 Sign in$/ }));
     await waitFor(() => expect(verdict(dialog, 7)).toBe("Met"));
 
     // Every verdict is text, so it does not rest on colour.
     expect(COMPUTED.every((id) => /Met$/.test(rule(dialog, id).textContent ?? ""))).toBe(true);
-    expect(within(dialog).getByText(/5 of 5 checked rules met/)).toBeTruthy();
+    // The summary and, since TB-067, the line at the top of the dialog both state the count.
+    expect(within(dialog).getByText("Case checklist (5 of 5 checked rules met)")).toBeTruthy();
+    expect(within(dialog).getByText("Case checklist: 5 of 5 checked rules met. Fill in the case, then read the list below.")).toBeTruthy();
   });
 
   it("AC33: a case with unmet rules saves, as Ready too, and nothing about the checklist is sent", async () => {

@@ -161,7 +161,8 @@
     ],
     "cases#Requirements": [
       "GET /api/v1/projects",
-      "GET /api/v1/projects/:id/requirements"
+      "GET /api/v1/projects/:id/requirements",
+      "GET /api/v1/projects/:id/traceability"
     ],
     "cases#Traceability": [
       "GET /api/v1/projects",

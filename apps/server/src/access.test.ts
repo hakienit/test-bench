@@ -78,6 +78,8 @@ const EXPECTED: Record<string, string> = {
   "PUT projects/:id/share": "user",
   "POST projects/:id/share/sync": "user",
   "POST share/join": "user",
+  // TB-057: the sample project is local mode only; every signed-in account reaches the handler, which answers 404 on a hosted instance.
+  "POST sample-project": "user",
   // TB-042: GitLab clone is local mode only; every account reaches the handler, which answers 404 on a hosted instance.
   "GET git-setup": "user",
   "POST folder-picker": "user",

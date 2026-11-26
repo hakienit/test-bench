@@ -47,6 +47,7 @@ export function FormDialog({
   isOpen,
   onOpenChange,
   onSubmit,
+  wide,
   children,
 }: {
   title: string;
@@ -54,6 +55,8 @@ export function FormDialog({
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   onSubmit: (values: Record<string, string>) => Promise<void>;
+  /** A form with a table inside (the case's steps). */
+  wide?: boolean;
   children: (errors: FieldErrors) => ReactNode;
 }) {
   const { errors, setErrors, busy, submit } = useFormSubmit(onSubmit, () => onOpenChange(false));
@@ -69,6 +72,7 @@ export function FormDialog({
   return (
     <Dialog
       title={title}
+      size={wide ? "wide" : "default"}
       isOpen={isOpen}
       onOpenChange={(open) => {
         if (!open) setErrors({});

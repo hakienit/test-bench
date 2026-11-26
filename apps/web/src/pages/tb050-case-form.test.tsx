@@ -91,12 +91,15 @@ afterEach(() => {
 
 describe("TB-050 case form", () => {
   it("AC23: the form shows Objective, Test data, the step table, Postconditions, Requirements, Risks, Execution type, Estimate and the Automation group", async () => {
-    stub();
+    stub((path) => (path === `/projects/${P}/requirements` ? [{ id: "r1", key: "REQ-1", title: "Sign in", url: null, documentId: null, source: "", anchor: "", textLength: 0 }] : undefined));
     openDialog("new");
     const dialog = await screen.findByRole("dialog", { name: "New case" });
-    for (const name of ["Objective", "Test data", "Postconditions", "Requirements", "Risks", "Estimate in minutes", "Spec file", "Test title", "Commit", "Written for version"])
+    for (const name of ["Objective", "Test data", "Postconditions", "Risks", "Estimate in minutes", "Spec file", "Test title", "Commit", "Written for version"])
       expect(within(dialog).getByRole("textbox", { name: new RegExp("^" + name) }), name).toBeTruthy();
     expect(executionSelect(dialog)).toBeTruthy();
+    // TB-067: Requirements is a list of the project's requirements to tick (a filter box over check boxes), not a typed field.
+    expect(within(dialog).getByRole("group", { name: "Requirements" })).toBeTruthy();
+    expect(await within(dialog).findByRole("textbox", { name: "Filter requirements" })).toBeTruthy();
     const table = within(dialog).getByRole("table", { name: "Steps" });
     expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["No.", "Action", "Test data", "Expected"]);
     expect(within(dialog).getByRole("group", { name: "Automation" })).toBeTruthy();

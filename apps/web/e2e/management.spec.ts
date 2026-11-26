@@ -31,7 +31,9 @@ test("cases, requirements, a keyboard-driven manual cycle and an ingested run wi
     await editor.getByRole("textbox", { name: `Action, step ${number}` }).fill(action);
     await editor.getByRole("textbox", { name: `Expected, step ${number}` }).fill(expected);
   }
-  await editor.getByRole("textbox", { name: "Requirements" }).fill("FRD-1");
+  // TB-067: the requirements are ticked from the project's list, not typed.
+  // The check box input is visually hidden: click its label, as a person does.
+  await editor.getByRole("list", { name: "requirements" }).locator("label").filter({ hasText: "FRD-1" }).click();
   await editor.getByRole("textbox", { name: "Owner" }).fill("QC lead");
   await editor.getByRole("button", { name: "Create case" }).click();
   await expect(page.getByRole("row", { name: /L01/ })).toContainText("QC lead");

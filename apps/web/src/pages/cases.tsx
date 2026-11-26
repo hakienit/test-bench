@@ -123,6 +123,8 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
   const execution = query.get("execution") ?? "";
   const owner = query.get("owner");
   const open = query.get("case");
+  // `?requirement=<key>` opens that requirement's detail on the Requirements tab (links from search).
+  const openRequirement = query.get("requirement");
   const set = (updates: Record<string, string | undefined>) =>
     navigate("cases", { ...Object.fromEntries(query), ...updates });
 
@@ -133,6 +135,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
   const [shown, setShown] = useState(SHOWN);
   const [editing, setEditing] = useState<TestCase | "new" | null>(null);
   const [notice, setNotice] = useState("");
+  const [requirementCount, setRequirementCount] = useState<number>();
   const table = useRef<HTMLTableSectionElement>(null);
   const share = useShareStatus(projectId);
   const reload = () => (catalog.reload(), cases.reload(), share.reload());
@@ -183,14 +186,16 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
       <PageHeader
         title="Test cases"
         description={
-          catalog.data ? (folder ? `${filtered.length} in ${folder} · ${all.length} total` : `${filtered.length} shown · ${all.length} total`) : undefined
+          tab === "requirements" ? (
+            requirementCount === undefined ? undefined : `${requirementCount} requirement${requirementCount === 1 ? "" : "s"}`
+          ) : catalog.data ? (folder ? `${filtered.length} in ${folder} · ${all.length} total` : `${filtered.length} shown · ${all.length} total`) : undefined
         }
         actions={
           <>
             <SegmentedControl
               label="Case views"
               value={tab}
-              onChange={(id) => set({ tab: id === "cases" ? undefined : id, case: undefined })}
+              onChange={(id) => set({ tab: id === "cases" ? undefined : id, case: undefined, requirement: undefined })}
               items={[
                 { id: "cases", label: "Cases" },
                 { id: "requirements", label: "Requirements" },
@@ -223,7 +228,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
         </p>
       )}
       {tab === "requirements" ? (
-        <Requirements projectId={projectId} />
+        <Requirements projectId={projectId} openKey={openRequirement} onOpen={(key) => set({ requirement: key })} onCount={setRequirementCount} onLinked={reload} />
       ) : tab === "traceability" ? (
         <TraceabilityView projectId={projectId} />
       ) : (

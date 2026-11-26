@@ -34,6 +34,8 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   // Shared folders (TB-032) are local mode only: every account reaches the handler, which answers 404.
   ["GET PUT", /^tester$/, "user"],
   ["POST", /^share\/join$/, "user"],
+  // TB-057, local only; the handler answers 404 on hosted.
+  ["POST", /^sample-project$/, "user"],
   ["GET PUT DELETE", new RegExp(`^${P}/share$`), "user"],
   ["POST", new RegExp(`^${P}/share/(sync|resolve)$`), "user"],
   // TB-042: GitLab clone is local mode only; every account reaches the handler, which answers 404.

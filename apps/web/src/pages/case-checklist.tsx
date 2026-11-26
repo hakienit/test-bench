@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, X } from "lucide-react";
 import { Badge, Checkbox } from "@test-bench/ui";
 // The subpath only: the package root pulls in the database and Node modules.
@@ -6,18 +6,23 @@ import { CASE_RULES, RULE_BASIS, type RuleCase, ruleResults } from "@test-bench/
 
 export type { RuleCase };
 
+/** How many of the computed rules (the ones with a Met or Not met verdict) the case meets. */
+export function checklistCount(value: RuleCase) {
+  const computed = ruleResults(value).filter(({ met }) => met !== null);
+  return { met: computed.filter(({ met }) => met).length, total: computed.length };
+}
+
 /**
  * The 11 case authoring rules (TB-050). Computed rules show met or not met as text and icon; the others are
  * tick boxes for the author's own use: ticks are not stored and nothing here blocks a save, not even for Ready.
  */
 export function CaseChecklist({ value }: { value: RuleCase }) {
+  const { met, total } = checklistCount(value);
   const results = new Map(ruleResults(value).map(({ id, met }) => [id, met]));
-  const computed = [...results.values()].filter((met) => met !== null);
-  const met = computed.filter(Boolean).length;
   return (
     <details open className="text-sm">
-      <summary className="cursor-pointer font-semibold text-fg">
-        Case checklist ({met} of {computed.length} checked rules met)
+      <summary data-checklist-summary className="cursor-pointer font-semibold text-fg">
+        Case checklist ({met} of {total} checked rules met)
       </summary>
       <p className="mt-2 text-xs text-fg-muted">Advice only: it never stops you saving, not even as Ready, and ticks are not saved.</p>
       <ol aria-label="Case rules" className="mt-2 flex flex-col gap-1.5">
@@ -58,7 +63,7 @@ export function CaseChecklist({ value }: { value: RuleCase }) {
  * The checklist inside an uncontrolled form: reads the form's fields on every edit, so computed rules follow what
  * is typed. `toCase` turns the field values (by name) into a case; it may use state of the parent, such as step rows.
  */
-export function FormChecklist({ toCase }: { toCase: (values: Record<string, string>) => RuleCase }) {
+export function FormChecklist({ toCase, onCount }: { toCase: (values: Record<string, string>) => RuleCase; onCount?: (count: { met: number; total: number }) => void }) {
   const anchor = useRef<HTMLDivElement>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   useLayoutEffect(() => {
@@ -70,9 +75,12 @@ export function FormChecklist({ toCase }: { toCase: (values: Record<string, stri
     form.addEventListener("change", read);
     return () => (form.removeEventListener("input", read), form.removeEventListener("change", read));
   }, []);
+  const value = toCase(values);
+  const { met, total } = checklistCount(value);
+  useEffect(() => onCount?.({ met, total }), [met, total]);
   return (
     <div ref={anchor}>
-      <CaseChecklist value={toCase(values)} />
+      <CaseChecklist value={value} />
     </div>
   );
 }

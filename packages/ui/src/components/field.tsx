@@ -29,6 +29,8 @@ export interface TextFieldProps extends Omit<AriaTextFieldProps, "className"> {
   placeholder?: string;
   multiline?: boolean;
   rows?: number;
+  /** With `multiline`: the box grows with its text (CSS field-sizing; elsewhere it keeps `rows` and scrolls). */
+  autoGrow?: boolean;
   /** Keep the label for screen readers only, for filter bars where a placeholder says it. */
   hideLabel?: boolean;
   /** Short explanation behind a (?) button after the label; `false` says no help is needed. */
@@ -43,6 +45,7 @@ export function TextField({
   placeholder,
   multiline,
   rows = 4,
+  autoGrow,
   hideLabel,
   help,
   className,
@@ -69,7 +72,7 @@ export function TextField({
         <TextArea
           rows={rows}
           placeholder={placeholder}
-          className={cx(fieldControl, "py-2")}
+          className={cx(fieldControl, "py-2", autoGrow && "field-sizing-content min-h-8 supports-[field-sizing:content]:resize-none")}
         />
       ) : (
         <Input placeholder={placeholder} className={cx(fieldControl, "h-8")} />

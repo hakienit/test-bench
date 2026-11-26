@@ -35,6 +35,8 @@ export interface DialogProps extends Omit<ModalOverlayProps, "className" | "chil
   footer?: ReactNode;
   /** `drawer` slides in from the right edge for detail panels; `start` from the left, for navigation. */
   placement?: "center" | "drawer" | "start";
+  /** `wide` for forms with a table inside (centered dialogs only). */
+  size?: "default" | "wide";
 }
 
 /** Modal dialog; open it with `DialogTrigger` or the `isOpen` prop. */
@@ -43,6 +45,7 @@ export function Dialog({
   children,
   footer,
   placement = "center",
+  size = "default",
   isDismissable = true,
   ...props
 }: DialogProps) {
@@ -58,7 +61,7 @@ export function Dialog({
       <Modal
         className={cx(
           "flex max-h-full flex-col bg-surface shadow-xl ring-1 ring-border",
-          placement === "drawer" ? "h-full w-full max-w-[440px]" : placement === "start" ? "h-full w-72" : "w-full max-w-lg rounded-xl",
+          placement === "drawer" ? "h-full w-full max-w-[440px]" : placement === "start" ? "h-full w-72" : cx("w-full rounded-xl", size === "wide" ? "max-w-3xl" : "max-w-lg"),
         )}
       >
         <AriaDialog className="flex min-h-0 flex-1 flex-col outline-none">

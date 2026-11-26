@@ -186,6 +186,9 @@ test("AC28: the form is operated with the keyboard only: Tab reaches the step co
   const editor = page.getByRole("dialog", { name: "New case" });
   await editor.getByRole("button", { name: "Add step" }).focus();
   await page.keyboard.press("Enter");
+  // TB-067: Add step puts the cursor in the new row's Action box (a multi-line box: Enter there is a new line), so go back to the button.
+  await expect(editor.getByRole("textbox", { name: "Action, step 1" })).toBeFocused();
+  await editor.getByRole("button", { name: "Add step" }).focus();
   await page.keyboard.press("Enter");
   await expect(editor.getByRole("textbox", { name: "Action, step 2" })).toBeVisible();
   await editor.getByRole("textbox", { name: "Action, step 1" }).focus();

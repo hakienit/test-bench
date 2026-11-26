@@ -34,6 +34,8 @@ import {
   setMember,
   transaction,
   type User,
+  createSampleProject,
+  sampleProjectId,
 } from "@test-bench/core";
 import type { Vault } from "@test-bench/vault";
 import { authorize, visibleProjects } from "./access.ts";
@@ -62,6 +64,7 @@ import {
 } from "./repositories.ts";
 import type { RunManager } from "./runs.ts";
 import { cancelClone, cloneRepository, gitSetup, pickFolder } from "./local-clone.ts";
+import { localOnly } from "./share.ts";
 
 export interface ApiContext {
   db: Db;
@@ -94,6 +97,16 @@ export class FileReply {
   constructor(buffer: Buffer, type: string) {
     this.buffer = buffer;
     this.type = type;
+  }
+}
+
+/** A JSON answer whose status the handler picks (201 created now, 200 already there). */
+export class Reply {
+  readonly status: number;
+  readonly body: unknown;
+  constructor(status: number, body: unknown) {
+    this.status = status;
+    this.body = body;
   }
 }
 
@@ -234,8 +247,20 @@ export const routes: Route[] = [
     /^\/api\/v1\/projects$/,
     (c) => {
       const visible = visibleProjects(c);
-      return listProjects(c.db).filter((project) => !visible || visible.has(project.id));
+      const projects = listProjects(c.db).filter((project) => !visible || visible.has(project.id));
+      // TB-057: the sample project is local mode only; hosted lists stay as they were.
+      const sample = c.user ? null : sampleProjectId(c.db);
+      return sample ? projects.map((project) => (project.id === sample ? { ...project, sample: true } : project)) : projects;
     },
+  ],
+  // TB-057, ADR 0054: local mode only (404 on hosted before any write); the body is never read.
+  [
+    "POST",
+    /^\/api\/v1\/sample-project$/,
+    localOnly((c) => {
+      const { id, created } = createSampleProject(c.db);
+      return new Reply(created ? 201 : 200, { id });
+    }),
   ],
   [
     "POST",
@@ -490,7 +515,8 @@ export async function handleApi(context: ApiContext, request: IncomingMessage, r
         "Content-Disposition": `attachment; filename="${result.filename}"`,
       });
       response.end(result.buffer);
-    } else if (status === 204) {
+    } else if (result instanceof Reply) json(response, result.status, result.body);
+    else if (status === 204) {
       response.writeHead(204);
       response.end();
     } else json(response, status, result);

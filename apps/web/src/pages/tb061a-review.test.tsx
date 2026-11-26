@@ -183,7 +183,7 @@ describe("TB-061a Review tab", () => {
   it("AC21: the verdict and the score are at the top, as text", async () => {
     stub(served(checks(MIXED, { score: 40, verdict: "Blocked" })));
     await openReview();
-    const verdict = await screen.findByText(/Blocked/);
+    const verdict = await screen.findByText("Blocked · 40%"); // the badge; the line under it explains the word (TB-067)
     expect(verdict.textContent).toMatch(/40\s*%/);
     // Above the first group's checks.
     const firstRow = rowOf("S1", "Title states one objective");
@@ -193,7 +193,8 @@ describe("TB-061a Review tab", () => {
   it("AC21: a clear case reads 'Clear' with its percentage", async () => {
     stub(served(checks({}, { score: 100, verdict: "Clear" })));
     await openReview();
-    expect((await screen.findByText(/Clear/)).textContent).toMatch(/100\s*%/);
+    // The badge; the line under it explains the word (TB-067).
+    expect((await screen.findByText("Clear · 100%")).textContent).toMatch(/100\s*%/);
   });
 
   it("AC21 AC18: a deprecated case shows 'Skipped: deprecated' and no checks", async () => {

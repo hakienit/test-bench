@@ -28,6 +28,14 @@ export function verdictText(result: CaseChecks): string {
   return [result.verdict ?? "No verdict", percent(result.score)].join(" · ");
 }
 
+/** What the verdict word means, naming the unmet blockers (the rule of `caseVerdict`). */
+function verdictMeaning(result: CaseChecks): string {
+  const unmet = result.checks.filter((check) => check.severity === "blocker" && check.outcome === "not-met").map((check) => check.id);
+  return result.verdict === "Blocked"
+    ? `Blocked means a blocker check is not met: ${unmet.join(", ")}. It is advice only; nothing is stopped.`
+    : "Clear means no blocker check is unmet. Flags and other unmet checks only lower the score.";
+}
+
 /** Review tab of the case drawer: the automatic checks of one case version, loaded when the tab opens. Mount it with a key that holds the version. */
 export function CaseReview({ caseId, version }: { caseId: string; version: number }) {
   const checks = useResource(() => reviewApi.caseChecks(caseId), `checks-${caseId}-${version}`);
@@ -50,6 +58,7 @@ function Result({ result }: { result: CaseChecks }) {
         <Badge tone={tone}>{verdictText(result)}</Badge>
         <HelpTip subject="Review checks">{helpText("case.review")}</HelpTip>
       </div>
+      {!result.skipped && result.verdict && <p className="text-fg-muted">{verdictMeaning(result)}</p>}
       {result.skipped ? (
         <p className="text-fg-muted">A deprecated case is not checked.</p>
       ) : (

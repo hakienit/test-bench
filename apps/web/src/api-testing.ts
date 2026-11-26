@@ -237,6 +237,7 @@ export const testApi = {
   cases: (projectId: string, filters: Record<string, string | undefined> = {}) =>
     request<TestCase[]>("GET", `/projects/${projectId}/cases` + params(filters)),
   createCase: (projectId: string, input: Input) => request<TestCase>("POST", `/projects/${projectId}/cases`, input),
+  getCase: (id: string) => request<TestCase>("GET", `/cases/${id}`),
   updateCase: (id: string, input: Input) => request<TestCase>("PATCH", `/cases/${id}`, input),
   deleteCase: (id: string) => request<void>("DELETE", `/cases/${id}`),
   versions: (id: string) => request<Array<TestCase & { createdAt: string; author: string }>>("GET", `/cases/${id}/versions`),
@@ -254,6 +255,8 @@ export const testApi = {
     upload<{ created: number; updated: number; unchanged: number }>(`/projects/${projectId}/cases/import?format=${format}`, file),
   templateUrl: (format: string) => `/api/v1/case-template?format=${format}`,
   requirements: (projectId: string) => request<Requirement[]>("GET", `/projects/${projectId}/requirements`),
+  /** Internal accounts only (view-internal): carries the requirement's text. */
+  requirement: (id: string) => request<Requirement & { text: string; instructionLike: boolean }>("GET", `/requirements/${id}`),
   createRequirement: (projectId: string, input: Input) => request<Requirement>("POST", `/projects/${projectId}/requirements`, input),
   deleteRequirement: (id: string) => request<void>("DELETE", `/requirements/${id}`),
   traceability: (projectId: string) => request<Traceability>("GET", `/projects/${projectId}/traceability`),

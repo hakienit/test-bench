@@ -12,11 +12,15 @@ export interface StepRow {
 }
 
 let counter = 0;
+/** The server refuses a line break inside a step, so a step is one line that wraps on screen. */
+const oneLine = (value: string) => value.replace(/\r\n|[\r\n]/g, " ");
+/** Props of an Action or Expected box: no new line from Enter, pasted line breaks become spaces. */
+const oneLineBox = { multiline: true, autoGrow: true, rows: 2, onKeyDown: (event: { key: string; preventDefault: () => void }) => event.key === "Enter" && event.preventDefault() } as const;
 export const newRow = (step?: Pick<Step, "action" | "data" | "expected">): StepRow => ({
   id: ++counter,
-  action: step?.action ?? "",
+  action: oneLine(step?.action ?? ""),
   data: step?.data ?? "",
-  expected: step?.expected ?? "",
+  expected: oneLine(step?.expected ?? ""),
 });
 export const rowIncomplete = (row: StepRow) => !row.action.trim() || !row.expected.trim();
 
@@ -43,12 +47,14 @@ export function LineBlock({ title, lines }: { title: string; lines?: string[] })
 export function StepTable({ rows, onChange, showErrors, error }: { rows: StepRow[]; onChange: (rows: StepRow[]) => void; showErrors: boolean; error?: string }) {
   const root = useRef<HTMLFieldSetElement>(null);
   // A moved row is a new DOM position, so give focus back to the button that was pressed (or its twin at the end of the list).
-  const refocus = useRef<{ id: number; move: "up" | "down" } | "add" | null>(null);
+  const refocus = useRef<{ id: number; move: "up" | "down" } | { action: number } | "add" | null>(null);
   useEffect(() => {
     const target = refocus.current;
     refocus.current = null;
     if (!target || !root.current) return;
     if (target === "add") return void root.current.querySelector<HTMLElement>("[data-add-step]")?.focus();
+    // "Add step": the Action box of the new row.
+    if ("action" in target) return void root.current.querySelector<HTMLElement>(`[data-step="${target.action}"] [name="stepAction"]`)?.focus();
     const row = root.current.querySelector(`[data-step="${target.id}"]`);
     const first = row?.querySelector<HTMLButtonElement>(`[data-move="${target.move}"]`);
     (first && !first.disabled ? first : row?.querySelector<HTMLButtonElement>(`[data-move="${target.move === "up" ? "down" : "up"}"]`))?.focus();
@@ -67,10 +73,10 @@ export function StepTable({ rows, onChange, showErrors, error }: { rows: StepRow
       <legend className="mb-1.5 text-xs font-semibold text-fg">Steps</legend>
       <p id="steps-hint" className="text-xs text-fg-muted">One action and one observable expected result per step. Step numbers follow the order. Do not type passwords or tokens in test data.</p>
       <ScrollArea label="Case steps">
-        <table aria-label="Steps" aria-describedby="steps-hint" className="w-full min-w-[34rem] border-separate border-spacing-0 text-xs">
+        <table aria-label="Steps" aria-describedby="steps-hint" className="w-full table-fixed border-separate border-spacing-0 text-xs">
           <thead>
             <tr className="text-left text-fg-muted">
-              <th scope="col" className="w-9 border-b border-border px-1.5 py-1.5 font-bold">
+              <th scope="col" className="w-[5.5rem] border-b border-border px-1.5 py-1.5 font-bold">
                 No.
               </th>
               {["Action", "Test data", "Expected"].map((label) => (
@@ -88,7 +94,7 @@ export function StepTable({ rows, onChange, showErrors, error }: { rows: StepRow
                 <tr key={row.id} data-step={row.id} className="align-top">
                   <td className="border-b border-border px-1.5 py-2">
                     <span className="block text-center font-bold text-fg tabular-nums">{number}</span>
-                    <span className="mt-1 flex flex-col items-center gap-1">
+                    <span className="mt-1 flex items-center justify-center gap-0.5">
                       <Button variant="ghost" size="icon-sm" data-move="up" aria-label={`Move step ${number} up`} isDisabled={index === 0} onPress={() => move(index, -1)}>
                         <ArrowUp aria-hidden="true" />
                       </Button>
@@ -114,8 +120,9 @@ export function StepTable({ rows, onChange, showErrors, error }: { rows: StepRow
                       label={`Action, step ${number}`}
                       hideLabel
                       help={false}
+                      {...oneLineBox}
                       value={row.action}
-                      onChange={(action) => edit(row.id, { action })}
+                      onChange={(action) => edit(row.id, { action: oneLine(action) })}
                       isInvalid={bad && !row.action.trim()}
                       errorMessage="Enter what the tester does."
                     />
@@ -129,8 +136,9 @@ export function StepTable({ rows, onChange, showErrors, error }: { rows: StepRow
                       label={`Expected, step ${number}`}
                       hideLabel
                       help={false}
+                      {...oneLineBox}
                       value={row.expected}
-                      onChange={(expected) => edit(row.id, { expected })}
+                      onChange={(expected) => edit(row.id, { expected: oneLine(expected) })}
                       isInvalid={bad && !row.expected.trim()}
                       errorMessage="Enter what should be observed."
                     />
@@ -149,7 +157,16 @@ export function StepTable({ rows, onChange, showErrors, error }: { rows: StepRow
         </table>
       </ScrollArea>
       <div>
-        <Button variant="secondary" size="sm" data-add-step onPress={() => onChange([...rows, newRow()])}>
+        <Button
+          variant="secondary"
+          size="sm"
+          data-add-step
+          onPress={() => {
+            const row = newRow();
+            refocus.current = { action: row.id };
+            onChange([...rows, row]);
+          }}
+        >
           <Plus aria-hidden="true" />
           Add step
         </Button>

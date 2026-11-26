@@ -23,3 +23,4 @@ export * from "./repository-git.ts";
 export * from "./share.ts";
 export * from "./repository-clone.ts";
 export * from "./artifacts.ts";
+export * from "./sample.ts";

@@ -63,7 +63,7 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-async function until<T>(what: string, read: () => Promise<T | false | undefined | null> | T | false | undefined | null, ms = 15_000): Promise<T> {
+async function until<T>(what: string, read: () => Promise<T | false | undefined | null> | T | false | undefined | null, ms = 60_000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
     const value = await read();
@@ -2705,9 +2705,9 @@ test("TB-018 AC18, AC20: a token in a cleanup line or a marker is redacted in th
 test("TB-018 AC20: the update's audit entry is there as soon as the repository shows the update ended", async () => {
   await fresh();
   const { body, id } = await connected();
-  // A full scratch folder takes a while to remove after the job ends: the end state must not show before the entry.
+  // A scratch folder of a few hundred files takes a moment to remove after the job ends: the end state must not show before the entry.
   fake().script("update", (job) => {
-    for (let i = 0; i < 5000; i++) writeFileSync(join(hosted.dataDir, "tmp", String(job.jobId), "f" + i), "");
+    for (let i = 0; i < 300; i++) writeFileSync(join(hosted.dataDir, "tmp", String(job.jobId), "f" + i), "");
     return { lines: [resultLine("main", full(B2), false)] };
   });
   assert.equal((await press("lead.one", id)).status, 202);

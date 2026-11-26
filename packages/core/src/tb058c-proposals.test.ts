@@ -855,7 +855,7 @@ test("AC83: a case without a requirement link is not in the matrix and a read ch
   });
 });
 
-test("AC81: coverage of 500 requirements with cases, results and drafts takes under 2 s of CPU time (no per-row queries)", async () => {
+async function coverageOf(size: number, boundMs?: number) {
   await withDb((db) => {
     const pid = createProject(db, { name: unique("Big") }).id;
     createDocument(db, pid, {
@@ -864,10 +864,10 @@ test("AC81: coverage of 500 requirements with cases, results and drafts takes un
       sha256: SHA,
       size: 10,
       prefix: "B",
-      rows: Array.from({ length: 500 }, (_, index) => ({ key: `B-${index + 1}`, title: "Title " + (index + 1), anchor: "§" + (index + 1), text: "The system shall do " + (index + 1) + "." })),
+      rows: Array.from({ length: size }, (_, index) => ({ key: `B-${index + 1}`, title: "Title " + (index + 1), anchor: "§" + (index + 1), text: "The system shall do " + (index + 1) + "." })),
     });
     const documentId = (db.prepare("SELECT id FROM documents WHERE project_id = ?").get(pid) as { id: string }).id;
-    for (let index = 1; index <= 500; index++) {
+    for (let index = 1; index <= size; index++) {
       const made = createCase(db, pid, { key: `K-${index}`, title: "Case " + index, tags: ["technique:negative"], requirementKeys: [`B-${index}`] });
       if (index % 2) run(db, pid, `K-${index}`, "passed", "2026-03-01T10:00:00.000Z");
       else manual(db, pid, made.id, "failed", "2026-03-02T10:00:00.000Z");
@@ -876,22 +876,30 @@ test("AC81: coverage of 500 requirements with cases, results and drafts takes un
     const coverage = documentCoverage(db, pid, documentId) as Json;
     const spent = process.cpuUsage(started);
     const ms = (spent.user + spent.system) / 1000;
-    assert.equal(coverage.requirements.length, 500);
-    assert.equal(coverage.covered, 500);
-    assert.ok(ms < 2000, `coverage took ${Math.round(ms)} ms of CPU`);
+    assert.equal(coverage.requirements.length, size);
+    assert.equal(coverage.covered, size);
+    if (boundMs !== undefined) assert.ok(ms < boundMs, `coverage took ${Math.round(ms)} ms of CPU`);
   });
-});
+}
 
-test("AC71 AC81: reading 300 drafts of one job, all alike, stays under 2 s of CPU time (duplicates are capped per draft)", async () => {
+test("AC81: coverage of 50 requirements with cases, results and drafts lists every row as covered", () => coverageOf(50));
+
+test("PERF: AC81: coverage of 500 requirements with cases, results and drafts takes under 2 s of CPU time (no per-row queries)", () => coverageOf(500, 2000));
+
+async function listDrafts(count: number, boundMs?: number) {
   await withDb((db) => {
     const w = world(db);
     const same = content("many");
-    add(w, Array.from({ length: 300 }, (_, index) => ({ req: ["R-1", "R-2", "R-3"][index % 3], content: { ...same, title: same.title + " v" + (index % 4) } })));
+    add(w, Array.from({ length: count }, (_, index) => ({ req: ["R-1", "R-2", "R-3"][index % 3], content: { ...same, title: same.title + " v" + (index % 4) } })));
     const started = process.cpuUsage();
     const shown = list(w);
     const spent = process.cpuUsage(started);
     const ms = (spent.user + spent.system) / 1000;
-    assert.equal(shown.length, 300);
-    assert.ok(ms < 2000, `listing took ${Math.round(ms)} ms of CPU`);
+    assert.equal(shown.length, count);
+    if (boundMs !== undefined) assert.ok(ms < boundMs, `listing took ${Math.round(ms)} ms of CPU`);
   });
-});
+}
+
+test("AC71 AC81: reading 30 drafts of one job, all alike, returns every one (duplicates are capped per draft)", () => listDrafts(30));
+
+test("PERF: AC71 AC81: reading 300 drafts of one job, all alike, stays under 2 s of CPU time (duplicates are capped per draft)", () => listDrafts(300, 2000));

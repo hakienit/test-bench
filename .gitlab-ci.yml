@@ -33,6 +33,24 @@ check:
     - apt-get update -qq && apt-get install -y -qq eatmydata > /dev/null
     - eatmydata pnpm check
 
+# Performance bounds (TB-066): the tests titled `PERF:` that `pnpm check` skips. A CPU bound means something on an idle
+# runner, so this starts by itself only in scheduled pipelines and by hand on a branch pipeline, never for a tag. It
+# may fail without failing the pipeline; no job needs it, so nothing waits for it (a deploy job never does).
+perf:
+  image: node:24.22.1
+  allow_failure: true
+  script:
+    - corepack enable
+    - pnpm install --frozen-lockfile --ignore-scripts
+    - apt-get update -qq && apt-get install -y -qq eatmydata > /dev/null
+    - eatmydata pnpm test:perf
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_COMMIT_BRANCH
+      when: manual
+
 # Screenshot baselines are recorded per platform; add a Linux baseline before enabling on CI runners.
 visual:
   image: mcr.microsoft.com/playwright:v1.63.0-noble

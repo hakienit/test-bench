@@ -13,6 +13,7 @@ export default defineConfig({
     // gate flaky; four finish the suite in less than half the time of fifteen.
     maxWorkers: Math.max(1, Math.min(4, availableParallelism() - 1)),
     // Typing-heavy dialog tests take 8-10 s alone on a laptop; under a full gate they passed 15 s.
-    testTimeout: 30_000,
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
   },
 });

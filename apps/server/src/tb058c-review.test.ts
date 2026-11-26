@@ -972,19 +972,23 @@ both("AC78: the matrix answers 400 invalid format on a bad format and 404 for a 
   assert.equal(foreign.json.error, "not-found");
 });
 
-t("AC81: the matrix of 500 requirements is one request and costs under 2 s of CPU time in the server", async () => {
-  const rows = Array.from({ length: 500 }, (_, index) => ({ key: `B-${index + 1}`, title: "Title " + (index + 1), anchor: "§" + (index + 1), text: "x" }));
+async function matrixOf(count: number, boundMs?: number) {
+  const rows = Array.from({ length: count }, (_, index) => ({ key: `B-${index + 1}`, title: "Title " + (index + 1), anchor: "§" + (index + 1), text: "x" }));
   const f = fx(hosted, { rows });
-  for (let index = 1; index <= 500; index++) createCase(hosted.db, f.pid, { key: `K-${index}`, title: "Case " + index, tags: ["technique:negative"], requirementKeys: [`B-${index}`] });
+  for (let index = 1; index <= count; index++) createCase(hosted.db, f.pid, { key: `K-${index}`, title: "Case " + index, tags: ["technique:negative"], requirementKeys: [`B-${index}`] });
   const started = process.cpuUsage();
   const reply = await coverage(f, "alice");
   const spent = process.cpuUsage(started);
   const ms = (spent.user + spent.system) / 1000;
   assert.equal(reply.status, 200);
-  assert.equal(reply.json.requirements.length, 500);
-  assert.equal(reply.json.covered, 500);
-  assert.ok(ms < 2000, `the 500-row matrix took ${Math.round(ms)} ms of CPU in this process`);
-});
+  assert.equal(reply.json.requirements.length, count);
+  assert.equal(reply.json.covered, count);
+  if (boundMs !== undefined) assert.ok(ms < boundMs, `the ${count}-row matrix took ${Math.round(ms)} ms of CPU in this process`);
+}
+
+t("AC81: the matrix of 50 requirements is one request and lists every row as covered", () => matrixOf(50));
+
+t("PERF: AC81: the matrix of 500 requirements is one request and costs under 2 s of CPU time in the server", () => matrixOf(500, 2000));
 
 // ---------------------------------------------------------------- 70, 82: roles
 

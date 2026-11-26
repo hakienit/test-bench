@@ -96,7 +96,7 @@ Replace `<env>` with `dev`, `staging` or `production`.
    `.gitlab-ci.yml` sets `HOSTED_PIPELINE: "false"` and `build-image`, `deploy-dev`, `deploy-staging`,
    `deploy-production`, `smoke-dev`, `smoke-staging` and `smoke-production` start with a
    `- if: $HOSTED_PIPELINE != "true"` / `when: never` rule: they are not in any pipeline. `check`, `policy`
-   (merge requests), `visual` (manual) and the desktop jobs (section 9) run as before. To switch the hosted
+   (merge requests), `visual` (manual), `perf` (scheduled, or manual on a branch; allowed to fail, nothing needs it) and the desktop jobs (section 9) run as before. To switch the hosted
    path back on, a Maintainer sets the project CI/CD variable `HOSTED_PIPELINE=true` (Settings, CI/CD,
    Variables; a project variable beats the file's default; no commit needed). Before that, finish this
    section (variables, runner `/certs/client`, protected tags and environments). Rollback of the switch:

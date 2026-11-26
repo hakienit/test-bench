@@ -118,7 +118,7 @@ const mount = () =>
 const reviewTab = () => screen.findByRole("tab", { name: "Review" });
 async function openReview() {
   mount();
-  await userEvent.setup().click(await reviewTab());
+  await userEvent.setup({ delay: null }).click(await reviewTab());
 }
 const checkCalls = (calls: Call[]) => calls.filter((call) => call.path.includes("/checks"));
 
@@ -142,7 +142,7 @@ describe("TB-061a Review tab", () => {
     expect(screen.getByRole("tab", { name: "Details" })).toBeTruthy();
     expect(await within(await screen.findByRole("dialog", { name: "LOGIN-01" })).findByText("Locked user cannot sign in")).toBeTruthy();
     expect(checkCalls(calls)).toEqual([]);
-    await userEvent.setup().click(screen.getByRole("tab", { name: "Review" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("tab", { name: "Review" }));
     await waitFor(() => expect(checkCalls(calls).length).toBeGreaterThan(0));
     expect(checkCalls(calls)[0]).toEqual({ method: "GET", path: "/cases/c1/checks" });
   });

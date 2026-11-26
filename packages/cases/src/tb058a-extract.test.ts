@@ -332,7 +332,8 @@ const STYLES = (extra = "") =>
 const styled = (style: string, text: string) => `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
 const withStyles = (body: string, styles: string) => docx(body, { extra: [["word/styles.xml", styles]] });
 
-test("TB-058 fix 1: a negative w:outlineLvl (on the paragraph or in its style) is no heading, and extraction stays fast", async () => {
+// Wall time is the only clock here: the extraction runs in a child worker, which process.cpuUsage cannot see.
+async function negativeOutline(boundMs?: number) {
   const negative = "-100000000";
   const variants: Array<[string, Buffer]> = [
     ["on the paragraph", withStyles(styled("Heading1", "Introduction") + para("The system shall keep a record.") + `<w:p><w:pPr><w:outlineLvl w:val="${negative}"/></w:pPr><w:r><w:t>Negative outline paragraph</w:t></w:r></w:p>` + para("More text."), STYLES())],
@@ -347,7 +348,7 @@ test("TB-058 fix 1: a negative w:outlineLvl (on the paragraph or in its style) i
   for (const [label, file] of variants) {
     const started = Date.now();
     const found = await candidatesOf("frd.docx", file);
-    assert.ok(Date.now() - started < 2000, `${label}: took ${Date.now() - started} ms`);
+    if (boundMs !== undefined) assert.ok(Date.now() - started < boundMs, `${label}: took ${Date.now() - started} ms`);
     for (const item of found) {
       assert.ok(item.key.length <= 60, `${label}: key of ${item.key.length} characters`);
       assert.ok(item.anchor.length <= 300, `${label}: anchor of ${item.anchor.length} characters`);
@@ -356,7 +357,11 @@ test("TB-058 fix 1: a negative w:outlineLvl (on the paragraph or in its style) i
     assert.deepEqual(found.map((item) => [item.anchor, item.title]), [["§1", "Introduction"]], label);
     assert.match(found[0]!.text, /Negative outline paragraph/, `${label}: it stays body text of its section`);
   }
-});
+}
+
+test("TB-058 fix 1: a negative w:outlineLvl (on the paragraph or in its style) is no heading", () => negativeOutline());
+
+test("PERF: TB-058 fix 1: a negative w:outlineLvl (on the paragraph or in its style) is no heading, and extraction stays fast", () => negativeOutline(2000));
 
 test("TB-058 fix 1 (pure): blockCandidates reads a level that is not a whole number from 1 to 9 as body text, and the depth stays within 9", () => {
   const blocks = [block("Introduction", 1), block("Intro text."), block("Minus five", -5), block("Zero", 0), block("Fractional", 1.5), block("Huge", 1e9), block("Tail text.")];
@@ -420,16 +425,20 @@ test("TB-058 fix 4: SHA-256, UTF-8 and ISO-9001 at the start of a paragraph are 
   assert.equal(found[0]!.text, "SHA-256 hashes are stored for every upload.\nUTF-8 text is expected in every file.\nISO-9001 certification applies to the vendor.");
 });
 
-test("TB-058 fix 6: a PDF with one 4000x4000 Flate image counts 1 image and extracts quickly", async () => {
-  const pixels = deflateSync(Buffer.alloc(4000 * 4000));
-  const image = `<< /Type /XObject /Subtype /Image /Width 4000 /Height 4000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${pixels.length} >>\nstream\n${pixels.toString("latin1")}\nendstream`;
+async function countsOneImage(side: number, boundMs?: number) {
+  const pixels = deflateSync(Buffer.alloc(side * side));
+  const image = `<< /Type /XObject /Subtype /Image /Width ${side} /Height ${side} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${pixels.length} >>\nstream\n${pixels.toString("latin1")}\nendstream`;
   const file = rawPdf("", { resources: "/XObject << /Im0 6 0 R >>", content: " q 100 0 0 100 72 500 cm /Im0 Do Q", objects: [image] });
   const started = Date.now();
   const result = await extractDocument("big-image.pdf", file);
   assert.ok(result.ok, JSON.stringify(result));
   assert.equal(result.result.images, 1);
-  assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
-});
+  if (boundMs !== undefined) assert.ok(Date.now() - started < boundMs, `took ${Date.now() - started} ms`);
+}
+
+test("TB-058 fix 6: a PDF with one 4000x4000 Flate image counts 1 image", () => countsOneImage(4000));
+
+test("PERF: TB-058 fix 6: a PDF with one 4000x4000 Flate image counts 1 image and extracts quickly", () => countsOneImage(4000, 5000));
 
 test("TB-058 fix 7: a link action written /S /Java#53cript is PDF_ACTIVE_CONTENT (a name escape does not hide it)", async () => {
   const link = (action: string) => rawPdf("", { pageExtra: "/Annots [6 0 R]", objects: [`<< /Type /Annot /Subtype /Link /Rect [72 72 144 90] /Border [0 0 0] /A << ${action} >> >>`] });

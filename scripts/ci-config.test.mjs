@@ -292,7 +292,7 @@ const environmentOf = (job) => {
 };
 const installLinesOf = (job) => ownScript(job).split("\n").filter((l) => /\bpnpm (install|i)\b/.test(l));
 
-for (const [ac, job] of [["AC1", "check"], ["AC2", "visual"]]) {
+for (const [ac, job] of [["AC1", "check"], ["AC2", "visual"], ["perf", "perf"]]) {
   test(`TB-005 ${ac}: every pnpm install line of ${job} has --ignore-scripts`, () => {
     const lines = installLinesOf(job);
     assert.ok(lines.length > 0, `${job} has no pnpm install line`);
@@ -348,8 +348,8 @@ test("TB-005 AC8: build-image names only registry, each deploy job only its own 
   }
 });
 
-test("TB-005 AC9: check, policy and smoke jobs name no ACR_, _AZURE_ or _VM_ variable", () => {
-  for (const job of ["check", "policy", ...smokeJobs]) assert.doesNotMatch(configOf(job), /ACR_|_AZURE_|_VM_/, job);
+test("TB-005 AC9: check, policy, perf and smoke jobs name no ACR_, _AZURE_ or _VM_ variable", () => {
+  for (const job of ["check", "policy", "perf", ...smokeJobs]) assert.doesNotMatch(configOf(job), /ACR_|_AZURE_|_VM_/, job);
 });
 
 test("TB-005 AC9: smoke jobs name no environment variable but DEV_URL, STG_URL, PROD_URL", () => {
@@ -589,10 +589,40 @@ test("TB-031 AC1: desktop-upload publishes with the tag it runs for and the dire
   assert.doesNotMatch(noComments(body("desktop-upload")), /artifacts:\s*false/);
 });
 
-// Hosted switch: no hosted stack is deployed, so the default pipeline runs only check, visual (manual), policy
-// (merge requests), desktop-e2e (merge requests, default branch) and the desktop jobs. The jobs above are checked with the switch on (ruleFor without ctx.hosted).
+// TB-066: `perf` runs the PERF: tests that `pnpm check` skips. It is the one job allowed to fail, nothing needs it, and it
+// never runs for a tag.
+test("TB-066: perf is the only job with allow_failure: true, and no job needs it", () => {
+  for (const job of jobs) {
+    const code = noComments(body(job));
+    if (job === "perf") assert.match(code, /^  allow_failure: true$/m);
+    else assert.doesNotMatch(code, /allow_failure/, `${job} must not allow failure`);
+    const needs = code.match(/^  needs:(.*)$/m);
+    if (needs) assert.ok(/^\s*\[/.test(needs[1]) && !/\bperf\b/.test(needs[1]), `${job} needs: ${needs[1]}`);
+  }
+  assert.doesNotMatch(noComments(text), /^\s+needs:\s*$/m, "block-style needs is not read by this test");
+});
+
+test("TB-066: perf runs by itself in scheduled pipelines, by hand on a branch, never for a tag", () => {
+  assert.deepEqual(rulesOf("perf"), [
+    { cond: "$CI_COMMIT_TAG", when: "never" },
+    { cond: '$CI_PIPELINE_SOURCE == "schedule"', when: "on_success" },
+    { cond: "$CI_COMMIT_BRANCH", when: "manual" },
+  ]);
+  assert.deepEqual(keysOf("perf"), ["image", "allow_failure", "script", "rules"]);
+  assert.deepEqual(itemsOf("perf").slice(-1), ["eatmydata pnpm test:perf"]);
+});
+
+test("TB-066: pnpm check and pnpm test never run the PERF: tier", () => {
+  const { scripts } = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
+  assert.equal(scripts["test:perf"], "pnpm -r --workspace-concurrency=1 --no-bail --if-present test:perf");
+  for (const name of ["check", "test"]) assert.doesNotMatch(scripts[name], /perf/, name);
+  for (const job of jobs.filter((j) => j !== "perf")) assert.doesNotMatch(configOf(job), /test:perf/, job);
+});
+
+// Hosted switch: no hosted stack is deployed, so the default pipeline runs only check, visual (manual), perf (scheduled
+// or manual), policy (merge requests), desktop-e2e (merge requests, default branch) and the desktop jobs. The jobs above are checked with the switch on (ruleFor without ctx.hosted).
 const hostedJobs = ["build-image", "deploy-dev", "deploy-staging", "deploy-production", "smoke-dev", "smoke-staging", "smoke-production"];
-const alwaysJobs = ["policy", "check", "visual", "desktop-e2e", ...desktopJobs];
+const alwaysJobs = ["policy", "check", "visual", "perf", "desktop-e2e", ...desktopJobs];
 const hostedTemplates = [".deploy", ".smoke"];
 
 test("hosted switch: HOSTED_PIPELINE defaults to the string \"false\" at the top level", () => {

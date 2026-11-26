@@ -79,7 +79,7 @@ No tables, file paths or commands unless the PM asks or needs them to decide.
 
 ## Definition of done (every ticket)
 
-- `pnpm check` passes; `pnpm test:e2e` passes when `apps/web` or the server changed.
+- `pnpm check` passes (the `PERF:` tier is not part of it; `pnpm test:perf` runs before a release and its failures are reported, not blocking); `pnpm test:e2e` passes when `apps/web` or the server changed.
 - New logic has a test that fails without the change.
 - The coupling guard passes with the private denylist (`private/denylist.txt`); no client, vendor or
   other testing product names in tracked files.

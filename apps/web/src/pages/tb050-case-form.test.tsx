@@ -116,7 +116,7 @@ describe("TB-050 case form", () => {
 
   it("AC24: add, move and remove rows renumber at once and the buttons are named 'Move step N up', 'Move step N down', 'Remove step N'", async () => {
     stub();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     openDialog(CASE);
     const dialog = await screen.findByRole("dialog", { name: /LOGIN-01/ });
     const labelled = () => within(dialog).getAllByRole("textbox", { name: /^Action, step/ }).map((box) => (box as HTMLInputElement).value);
@@ -143,7 +143,7 @@ describe("TB-050 case form", () => {
 
   it("AC25: a row with an empty Action or Expected shows an inline error on that row and nothing is sent", async () => {
     const calls = stub();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     openDialog("new");
     const dialog = await screen.findByRole("dialog", { name: "New case" });
     await user.type(within(dialog).getByRole("textbox", { name: "Key" }), "T01");
@@ -170,7 +170,7 @@ describe("TB-050 case form", () => {
 
   it("AC26: Execution type Automated with an empty spec file or test title shows an inline error and sends nothing", async () => {
     const calls = stub();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     openDialog("new");
     const dialog = await screen.findByRole("dialog", { name: "New case" });
     await user.type(within(dialog).getByRole("textbox", { name: "Key" }), "T02");
@@ -199,7 +199,7 @@ describe("TB-050 case form", () => {
   it("AC18: an old case saved without touching a field sends every field with its loaded values and automation null; the loaded forVersion goes back unchanged", async () => {
     const old: TestCase = { ...CASE, objective: "", testData: [], postconditions: [], riskKeys: [], executionType: "manual", estimateMinutes: null, automation: null, steps: [{ number: 1, action: "Open", expected: "Opens", data: "" }] };
     const calls = stub();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const saved = openDialog(old);
     const dialog = await screen.findByRole("dialog", { name: /LOGIN-01/ });
     await user.click(within(dialog).getByRole("button", { name: "Save new version" }));
@@ -221,7 +221,7 @@ describe("TB-050 case form", () => {
 
   it("AC28: every control in the form has an accessible name, and the step controls are reachable by Tab", async () => {
     stub();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     openDialog(CASE);
     const dialog = await screen.findByRole("dialog", { name: /LOGIN-01/ });
     const controls = within(dialog).getAllByRole("textbox").concat(within(dialog).getAllByRole("button"), within(dialog).queryAllByRole("combobox"));
@@ -242,7 +242,7 @@ describe("TB-050 case form", () => {
 
   it("a server field error maps to its field: objective too-long shows under Objective", async () => {
     stub((path, method) => (method === "POST" && path === `/projects/${P}/cases` ? reply(400, { error: "too-long", field: "objective" }) : undefined));
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     openDialog("new");
     const dialog = await screen.findByRole("dialog", { name: "New case" });
     await user.type(within(dialog).getByRole("textbox", { name: "Key" }), "T03");

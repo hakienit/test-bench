@@ -22,6 +22,12 @@ const SIX = ["equivalence-partitioning", "boundary-values", "decision-table", "s
 const account = (admin = false) => ({ id: "u1", username: "lee", name: "Lee", kind: "internal", admin, disabled: false, expiresAt: null, mustChangePassword: false, createdAt: "2026-01-01T00:00:00Z", lastLoginAt: null });
 const hostedMe = (permissions: string[], admin = false) => ({ mode: "hosted", user: account(admin), projects: { [P]: permissions }, permissions: [] });
 
+const EMPTY_REPORT = {
+  schemaVersion: 1, jobId: "job-9", documentId: D, document: "frd.docx", generatedAt: "2026-05-02T09:00:00Z",
+  summary: { meetEveryComputedRule: 0, cases: 0, pending: 0, accepted: 0, rejected: 0, text: "0 of 0 cases meet every computed rule" },
+  rules: [], rows: [], mapping: [], mappingNote: "",
+};
+
 interface Stub {
   me?: unknown;
   requirements?: unknown[];
@@ -46,6 +52,9 @@ function stubServer(stub: Stub = {}) {
       if (path === `/projects/${P}/generations/estimate`) return stub.estimate?.() ?? reply(200, ESTIMATE);
       if (path === `/projects/${P}/generations`) return stub.generate?.() ?? reply(202, { id: "job-1", scenario: "cases-from-documents", status: "running" });
       if (path === "/jobs/job-9") return reply(200, stub.job);
+      // The job page also asks for the review queue and the rules report (TB-058c): answer with valid empty bodies.
+      if (path.startsWith(`/projects/${P}/proposals?`)) return reply(200, []);
+      if (path.startsWith("/jobs/job-9/report")) return reply(200, EMPTY_REPORT);
       return reply(200, []);
     }),
   );

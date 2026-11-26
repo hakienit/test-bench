@@ -14,6 +14,7 @@
     "licences": "node scripts/licence-check.mjs",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "node --test \"scripts/*.test.mjs\" && pnpm -r --workspace-concurrency=1 --no-bail --if-present test",
+    "test:perf": "pnpm -r --workspace-concurrency=1 --no-bail --if-present test:perf",
     "test:visual": "pnpm -r --if-present test:visual",
     "build": "pnpm -r --if-present build",
     "check": "pnpm guard && pnpm licences && pnpm notices --check && pnpm typecheck && pnpm test && pnpm build",

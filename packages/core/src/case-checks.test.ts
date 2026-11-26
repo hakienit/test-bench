@@ -303,20 +303,24 @@ test("a requirement without text is not applicable; projectChecks filters by fol
   });
 });
 
-test("500 cases with 3 requirements of 20,000 characters review in under 2 seconds", async () => {
+async function reviewLongRequirements(count: number, boundMs?: number) {
   await withDb((db, projectId) => {
     for (const key of ["FR-1", "FR-2", "FR-3"]) {
       createRequirement(db, projectId, { key, title: key });
       db.prepare("UPDATE requirements SET body = ? WHERE key = ?").run(("The account locks after 3 attempts and shows 15 minutes. " + key + " ").repeat(350), key);
     }
-    for (let index = 0; index < 500; index++) createCase(db, projectId, input("TC-" + index, { folder: "big", title: "Case number " + index + " locks the account", requirementKeys: ["FR-1", "FR-2", "FR-3"] }));
+    for (let index = 0; index < count; index++) createCase(db, projectId, input("TC-" + index, { folder: "big", title: "Case number " + index + " locks the account", requirementKeys: ["FR-1", "FR-2", "FR-3"] }));
     const start = cpuMs();
     const { cases } = projectChecks(db, projectId, { folder: "big" });
     const took = cpuMs() - start;
-    assert.equal(cases.length, 500);
-    assert.ok(took < 2000, `took ${Math.round(took)} ms`);
+    assert.equal(cases.length, count);
+    if (boundMs !== undefined) assert.ok(took < boundMs, `took ${Math.round(took)} ms`);
   });
-});
+}
+
+test("20 cases with 3 requirements of 20,000 characters review and return one result per case", () => reviewLongRequirements(20));
+
+test("PERF: 500 cases with 3 requirements of 20,000 characters review in under 2 seconds", () => reviewLongRequirements(500, 2000));
 
 test("B3 masks a quoted value that follows a secret's name, not only a value that looks secret on its own", () => {
   const hint = (expected: string) => run({ steps: [{ action: "a", expected }] }, { requirementTexts: ["nothing"] }).B3!.hint;
@@ -342,14 +346,14 @@ test("B3 stays fast on a 100,000-digit requirement and 100 steps of numbers; the
   assert.equal(found.outcome, "met");
 });
 
-test("C3 stays fast for 500 long cases under one requirement and keeps results for normal cases", () => {
+function c3LongCases(count: number, loops: number, boundMs?: number) {
   const long = (seed: number) => {
     const words = Array.from({ length: 400 }, (_, index) => "w" + ((index * 7 + seed) % 97) + (index % 13));
     return bigrams(similarityText({ title: words.join(" "), steps: [] }));
   };
-  const candidates = Array.from({ length: 500 }, (_, index) => ({ key: "TC-" + index, bigrams: long(index % 5) }));
+  const candidates = Array.from({ length: count }, (_, index) => ({ key: "TC-" + index, bigrams: long(index % 5) }));
   const start = cpuMs();
-  for (const own of candidates.slice(0, 100)) {
+  for (const own of candidates.slice(0, loops)) {
     const results = checkCase({ ...good, key: own.key, title: "x", steps: [{ action: "a", expected: "b" }] }, { ...NO_CONTEXT, similar: candidates });
     assert.ok(results.length === 16);
   }
@@ -358,8 +362,12 @@ test("C3 stays fast for 500 long cases under one requirement and keeps results f
   const took = cpuMs() - start;
   assert.equal(flagged.outcome, "not-met");
   assert.match(flagged.hint, /^similar to TC-\d+ \(100%\)$/);
-  assert.ok(took < 1000, `took ${Math.round(took)} ms`);
-});
+  if (boundMs !== undefined) assert.ok(took < boundMs, `took ${Math.round(took)} ms`);
+}
+
+test("C3 keeps results for normal cases and flags a twin among 100 long cases under one requirement", () => c3LongCases(100, 20));
+
+test("PERF: C3 stays fast for 500 long cases under one requirement and keeps results for normal cases", () => c3LongCases(500, 100, 1000));
 
 test("similarity with a floor equals the plain Dice from the floor upward, and sizes under two thirds are skipped", () => {
   const a = bigrams("a b c d e f g h i j k");
@@ -389,11 +397,11 @@ function bulk(db: Db, projectId: string, requirements: Array<{ key: string; body
   });
 }
 
-test("B3: 51 requirements of 100,000 characters, every case linking a different 50 of them, review in under 2 seconds", async () => {
+async function reviewAdversarial(caseCount: number, boundMs?: number) {
   await withDb((db, projectId) => {
     const keys = Array.from({ length: 51 }, (_, index) => "FR-" + index);
     const body = (index: number) => Array.from({ length: 12_000 }, (_, word) => "w" + ((word * 17 + index) % 9973)).join(" ").slice(0, 100_000);
-    const cases = Array.from({ length: 240 }, (_, index) => ({
+    const cases = Array.from({ length: caseCount }, (_, index) => ({
       key: "TC-" + index,
       title: "Adversarial case number " + index,
       keys: keys.filter((_key, position) => position !== index % 51),
@@ -406,12 +414,16 @@ test("B3: 51 requirements of 100,000 characters, every case linking a different 
     const start = cpuMs();
     const { cases: reviewed } = projectChecks(db, projectId, { folder: "adv" });
     const took = cpuMs() - start;
-    assert.equal(reviewed.length, 240);
-    assert.ok(took < 2000, `took ${Math.round(took)} ms`);
+    assert.equal(reviewed.length, caseCount);
+    if (boundMs !== undefined) assert.ok(took < boundMs, `took ${Math.round(took)} ms`);
     const b3 = reviewed[0]!.checks.find((item) => item.id === "B3")!;
     assert.ok(b3.outcome === "flag" || b3.outcome === "not-applicable", b3.outcome);
   });
-});
+}
+
+test("B3: 51 requirements of 100,000 characters, every case linking a different 50 of them, review without a size error (20 cases)", () => reviewAdversarial(20));
+
+test("PERF: B3: 51 requirements of 100,000 characters, every case linking a different 50 of them, review in under 2 seconds", () => reviewAdversarial(240, 2000));
 
 test("B3: quoted values need the text scanned; over the per-case budget the check says so instead of guessing", () => {
   const big = [indexRequirement("alpha beta ".repeat(200_000))];
@@ -430,10 +442,10 @@ test("B3 masking also covers 'password for alice is \"x\"'", () => {
   assert.doesNotMatch(hint, /Hunter2/);
 });
 
-test("C3: 5,000 near-same-size cases under one requirement review through the size window, not pairwise", async () => {
+async function reviewNearSameSize(count: number, boundMs?: number) {
   await withDb((db, projectId) => {
     const words = (seed: number, count: number) => Array.from({ length: count }, (_, index) => "w" + ((index * 31 + seed * 7) % 300)).join(" ");
-    const cases = Array.from({ length: 5000 }, (_, index) => ({
+    const cases = Array.from({ length: count }, (_, index) => ({
       key: "TC-" + index,
       title: "Case " + index,
       keys: ["FR-1"],
@@ -443,10 +455,14 @@ test("C3: 5,000 near-same-size cases under one requirement review through the si
     const start = cpuMs();
     const { cases: reviewed } = projectChecks(db, projectId, { folder: "adv" });
     const took = cpuMs() - start;
-    assert.equal(reviewed.length, 5000);
+    assert.equal(reviewed.length, count);
     // About 1.3 s of CPU time on a quiet laptop, 5 s with an emulator running beside it; pairwise comparison took 10 s quiet.
-    assert.ok(took < 8000, `took ${Math.round(took)} ms`);
+    if (boundMs !== undefined) assert.ok(took < boundMs, `took ${Math.round(took)} ms`);
     // The first case has a twin: same text as TC-40 (same seeds).
     assert.equal(reviewed[0]!.checks.find((item) => item.id === "C3")!.outcome, "not-met");
   });
-});
+}
+
+test("C3: 500 near-same-size cases under one requirement review and the first case is flagged against its twin", () => reviewNearSameSize(500));
+
+test("PERF: C3: 5,000 near-same-size cases under one requirement review through the size window, not pairwise", () => reviewNearSameSize(5000, 8000));

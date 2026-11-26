@@ -74,7 +74,7 @@ describe("TB-050 authoring checklist", () => {
 
   it("AC32: computed rules 1, 2, 4, 5 and 7 show Met or Not met as text and flip as the fields change; the rest are tick boxes", async () => {
     stub();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const dialog = await openNew();
     for (const id of COMPUTED) expect(verdict(dialog, id), `rule ${id} on an empty form`).toBe("Not met");
     for (const id of TICKS) expect(verdict(dialog, id), `rule ${id}`).toBe("tick box");
@@ -127,7 +127,7 @@ describe("TB-050 authoring checklist", () => {
 
   it("AC33: a case with unmet rules saves, as Ready too, and nothing about the checklist is sent", async () => {
     const calls = stub();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const dialog = await openNew();
     await user.type(field(dialog, /^Key$/), "T01");
     await user.type(field(dialog, /^Title$/), "Login test");
@@ -141,7 +141,7 @@ describe("TB-050 authoring checklist", () => {
 
   it("AC34: ticks on rules 3, 6, 8, 9, 10 and 11 are not saved: the body is the same, and a reopened form has them clear", async () => {
     const calls = stub();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     let dialog = await openNew();
     await user.type(field(dialog, /^Key$/), "T02");
     await user.type(field(dialog, /^Title$/), "Rule boxes");
@@ -251,12 +251,12 @@ describe("TB-050 review screen", () => {
     // A1 has everything but a requirement: the job has none, and the model's own key is not counted.
     expect([1, 2, 4, 5, 7].map(view)).toEqual(["Met", "Met", "Met", "Met", "Not met"]);
     expect([3, 6, 8, 9, 10, 11].map(view)).toEqual(Array(6).fill("tick box"));
-    await userEvent.setup().click(screen.getByRole("button", { name: /A2/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /A2/ }));
     await waitFor(() => expect([1, 2, 4, 5, 7].map(view)).toEqual(["Not met", "Met", "Not met", "Not met", "Not met"]));
     // Unmet rules do not stop the accept, and every draft goes.
     const create = screen.getByRole("button", { name: "Create 2 accepted" });
     expect((create as HTMLButtonElement).disabled).toBe(false);
-    await userEvent.setup().click(create);
+    await userEvent.setup({ delay: null }).click(create);
     await waitFor(() => expect(calls.some((call) => call.path === `/jobs/${JOB_ID}/accept`)).toBe(true));
     expect(calls.find((call) => call.path === `/jobs/${JOB_ID}/accept`)!.body).toEqual({ indexes: [0, 1] });
   });

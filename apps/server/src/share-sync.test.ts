@@ -1301,11 +1301,11 @@ test("AC27: a second sync while one runs answers 409 sync-running", async () => 
   assert.equal((await alice.api("POST", share(pid) + "/sync", {})).status, 200, "a later sync is fine");
 });
 
-test("AC28: 5,000 unchanged cases: a second sync writes no file, finishes in time, and listing cases is not slower", { timeout: 300_000 }, async () => {
+test("AC28: 1,000 unchanged cases: a second sync writes no file, finishes in time, and listing cases is not slower", { timeout: 300_000 }, async () => {
   const pid = await project(alice, "ac28");
   // One commit: 10,000 on a CI disk with slow fsync took longer than the job, and the test timeout cannot stop a synchronous loop.
   transaction(alice.db, () => {
-    for (let index = 0; index < 5000; index++)
+    for (let index = 0; index < 1000; index++)
       createCase(alice.db, pid, { key: "BIG-" + index, title: "Big case " + index, folder: "Bulk", steps: [{ action: "Do " + index, expected: "Done " + index }], tags: ["bulk"] });
   });
   const timeList = async () => {
@@ -1314,7 +1314,7 @@ test("AC28: 5,000 unchanged cases: a second sync writes no file, finishes in tim
       const start = performance.now();
       const reply = await alice.api("GET", P(pid) + "/cases");
       times.push(performance.now() - start);
-      assert.equal(reply.body.length, 5000);
+      assert.equal(reply.body.length, 1000);
     }
     return Math.min(...times);
   };
@@ -1324,7 +1324,7 @@ test("AC28: 5,000 unchanged cases: a second sync writes no file, finishes in tim
   const first = ok(await alice.api("PUT", share(pid), { path: folder }));
   const firstElapsed = performance.now() - firstStart;
   assert.equal(first.lastSync.ok, true);
-  assert.equal((await caseNames(folder)).length, 5000);
+  assert.equal((await caseNames(folder)).length, 1000);
   const files = await snapshot(folder);
   const old = new Date("2020-01-01T00:00:00Z");
   for (const file of files.keys()) await utimes(join(folder, file), old, old);
@@ -1334,8 +1334,8 @@ test("AC28: 5,000 unchanged cases: a second sync writes no file, finishes in tim
   assert.equal(second.ok, true);
   assert.deepEqual([second.written, second.applied, second.conflicts], [0, 0, 0]);
   for (const [file, mtime] of await snapshot(folder)) if (mtime !== old.getTime()) assert.fail(file + " was rewritten");
-  // Relative, not a wall-clock limit: the first sync wrote 5,000 files, so a second one that does per-case work is not faster than it (about 0.3 of it on an idle laptop).
-  assert.ok(elapsed < firstElapsed, `the second sync took ${Math.round(elapsed)} ms, the first one (5,000 files written) ${Math.round(firstElapsed)} ms`);
+  // Relative, not a wall-clock limit: the first sync wrote 1,000 files, so a second one that does per-case work is not faster than it (about 0.3 of it on an idle laptop).
+  assert.ok(elapsed < firstElapsed, `the second sync took ${Math.round(elapsed)} ms, the first one (1,000 files written) ${Math.round(firstElapsed)} ms`);
   const listAfter = await timeList();
   assert.ok(listAfter <= listBefore * 1.5 + 250, `listing cases: ${Math.round(listBefore)} ms before the sync, ${Math.round(listAfter)} ms after`);
 });

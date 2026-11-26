@@ -34,21 +34,27 @@ function report(rows: number): ReportData {
   return { ...SAMPLE_REPORT, cases, run: { ...SAMPLE_REPORT.run!, total: rows, results } };
 }
 
-for (const kind of ["cases", "run"] as const)
-  test(`AC${kind === "cases" ? 1 : 2}: a ${kind} report of ${PDF_ROW_LIMIT} rows prints to a PDF in under ${PDF_SECONDS} s in every layout`, { timeout: 5 * 60_000 }, async (t) => {
-    if (!(await findBrowser())) return t.skip("no Chromium-family browser on this computer");
-    const scratch = await mkdtemp(join(tmpdir(), "tb-reports-"));
-    try {
-      const data = report(PDF_ROW_LIMIT);
-      for (const style of REPORT_STYLES) {
-        // The limit is on the print, so rendering the HTML is outside the clock.
-        const html = renderHtml(kind, style, data, { print: true });
-        const started = Date.now();
-        const pdf = await htmlToPdf(html, scratch);
-        assert.equal(pdf.subarray(0, 5).toString("latin1"), "%PDF-", `${kind} ${style}`);
-        assert.ok(Date.now() - started < PDF_SECONDS * 1000, `${kind} ${style} took ${Date.now() - started} ms`);
-      }
-    } finally {
-      await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => undefined);
+// Wall time is the only clock for the print: the work is in a Chromium child, which process.cpuUsage cannot see.
+async function printsInEveryLayout(t: { skip: (reason: string) => void }, kind: "cases" | "run", rows: number, bound?: number) {
+  if (!(await findBrowser())) return t.skip("no Chromium-family browser on this computer");
+  const scratch = await mkdtemp(join(tmpdir(), "tb-reports-"));
+  try {
+    const data = report(rows);
+    for (const style of REPORT_STYLES) {
+      // The limit is on the print, so rendering the HTML is outside the clock.
+      const html = renderHtml(kind, style, data, { print: true });
+      const started = Date.now();
+      const pdf = await htmlToPdf(html, scratch);
+      assert.equal(pdf.subarray(0, 5).toString("latin1"), "%PDF-", `${kind} ${style}`);
+      if (bound !== undefined) assert.ok(Date.now() - started < bound, `${kind} ${style} took ${Date.now() - started} ms`);
     }
-  });
+  } finally {
+    await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => undefined);
+  }
+}
+
+for (const kind of ["cases", "run"] as const) {
+  const ac = kind === "cases" ? 1 : 2;
+  test(`AC${ac}: a ${kind} report of 100 rows prints to a PDF in every layout`, { timeout: 2 * 60_000 }, (t) => printsInEveryLayout(t, kind, 100));
+  test(`PERF: AC${ac}: a ${kind} report of ${PDF_ROW_LIMIT} rows prints to a PDF in under ${PDF_SECONDS} s in every layout`, { timeout: 5 * 60_000 }, (t) => printsInEveryLayout(t, kind, PDF_ROW_LIMIT, PDF_SECONDS * 1000));
+}

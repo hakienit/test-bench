@@ -9,7 +9,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "node --import ../../scripts/realpath-tmpdir.mjs --test --test-concurrency=4 \"src/**/*.test.ts\""
+    "test": "node --import ../../scripts/realpath-tmpdir.mjs --test --test-concurrency=4 --test-skip-pattern=PERF: \"src/**/*.test.ts\"",
+    "test:perf": "node --import ../../scripts/realpath-tmpdir.mjs --test --test-concurrency=4 --test-name-pattern=PERF: \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@test-bench/agent": "workspace:*",

@@ -707,7 +707,7 @@ secrets as today, variables in one environment file read after the drop to uid 1
 The hosted path (`build-image`, `deploy-*`, `smoke-*`) is switched off while no hosted stack is deployed: the
 top-level variable `HOSTED_PIPELINE` is `"false"` in `.gitlab-ci.yml` and each of those jobs starts with a
 `when: never` rule on it. Until a Maintainer sets the CI/CD variable `HOSTED_PIPELINE=true`, a pipeline holds only
-`check`, `policy` (merge requests), `visual` (manual) and the desktop jobs, which need `check` alone. The flow below
+`check`, `policy` (merge requests), `visual` (manual), `perf` (scheduled or manual, allowed to fail: the `PERF:` tests, TB-066) and the desktop jobs, which need `check` alone. The flow below
 and the notes after it describe the pipeline with the switch on.
 
 ```mermaid

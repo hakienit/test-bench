@@ -323,7 +323,7 @@ test("generationReport: N of M per decision 8, rule 9 from the duplicate check, 
   });
 });
 
-test("documentCoverage: live linked cases, techniques, latest result, pending apart, No cases; 500 requirements cheaply", async () => {
+test("documentCoverage: live linked cases, techniques, latest result, pending apart, No cases", async () => {
   await withProject((db, projectId) => {
     const { document, r1, job } = seed(db, projectId);
     createCase(db, projectId, { key: "A-1", title: "Linked", tags: ["technique:negative", "smoke"], requirementKeys: ["FR-1"] });
@@ -341,17 +341,25 @@ test("documentCoverage: live linked cases, techniques, latest result, pending ap
     assert.deepEqual([two!.key, two!.cases, two!.flag, two!.latest], ["FR-2", 0, "No cases", null]);
     assert.equal(coverageCsvRows(coverage).length, 3);
     assert.throws(() => documentCoverage(db, createProject(db, { name: "Other" }).id, document.id), /document/);
+  });
+});
 
-    const rows = Array.from({ length: 500 }, (_, index) => ({ key: `BIG-${index}`, title: "Requirement " + index, anchor: "§" + index, text: "Text " + index }));
+async function bigMatrix(size: number, boundMs?: number) {
+  await withProject((db, projectId) => {
+    const rows = Array.from({ length: size }, (_, index) => ({ key: `BIG-${index}`, title: "Requirement " + index, anchor: "§" + index, text: "Text " + index }));
     const big = createDocument(db, projectId, { name: "big.md", format: "md", sha256: SHA, size: 1, prefix: "BIG", rows });
-    for (let index = 0; index < 500; index += 2) createCase(db, projectId, { key: `BIG-C${index}`, title: "Case " + index, requirementKeys: [`BIG-${index}`] });
+    for (let index = 0; index < size; index += 2) createCase(db, projectId, { key: `BIG-C${index}`, title: "Case " + index, requirementKeys: [`BIG-${index}`] });
     const before = process.cpuUsage();
     const matrix = documentCoverage(db, projectId, big.id);
     const spent = process.cpuUsage(before);
-    assert.equal(matrix.summary, "250 of 500 requirements covered");
-    assert.ok((spent.user + spent.system) / 1000 < 2000, `took ${(spent.user + spent.system) / 1000} ms of CPU`);
+    assert.equal(matrix.summary, `${size / 2} of ${size} requirements covered`);
+    if (boundMs !== undefined) assert.ok((spent.user + spent.system) / 1000 < boundMs, `took ${(spent.user + spent.system) / 1000} ms of CPU`);
   });
-});
+}
+
+test("coverage of a document of 50 requirements, every second one with a case, counts them in one pass", () => bigMatrix(50));
+
+test("PERF: coverage of a document of 500 requirements takes under 2 s of CPU time", () => bigMatrix(500, 2000));
 
 test("fix round: deleting a requirement whose proposals were the last pending ones settles the job, by both delete paths", async () => {
   await withProject((db, projectId) => {
@@ -380,7 +388,7 @@ test("fix round: closest takes the first of equal scores and nothing under the d
   assert.equal(closest(own, [{ id: 1, bigrams: set("a b c d e") }, { id: 2, bigrams: set("a b c d e") }])!.item.id, 1);
 });
 
-test("fix round: 10,000 live cases on one requirement keep a queue read and the report cheap", async () => {
+async function bulkQueue(count: number, bound?: number) {
   await withProject((db, projectId) => {
     const { r1, job } = seed(db, projectId);
     const template = createCase(db, projectId, { key: "BULK-0", title: "Bulk case", requirementKeys: ["FR-1"] });
@@ -389,7 +397,7 @@ test("fix round: 10,000 live cases on one requirement keep a queue read and the 
     const insert = db.prepare(`INSERT INTO cases (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`);
     const link = db.prepare("INSERT INTO case_requirements (case_id, requirement_id) VALUES (?, ?)");
     db.exec("BEGIN");
-    for (let index = 1; index < 10_000; index++) {
+    for (let index = 1; index < count; index++) {
       const id = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
       const steps = JSON.stringify([{ action: `Open the transfer form number ${index} and enter the amount`, expected: `The form ${index} shows the amount entered` }]);
       insert.run(...columns.map((column) => (column === "id" || column === "share_id" ? id : column === "key" ? `BULK-${index}` : column === "title" ? `Transfer case ${index} of the form` : column === "steps" ? steps : (row[column] as never))));
@@ -405,8 +413,14 @@ test("fix round: 10,000 live cases on one requirement keep a queue read and the 
     };
     const queue = cpu(() => listProposals(db, projectId, { jobId: job.id }));
     const report = cpu(() => generationReport(db, job.id));
-    assert.ok(queue < 500, `queue read took ${queue} ms of CPU`);
-    assert.ok(report < 500, `report took ${report} ms of CPU`);
+    if (bound !== undefined) {
+      assert.ok(queue < bound, `queue read took ${queue} ms of CPU`);
+      assert.ok(report < bound, `report took ${report} ms of CPU`);
+    }
     assert.ok(listProposals(db, projectId, { jobId: job.id }).every((item) => item.checks.length === 8));
   });
-});
+}
+
+test("fix round: 300 live cases on one requirement keep a queue read and the report working, every draft with its 8 checks", () => bulkQueue(300));
+
+test("PERF: fix round: 10,000 live cases on one requirement keep a queue read and the report cheap", () => bulkQueue(10_000, 500));

@@ -70,7 +70,7 @@ async function renderApp(hash: string) {
 
 /** Opens every (?) on the page one by one and returns the texts, so a test can read what a user would. */
 async function readTips(): Promise<string[]> {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   const texts: string[] = [];
   for (const button of tips()) {
     await user.click(button);
@@ -152,12 +152,13 @@ describe("TB-056 the switch", () => {
     localStorage.setItem("test-bench-help", "off");
     stubServer({ user: ADMIN, permissions: ALL }, (call) => (call === "POST /projects" ? reply(400, { error: "required", field: "name" }) : undefined));
     await renderApp("#/projects");
-    await userEvent.click((await screen.findAllByRole("button", { name: "New project" }))[0]!);
-    const dialog = await screen.findByRole("dialog", { name: "New project" });
+    // 0.2 s alone; under heavy load the dialog took over the 5 s default twice ("Unable to find dialog"); the cause is not shown, so these waits get room.
+    await userEvent.click((await screen.findAllByRole("button", { name: "New project" }, { timeout: 30_000 }))[0]!);
+    const dialog = await screen.findByRole("dialog", { name: "New project" }, { timeout: 30_000 });
     expect(within(dialog).getByText("Leads manage the project and its members. Leave empty to lead it yourself.")).toBeTruthy();
     expect(tipNames(within(dialog))).toEqual([]);
     await userEvent.click(within(dialog).getByRole("button", { name: "Create project" }));
-    expect(await within(dialog).findByText("Required.")).toBeTruthy();
+    expect(await within(dialog).findByText("Required.", undefined, { timeout: 30_000 })).toBeTruthy();
     expect(within(dialog).getByText("Leads manage the project and its members. Leave empty to lead it yourself.")).toBeTruthy();
   });
 

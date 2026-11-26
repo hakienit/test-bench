@@ -12,6 +12,7 @@ import {
   defaultDataDir,
   importLegacyState,
   ingestResults,
+  InputError,
   listSuites,
   listEnvironments,
   listProjects,
@@ -188,6 +189,9 @@ async function importSecrets() {
   process.stdout.write(`Stored ${imported.length} secret(s): ${imported.join(", ")}\n`);
 }
 
+const INGEST_USAGE =
+  "Usage: test-bench ingest --project <name> --file <ctrf.json|junit.xml> [--label <text>] [--suite <name>] [--environment <name>] [--app-version <text>] [--commit <sha>]";
+
 async function ingest() {
   const { values } = parseArgs({
     args,
@@ -196,17 +200,34 @@ async function ingest() {
       file: { type: "string" },
       label: { type: "string" },
       suite: { type: "string" },
+      environment: { type: "string" },
+      "app-version": { type: "string" },
+      commit: { type: "string" },
       "data-dir": { type: "string" },
     },
   });
-  if (!values.project || !values.file) fail("Usage: test-bench ingest --project <name> --file <ctrf.json|junit.xml> [--label <text>] [--suite <name>]");
+  if (!values.project || !values.file) fail(INGEST_USAGE);
   const { db } = await openStore(values["data-dir"]);
   const project = projectId(db, values.project);
   const suiteId = values.suite
     ? (listSuites(db, project).find((suite) => suite.name.toLowerCase() === values.suite!.toLowerCase())?.id ?? fail(`No suite named "${values.suite}".`))
     : null;
   const parsed = parseResultFile(await readFile(values.file));
-  const run = ingestResults(db, project, { label: values.label ?? "Imported results", suiteId, results: parsed.results });
+  let run;
+  try {
+    run = ingestResults(db, project, {
+      label: values.label ?? "Imported results",
+      suiteId,
+      environment: values.environment,
+      appVersion: values["app-version"],
+      commit: values.commit,
+      results: parsed.results,
+    });
+  } catch (error) {
+    // Names the field, never the value; nothing was stored.
+    if (error instanceof InputError) fail(`Refused: ${error.field} is ${error.code}.`);
+    throw error;
+  }
   db.close();
   process.stdout.write(`${run.id}: ${run.total} results (${parsed.format}), ${run.failed} failed.
 `);
@@ -236,8 +257,10 @@ ${START_USAGE}  doctor [--verify <provider>] [--model <model>]
         Store values from a .env file in the vault; file keys point to files whose content is stored.
   import-legacy --state <state.json> --project <name>
         Import run history from the single-project dashboard.
-  ingest --project <name> --file <ctrf.json|junit.xml> [--label <text>] [--suite <name>]
-        Store results produced elsewhere (CI, other tools) as a run.
+  ingest --project <name> --file <ctrf.json|junit.xml> [--label <text>] [--suite <name>] [--environment <name>]
+         [--app-version <text>] [--commit <sha>]
+        Store results produced elsewhere (CI, other tools) as a run; --environment names one of the project's
+        environments (exact name) so runs compare within it.
   mcp
         Serve read-only Test Bench data to AI agents over stdio (Model Context Protocol).
 `;

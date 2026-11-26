@@ -101,3 +101,21 @@ describe("local CI uploads panel (AC22)", () => {
     expect(section.textContent).not.toContain("suiteId");
   });
 });
+
+// TB-071 criterion 9: the example shows how to name an environment, in one line; the copied command is unchanged and stays valid.
+describe.each([
+  ["hosted", true],
+  ["local", false],
+])("TB-071 AC9: %s CI uploads example", (_mode, hosted) => {
+  it("shows &environment=<name> in one hint line while the upload command stays the plain one", async () => {
+    const section = await panel(hosted);
+    const hint = within(section).getByText((_text, element) => element?.tagName === "P" && /&environment=<name>/.test(element.textContent ?? ""));
+    expect(hint.querySelectorAll("p")).toHaveLength(0);
+    expect(flat(hint.textContent)).toMatch(/environment/i);
+    // The command a person copies is valid without the parameter: it neither contains it nor changed.
+    const command = flat(within(section).getByLabelText("Upload command").textContent);
+    expect(command).toContain(`"${location.origin}/api/v1/ingest?label=Pipeline"`);
+    expect(command).not.toMatch(/environment/i);
+    expect(hint.closest("pre")).toBeNull();
+  });
+});

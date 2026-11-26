@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { audit } from "./audit.ts";
-import type { Db } from "./db.ts";
-import { getProject, NotFoundError } from "./projects.ts";
-import { allResults, createRun, getRun, type NewResult, type Result, type Run, saveResults, updateRunStatus } from "./runs.ts";
+import { type Db, transaction } from "./db.ts";
+import { getProject, listEnvironments, NotFoundError } from "./projects.ts";
+import { allResults, createRun, environmentKey, environmentKeySql, getRun, type NewResult, type Result, type Run, type RunRecord, saveResults, updateRunStatus } from "./runs.ts";
 import { httpUrl, InputError, multilineText, secretName, text } from "./validate.ts";
 
 type Row = Record<string, string | number | null>;
@@ -68,14 +68,14 @@ export function runGate(db: Db, runId: string) {
 
 // ---------------------------------------------------------------- run comparison
 
-/** The previous finished run of the same suite and target, if any. */
+/** The previous finished run of the same suite, target and environment key (ADR 0055; none matches none), if any. */
 export function previousRun(db: Db, run: Run): Run | null {
   if (!run.suiteId) return null;
   const row = db
     .prepare(
-      "SELECT id FROM runs WHERE suite_id = ? AND target = ? AND (created_at, rowid) < (?, (SELECT rowid FROM runs WHERE id = ?)) AND status IN ('passed', 'failed') AND case_filter IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      `SELECT id FROM runs WHERE suite_id = ? AND target = ? AND ${environmentKeySql()} IS ? AND (created_at, rowid) < (?, (SELECT rowid FROM runs WHERE id = ?)) AND status IN ('passed', 'failed') AND case_filter IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1`,
     )
-    .get(run.suiteId, run.target, run.createdAt, run.id) as { id: string } | undefined;
+    .get(run.suiteId, run.target, environmentKey(run), run.createdAt, run.id) as { id: string } | undefined;
   return row ? getRun(db, row.id) : null;
 }
 
@@ -101,9 +101,9 @@ export function compareRun(db: Db, runId: string) {
       ? (
           db
             .prepare(
-              "SELECT DISTINCT r.case_id AS caseId FROM results r JOIN runs u ON u.id = r.run_id WHERE u.suite_id = ? AND (u.created_at, u.rowid) < (?, (SELECT rowid FROM runs WHERE id = ?)) AND r.status = 'failed'",
+              `SELECT DISTINCT r.case_id AS caseId FROM results r JOIN runs u ON u.id = r.run_id WHERE u.suite_id = ? AND ${environmentKeySql("u.")} IS ? AND (u.created_at, u.rowid) < (?, (SELECT rowid FROM runs WHERE id = ?)) AND r.status = 'failed'`,
             )
-            .all(run.suiteId, run.createdAt, run.id) as Array<{ caseId: string }>
+            .all(run.suiteId, environmentKey(run), run.createdAt, run.id) as Array<{ caseId: string }>
         ).map((row) => row.caseId)
       : [],
   );
@@ -338,21 +338,66 @@ export function projectForToken(db: Db, token: string): string | null {
   return row.project_id as string;
 }
 
-/** Stores results produced elsewhere (CI, another tool) as a finished run. */
-export function ingestResults(
-  db: Db,
-  projectId: string,
-  input: { label: string; suiteId?: string | null; results: NewResult[]; durationMs?: number },
-): Run {
-  getProject(db, projectId);
+export interface IngestMeta {
+  label: string;
+  suiteId?: string | null;
+  /** Exact name of an environment of the project (ADR 0055); a name that is not one of its own is refused. */
+  environment?: string | null;
+  appVersion?: string | null;
+  /** The test code's commit: 40 or 64 hex characters. */
+  commit?: string | null;
+}
+
+/**
+ * Checks what an ingest names, before any body is read or anything stored: label, app version, commit, environment
+ * (resolved inside `projectId` only, so another project's name answers `unknown` like a missing one), suite. The
+ * record exists only when one of the three optional values is given.
+ */
+export function ingestMeta(db: Db, projectId: string, input: IngestMeta) {
+  const label = text(input.label, "label", 80);
+  const given = (value: unknown) => value !== undefined && value !== null;
+  const appVersion = given(input.appVersion) ? printable(input.appVersion, "appVersion", 80) : null;
+  if (given(input.commit) && !(typeof input.commit === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/i.test(input.commit))) throw new InputError("commit", "invalid");
+  const sha = given(input.commit) ? (input.commit as string).toLowerCase() : null;
+  let environment: RunRecord["environment"] = null;
+  if (given(input.environment)) {
+    const found = typeof input.environment === "string" ? listEnvironments(db, projectId).find((item) => item.name === input.environment) : undefined;
+    if (!found) throw new InputError("environment", "unknown");
+    environment = { id: found.id, name: found.name, baseUrl: found.baseUrl, production: found.production };
+  }
   if (input.suiteId) {
     const suite = db.prepare("SELECT project_id FROM suites WHERE id = ?").get(input.suiteId) as Row | undefined;
     if (suite?.project_id !== projectId) throw new InputError("suiteId", "invalid");
   }
-  const run = createRun(db, { projectId, suiteId: input.suiteId ?? null, label: text(input.label, "label", 80), status: "running", source: "ingest" });
-  saveResults(db, run.id, input.results);
-  updateRunStatus(db, run.id, input.results.some((item) => item.status === "failed") ? "failed" : "passed");
-  db.prepare("UPDATE runs SET started_at = created_at, duration_ms = ? WHERE id = ?").run(Math.max(0, Math.round(input.durationMs ?? 0)), run.id);
-  audit(db, "run.ingest", run.id, { projectId, results: input.results.length });
-  return getRun(db, run.id);
+  const record: RunRecord | null =
+    environment || appVersion || sha
+      ? { environment, appVersion: appVersion ? { version: appVersion, commit: null } : null, testCommit: sha ? { sha, dirty: null } : null, notFound: [] }
+      : null;
+  return { label, suiteId: input.suiteId || null, environmentId: environment?.id ?? null, record };
+}
+
+/** 1 to `max` printable characters, trimmed; control and Unicode format characters (bidi overrides, zero-width) and any other refusal answer `invalid`. */
+function printable(value: unknown, field: string, max: number): string {
+  let clean: string;
+  try {
+    clean = text(value, field, max);
+  } catch {
+    throw new InputError(field, "invalid");
+  }
+  if (/\p{Cf}/u.test(clean)) throw new InputError(field, "invalid");
+  return clean;
+}
+
+/** Stores results produced elsewhere (CI, another tool) as a finished run; all or nothing. */
+export function ingestResults(db: Db, projectId: string, input: IngestMeta & { results: NewResult[]; durationMs?: number }): Run {
+  getProject(db, projectId);
+  return transaction(db, () => {
+    const { label, suiteId, environmentId, record } = ingestMeta(db, projectId, input);
+    const run = createRun(db, { projectId, suiteId, label, environmentId, record, status: "running", source: "ingest" });
+    saveResults(db, run.id, input.results);
+    updateRunStatus(db, run.id, input.results.some((item) => item.status === "failed") ? "failed" : "passed");
+    db.prepare("UPDATE runs SET started_at = created_at, duration_ms = ? WHERE id = ?").run(Math.max(0, Math.round(input.durationMs ?? 0)), run.id);
+    audit(db, "run.ingest", run.id, { projectId, results: input.results.length });
+    return getRun(db, run.id);
+  });
 }

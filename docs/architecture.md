@@ -380,6 +380,19 @@ curl -X POST "https://<test-bench-host>/api/v1/ingest?label=Nightly&suiteId=<opt
 The body is CTRF JSON or JUnit XML (the format is detected). The token alone decides the project; no
 account is involved.
 
+Optional query parameters name where the results ran: `environment` (the exact, case-sensitive name of one of
+the project's environments), `appVersion` (1 to 80 printable characters) and `commit` (a 40 or 64 digit hex SHA,
+stored lower case). A value that is present but empty, or names no environment of the project, is refused
+(`400 unknown {environment}` / `invalid`) before the body is read and nothing is stored; a CI template whose
+variable is unset (`&environment=$ENV`) is therefore refused, not stored without an environment. The values are
+written into the run record in the same transaction as the run ([ADR 0055](adr/0055-a-runs-environment-key-is-its-project-environment-ingested-results-name-it-and-runs-compare-only-within-one-environment.md)). A run's environment key is
+`COALESCE(environment_id, record.environment.id)`: the snapshot keeps it after the environment is deleted
+(deleting an environment first snapshots it onto runs that have none). `previousRun`, `compareRun` and the
+"ever failed" check only compare runs with the same key, and a run without an environment compares only with
+such runs. `GET /runs?environmentId=<uuid>|none` filters the history. The CLI takes `--environment`,
+`--app-version` and `--commit`. Flaky-case counts, the overview and the report suite history are not keyed by
+environment yet.
+
 ### Case import
 
 The upload goes to a sandboxed Node worker (`--permission`, read access only to its own code, 5 s,

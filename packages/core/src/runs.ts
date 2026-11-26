@@ -47,6 +47,15 @@ export interface RunRecord {
   notFound: string[];
 }
 
+/**
+ * SQL for a run's environment key (ADR 0055): `environment_id` is cleared when the environment is deleted, the record's
+ * snapshot keeps its id. `alias` is the table alias with its dot, for joins.
+ */
+export const environmentKeySql = (alias = "") => `COALESCE(${alias}environment_id, json_extract(${alias}record, '$.environment.id'))`;
+
+/** The same key for a loaded run; null when the run never had an environment. */
+export const environmentKey = (run: Pick<Run, "environmentId" | "record">): string | null => run.environmentId ?? run.record?.environment?.id ?? null;
+
 export function setRunRecord(db: Db, id: string, record: RunRecord) {
   db.prepare("UPDATE runs SET record = ? WHERE id = ?").run(JSON.stringify(record), id);
 }
@@ -217,7 +226,10 @@ export function getRun(db: Db, id: string): Run {
 
 export function listRuns(
   db: Db,
-  filters: { projectIds?: string[]; projectId?: string; suiteId?: string; status?: string; from?: string; to?: string; limit?: number; offset?: number } = {},
+  filters: { projectIds?: string[]; projectId?: string; suiteId?: string; status?: string; from?: string; to?: string; limit?: number; offset?: number;
+    /** An environment key (a deleted environment's id included); null: runs that never had one; undefined: any. */
+    environmentId?: string | null;
+  } = {},
 ): { total: number; items: Run[] } {
   const where: string[] = [];
   const values: string[] = [];
@@ -228,6 +240,8 @@ export function listRuns(
   // "flaky": runs where at least one case passed only on a retry (Run history's status filter).
   if (filters.status === "flaky") where.push("flaky > 0");
   else if (filters.status) (where.push("status = ?"), values.push(filters.status));
+  if (filters.environmentId === null) where.push(environmentKeySql() + " IS NULL");
+  else if (filters.environmentId) (where.push(environmentKeySql() + " = ?"), values.push(filters.environmentId));
   if (filters.from) (where.push("created_at >= ?"), values.push(filters.from));
   if (filters.to) (where.push("created_at < ?"), values.push(filters.to));
   const clause = where.length ? " WHERE " + where.join(" AND ") : "";

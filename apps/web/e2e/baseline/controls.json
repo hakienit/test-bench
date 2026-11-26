@@ -510,6 +510,7 @@
       "buttons": [
         "Export",
         "All suites",
+        "All environments",
         "Export report of run #TAG",
         "Export report of run #TAG",
         "DATE: 75% passed, 3 of 4 cases, 0 flaky. Show this day.",
@@ -1289,6 +1290,7 @@
       "buttons": [
         "Export",
         "All suites",
+        "All environments",
         "Export report of run #TAG",
         "Export report of run #TAG",
         "DATE: 75% passed, 3 of 4 cases, 0 flaky. Show this day.",
@@ -2054,6 +2056,7 @@
       "buttons": [
         "Export",
         "All suites",
+        "All environments",
         "Export report of run #TAG",
         "Export report of run #TAG",
         "DATE: 75% passed, 3 of 4 cases, 0 flaky. Show this day.",
@@ -2639,6 +2642,7 @@
       "buttons": [
         "Export",
         "All suites",
+        "All environments",
         "Export report of run #TAG",
         "Export report of run #TAG",
         "DATE: 75% passed, 3 of 4 cases, 0 flaky. Show this day.",
@@ -3197,6 +3201,7 @@
       "buttons": [
         "Export",
         "All suites",
+        "All environments",
         "Export report of run #TAG",
         "Export report of run #TAG",
         "DATE: 75% passed, 3 of 4 cases, 0 flaky. Show this day.",

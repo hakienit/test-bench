@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { audit } from "./audit.ts";
-import type { Db } from "./db.ts";
+import { type Db, transaction } from "./db.ts";
 import { branch, branches, httpUrl, InputError, multilineText, origins, repositoryLocation, text } from "./validate.ts";
 
 export interface Project {
@@ -208,8 +208,13 @@ export function updateEnvironment(db: Db, id: string, input: Record<string, unkn
 
 export function deleteEnvironment(db: Db, id: string) {
   const current = getEnvironment(db, id);
-  db.prepare("DELETE FROM environments WHERE id = ?").run(id);
-  audit(db, "environment.delete", id, { projectId: current.projectId, name: current.name });
+  transaction(db, () => {
+    // Runs without a record lose their environment key when the id is cleared (ADR 0055): keep it in a snapshot.
+    const record = { environment: { id, name: current.name, baseUrl: current.baseUrl, production: current.production }, appVersion: null, testCommit: null, notFound: [] };
+    db.prepare("UPDATE runs SET record = ? WHERE environment_id = ? AND record IS NULL").run(JSON.stringify(record), id);
+    db.prepare("DELETE FROM environments WHERE id = ?").run(id);
+    audit(db, "environment.delete", id, { projectId: current.projectId, name: current.name });
+  });
 }
 
 export function listRepositories(db: Db, projectId: string): Repository[] {

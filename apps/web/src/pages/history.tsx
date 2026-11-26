@@ -1,8 +1,9 @@
 import { type CSSProperties, useState } from "react";
 import { Download } from "lucide-react";
 import { Badge, Button, Menu, MenuItem, MenuTrigger, PageHeader, Panel, ScrollArea, SegmentedControl, Select, TextField } from "@test-bench/ui";
-import { type Run, runsApi } from "../api";
+import { api, type Run, runsApi } from "../api";
 import { LoadState, NoProject } from "../components";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { useProject } from "../project-context";
 import { href, type Location, navigate } from "../router";
@@ -46,8 +47,8 @@ export function csv(runs: Run[]) {
     return /[",\n\r]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
   };
   return [
-    ["Run", "Suite", "Status", "Started", "Total", "Passed", "Failed", "Flaky", "Skipped", "Duration ms"],
-    ...runs.map((run) => [run.id, run.label, run.status, run.createdAt, run.total, run.passed, run.failed, run.flaky, run.skipped, run.durationMs]),
+    ["Run", "Suite", "Environment", "Status", "Started", "Total", "Passed", "Failed", "Flaky", "Skipped", "Duration ms"],
+    ...runs.map((run) => [run.id, run.label, run.record?.environment?.name ?? "", run.status, run.createdAt, run.total, run.passed, run.failed, run.flaky, run.skipped, run.durationMs]),
   ]
     .map((row) => row.map(cell).join(","))
     .join("\n");
@@ -83,16 +84,27 @@ function History({ projectId, location }: { projectId: string; location: Locatio
   const to = query.get("to") ?? today;
   const status = query.get("status") ?? "all";
   const suiteId = query.get("suite") ?? "all";
+  // The URL is untrusted: anything but an environment ID or "none" counts as no filter, so the server never answers 400.
+  const rawEnvironment = query.get("environment") ?? "";
+  const environmentId = rawEnvironment === "none" || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawEnvironment) ? rawEnvironment : "all";
   const set = (updates: Record<string, string | undefined>) => navigate("history", { ...Object.fromEntries(query), ...updates });
   const [offset, setOffset] = useState(0);
   const [mode, setMode] = useState("percent");
   const [selected, setSelected] = useState<string | null>(null);
   const [exporting, setExporting] = useState<{ kind: ReportKind; path: string; subject: string } | null>(null);
-  const filters = { projectId, suiteId: suiteId === "all" ? undefined : suiteId, from: startOf(from), to: startOf(addDays(to, 1)) };
+  const filters = { projectId, suiteId: suiteId === "all" ? undefined : suiteId, environmentId: environmentId === "all" ? undefined : environmentId, from: startOf(from), to: startOf(addDays(to, 1)) };
   const runs = useResource(() => runsApi.runs({ ...filters, status: status === "all" ? undefined : status, limit: PAGE, offset }), JSON.stringify([filters, status, offset]));
   // shortcut: the trend reads at most 200 runs in range; add a server aggregate if ranges grow past that.
   const trend = useResource(() => runsApi.runs({ ...filters, limit: 200 }), JSON.stringify(filters) + "trend");
   const suites = useResource(() => runsApi.suites(projectId), projectId);
+  const environments = useResource(() => api.environments(projectId), projectId + ":environments");
+  const environmentItems = [
+    { id: "all", label: "All environments" },
+    ...(environments.data ?? []).map((environment) => ({ id: environment.id, label: environment.name })),
+    { id: "none", label: "No environment" },
+  ];
+  // A deleted environment's runs still match its ID, so a link to it keeps working and shows a placeholder.
+  if (environmentId !== "all" && !environmentItems.some((item) => item.id === environmentId) && environments.data) environmentItems.push({ id: environmentId, label: "Deleted environment" });
   const items = runs.data?.items ?? [];
   const total = runs.data?.total ?? 0;
   const run = items.find((item) => item.id === selected) ?? items.find((item) => item.status === "failed" || item.status === "passed");
@@ -141,6 +153,14 @@ function History({ projectId, location }: { projectId: string; location: Locatio
           selectedKey={suiteId}
           onSelectionChange={(key) => (setOffset(0), set({ suite: key === "all" ? undefined : String(key) }))}
         />
+        <Select
+          label="Environment"
+          help={helpText("history.environment")}
+          className="w-48 max-w-full"
+          items={environmentItems}
+          selectedKey={environmentId}
+          onSelectionChange={(key) => (setOffset(0), set({ environment: key === "all" ? undefined : String(key) }))}
+        />
         <SegmentedControl
           label="Status"
           value={status}
@@ -162,7 +182,7 @@ function History({ projectId, location }: { projectId: string; location: Locatio
             onRetry={runs.reload}
             inset
             empty={!items.length}
-            emptyText="No runs in this date range."
+            emptyText={suiteId !== "all" || environmentId !== "all" || status !== "all" ? "No runs match these filters." : "No runs in this date range."}
             emptyAction={
               <Button variant="secondary" size="sm" onPress={() => (setOffset(0), set({ from: addDays(today, -90), to: today }))}>
                 Widen to 90 days
@@ -173,7 +193,7 @@ function History({ projectId, location }: { projectId: string; location: Locatio
               <table aria-label="Finished runs" className="w-full text-xs">
                 <thead>
                   <tr className="text-left text-fg-muted">
-                    {["Run", "Suite", "Started", "Status", "Cases", "Duration", "Report"].map((label) => (
+                    {["Run", "Suite", "Environment", "Started", "Status", "Cases", "Duration", "Report"].map((label) => (
                       <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
                         {label}
                       </th>
@@ -190,6 +210,9 @@ function History({ projectId, location }: { projectId: string; location: Locatio
                         </a>
                       </td>
                       <td className="border-b border-border px-2.5 py-2 font-semibold">{item.label}</td>
+                      <td className="max-w-40 truncate border-b border-border px-2.5 py-2 text-fg-muted" title={item.record?.environment?.name}>
+                        {item.record?.environment?.name ?? "—"}
+                      </td>
                       <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">
                         {new Date(item.createdAt).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
                       </td>

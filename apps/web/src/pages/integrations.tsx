@@ -27,6 +27,12 @@ export function Integrations({ projectId }: { projectId: string }) {
     </pre>
   );
 
+  const environmentHint = (
+    <p className="text-sm text-fg-muted">
+      Add <span className="font-mono">&amp;environment=&lt;name&gt;</span> to record the environment these results ran on; use the name of one of this project's environments, URL-encoded (a space is %20). Optional.
+    </p>
+  );
+
   return (
     <div className="flex flex-col gap-4">
       {failure && (
@@ -78,12 +84,14 @@ export function Integrations({ projectId }: { projectId: string }) {
             <p className="text-sm text-fg-muted">
               <span className="font-mono">label</span> names the run (default "CI upload"); add <span className="font-mono">&amp;suiteId=&lt;suite id&gt;</span> to file it under a suite. Both are optional.
             </p>
+            {environmentHint}
             <p className="text-sm text-fg-muted">Use one token per pipeline. Revoke a token to stop its uploads. A token uploads into this project only.</p>
           </>
         ) : (
           <>
             <p className="text-sm text-fg-muted">A pipeline on this computer can send JUnit XML or CTRF JSON results with a project token:</p>
             {command}
+            {environmentHint}
           </>
         )}
         {newToken && (

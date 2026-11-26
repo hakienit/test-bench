@@ -409,8 +409,12 @@ export const routes: Route[] = [
     (c, _, r) => {
       const q = query(r);
       const visible = visibleProjects(c);
+      // A uuid (a deleted environment's included) or "none"; the project filter above still bounds what it can reach.
+      const environment = q.get("environmentId");
+      if (environment !== null && environment !== "none" && !/^[0-9a-f-]{36}$/.test(environment)) throw new InputError("environmentId", "invalid");
       const page = listRuns(c.db, {
         projectIds: visible ? [...visible] : undefined,
+        environmentId: environment === null ? undefined : environment === "none" ? null : environment,
         projectId: q.get("projectId") ?? undefined,
         suiteId: q.get("suiteId") ?? undefined,
         status: q.get("status") ?? undefined,

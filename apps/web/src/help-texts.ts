@@ -65,6 +65,7 @@ export const HELP_TEXTS = {
   "clone.parent": "The folder that will hold the new clone. Test Bench creates a subfolder in it, named after the project.",
   "integrations.tracker": "Connects this project to GitLab or Jira so a failed case can open an issue in one step.",
   "integrations.ci": "Lets a CI pipeline send test results into this project, so they show in Run history next to runs started here.",
+  "history.environment": "Shows only the runs made on one environment. A run compares with the previous run on the same environment, so Staging and Production results are never mixed.",
   "integrations.quarantine": "Cases set aside while a known problem is fixed. Each has a reason, an owner and an end date. Release a case to count it normally again.",
   "integrations.tracker.kind": "Which issue service to use. Pick the one your team files bugs in.",
   "integrations.tracker.baseUrl": "The web address of your GitLab or Jira site, as you open it in a browser.",

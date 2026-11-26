@@ -444,7 +444,8 @@ export const runsApi = {
   deleteSuite: (id: string) => request<void>("DELETE", `/suites/${id}`),
   flaky: (suiteId: string) => request<FlakyCase[]>("GET", `/suites/${suiteId}/flaky`),
   start: (suiteId: string, input: Input) => request<Run>("POST", `/suites/${suiteId}/runs`, input),
-  runs: (filters: { projectId?: string; suiteId?: string; status?: string; from?: string; to?: string; limit?: number; offset?: number }) =>
+  /** `environmentId` is an environment ID (a deleted one still matches its runs) or `none` for runs that never had one. */
+  runs: (filters: { projectId?: string; suiteId?: string; environmentId?: string; status?: string; from?: string; to?: string; limit?: number; offset?: number }) =>
     request<Page<Run>>("GET", "/runs" + params(filters)),
   run: (id: string) => request<Run>("GET", `/runs/${id}`),
   results: (id: string, filters: { status?: string; search?: string; limit?: number; offset?: number }) =>

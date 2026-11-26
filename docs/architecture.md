@@ -146,7 +146,8 @@ directories of repositories connected to GitLab, ADR 0007; never edited by hand)
 The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 21 steps). Each step runs
 under `BEGIN IMMEDIATE` and is skipped if another process already applied it. `projects`, `users` and
 `roles` carry a `workspace_id` (default `local`); every other table hangs off a project, so a later
-multi-workspace mode can partition data from there.
+multi-workspace mode can partition data from there. A hosted instance serves one customer organisation, so the
+column stays `local` and new tables do not add it ([ADR 0058](adr/0058-a-hosted-instance-serves-one-customer-organisation-and-its-sign-in-federates-oidc-first-then-saml.md)).
 
 | Area | Tables |
 | ---- | ------ |
@@ -878,7 +879,8 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 
 | Limitation in the MVP | Plan |
 | --------------------- | ---- |
-| Sign-in with Test Bench passwords only | Single sign-on with the company identity provider (OIDC), keeping accounts for external users |
+| One customer organisation per instance and VM; no shared multi-tenant mode, no region choice | ADR 0058: a shared mode only through a new ADR; data stays where the instance is deployed |
+| Sign-in with Test Bench passwords only | Single sign-on per instance, OIDC first, then SAML, with enforced mode and a break-glass admin; external accounts keep Test Bench passwords; SCIM after (ADR 0058) |
 | The audit log is append-only in the database but not tamper-evident, and its `action`, `who` and date filters scan the log | Hash-chained rows or shipping to an external store; indexes when logs grow |
 | Manual result history keeps every earlier note and step text (v23) and has no way to redact one; external accounts see them as on the item | Admin-only redaction of a history row, recorded in the audit log |
 | No multi-factor authentication or company-wide brute-force limit (lockout is per account) | MFA for admins first; rate limits per source address in front of sign-in |
@@ -888,5 +890,5 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | The run memory limit (`TB_RUN_MEMORY`, 3 GiB) and tmpfs sizes are budget estimates, not measured on real browser suites (ADR 0015) | Measure the sample and a heavy suite on dev; adjust the default and the sizes |
 | Untracked files a run writes survive updates and can steer the next install or suite of the same project | A clean step for non-ignored files if this matters |
 | Connected checkouts have no `.git`, so a suite that calls `git` fails there; no company TLS root for GitLab; install and browsers only for pnpm or npm lockfiles and chromium | Read-only mount of `/data/git/<folder>` into runs; a CA setting; other package managers and browsers stay with `prepare.ts` |
-| AI jobs off on hosted instances | Container isolation provider (decision Q11) and per-workspace agent credentials |
+| AI jobs off on hosted instances | Container isolation provider (decision Q11) and a per-instance provider and credential under commercial or API terms only, never a personal subscription login (ADR 0058) |
 | No retention for artifacts and run events | Retention settings per project |

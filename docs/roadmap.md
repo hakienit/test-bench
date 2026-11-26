@@ -32,7 +32,8 @@ One workspace for the whole testing lifecycle, from one person to a regulated po
 | Deployment | Local-first: one instance per developer on 127.0.0.1. Workspace and user IDs are in the schema so a hosted team mode needs no data migration. |
 | Release 0.1.0 | The desktop app (ADR 0016) is how testers use 0.1.0: unsigned installers for macOS arm64, Windows x64 and Ubuntu LTS x64 from a release tag (ADR 0019). The hosted team instance is not part of 0.1.0; its code, `deploy/` and CI jobs stay. |
 | Hosted MVP | One instance per environment (dev, staging, production): container on an Azure VM behind Caddy; the server stays on loopback. VM rather than Container Apps while the store is SQLite. See [architecture.md](architecture.md). |
-| Accounts | Hosted only: username and password accounts created by admins (Admin is a role several accounts can hold); internal and external accounts, external ones view only and expire; custom roles with permissions, assigned per project; every project keeps a lead. Single sign-on later. Local instances have no accounts. |
+| Accounts | Hosted only: username and password accounts created by admins (Admin is a role several accounts can hold); internal and external accounts, external ones view only and expire; custom roles with permissions, assigned per project; every project keeps a lead. Single sign-on per instance, OIDC first, then SAML, then SCIM ([ADR 0058](adr/0058-a-hosted-instance-serves-one-customer-organisation-and-its-sign-in-federates-oidc-first-then-saml.md)). Local instances have no accounts. |
+| Tenancy | A customer organisation gets its own hosted instance on its own VM; "workspace" means that instance and `workspace_id` stays `local`. No region choice: data stays where the instance is deployed. Hosted AI only under commercial or API terms (ADR 0058). |
 | Configuration | Projects, environments, repositories, suites and secrets are configured in the Test Bench UI and stored in the per-user data directory, never in project repositories. |
 | Secrets | AES-256-GCM per value, data key wrapped by an OS keystore master key; write-only API; decrypted only for the run that needs them; redacted from everything stored. |
 | Results | Native Vitest, Playwright and Lighthouse CI runners with Test Bench reporters; CTRF as the primary exchange format, JUnit XML as the compatibility floor. |
@@ -68,7 +69,7 @@ Planned build order; it may change as tickets are specified. Each line is the sc
    - TB-075: a plan becomes a release with scope, environment, dates, exit criteria, a frozen baseline of case
      versions and a recorded go/no-go decision.
 2. Hosted tenancy and identity decision
-   - TB-076: how hosted instances separate customers, and the order of single sign-on protocols.
+   - TB-076 (decided, ADR 0058): one hosted instance per customer organisation; single sign-on OIDC first, then SAML.
 3. Test types, evidence and alerts
    - TB-077: performance metric values per run, trends and budgets as gate rules.
    - TB-037: isolation rework so AI code jobs can return (needed by triage actions and code generation).

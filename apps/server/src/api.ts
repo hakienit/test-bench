@@ -24,7 +24,10 @@ import {
   deleteProject,
   deleteRepository,
   getProject,
-  listAudit,
+  getTesterName,
+  searchAudit,
+  withActor,
+  type Actor,
   listEnvironments,
   listProjects,
   listRepositories,
@@ -37,6 +40,7 @@ import {
   createSampleProject,
   sampleProjectId,
 } from "@test-bench/core";
+import { csvTable } from "@test-bench/cases";
 import type { Vault } from "@test-bench/vault";
 import { authorize, visibleProjects } from "./access.ts";
 import { HttpError, json, readJson } from "./http.ts";
@@ -485,11 +489,47 @@ export const routes: Route[] = [
   [
     "GET",
     /^\/api\/v1\/audit$/,
-    (c, _, r) => listAudit(c.db, Number(new URL(r.url ?? "", "http://x").searchParams.get("limit") ?? 100) || 100),
+    // TB-072: filters, paging by id, and a CSV or JSON Lines download of at most 10,000 rows (ADR 0056).
+    async (c, _, r) => {
+      const q = query(r);
+      // Ids grow forever (the log is never pruned): longer than number()'s six digits.
+      const whole = (field: string) => {
+        const value = q.get(field);
+        if (value === null) return undefined;
+        if (!/^\d{1,15}$/.test(value)) throw new InputError(field, "invalid");
+        return Number(value);
+      };
+      const format = q.get("format");
+      if (format !== null && format !== "csv" && format !== "jsonl") throw new InputError("format", "invalid");
+      const filters = {
+        projectId: q.get("projectId") ?? undefined,
+        action: q.get("action") ?? undefined,
+        actor: q.get("actor") ?? undefined,
+        actorKind: q.get("actorKind") ?? undefined,
+        from: isoDate(q.get("from"), "from"),
+        to: isoDate(q.get("to"), "to"),
+        before: whole("before"),
+        limit: whole("limit"),
+      };
+      if (!format) return searchAudit(c.db, filters);
+      const entries = searchAudit(c.db, filters, 10_000);
+      const filename = `audit-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}.${format}`;
+      if (format === "jsonl") return new Download(Buffer.from(entries.map((entry) => JSON.stringify(entry) + "\n").join(""), "utf8"), "application/x-ndjson; charset=utf-8", filename);
+      const rows = entries.map((entry) => [entry.id, entry.at, entry.action, entry.target, entry.projectId, entry.actor?.kind, entry.actor?.name, JSON.stringify(entry.detail)]);
+      return new Download(await csvTable([["id", "at", "action", "target", "project_id", "actor_kind", "actor_name", "detail"], ...rows]), "text/csv; charset=utf-8", filename);
+    },
   ],
 ];
 
-export async function handleApi(context: ApiContext, request: IncomingMessage, response: ServerResponse, path: string) {
+/** Who a request acts as (ADR 0056): the signed-in account; locally the tester name, empty when unset. Never request input. */
+const actorOf = (c: ApiContext): Actor =>
+  c.user ? { kind: "account", id: c.user.id, name: c.user.username } : { kind: "local", id: null, name: getTesterName(c.db) ?? "" };
+
+export function handleApi(context: ApiContext, request: IncomingMessage, response: ServerResponse, path: string) {
+  return withActor(actorOf(context), () => dispatch(context, request, response, path));
+}
+
+async function dispatch(context: ApiContext, request: IncomingMessage, response: ServerResponse, path: string) {
   let pathMatched = false;
   for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...documentRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...reviewRoutes, ...artifactRoutes, ...browserRoutes]) {
     const match = pattern.exec(path);

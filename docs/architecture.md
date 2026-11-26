@@ -155,7 +155,7 @@ multi-workspace mode can partition data from there.
 | Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans`, `cycles`, `cycle_items`, `defects` |
 | AI | `agent_jobs`, `agent_events`, `case_proposals` (v21) |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
-| System | `meta` (vault salt, wrapped data key, settings), `audit_log` |
+| System | `meta` (vault salt, wrapped data key, settings), `audit_log` (v23: `actor_kind`, `actor_id`, `actor_name`, `project_id`; triggers refuse UPDATE and DELETE with `audit-append-only`) |
 
 Migration 9 also creates `repository_folders` (`location`, `project_id`): the project that last created or connected
 each hosted folder under `/data/repos`. It has no foreign key, so the owner survives the deletion of its repository
@@ -818,7 +818,7 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | ----- | ------------ |
 | Health | Container `HEALTHCHECK` on `/healthz`; external uptime check on `https://<hostname>/healthz` (no sign-in) |
 | Logs | `docker compose logs` (json-file driver, rotate at 10 MB x 5 through `/etc/docker/daemon.json`); ship to Log Analytics with the Azure Monitor agent if needed. Logs hold codes, never secret values or passwords |
-| Sign-in audit | `audit_log` records account creation and changes, role and membership changes, sign-ins and lockouts; admins read it on the Settings page |
+| Audit log | `audit_log` records every audited action with the acting account (`account`, `local` with the tester name, `anonymous` for sign-in and lockouts, `token` for CI uploads, `cli`, `system` outside any request), taken from the request context (`withActor`, never from request input) and captured when a run or repository job is queued; rows are append-only; admins read, filter (project, action prefix, who, kind, dates) and download it (CSV, JSON Lines, newest 10,000 per download) on the Settings page ([ADR 0056](adr/0056-the-audit-log-is-append-only-and-names-the-acting-account-from-the-request-and-every-manual-result-save-is-kept-whole.md)). Rows from before v23 show "not recorded". Not tamper-evident: a person with the database file can still change it |
 | Metrics and alerts | Azure Monitor VM metrics and alerts: CPU, memory, data disk above 80 %, VM availability; uptime alert on `/healthz` |
 | Backup | Azure Backup daily snapshot of the VM (WAL makes a crash-consistent copy safe); migration backups in `backups/` |
 | Restore test | Restore staging from a production-like snapshot each quarter and open it with that environment's passphrase |
@@ -861,7 +861,8 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | Limitation in the MVP | Plan |
 | --------------------- | ---- |
 | Sign-in with Test Bench passwords only | Single sign-on with the company identity provider (OIDC), keeping accounts for external users |
-| The audit log records account, role and membership changes but not which account changed a case or started a run | Record the acting account on every audit entry |
+| The audit log is append-only in the database but not tamper-evident, and its `action`, `who` and date filters scan the log | Hash-chained rows or shipping to an external store; indexes when logs grow |
+| Manual result history keeps every earlier note and step text (v23) and has no way to redact one; external accounts see them as on the item | Admin-only redaction of a history row, recorded in the audit log |
 | No multi-factor authentication or company-wide brute-force limit (lockout is per account) | MFA for admins first; rate limits per source address in front of sign-in |
 | One process, SQLite, no horizontal scaling | PostgreSQL store behind the same `core` functions; job queue outside the process; then Container Apps or Kubernetes |
 | Vault master key from a passphrase file | Azure Key Vault key (wrap and unwrap the data key with a managed identity) |

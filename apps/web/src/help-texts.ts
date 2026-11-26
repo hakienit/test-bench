@@ -8,7 +8,7 @@ export const HELP_TEXTS = {
   "settings.tester": "The name teammates see on cases you change in a shared folder. Set it once; new case versions use it.",
   "settings.tester.name": "The name saved with every case version you create here. Use the name your teammates know you by.",
   "settings.help": "Choose whether small (?) buttons show next to fields and titles. This choice is kept in this browser only.",
-  "settings.audit": "A record of changes to projects and secrets, so you can see what changed and when. Secret values are never recorded.",
+  "settings.audit": "A record of changes, so you can see what changed, who did it and when. Entries cannot be edited or removed. Secret values are never recorded.",
   "settings.users": "The people who can sign in. Add a person, reset a password or disable an account. External accounts are for clients and partners and only view what they are added to.",
   "settings.roles": "A role is a set of permissions given to a person in a project. Create one for a job that needs more than a viewer and less than a lead.",
   "settings.user.username": "The name this person signs in with. It cannot be changed after the account is created.",

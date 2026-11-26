@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { extname, resolve, sep } from "node:path";
-import { ConflictError, InputError, NotFoundError, SESSION_HOURS, sessionUser, signIn, signOut } from "@test-bench/core";
+import { type Actor, ConflictError, InputError, NotFoundError, SESSION_HOURS, sessionUser, signIn, signOut, withActor } from "@test-bench/core";
 import { handleApi, type ApiContext } from "./api.ts";
 import { handleIngest } from "./ingest.ts";
 import { cookies, error, guard, hasSession, HttpError, json, readJson, SESSION_COOKIE, sameToken, securityHeaders } from "./http.ts";
@@ -32,6 +32,9 @@ export interface BenchServerOptions extends ApiContext {
    */
   publicOrigin?: string;
 }
+
+// Sign-in and sign-out act before any session exists; the account is the audit entry's target (ADR 0056).
+const ANONYMOUS: Actor = { kind: "anonymous", id: null, name: "" };
 
 // While a temporary password is in use, only these calls work: who am I, change it, sign out.
 const WHILE_CHANGING = new Set(["GET /api/v1/me", "PUT /api/v1/me/password", "POST /api/v1/auth/logout"]);
@@ -96,7 +99,7 @@ export function createBenchServer(options: BenchServerOptions): { server: Server
             const call = request.method + " " + url.pathname;
             if (call === "POST /api/v1/auth/login") {
               const body = await readJson(request);
-              const signed = signIn(options.db, body.username, body.password);
+              const signed = withActor(ANONYMOUS, () => signIn(options.db, body.username, body.password));
               response.setHeader("Set-Cookie", `${SESSION_COOKIE}=${signed.token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${SESSION_HOURS * 3600}`);
               return json(response, 200, { user: signed.user });
             }
@@ -104,7 +107,7 @@ export function createBenchServer(options: BenchServerOptions): { server: Server
             const session = cookies(request, SESSION_COOKIE).find((value) => sessionUser(options.db, value));
             const user = session ? sessionUser(options.db, session) : null;
             if (call === "POST /api/v1/auth/logout") {
-              if (session) signOut(options.db, session);
+              if (session) withActor(ANONYMOUS, () => signOut(options.db, session));
               response.setHeader("Set-Cookie", `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`);
               response.writeHead(204);
               return response.end();

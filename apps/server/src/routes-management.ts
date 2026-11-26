@@ -25,7 +25,7 @@ import {
   getRun,
   getTesterName,
   getTracker,
-  type HistoryEntry,
+  type HistorySummary,
   latestAutomatedResult,
   importCanonicalCases,
   InputError,
@@ -80,7 +80,7 @@ export function withoutLink<T extends { automation?: unknown }>(c: ApiContext, i
 }
 
 /** External accounts never learn who works on a project (ADR 0031/0033): executor, history and assignee names become null. */
-export function withoutPeople<T extends { executedBy: string | null; executedByName: string | null; history?: HistoryEntry[] }>(c: ApiContext, item: T): T {
+export function withoutPeople<T extends { executedBy: string | null; executedByName: string | null; history?: HistorySummary[] }>(c: ApiContext, item: T): T {
   if (c.user?.kind !== "external") return item;
   const history = item.history?.map((entry) => ({ ...entry, executedBy: null, executedByName: null }));
   return { ...item, executedBy: null, executedByName: null, ...(history && { history }), ...("assignee" in item && { assignee: null }) };

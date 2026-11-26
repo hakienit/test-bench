@@ -1,11 +1,13 @@
 import { lstat, readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  type Actor,
   appendEvent,
   audit,
   caseAtRunStart,
   cloneView,
   createRun,
+  currentActor,
   type Db,
   type Environment,
   getEnvironment,
@@ -29,6 +31,7 @@ import {
   setRunRecord,
   transaction,
   updateRunStatus,
+  withActor,
 } from "@test-bench/core";
 import { executeRun, type ProgressEvent, readContained, runnerReady } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
@@ -110,6 +113,8 @@ interface RepositoryJob {
   repositoryId: string;
   work: (signal: AbortSignal) => Promise<void>;
   dropped: () => void;
+  /** Who queued it; the job runs as them, never as whatever ended before it (ADR 0056). */
+  actor: Actor;
 }
 
 /** Local git work of one repository (TB-042, TB-043): a clone or an update, one at a time in arrival order. */
@@ -121,6 +126,7 @@ interface LocalWork {
   started: boolean;
   done: Promise<void>;
   finish: () => void;
+  actor: Actor;
 }
 
 /**
@@ -149,8 +155,8 @@ export class RunManager {
   private readonly vault: Vault;
   private readonly dataDir: string;
   private active: Active | null = null;
-  /** `repositoryId`: the suite's repository at enqueue. */
-  private queue: Array<{ runId: string; repositoryId: string | null }> = [];
+  /** `repositoryId`: the suite's repository at enqueue; `actor`: who queued it (ADR 0056). */
+  private queue: Array<{ runId: string; repositoryId: string | null; actor: Actor }> = [];
   private idle: Promise<void> = Promise.resolve();
   private jobs: RepositoryJob[] = [];
   private lastTurn: "job" | "run" | null = null;
@@ -279,7 +285,7 @@ export class RunManager {
   }
 
   private queueLocal(repositoryId: string, kind: LocalWork["kind"], work: LocalWork["work"]): LocalWork {
-    const entry: LocalWork = { kind, controller: new AbortController(), progress: null, work, started: false, done: Promise.resolve(), finish: () => {} };
+    const entry: LocalWork = { kind, controller: new AbortController(), progress: null, work, started: false, done: Promise.resolve(), finish: () => {}, actor: currentActor() };
     entry.done = new Promise((done) => (entry.finish = done));
     // Aborted while it waits: it never runs.
     entry.controller.signal.addEventListener("abort", () => entry.started || this.endLocal(repositoryId, entry), { once: true });
@@ -293,8 +299,8 @@ export class RunManager {
     if (!head || head.started) return;
     head.started = true;
     // The work records its own outcome; a throw must not stall the repository's queue.
-    void head
-      .work(head.controller.signal, (text) => (head.progress = text))
+    // Started from whatever ended before it: run as the one who queued it.
+    void withActor(head.actor, () => head.work(head.controller.signal, (text) => (head.progress = text)))
       .catch(() => {})
       .finally(() => this.endLocal(repositoryId, head));
   }
@@ -313,7 +319,7 @@ export class RunManager {
    */
   enqueueRepositoryJob(repositoryId: string, work: RepositoryJob["work"], dropped: RepositoryJob["dropped"]) {
     if (this.repositoryBusy(repositoryId)) throw new HttpError(409, "repository-busy");
-    this.jobs.push({ repositoryId, work, dropped });
+    this.jobs.push({ repositoryId, work, dropped, actor: currentActor() });
     this.pump();
   }
 
@@ -368,7 +374,7 @@ export class RunManager {
         setRunCode(this.db, created.id, { phase: "waiting", commit: null, updateReason: null, dependenciesReason: null });
       return created;
     });
-    this.queue.push({ runId: run.id, repositoryId: suite.repositoryId });
+    this.queue.push({ runId: run.id, repositoryId: suite.repositoryId, actor: currentActor() });
     this.pump();
     return run;
   }
@@ -455,19 +461,20 @@ export class RunManager {
       this.lastTurn = "job";
       const controller = new AbortController();
       this.activeJob = { repositoryId: job.repositoryId, controller };
-      // The job records its own failures; a throw here must not stall the slot.
-      this.idle = job.work(controller.signal).catch(() => {}).finally(() => {
+      // The job records its own failures; a throw here must not stall the slot. pump() runs in the context of whatever
+      // ended before, so each job and run starts as the one who queued it (ADR 0056).
+      this.idle = withActor(job.actor, () => job.work(controller.signal)).catch(() => {}).finally(() => {
         this.activeJob = null;
         this.pump();
       });
       return;
     }
     if (next < 0) return;
-    const { runId } = this.queue.splice(next, 1)[0]!;
+    const { runId, actor } = this.queue.splice(next, 1)[0]!;
     this.lastTurn = "run";
     const controller = new AbortController();
     this.active = { runId, controller, progress: { completed: 0, total: null, currentCaseId: null, passed: 0, failed: 0, flaky: 0 }, live: null };
-    this.idle = this.execute(runId, controller).finally(() => {
+    this.idle = withActor(actor, () => this.execute(runId, controller)).finally(() => {
       this.active = null;
       this.pump();
     });

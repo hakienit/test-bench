@@ -41,6 +41,11 @@ const ALLOWED_ADDITIONS: string[] = [
   "Requirement documents", // TB-058 criterion 1 (renamed by TB-067 80): the Library nav item to load a document (accounts with cases.write)
   "Load from document", // TB-058: the same entry as a link on the Requirements tab
   "Generate from a document", // TB-058b: the AI workbench page links to the Generate screen
+  "All projects", // TB-072: Settings, Audit log (admins): the Project filter's select
+  "Apply filters", // TB-072: the same filter form
+  "Clear filters",
+  "Download CSV", // TB-072: the log's two downloads
+  "Download JSON Lines",
 ];
 
 /** Criterion 44: each "Export…" button now names its report; the old name stands in the baseline. */

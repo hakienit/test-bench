@@ -329,13 +329,18 @@ export function deleteIngestToken(db: Db, id: string) {
   audit(db, "ingest-token.delete", id, { projectId: row.project_id as string });
 }
 
-/** The project a token belongs to, or null. */
-export function projectForToken(db: Db, token: string): string | null {
+/** The token's id, name and project, or null; marks it used. */
+export function tokenFor(db: Db, token: string): { id: string; name: string; projectId: string } | null {
   if (!/^tbi_[A-Za-z0-9_-]{32}$/.test(token)) return null;
-  const row = db.prepare("SELECT id, project_id FROM ingest_tokens WHERE token_hash = ?").get(hash(token)) as Row | undefined;
+  const row = db.prepare("SELECT id, name, project_id FROM ingest_tokens WHERE token_hash = ?").get(hash(token)) as Row | undefined;
   if (!row) return null;
   db.prepare("UPDATE ingest_tokens SET last_used_at = ? WHERE id = ?").run(new Date().toISOString(), row.id as string);
-  return row.project_id as string;
+  return { id: row.id as string, name: row.name as string, projectId: row.project_id as string };
+}
+
+/** The project a token belongs to, or null. */
+export function projectForToken(db: Db, token: string): string | null {
+  return tokenFor(db, token)?.projectId ?? null;
 }
 
 export interface IngestMeta {

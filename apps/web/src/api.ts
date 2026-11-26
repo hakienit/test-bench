@@ -108,6 +108,21 @@ export interface AuditEntry {
   action: string;
   target: string;
   detail: Record<string, string | number | null>;
+  projectId?: string | null;
+  /** Who acted; null on rows written before the actor was recorded (TB-072). */
+  actor?: { kind: "account" | "local" | "anonymous" | "token" | "cli" | "system"; id: string | null; name: string } | null;
+}
+
+/** All optional; `from` and `to` are instants, `to` exclusive; `format` makes the server answer a download. */
+export interface AuditFilters {
+  projectId?: string;
+  action?: string;
+  actor?: string;
+  from?: string;
+  to?: string;
+  before?: number;
+  limit?: number;
+  format?: "csv" | "jsonl";
 }
 
 export interface Health {
@@ -176,7 +191,9 @@ export const api = {
   secrets: (id: string) => request<SecretInfo[]>("GET", `/projects/${id}/secrets`),
   setSecret: (id: string, input: Input) => request<SecretInfo>("PUT", `/projects/${id}/secrets`, input),
   deleteSecret: (id: string) => request<void>("DELETE", `/secrets/${id}`),
-  audit: () => request<AuditEntry[]>("GET", "/audit?limit=200"),
+  audit: (filters: AuditFilters = {}) => request<AuditEntry[]>("GET", "/audit" + params({ limit: 200, ...filters })),
+  /** The same filters as a CSV or JSON Lines download (at most 10,000 rows, newest first). */
+  auditUrl: (format: "csv" | "jsonl", filters: AuditFilters = {}) => "/api/v1/audit" + params({ ...filters, limit: undefined, before: undefined, format }),
   /** Local only (a hosted server answers 404): 201 when created, 200 with the same id when it already exists. */
   sampleProject: () => request<{ id: string }>("POST", "/sample-project"),
   /** The newest finished run's numbered steps for a case; `result` is null when no run has recorded any. */

@@ -35,6 +35,9 @@ test("repository credential: token and user name sealed together, bound to repos
     assert.deepEqual(vault.list(project.id).map((item) => item.name), ["API_TOKEN"]);
     const audit = JSON.stringify(listAudit(db));
     assert.ok(audit.includes("repository.token-resolve"));
+    // TB-072: the row names its project, so a project filter finds it.
+    const resolved = listAudit(db).filter((entry) => entry.action === "repository.token-resolve");
+    assert.ok(resolved.length > 0 && resolved.every((entry) => entry.projectId === project.id && entry.detail.projectId === project.id), "token-resolve rows carry the project");
     assert.ok(!audit.includes(TOKEN) && !audit.includes(USERNAME), "audit entries hold neither value");
   } finally {
     db.close();

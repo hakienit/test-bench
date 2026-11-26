@@ -57,17 +57,26 @@ export interface CycleItem {
   case: Pick<TestCase, "key" | "title" | "folder" | "priority" | "preconditions" | "steps" | "version" | "objective" | "testData" | "postconditions">;
 }
 
-/** One save of an item, newest first; a reset to untested is a row too. */
+/** One save of an item, newest first; a reset to untested is a row too. Rows before migration 23 hold null in the last four. */
 export interface HistoryEntry {
   status: ItemStatus;
   executedBy: string | null;
   executedByName: string | null;
   at: string;
+  note: string | null;
+  defectKey: string | null;
+  /** The item's revision after this save. */
+  revision: number | null;
+  /** Only when the save sent steps. */
+  stepResults: StepResult[] | null;
 }
 
-/** What a save stored for one item, with its newest 50 history rows. */
+/** A history row without its note and step results: what a save answers, so a bulk save stays small. */
+export type HistorySummary = Omit<HistoryEntry, "note" | "stepResults">;
+
+/** What a save stored for one item, with its newest 50 history rows (summaries; the item read has them whole). */
 export type ItemResult = Pick<CycleItem, "caseId" | "status" | "note" | "defectKey" | "executedAt" | "executedBy" | "executedByName" | "revision" | "stepResults"> & {
-  history: HistoryEntry[];
+  history: HistorySummary[];
 };
 
 /** Who saves: set by the server from the session or the tester name, never from the request. */
@@ -208,19 +217,35 @@ const toItemResult = (row: Row): Omit<ItemResult, "history"> => ({
  */
 function itemHistory(db: Db, cycleId: string, caseIds: string[]): Map<string, HistoryEntry[]> {
   const read = db.prepare(
-    "SELECT status, executed_by, executed_by_name, at FROM cycle_item_history WHERE cycle_id = ? AND case_id = ? ORDER BY id DESC LIMIT 50",
+    "SELECT status, executed_by, executed_by_name, at, note, defect_key, revision, step_results FROM cycle_item_history WHERE cycle_id = ? AND case_id = ? ORDER BY id DESC LIMIT 50",
   );
   return new Map(
     caseIds.map((caseId) => [
       caseId,
       (read.all(cycleId, caseId) as Row[]).map((row) => ({
-        status: row.status as ItemStatus,
-        executedBy: row.executed_by as string | null,
-        executedByName: row.executed_by_name as string | null,
-        at: row.at as string,
+        ...summary(row),
+        note: row.note as string | null,
+        stepResults: row.step_results === null ? null : (JSON.parse(row.step_results as string) as StepResult[]),
       })),
     ]),
   );
+}
+
+const summary = (row: Row): HistorySummary => ({
+  status: row.status as ItemStatus,
+  executedBy: row.executed_by as string | null,
+  executedByName: row.executed_by_name as string | null,
+  at: row.at as string,
+  defectKey: row.defect_key as string | null,
+  revision: row.revision as number | null,
+});
+
+/** itemHistory without note and step results (up to 4000 characters and 200 steps a row): a save's answer. */
+function historySummaries(db: Db, cycleId: string, caseIds: string[]): Map<string, HistorySummary[]> {
+  const read = db.prepare(
+    "SELECT status, executed_by, executed_by_name, at, defect_key, revision FROM cycle_item_history WHERE cycle_id = ? AND case_id = ? ORDER BY id DESC LIMIT 50",
+  );
+  return new Map(caseIds.map((caseId) => [caseId, (read.all(cycleId, caseId) as Row[]).map(summary)]));
 }
 
 /** The cycle's items in order; with `caseId`, that item only (empty when it is not in the cycle). */
@@ -303,7 +328,9 @@ export function recordResults(
               revision = revision + 1, step_results = COALESCE(?, step_results)
         WHERE cycle_id = ? AND case_id = ? AND revision = ?`,
     );
-    const history = db.prepare("INSERT INTO cycle_item_history (cycle_id, case_id, status, executed_by, executed_by_name, at) VALUES (?, ?, ?, ?, ?, ?)");
+    const history = db.prepare(
+      "INSERT INTO cycle_item_history (cycle_id, case_id, status, executed_by, executed_by_name, at, note, defect_key, step_results, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
     const link = db.prepare(
       `INSERT INTO defects (id, project_id, key, url, title, case_key, run_id, created_at)
        SELECT ?, ?, ?, NULL, ?, ?, NULL, ? WHERE NOT EXISTS (SELECT 1 FROM defects WHERE project_id = ? AND case_key = ? AND key = ?)`,
@@ -335,8 +362,8 @@ export function recordResults(
         row.revision as number,
       );
       if (!changed.changes) throw new ConflictError("conflict");
-      // The reset row names who reset the item.
-      history.run(cycleId, caseId, result.status as string, actor.executedBy, actor.executedByName, now);
+      // The reset row names who reset the item; every row keeps the whole save (ADR 0056).
+      history.run(cycleId, caseId, result.status as string, actor.executedBy, actor.executedByName, now, note, defectKey, steps, (row.revision as number) + 1);
       // Without defects.write the key is the stored one: its row exists already (linked by whoever typed it, or backfilled).
       if (defectKey && actor.mayLinkDefects) {
         const id = randomUUID();
@@ -349,7 +376,7 @@ export function recordResults(
     return caseIds;
   });
   audit(db, "cycle.record", cycleId, { projectId: cycle.projectId, results: results.length });
-  const history = itemHistory(db, cycleId, saved);
+  const history = historySummaries(db, cycleId, saved);
   const rows = db
     .prepare("SELECT * FROM cycle_items WHERE cycle_id = ? AND case_id IN (SELECT value FROM json_each(?))")
     .all(cycleId, JSON.stringify(saved)) as Row[];

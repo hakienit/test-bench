@@ -192,7 +192,9 @@ export class Vault {
     const plain = unseal(this.dek, sealed, repositoryAad(repositoryId, version));
     try {
       const { token, username } = JSON.parse(plain.toString("utf8")) as GitCredential;
-      audit(this.db, "repository.token-resolve", repositoryId, { repositoryId });
+      // The project sets the entry's project_id (ADR 0056); null only if the repository went meanwhile.
+      const owner = this.db.prepare("SELECT project_id FROM repositories WHERE id = ?").get(repositoryId) as { project_id: string } | undefined;
+      audit(this.db, "repository.token-resolve", repositoryId, { projectId: owner?.project_id ?? null, repositoryId });
       return { token, username };
     } finally {
       plain.fill(0);

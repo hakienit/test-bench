@@ -10,6 +10,8 @@ import {
   createCycle,
   createProject,
   cycleItems,
+  deleteCycle,
+  deleteProject,
   type Db,
   getCycleItem,
   InputError,
@@ -19,6 +21,7 @@ import {
   openDb,
   prepareDataDir,
   recordResults,
+  removeCycleItem,
   updateCase,
 } from "./index.ts";
 
@@ -52,7 +55,7 @@ test("a save stores executor, time, revision and a history row; the answer has c
   const saved = first.saved[0]!;
   assert.deepEqual([saved.caseId, saved.status, saved.executedBy, saved.executedByName, saved.revision], [cases[0]!.id, "failed", "ann", "Ann K", 1]);
   assert.ok(saved.executedAt);
-  assert.deepEqual(saved.history, [{ status: "failed", executedBy: "ann", executedByName: "Ann K", at: saved.executedAt }]);
+  assert.deepEqual(saved.history.map(({ defectKey: _d, revision: _r, ...kept }) => kept), [{ status: "failed", executedBy: "ann", executedByName: "Ann K", at: saved.executedAt }]);
 
   // Saved again: the newest entry comes first, the earlier one stays.
   const second = recordResults(db, cycle.id, [{ caseId: cases[0]!.id, status: "passed", revision: 1 }], { ...ann, executedBy: "cy", executedByName: "cy" }).saved[0]!;
@@ -154,4 +157,63 @@ test("an item with 10,000 history rows reads its newest 50 through the index", (
     .join("\n");
   assert.match(plan, /SEARCH cycle_item_history USING INDEX cycle_item_history_item \(cycle_id=\? AND case_id=\?\)/);
   assert.doesNotMatch(plan, /TEMP B-TREE/, "the index gives the order: no sort of all rows");
+});
+
+const steps = (...statuses: string[]) => statuses.map((status) => ({ status, actual: "seen " + status }));
+
+test("TB-072 AC8: every save appends a whole history row: status, note, defect key, the revision after it, and the steps only when the save sent them", () => {
+  const { cycle, cases } = cycleOf("W01");
+  const caseId = cases[0]!.id;
+  recordResults(db, cycle.id, [{ caseId, status: "failed", note: "boom", defectKey: "BUG-9", steps: steps("failed") }], ann);
+  recordResults(db, cycle.id, [{ caseId, status: "passed", note: "fixed", defectKey: "BUG-9" }], bob);
+  // A reset to untested is a row too, and so is a save with an empty note and no key.
+  recordResults(db, cycle.id, [{ caseId, status: "untested", note: "", defectKey: null }], ann);
+  const history = getCycleItem(db, cycle.id, caseId).history;
+  assert.deepEqual(history.map((entry) => [entry.status, entry.executedBy, entry.revision]), [["untested", "ann", 3], ["passed", "bob", 2], ["failed", "ann", 1]]);
+  assert.deepEqual([history[2]!.note, history[2]!.defectKey, history[2]!.stepResults], ["boom", "BUG-9", [{ status: "failed", actual: "seen failed" }]]);
+  assert.deepEqual([history[1]!.note, history[1]!.defectKey, history[1]!.stepResults], ["fixed", "BUG-9", null], "no steps sent: no step results stored in the row");
+  assert.ok(!history[0]!.note && history[0]!.defectKey === null && history[0]!.stepResults === null, "the reset row has no note, key or steps");
+  assert.equal(getCycleItem(db, cycle.id, caseId).revision, 3, "the last row's revision is the item's");
+  // The save answers with the same rows, without note and step results (fix round 1: a bulk answer stays small).
+  const answer = recordResults(db, cycle.id, [{ caseId, status: "blocked", note: "again", steps: [] }], ann).saved[0]!;
+  assert.deepEqual([answer.history[0]!.revision, "note" in answer.history[0]!, "stepResults" in answer.history[0]!], [4, false, false]);
+  assert.equal(answer.history.length, 4);
+  const stored = getCycleItem(db, cycle.id, caseId).history[0]!;
+  assert.deepEqual([stored.revision, stored.note, stored.stepResults], [4, "again", []], "steps sent empty are stored empty, not null");
+});
+
+test("TB-072 AC8: a bulk save appends one whole row per item, each with its own revision after", () => {
+  const { cycle, cases } = cycleOf("W11", "W12", "W13");
+  recordResults(db, cycle.id, [{ caseId: cases[1]!.id, status: "failed" }], ann);
+  const saved = recordResults(db, cycle.id, cases.map((one) => ({ caseId: one.id, status: "passed", note: "n-" + one.id })), bob).saved;
+  assert.deepEqual(saved.map((one) => [one.history.length, one.history[0]!.status, one.history[0]!.revision]), [[1, "passed", 1], [2, "passed", 2], [1, "passed", 1]]);
+  assert.deepEqual(cases.map((one) => getCycleItem(db, cycle.id, one.id).history[0]!.note), cases.map((one) => "n-" + one.id));
+  assert.deepEqual(getCycleItem(db, cycle.id, cases[1]!.id).history.map((entry) => entry.revision), [2, 1]);
+});
+
+test("TB-072 AC8: a refused save appends no history row", () => {
+  const { cycle, cases } = cycleOf("W21", "W22");
+  recordResults(db, cycle.id, [{ caseId: cases[0]!.id, status: "passed" }], ann);
+  assert.throws(() => recordResults(db, cycle.id, [{ caseId: cases[1]!.id, status: "failed", note: "x" }, { caseId: cases[0]!.id, status: "failed", revision: 0 }], ann), ConflictError);
+  assert.deepEqual(cases.map((one) => getCycleItem(db, cycle.id, one.id).history.length), [1, 0]);
+});
+
+test("TB-072 AC8: no history row can be changed; deleting a cycle or a project, or removing an unrun item, still works", () => {
+  const { cycle, cases } = cycleOf("W31", "W32");
+  recordResults(db, cycle.id, [{ caseId: cases[0]!.id, status: "passed", note: "keep" }], ann);
+  const count = () => (db.prepare("SELECT COUNT(*) AS n FROM cycle_item_history WHERE cycle_id = ?").get(cycle.id) as { n: number }).n;
+  assert.equal(count(), 1);
+  for (const sql of ["UPDATE cycle_item_history SET status = 'failed'", "UPDATE cycle_item_history SET note = NULL", "UPDATE cycle_item_history SET revision = 99"])
+    assert.throws(() => db.prepare(sql + " WHERE cycle_id = ?").run(cycle.id), /history-append-only/, sql);
+  assert.deepEqual(getCycleItem(db, cycle.id, cases[0]!.id).history.map((entry) => [entry.status, entry.note, entry.revision]), [["passed", "keep", 1]]);
+  // The unrun item goes; the run one is refused as before.
+  removeCycleItem(db, cycle.id, cases[1]!.id);
+  assert.throws(() => removeCycleItem(db, cycle.id, cases[0]!.id), (error) => error instanceof ConflictError && error.message === "has-result");
+  assert.equal(count(), 1);
+  deleteCycle(db, cycle.id);
+  assert.equal(count(), 0, "the cycle took its history with it");
+  const other = cycleOf("W41");
+  recordResults(db, other.cycle.id, [{ caseId: other.cases[0]!.id, status: "failed" }], ann);
+  deleteProject(db, other.project.id);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM cycle_item_history WHERE cycle_id = ?").get(other.cycle.id) as { n: number }).n, 0);
 });

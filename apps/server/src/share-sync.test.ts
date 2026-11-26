@@ -716,6 +716,10 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
       seeded["OLD-01"] = { id: one.id, version: 3 };
       seeded["OLD-02"] = { id: two.id, version: 1 };
       for (const sql of [
+        // TB-072: the audit guards, index and columns and the history columns of migration 23, before any table or column they sit on.
+        "DROP TRIGGER IF EXISTS audit_log_no_update", "DROP TRIGGER IF EXISTS audit_log_no_delete", "DROP TRIGGER IF EXISTS cycle_item_history_no_update", "DROP INDEX IF EXISTS audit_log_project",
+        ...["actor_kind", "actor_id", "actor_name", "project_id"].map((name) => `ALTER TABLE audit_log DROP COLUMN ${name}`),
+        ...["note", "defect_key", "step_results", "revision"].map((name) => `ALTER TABLE cycle_item_history DROP COLUMN ${name}`),
         "DROP TABLE IF EXISTS repository_clones", "DROP TABLE IF EXISTS share_state", "DROP TABLE IF EXISTS share_folders", "DROP INDEX IF EXISTS cases_share",
         "ALTER TABLE cases DROP COLUMN share_id", "ALTER TABLE cases DROP COLUMN updated_by", "ALTER TABLE case_versions DROP COLUMN author", "DROP TABLE IF EXISTS artifacts", "ALTER TABLE runs DROP COLUMN evidence",
         // TB-050: the seven template columns of migration 15.

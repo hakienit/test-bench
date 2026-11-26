@@ -162,12 +162,17 @@ export interface HistoryEntry {
   executedBy: string | null;
   executedByName: string | null;
   at: string;
+  /** Since TB-072; absent or null on saves made before it. */
+  note?: string | null;
+  defectKey?: string | null;
+  revision?: number | null;
+  stepResults?: StepResult[] | null;
 }
 
 /** What a save answers per case: the item's result fields and its history. */
 export interface ItemResult extends Pick<CycleItem, "status" | "note" | "defectKey" | "executedAt" | "executedBy" | "executedByName" | "revision" | "stepResults"> {
   caseId: string;
-  history: HistoryEntry[];
+  history: Array<Omit<HistoryEntry, "note" | "stepResults">>;
 }
 
 export interface StepResult {

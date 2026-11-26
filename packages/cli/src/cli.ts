@@ -21,6 +21,7 @@ import {
   prepareDataDir,
   safeEnvironment,
   secretName,
+  withActor,
 } from "@test-bench/core";
 import { detectProviders, recordVerification, runEscapeProbe } from "@test-bench/agent";
 import { parseResultFile } from "@test-bench/runners";
@@ -265,12 +266,15 @@ ${START_USAGE}  doctor [--verify <provider>] [--model <model>]
         Serve read-only Test Bench data to AI agents over stdio (Model Context Protocol).
 `;
 
+// Commands that write name the command line in the audit log (ADR 0056); the server and mcp are their own processes.
+const asCli = (work: () => Promise<void>) => withActor({ kind: "cli", id: null, name: "" }, work);
+
 if (command === "start" && (args.includes("--help") || args.includes("-h"))) process.stdout.write(START_USAGE);
 else if (command === "start") start();
-else if (command === "doctor") await doctor();
-else if (command === "import-legacy") await importLegacy();
-else if (command === "secrets") await importSecrets();
-else if (command === "ingest") await ingest();
+else if (command === "doctor") await asCli(doctor);
+else if (command === "import-legacy") await asCli(importLegacy);
+else if (command === "secrets") await asCli(importSecrets);
+else if (command === "ingest") await asCli(ingest);
 else if (command === "mcp") await mcp();
 else {
   process.stdout.write(HELP);

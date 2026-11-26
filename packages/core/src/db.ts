@@ -569,6 +569,26 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX case_review_flags_requirement ON case_review_flags (requirement_id);
   `,
+  // Audit actor and append-only rows (TB-072, ADR 0056); manual result saves kept whole. Older rows: actor NULL.
+  `
+  ALTER TABLE audit_log ADD COLUMN actor_kind TEXT;
+  ALTER TABLE audit_log ADD COLUMN actor_id TEXT;
+  ALTER TABLE audit_log ADD COLUMN actor_name TEXT;
+  ALTER TABLE audit_log ADD COLUMN project_id TEXT;
+  UPDATE audit_log SET project_id = COALESCE(
+    CASE WHEN json_valid(detail) AND json_type(detail, '$.projectId') = 'text' THEN json_extract(detail, '$.projectId') END,
+    CASE WHEN action IN ('project.create', 'project.update', 'project.delete', 'project.member-set',
+      'project.member-remove', 'quarantine.set', 'quarantine.remove', 'tracker.set', 'tracker.remove', 'share.connect',
+      'share.disconnect', 'secret.resolve') THEN target END);
+  CREATE INDEX audit_log_project ON audit_log (project_id, id);
+  CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit-append-only'); END;
+  CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit-append-only'); END;
+  ALTER TABLE cycle_item_history ADD COLUMN note TEXT;
+  ALTER TABLE cycle_item_history ADD COLUMN defect_key TEXT;
+  ALTER TABLE cycle_item_history ADD COLUMN step_results TEXT;
+  ALTER TABLE cycle_item_history ADD COLUMN revision INTEGER;
+  CREATE TRIGGER cycle_item_history_no_update BEFORE UPDATE ON cycle_item_history BEGIN SELECT RAISE(ABORT, 'history-append-only'); END;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

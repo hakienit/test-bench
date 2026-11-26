@@ -1220,6 +1220,8 @@ function CaseHistory({ cycleId, item }: { cycleId: string; item: CycleItem }) {
                 <Badge tone={ITEM[entry.status][0]}>{ITEM[entry.status][1]}</Badge>
                 <span className="min-w-0 [overflow-wrap:anywhere]">{who(entry.executedByName)}</span>
                 <span className="text-fg-muted">{formatTime(entry.at)}</span>
+                {entry.defectKey && <span className="font-mono">Defect {entry.defectKey}</span>}
+                {entry.note && <span className="basis-full min-w-0 whitespace-pre-wrap text-fg-muted [overflow-wrap:anywhere]">{entry.note}</span>}
               </li>
             ))}
           </ol>

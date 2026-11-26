@@ -2070,12 +2070,18 @@ test("AC62, AC54: each update leaves one audit entry with trigger, outcome and t
   const text = (await hosted.call(as("admin"), "GET", "/audit?limit=500")).text;
   clean("audit", text);
   // /audit lists the newest first: oldest first here.
-  const mine = (JSON.parse(text) as Array<{ action: string; detail: Record<string, any> }>).filter((entry) => entry.detail.repository === body.name).reverse();
+  const mine = (JSON.parse(text) as Array<{ action: string; detail: Record<string, any>; actor: { kind: string; id: string | null; name: string } | null }>).filter((entry) => entry.detail.repository === body.name).reverse();
   const updates = mine.filter((entry) => entry.action === "repository.update");
   assert.deepEqual(
     updates.map((entry) => [entry.detail.trigger, entry.detail.outcome]),
     [["manual", "up-to-date"], ["manual", "authentication-failed"], ["branch-change", "up-to-date"], ["run", "network-failed"]],
   );
+  // TB-072 AC3: the acting account is the actor of each row; a run's own update names the account that queued the run.
+  assert.deepEqual(updates.map((entry) => [entry.actor?.kind, entry.actor?.name]), [["account", "starter.one"], ["account", "lead.one"], ["account", "lead.one"], ["account", "lead.one"]]);
+  // TB-072: each update opens the repository's token; that row carries the project, so a project filter finds it.
+  const resolves = (JSON.parse(text) as Array<{ action: string; projectId: string | null }>).filter((entry) => entry.action === "repository.token-resolve");
+  assert.ok(resolves.every((entry) => entry.projectId !== null), "no token-resolve row lacks its project");
+  assert.ok(resolves.filter((entry) => entry.projectId === P()).length >= 3, "the updates of this test left token-resolve rows with this project");
   for (const entry of updates) assert.equal(entry.detail.projectId, P());
   assert.deepEqual(updates.map((entry) => entry.detail.user ?? null), ["starter.one", "lead.one", "lead.one", null], "the acting account; none for a run's own update");
   assert.equal(updates[3]!.detail.runId, run.json.id);

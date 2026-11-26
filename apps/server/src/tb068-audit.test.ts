@@ -69,7 +69,7 @@ function call(method: string, path: string, body?: unknown, binary?: Buffer): Pr
       let text = "";
       res.setEncoding("utf8");
       res.on("data", (chunk) => (text += chunk));
-      res.on("end", () => resolveCall({ status: res.statusCode ?? 0, body: text && res.headers["content-type"]?.includes("json") ? JSON.parse(text) : text }));
+      res.on("end", () => resolveCall({ status: res.statusCode ?? 0, body: text && res.headers["content-type"]?.includes("json") && !res.headers["content-type"].includes("ndjson") ? JSON.parse(text) : text }));
     });
     req.on("error", fail);
     req.end(payload);
@@ -231,4 +231,23 @@ test("TS-SEC-10: one of each audited action leaves its entries, and no entry hol
   }
   // The tracker address keeps its origin only: the path and query a person typed are not logged.
   assert.deepEqual(stored_.filter((row) => row.action === "tracker.set").map((row) => JSON.parse(row.detail)), [{ kind: "gitlab", baseUrl: "https://tracker.example.test" }]);
+
+  // TB-072: the downloads (CSV, JSON Lines) hold the same rows and none of the planted values; every row names the local actor.
+  const csv = (await ok("GET", "/audit?format=csv")) as string;
+  const jsonl = (await ok("GET", "/audit?format=jsonl")) as string;
+  assert.equal(typeof csv, "string");
+  assert.equal(jsonl.trimEnd().split("\n").length, stored_.length, "JSON Lines: one entry per row");
+  for (const [kind, value] of planted) {
+    assert.ok(!csv.includes(value), `the CSV holds the ${kind}`);
+    assert.ok(!jsonl.includes(value), `the JSON Lines hold the ${kind}`);
+  }
+  const full = db.prepare("SELECT action, target, project_id, actor_kind, actor_id, actor_name FROM audit_log ORDER BY id").all() as Array<Record<string, string | null>>;
+  for (const row of full) {
+    assert.equal(row.actor_kind, "local", `actor of ${row.action}`);
+    assert.equal(row.actor_id, null, `actor id of ${row.action}`);
+  }
+  assert.equal(full.find((row) => row.action === "project.create")!.actor_name, "", "no tester name yet");
+  assert.equal(full.find((row) => row.action === "cycle.record")!.actor_name, "Test Person");
+  assert.ok(full.filter((row) => row.action === "secret.resolve").every((row) => row.project_id === row.target && row.project_id !== null), "secret.resolve reads its project from the target");
+  assert.ok(full.every((row) => !/^(case|cycle)\./.test(String(row.action)) || row.project_id !== null), "case and cycle rows carry their project");
 });

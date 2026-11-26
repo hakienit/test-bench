@@ -217,14 +217,14 @@ test("AC16: with help off, a reload still shows no (?)", async ({ page }) => {
   await expect(anyTip(page)).toHaveCount(0);
 });
 
-test("AC19: the Help menu opens by keyboard, lists both items, opens the shortcut sheet and closes on Esc", async ({ page }) => {
+test("AC19: the Help menu opens by keyboard, lists its items (TB-057: Help and getting started, Hide help icons, Keyboard shortcuts), opens the shortcut sheet and closes on Esc", async ({ page }) => {
   await openSettings(page);
   const button: Locator = helpMenuButton(page);
   await button.focus();
   await page.keyboard.press("Enter");
   const menu = page.getByRole("menu", { name: "Help" });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole("menuitem")).toHaveText(["Hide help icons", "Keyboard shortcuts"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Help and getting started", "Hide help icons", "Keyboard shortcuts"]);
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(button).toBeFocused();

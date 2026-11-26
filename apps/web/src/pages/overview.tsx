@@ -7,7 +7,8 @@ import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href, navigate } from "../router";
 import { ago, runTag, usePolling } from "../run-ui";
-import { SetupChecklist } from "./setup-checklist";
+import { useStartHidden } from "../guidance";
+import { SampleNotice, StartSlot, TrySampleButton } from "./setup-checklist";
 
 const link = "rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus";
 
@@ -15,7 +16,9 @@ const link = "rounded-md outline-none focus-visible:ring-2 focus-visible:ring-fo
 export function OverviewPage() {
   const { projects, projectId, loading, reload } = useProject();
   const { hosted, user } = useMe();
-  if (projectId) return <ProjectOverview key={projectId} projectId={projectId} name={projects?.find((project) => project.id === projectId)?.name ?? ""} />;
+  const startHidden = useStartHidden();
+  const current = projects?.find((project) => project.id === projectId);
+  if (projectId) return <ProjectOverview key={projectId} projectId={projectId} name={current?.name ?? ""} sample={current?.sample === true} />;
   return (
     <>
       <PageHeader title="Overview" />
@@ -23,20 +26,30 @@ export function OverviewPage() {
     </>
   );
 
-  // A hosted admin with no project gets the setup checklist; everyone else keeps NoProject.
+  // Local: NoProject, the checklist below it and "Try the sample project" in the checklist (beside NoProject while it is hidden).
+  // A hosted admin with no project gets the checklist instead of NoProject; everyone else keeps NoProject.
   function noProjectBody() {
-    if (!hosted || !user?.admin) return <NoProject />;
+    if (!hosted)
+      return (
+        <>
+          <NoProject />
+          {projects && startHidden && <TrySampleButton />}
+          {projects && <StartSlot projectId={null} suites={0} />}
+        </>
+      );
+    if (!user?.admin) return <NoProject />;
     if (!projects && loading) return <Loading inset />;
     // The list read failed; the checklist would spin with no error and no way to retry.
     if (!projects) return <ErrorBlock onRetry={reload}>The project list could not be loaded.</ErrorBlock>;
-    return <SetupChecklist projectId={null} suites={0} />;
+    // Hidden with no project to look at: the plain no-project block, not an empty page.
+    return startHidden ? <NoProject /> : <StartSlot projectId={null} suites={0} />;
   }
 }
 
-function ProjectOverview({ projectId, name }: { projectId: string; name: string }) {
+function ProjectOverview({ projectId, name, sample }: { projectId: string; name: string; sample: boolean }) {
   const dashboard = useResource(() => dashboardApi.dashboard(projectId), "dashboard:" + projectId);
   const data = dashboard.data;
-  const { hosted, user, can } = useMe();
+  const { can } = useMe();
   usePolling(true, dashboard.reload, 5000);
   const latest = data?.recent[0];
   return (
@@ -66,7 +79,7 @@ function ProjectOverview({ projectId, name }: { projectId: string; name: string 
           </>
         }
       />
-      {hosted && user?.admin && <SetupChecklist projectId={projectId} suites={data?.suites.length ?? (dashboard.error !== undefined ? 0 : undefined)} />}
+      {sample ? <SampleNotice /> : <StartSlot projectId={projectId} suites={data?.suites.length ?? (dashboard.error !== undefined ? null : undefined)} onRetrySuites={dashboard.reload} />}
       {dashboard.error !== undefined && (
         <ErrorBlock onRetry={dashboard.reload}>
           {errorMessage(dashboard.error)}

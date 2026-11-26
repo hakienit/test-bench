@@ -45,6 +45,8 @@
       "tabs": [],
       "radios": [],
       "buttons": [
+        "Show steps",
+        "Hide",
         "Failed0",
         "Flaky0",
         "No result0"
@@ -52,12 +54,6 @@
       "links": [
         "Open latest run",
         "Run suites",
-        "Open Settings",
-        "Go to Projects",
-        "Open Repositories",
-        "Open Environments",
-        "Open Run suites",
-        "Open Integrations",
         "Requirements covered: 1 of 1",
         "#TAG · TIME",
         "AI draftJOB-IDCheckout casesAI job",
@@ -830,6 +826,8 @@
       "tabs": [],
       "radios": [],
       "buttons": [
+        "Show steps",
+        "Hide",
         "Failed0",
         "Flaky0",
         "No result0"
@@ -1595,6 +1593,8 @@
       "tabs": [],
       "radios": [],
       "buttons": [
+        "Show steps",
+        "Hide",
         "Failed0",
         "Flaky0",
         "No result0"

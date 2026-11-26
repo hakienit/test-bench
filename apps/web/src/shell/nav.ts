@@ -116,6 +116,11 @@ export function navGroups(summary: Summary | undefined, run?: OpenRun): NavGroup
   ];
 }
 
+/** The sidebar name of the page at `to` (an `href(...)` value); guidance builds its link names from it, so a rename flows in. */
+export function navLabel(to: string): string {
+  return navGroups(undefined).flatMap((group) => group.items).find((item) => item.to === to)?.label ?? to;
+}
+
 /** Breadcrumb trail for a route; the last entry is the current page. */
 export function crumbs(location: Location, run?: OpenRun): string[] {
   const [section, id, sub] = location.path;
@@ -149,6 +154,8 @@ export function crumbs(location: Location, run?: OpenRun): string[] {
       return id ? ["System", "Projects", "Project"] : ["System", "Projects"];
     case "settings":
       return ["System", "Settings"];
+    case "help":
+      return ["Help"];
     case undefined:
     case "overview":
       return ["Overview"];

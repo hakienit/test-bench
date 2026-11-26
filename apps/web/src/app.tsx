@@ -3,12 +3,15 @@ import { ChevronsUpDown, CircleHelp, CircleUser, KeyRound, LayoutDashboard, List
 import { Button, cx, Dialog, EmptyState, ErrorBlock, HelpContext, Kbd, LinkButton, Loading, Menu, MenuItem, MenuTrigger, PageHeader } from "@test-bench/ui";
 import { dashboardApi, errorMessage } from "./api";
 import { accountsApi } from "./api-accounts";
+import { guide } from "./guidance-texts";
+import { setStartHidden, useGuideContext, useStartHidden, visibleSteps } from "./guidance";
 import { setHelpOn, useHelpOn } from "./help";
 import { useResource } from "./hooks";
 import { MeProvider, useMe } from "./me-context";
 import { CasesPage } from "./pages/cases";
 import { CoveragePage } from "./pages/coverage";
 import { DocumentsPage } from "./pages/documents";
+import { HelpPage } from "./pages/help";
 import { HistoryPage } from "./pages/history";
 import { ImportPage } from "./pages/import";
 import { ManualPage } from "./pages/manual";
@@ -58,6 +61,8 @@ function PageContent({ location }: { location: Location }) {
       return id ? <ProjectPage projectId={id} /> : <ProjectsPage />;
     case "settings":
       return <SettingsPage />;
+    case "help":
+      return <HelpPage />;
     case undefined:
     case "overview":
       return <OverviewPage />;
@@ -65,6 +70,9 @@ function PageContent({ location }: { location: Location }) {
       return <NotFoundPage />;
   }
 }
+
+/** Ctrl+K lists Help; the sidebar does not (the top-bar (?) menu is its home). */
+const HELP_GROUP: NavGroup = { label: "Help", items: [{ label: guide("menu.palette"), to: href("help"), icon: CircleHelp, current: (location) => location.path[0] === "help" }] };
 
 /** A hash route whose first part is unknown (a typo such as `#/live`) says so instead of showing the Overview. */
 function NotFoundPage() {
@@ -133,6 +141,8 @@ function Shell({ run }: { run: OpenRun | undefined }) {
   const [shortcuts, setShortcuts] = useState(false);
   const [menu, setMenu] = useState(false);
   const helpOn = useHelpOn();
+  const startHidden = useStartHidden();
+  const hasSteps = visibleSteps(useGuideContext()).length > 0;
 
   const toggleTheme = useCallback(() => {
     const next = document.documentElement.classList.contains("dark") ? "light" : "dark";
@@ -206,9 +216,33 @@ function Shell({ run }: { run: OpenRun | undefined }) {
           <Button variant="secondary" size="icon" aria-label="Help">
             <CircleHelp aria-hidden="true" />
           </Button>
-          <Menu aria-label="Help" onAction={(key) => (key === "toggle" ? setHelpOn(!helpOn) : setShortcuts(true))}>
-            <MenuItem id="toggle">{helpOn ? "Hide help icons" : "Show help icons"}</MenuItem>
-            <MenuItem id="shortcuts">Keyboard shortcuts</MenuItem>
+          <Menu
+            aria-label="Help"
+            onAction={(key) => {
+              if (key === "help") navigate("help");
+              else if (key === "show-start") (setStartHidden(false), navigate("overview"));
+              else if (key === "toggle") setHelpOn(!helpOn);
+              else setShortcuts(true);
+            }}
+          >
+            {[
+              <MenuItem key="help" id="help">
+                {guide("menu.help")}
+              </MenuItem>,
+              ...(startHidden && hasSteps
+                ? [
+                    <MenuItem key="show-start" id="show-start">
+                      {guide("menu.show")}
+                    </MenuItem>,
+                  ]
+                : []),
+              <MenuItem key="toggle" id="toggle">
+                {helpOn ? "Hide help icons" : "Show help icons"}
+              </MenuItem>,
+              <MenuItem key="shortcuts" id="shortcuts">
+                Keyboard shortcuts
+              </MenuItem>,
+            ]}
           </Menu>
         </MenuTrigger>
         <Button variant="secondary" size="icon" aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"} onPress={toggleTheme}>
@@ -243,7 +277,7 @@ function Shell({ run }: { run: OpenRun | undefined }) {
           <SideNav groups={groups} location={location} />
         </nav>
       </Dialog>
-      <SearchPalette isOpen={searching} onOpenChange={setSearching} projectId={projectId} groups={groups} onToggleTheme={toggleTheme} />
+      <SearchPalette isOpen={searching} onOpenChange={setSearching} projectId={projectId} groups={[...groups, HELP_GROUP]} onToggleTheme={toggleTheme} />
       <ShortcutSheet isOpen={shortcuts} onOpenChange={setShortcuts} location={location} />
     </div>
   );

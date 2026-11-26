@@ -226,12 +226,12 @@ test("AC65: an external account sees Repository 1, 2, ... with state and reason 
   await page.context().close();
 });
 
-test("AC73: the admin's checklist step 'Connect the repository' is To do before the clone and Done after it", async ({ browser }) => {
+test("AC73: the admin's checklist step 'Add a repository' is To do before the clone and Done after it", async ({ browser }) => {
   const fresh = ((await call("POST", "/projects", { name: "Fresh" })) as { id: string }).id;
   const page = await as(browser, "admin", fresh);
-  const step = () => page.locator("main section").filter({ has: page.getByRole("heading", { level: 2, name: "Set up this instance" }) }).getByRole("listitem").nth(2);
+  const step = () => page.locator("main section").filter({ has: page.getByRole("heading", { level: 2, name: /^Getting started/ }) }).getByRole("listitem").nth(2);
   await page.goto(`${ORIGIN}/#/overview`);
-  await expect(step()).toContainText("Connect the repository");
+  await expect(step()).toContainText("Add a repository");
   await expect(step()).toContainText("To do");
   await expect(step()).toContainText("Connect GitLab");
   await expect(step()).not.toContainText("Test Bench cannot check that the folder exists");

@@ -74,6 +74,11 @@ describe("TB-050 authoring checklist", () => {
     expect(rulesText().split("\n")).toEqual(CASE_RULES.map((entry) => `${entry.id}. ${entry.text}`));
   });
 
+  // Pasting the text is one input event; typing it key by key made this test 5 to 35 s, with nothing about the key presses to prove.
+  const fill = async (user: ReturnType<typeof userEvent.setup>, element: HTMLElement, text: string) => {
+    await user.click(element);
+    await user.paste(text);
+  };
   it("AC32: computed rules 1, 2, 4, 5 and 7 show Met or Not met as text and flip as the fields change; the rest are tick boxes", async () => {
     stub();
     const user = userEvent.setup({ delay: null });
@@ -82,40 +87,40 @@ describe("TB-050 authoring checklist", () => {
     for (const id of TICKS) expect(verdict(dialog, id), `rule ${id}`).toBe("tick box");
 
     // Rule 1 needs the objective as well as the title.
-    await user.type(field(dialog, /^Title$/), "Verify that a locked user cannot sign in");
+    await fill(user, field(dialog, /^Title$/), "Verify that a locked user cannot sign in");
     expect(verdict(dialog, 1)).toBe("Not met");
-    await user.type(field(dialog, /^Objective/), "A locked user is refused");
+    await fill(user, field(dialog, /^Objective/), "A locked user is refused");
     await waitFor(() => expect(verdict(dialog, 1)).toBe("Met"));
     await user.clear(field(dialog, /^Objective/));
     await waitFor(() => expect(verdict(dialog, 1)).toBe("Not met"));
-    await user.type(field(dialog, /^Objective/), "A locked user is refused");
+    await fill(user, field(dialog, /^Objective/), "A locked user is refused");
     await waitFor(() => expect(verdict(dialog, 1)).toBe("Met"));
 
     // Rule 2: a step with an action but no expected result is not enough.
     await user.click(within(dialog).getByRole("button", { name: "Add step" }));
-    await user.type(within(dialog).getByRole("textbox", { name: "Action, step 1" }), "Sign in as the locked user");
+    await fill(user, within(dialog).getByRole("textbox", { name: "Action, step 1" }), "Sign in as the locked user");
     expect(verdict(dialog, 2)).toBe("Not met");
-    await user.type(within(dialog).getByRole("textbox", { name: "Expected, step 1" }), "A refusal shows");
+    await fill(user, within(dialog).getByRole("textbox", { name: "Expected, step 1" }), "A refusal shows");
     await waitFor(() => expect(verdict(dialog, 2)).toBe("Met"));
 
     // Rule 4: test data in the field, or data on a step.
     expect(verdict(dialog, 4)).toBe("Not met");
-    await user.type(within(dialog).getByRole("textbox", { name: "Test data, step 1" }), "locked.user");
+    await fill(user, within(dialog).getByRole("textbox", { name: "Test data, step 1" }), "locked.user");
     await waitFor(() => expect(verdict(dialog, 4)).toBe("Met"));
     await user.clear(within(dialog).getByRole("textbox", { name: "Test data, step 1" }));
     await waitFor(() => expect(verdict(dialog, 4)).toBe("Not met"));
-    await user.type(field(dialog, /^Test data(?!, step)/), "locked.user");
+    await fill(user, field(dialog, /^Test data(?!, step)/), "locked.user");
     await waitFor(() => expect(verdict(dialog, 4)).toBe("Met"));
 
     // Rule 5 needs both preconditions and postconditions.
-    await user.type(field(dialog, /^Preconditions/), "The account is locked");
+    await fill(user, field(dialog, /^Preconditions/), "The account is locked");
     expect(verdict(dialog, 5)).toBe("Not met");
-    await user.type(field(dialog, /^Postconditions/), "The account stays locked");
+    await fill(user, field(dialog, /^Postconditions/), "The account stays locked");
     await waitFor(() => expect(verdict(dialog, 5)).toBe("Met"));
 
     // Rule 7: a requirement key or a risk key.
     expect(verdict(dialog, 7)).toBe("Not met");
-    await user.type(field(dialog, /^Risks/), "RISK-7");
+    await fill(user, field(dialog, /^Risks/), "RISK-7");
     await waitFor(() => expect(verdict(dialog, 7)).toBe("Met"));
     await user.clear(field(dialog, /^Risks/));
     await waitFor(() => expect(verdict(dialog, 7)).toBe("Not met"));

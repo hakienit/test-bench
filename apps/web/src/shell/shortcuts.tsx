@@ -47,7 +47,7 @@ export function useGlobalShortcuts({ onSearch, onHelp }: { onSearch: () => void;
 
 type Keys = Array<[string[], string]>;
 
-const GLOBAL: Keys = [
+export const GLOBAL: Keys = [
   [["/"], "Search cases, runs and errors"],
   [["Ctrl", "K"], "Command palette"],
   [["?"], "This list"],
@@ -109,7 +109,7 @@ export function pageKeys(location: Location): { title: string; keys: Keys; only?
   return null;
 }
 
-function KeyList({ keys }: { keys: Keys }) {
+export function KeyList({ keys }: { keys: Keys }) {
   return (
     <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2">
       {keys.map(([combo, action]) => (

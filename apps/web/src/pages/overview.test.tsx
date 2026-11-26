@@ -1,11 +1,14 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetAiVerifiedSeen } from "../guidance";
 import { MeProvider } from "../me-context";
 import { ProjectProvider, useProject } from "../project-context";
 import { OverviewPage } from "./overview";
 
-// TB-002 criteria 1, 2, 9 to 13, 22, 23: Overview by role. Only the first-load requests are watched; the page polls every 5 s.
+// TB-002 criteria 1, 2, 9 to 13, 22, 23: Overview by role, moved to TB-057's "Getting started" panel (title, eleven items for a hosted
+// admin, a panel for Leads, Members and local mode too, and the two TB-002 rules it supersedes). Only the first-load requests
+// are watched; the page polls every 5 s. The panel's own cases are in tb057a-start.test.tsx and setup-checklist.test.tsx.
 
 const P = "11111111-1111-4111-8111-111111111111";
 const user = (username: string, extra: Record<string, unknown> = {}) => ({
@@ -40,7 +43,8 @@ function stubServer(account: Account, data: ReturnType<typeof dashboard>) {
       if (path === "/projects") return reply(200, hasProject ? [PROJECT] : []);
       if (path === `/projects/${P}/dashboard`) return reply(200, data);
       if (path === "/users") return reply(200, [ADMIN]);
-      if (/\/(repositories|environments|ingest-tokens)$/.test(path)) return reply(200, []);
+      if (/\/(repositories|environments|ingest-tokens|cases|documents|cycles)$/.test(path) || path === "/agent/providers") return reply(200, []);
+      if (path === "/runs") return reply(200, { total: 0, items: [] });
       return reply(200, {});
     }),
   );
@@ -58,12 +62,13 @@ function renderOverview() {
   return view;
 }
 
-const CHECKLIST = { level: 2 as const, name: "Set up this instance" };
+const CHECKLIST = { level: 2 as const, name: "Getting started" };
 const onboarding = (text: string) => screen.getByText(text).closest("section")!;
 const links = (root: HTMLElement) => within(root).queryAllByRole("link").map((link) => [link.textContent?.trim(), link.getAttribute("href")]);
 
 afterEach(() => {
   cleanup();
+  resetAiVerifiedSeen();
   vi.unstubAllGlobals();
   localStorage.clear();
   location.hash = "";
@@ -76,7 +81,7 @@ describe("admin checklist (AC1, AC2)", () => {
     expect(await screen.findByRole("heading", CHECKLIST)).toBeTruthy();
     expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeTruthy();
     expect(await screen.findByText("Create a project")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Go to Projects" }).getAttribute("href")).toBe("#/projects");
+    expect(screen.getByRole("link", { name: "Open Projects" }).getAttribute("href")).toBe("#/projects");
     expect(screen.queryByText(/No project yet/)).toBeNull();
     expect(calls.filter((call) => /\/projects\/[^/]+\//.test(call))).toEqual([]);
   });
@@ -96,27 +101,41 @@ describe("admin checklist (AC1, AC2)", () => {
     const attention = await screen.findByRole("heading", { name: "Needs attention" });
     expect(heading.compareDocumentPosition(attention) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // The dashboard's suite count feeds step 5.
-    await waitFor(() => expect(within(heading.closest("section")!).getAllByRole("listitem")).toHaveLength(6));
+    await waitFor(() => expect(within(heading.closest("section")!).getAllByRole("listitem")).toHaveLength(11));
     const suiteStep = within(heading.closest("section")!).getAllByRole("listitem").find((li) => within(li).queryByText("Add a suite"))!;
     expect(within(suiteStep).getByText("Done")).toBeTruthy();
   });
 });
 
-describe("no checklist and no admin-only request for anyone else (AC13, AC12)", () => {
+describe("who gets the panel and what it reads (AC13, AC12, superseded by TB-057 criteria 15 to 18)", () => {
+  const LEAD = ALL.filter((p) => p !== "members.manage");
+  const MEMBER = ["cases.write", "runs.start", "suites.manage"];
   const accounts: Array<[string, Account]> = [
-    ["Lead", { kind: "hosted", user: user("lead"), permissions: ALL.filter((p) => p !== "members.manage") }],
-    ["Member", { kind: "hosted", user: user("member"), permissions: ["cases.write", "runs.start", "suites.manage"] }],
     ["Viewer", { kind: "hosted", user: user("viewer"), permissions: [] }],
     ["external account", { kind: "hosted", user: user("client", { kind: "external", expiresAt: "2099-01-01" }), permissions: [] }],
   ];
 
-  it.each(accounts)("AC13: %s gets no checklist and no request to /users, /repositories or /ingest-tokens", async (_name, account) => {
+  it.each(accounts)("AC13: %s gets no panel and no request to /users, /repositories, /documents, /ingest-tokens or the providers", async (_name, account) => {
     const calls = stubServer(account, dashboard([SUITE]));
     renderOverview();
     await screen.findByRole("heading", { name: "Needs attention" });
     expect(screen.queryByRole("heading", CHECKLIST)).toBeNull();
     expect(screen.queryByText("Create a CI upload token")).toBeNull();
-    expect(calls.filter((call) => /\/users$|\/repositories$|\/ingest-tokens$/.test(call))).toEqual([]);
+    expect(calls.filter((call) => /\/users$|\/repositories$|\/documents$|\/ingest-tokens$|agent\/providers/.test(call))).toEqual([]);
+  });
+
+  it.each([
+    ["Lead", LEAD, true],
+    ["Member", MEMBER, false],
+  ] as const)("AC13: a %s now has a panel; /users is never asked and /ingest-tokens only with integrations.manage", async (_name, permissions, tokens) => {
+    const calls = stubServer({ kind: "hosted", user: user("someone"), permissions: [...permissions] }, dashboard([SUITE]));
+    renderOverview();
+    const heading = await screen.findByRole("heading", CHECKLIST);
+    await waitFor(() => expect(within(heading.closest("section")!).getAllByRole("listitem").length).toBeGreaterThan(0));
+    expect(within(heading.closest("section")!).queryByText("Add accounts and roles")).toBeNull();
+    expect(calls.filter((call) => /\/users$/.test(call))).toEqual([]);
+    expect(calls.filter((call) => /\/ingest-tokens$/.test(call))).toHaveLength(tokens ? 1 : 0);
+    expect(calls.filter((call) => /agent\/providers/.test(call))).toEqual([]);
   });
 
   it("AC13: a non-admin with no project keeps the NoProject sentence, no checklist, no link, no admin request", async () => {
@@ -205,15 +224,16 @@ describe("the no-runs block by role (AC9, AC10, AC11)", () => {
   });
 });
 
-describe("local mode is unchanged (AC22)", () => {
-  it("with a suite and no runs: today's sentence, the primary in the block and the header link, no checklist, no admin request", async () => {
+describe("local mode keeps its pages and gains the panel (AC22, TB-057)", () => {
+  it("with a suite and no runs: today's sentence, the primary in the block and the header link, the panel, no /users and no /ingest-tokens, one AI engine read", async () => {
     const calls = stubServer({ kind: "local" }, dashboard([SUITE]));
     renderOverview();
     await screen.findByText("No runs yet. Run Unit to set a baseline.");
     expect(links(onboarding("No runs yet. Run Unit to set a baseline."))).toEqual([["Run suites", "#/run"]]);
     expect(screen.getAllByRole("link", { name: "Run suites" })).toHaveLength(2);
-    expect(screen.queryByRole("heading", CHECKLIST)).toBeNull();
-    expect(calls.filter((call) => /\/users$|\/repositories$|\/ingest-tokens$|\/environments$/.test(call))).toEqual([]);
+    expect(await screen.findByRole("heading", CHECKLIST)).toBeTruthy();
+    await waitFor(() => expect(calls.filter((call) => /agent\/providers/.test(call))).toHaveLength(1));
+    expect(calls.filter((call) => /\/users$|\/ingest-tokens$/.test(call))).toEqual([]);
   });
 
   it("with no suite: today's sentence and 'Add a suite'", async () => {
@@ -223,12 +243,13 @@ describe("local mode is unchanged (AC22)", () => {
     expect(links(onboarding("No suites yet. Add one to run tests from Test Bench."))).toEqual([["Add a suite", "#/run"]]);
   });
 
-  it("with no project: the NoProject block with 'Go to Projects', no checklist", async () => {
+  it("with no project: the NoProject block with 'Go to Projects', and the panel with 'Try the sample project'", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => reply(200, url.endsWith("/me") ? { mode: "local", user: null, projects: null, permissions: [] } : [])));
     renderOverview();
     expect(await screen.findByText("No project yet. Create one on Projects to start testing.")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Go to Projects" })).toBeTruthy();
-    expect(screen.queryByRole("heading", CHECKLIST)).toBeNull();
+    expect(await screen.findByRole("heading", CHECKLIST)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Try the sample project" })).toHaveLength(1);
   });
 });
 
@@ -236,7 +257,7 @@ const Q = "22222222-2222-4222-8222-222222222222";
 const PROJECT_B = { ...PROJECT, id: Q, name: "Blog" };
 const checklist = () => screen.getByRole("heading", CHECKLIST).closest("section")!;
 const stepsIn = (root: HTMLElement) => within(root).queryAllByRole("listitem");
-const projectSteps = /^(Connect the repository|Add an environment|Add a suite|Create a CI upload token)$/;
+const projectSteps = /^(Add a repository|Add an environment|Add a suite|Create a CI upload token)$/;
 const projectStepsDone = (root: HTMLElement) => stepsIn(root).filter((li) => within(li).queryByText(projectSteps) && within(li).queryByText("Done"));
 
 describe("checklist follows the chosen project and survives failed reads (fix round 1)", () => {
@@ -262,12 +283,15 @@ describe("checklist follows the chosen project and survives failed reads (fix ro
           if (path.endsWith("/repositories")) return reply(200, ready.repositories);
           if (path.endsWith("/environments")) return reply(200, ready.environments);
           if (path.endsWith("/ingest-tokens")) return reply(200, ready.tokens);
+          return reply(200, []);
         }
         if (path.startsWith(`/projects/${Q}/`)) {
           if (path.endsWith("/repositories")) return later(() => reply(500, { error: "internal" }));
           if (path.endsWith("/dashboard")) return later(() => reply(200, dashboard([])));
           return later(() => reply(200, []));
         }
+        if (path === "/runs") return reply(200, { total: 0, items: [] });
+        if (path === "/agent/providers") return reply(200, []);
         return reply(200, {});
       }),
     );
@@ -289,19 +313,18 @@ describe("checklist follows the chosen project and survives failed reads (fix ro
     expect(projectStepsDone(checklist())).toHaveLength(0);
     expect(screen.queryByText(/1 suite/)).toBeNull();
     expect(screen.queryByText("Unit")).toBeNull();
-    expect(screen.queryByText("4 of 6 done")).toBeNull();
+    expect(screen.queryByText(/^5 of 10 done/)).toBeNull();
 
-    // B's answers arrive; the repositories read failed.
-    await waitFor(() => expect(waiting.length).toBe(4));
+    // B's answers arrive: the dashboard and the project reads of the panel (environments, repositories, cases, documents, cycles, CI tokens).
+    await waitFor(() => expect(waiting.length).toBe(7));
     waiting.forEach((release) => release());
-    const alert = await within(checklist()).findByRole("alert");
-    expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
-    const steps = stepsIn(checklist());
-    expect(steps).toHaveLength(6);
-    const repositoryStep = steps.find((li) => within(li).queryByText("Connect the repository"))!;
-    expect(within(repositoryStep).getByText("To do")).toBeTruthy();
+    await waitFor(() => expect(stepsIn(checklist())).toHaveLength(11));
+    const repositoryStep = stepsIn(checklist()).find((li) => within(li).queryByText("Add a repository"))!;
+    // The failed repositories read is on its own item, with its own Retry; there is no shared error block.
+    await waitFor(() => expect(within(repositoryStep).getByText("Could not check")).toBeTruthy());
+    expect(within(repositoryStep).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(within(repositoryStep).queryByText("Done")).toBeNull();
-    expect(alert.compareDocumentPosition(within(checklist()).getByRole("list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(checklist()).queryByRole("alert")).toBeNull();
     expect(projectStepsDone(checklist())).toHaveLength(0);
     expect(screen.queryByText(/1 suite/)).toBeNull();
     expect(screen.getByText(/Blog · 0 suites/)).toBeTruthy();
@@ -309,7 +332,7 @@ describe("checklist follows the chosen project and survives failed reads (fix ro
 });
 
 describe("a failed read never leaves the checklist or Overview spinning (fix round 1)", () => {
-  it("TB-002: the dashboard read fails on first load: the checklist shows its steps, the suite step is To do, no Loading inside it", async () => {
+  it("TB-002: the dashboard read fails on first load: the checklist shows its steps, the suite step says Could not check with its own Retry (M4: never To do), no Loading inside it", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
@@ -322,10 +345,12 @@ describe("a failed read never leaves the checklist or Overview spinning (fix rou
       }),
     );
     renderOverview();
-    await waitFor(() => expect(stepsIn(checklist())).toHaveLength(6));
+    await waitFor(() => expect(stepsIn(checklist())).toHaveLength(11));
     expect(within(checklist()).queryByRole("status")).toBeNull();
     const suiteStep = stepsIn(checklist()).find((li) => within(li).queryByText("Add a suite"))!;
-    expect(within(suiteStep).getByText("To do")).toBeTruthy();
+    expect(within(suiteStep).getByText("Could not check")).toBeTruthy();
+    expect(within(suiteStep).queryByText("To do")).toBeNull();
+    expect(within(suiteStep).getByRole("button", { name: "Retry" })).toBeTruthy();
     // The dashboard's own error is shown, with Retry.
     expect(screen.getAllByRole("alert").some((alert) => within(alert).queryByRole("button", { name: "Retry" }))).toBe(true);
   });

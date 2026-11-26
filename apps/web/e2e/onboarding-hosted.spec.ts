@@ -6,14 +6,23 @@ import { expect, test, type Browser, type Page } from "@playwright/test";
 import { type FakeLauncher, startFakeLauncher } from "./fake-launcher";
 import { axe, caller } from "./helpers";
 
-// TB-002 on its own hosted server with a fresh data directory. The tests run in order: the first ones see an
-// untouched instance, later ones add data through the API, so the checklist moves from 0 of 6 to all done.
+// TB-002 on its own hosted server with a fresh data directory, moved to TB-057's "Getting started" panel (eleven items for the
+// admin, "N of 10", the collapse after "Run it once") and extended with the hosted criteria 14 to 16, 19 and 36. The tests run in
+// order: the first ones see an untouched instance, later ones add data through the API, so the panel moves from 0 of 10 to collapsed.
 const PORT = 4401;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const TEMPORARY = "onboarding temporary password";
 const OWN = "onboarding own password";
-const TITLES = ["Add accounts and roles", "Create a project", "Connect the repository", "Add an environment", "Add a suite", "Create a CI upload token"];
-const LINKS = ["Open Settings", "Go to Projects", "Open Repositories", "Open Environments", "Open Run suites", "Open Integrations"];
+const TITLES = [
+  "Create a project", "Add an environment", "Add a repository", "Add a suite", "Run it once", "Write a case by hand", "Load a requirements document", "Run a manual cycle",
+  "Add accounts and roles", "Create a CI upload token", "Verify an AI engine",
+];
+const LINKS = [
+  "Open Projects", "Open Environments", "Open Repositories", "Open Run suites", "Start a run", "Open Test cases", "Open Requirement documents", "Open Manual QC",
+  "Open Settings", "Open Integrations", "Open AI workbench",
+];
+const MEMBER_TITLES = ["Run it once", "Write a case by hand", "Load a requirements document", "Run a manual cycle"];
+const JUNIT = '<testsuite><testcase name="L01 sign in" time="2"/><testcase name="L02 sign out"/></testsuite>';
 
 test.describe.configure({ mode: "serial" });
 
@@ -94,7 +103,9 @@ const overview = async (page: Page) => {
   await expect(page.locator("main h1:visible")).toHaveText("Overview");
 };
 
-const checklist = (page: Page) => page.locator("main section").filter({ has: page.getByRole("heading", { level: 2, name: "Set up this instance" }) });
+const main = (page: Page) => page.locator("main");
+const panelHeading = (page: Page) => page.getByRole("heading", { level: 2, name: /^Getting started/ });
+const checklist = (page: Page) => page.locator("main section").filter({ has: panelHeading(page) });
 const steps = (page: Page) => checklist(page).getByRole("listitem");
 
 /** Presses Tab from the top of the page until every named link has had the focus (or 80 presses). */
@@ -109,78 +120,91 @@ async function tabReaches(page: Page, names: string[]) {
   expect([...seen].sort()).toEqual([...names].sort());
 }
 
-/** Lead, Viewer and an external account on the project, plus an account with no project. Once; not part of the first checks. */
+/** Lead, Member, Viewer, a suites-only role and an external account on the project, plus an account with no project. Once; not part of the first checks. */
 async function accounts() {
   if (accountsReady) return;
   const week = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
-  for (const username of ["lead.one", "viewer.one", "loner"]) await call("POST", "/users", { username, password: TEMPORARY });
+  for (const username of ["lead.one", "member.one", "suite.only", "viewer.one", "loner"]) await call("POST", "/users", { username, password: TEMPORARY });
   await call("POST", "/users", { username: "client.qa", password: TEMPORARY, kind: "external", expiresAt: week });
-  for (const [username, roleId] of [["lead.one", "lead"], ["viewer.one", "viewer"], ["client.qa", "viewer"]]) await call("PUT", `/projects/${project}/members`, { username, roleId });
+  const suitesOnly = (await call("POST", "/roles", { name: "Suites only", permissions: ["suites.manage"] })) as { id: string };
+  for (const [username, roleId] of [["lead.one", "lead"], ["member.one", "member"], ["suite.only", suitesOnly.id], ["viewer.one", "viewer"], ["client.qa", "viewer"]])
+    await call("PUT", `/projects/${project}/members`, { username, roleId });
   accountsReady = true;
 }
 
-test("AC1, AC24: a fresh instance shows the checklist to the admin: 0 of 6, 'Create a project' with a link to Projects, axe clean, links reachable by Tab", async ({ browser }) => {
+test("AC1, AC14, AC24, AC36: a fresh instance shows the panel to the admin: 0 of 10, 'Create a project' with a link to Projects and 'Open Settings' on accounts and no link on the items that need a project, axe clean, no sample button", async ({ browser }) => {
   const page = await as(browser, "admin");
   await go(page, "overview");
   const panel = checklist(page);
-  await expect(page.getByRole("heading", { level: 2, name: "Set up this instance" })).toBeVisible();
-  await expect(panel.getByText("0 of 6 done")).toBeVisible();
-  await expect(steps(page)).toHaveCount(6);
-  await expect(steps(page).nth(1)).toContainText("Create a project");
-  await expect(steps(page).nth(1).getByRole("link", { name: "Go to Projects" })).toHaveAttribute("href", "#/projects");
+  await expect(page.getByRole("heading", { level: 2, name: "Getting started", exact: true })).toBeVisible();
+  await expect(panel.getByText("0 of 10 done")).toBeVisible();
+  await expect(steps(page)).toHaveCount(11);
+  await expect(steps(page).nth(0)).toContainText("Create a project");
+  await expect(steps(page).nth(0).getByRole("link", { name: "Open Projects" })).toHaveAttribute("href", "#/projects");
+  await expect(steps(page).nth(8).getByRole("link", { name: "Open Settings" })).toHaveAttribute("href", "#/settings");
+  for (const index of [1, 2, 3, 4, 5, 6, 7, 9, 10]) await expect(steps(page).nth(index).getByRole("link"), TITLES[index]).toHaveCount(0);
   await expect(page.locator("main").getByText(/No project yet/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Try the sample project" })).toHaveCount(0);
   await axe(page);
-  await tabReaches(page, ["Open Settings", "Go to Projects"]);
+  await tabReaches(page, ["Open Projects", "Open Settings"]);
   await page.context().close();
 });
 
-test("AC2, AC3, AC24: with a project the six steps are listed in order, 'Create a project' is done, every link is reachable by Tab", async ({ browser }) => {
+test("AC2, AC3, AC14, AC24: with a project the eleven items are listed in order, 'Create a project' is done, 'Next' is on 'Add an environment', every link is reachable by Tab", async ({ browser }) => {
   project = ((await call("POST", "/projects", { name: "Shop" })) as { id: string }).id;
   const page = await as(browser, "admin");
   await overview(page);
-  await expect(steps(page)).toHaveCount(6);
+  await expect(steps(page)).toHaveCount(11);
   for (const [index, title] of TITLES.entries()) await expect(steps(page).nth(index), title).toContainText(title);
-  await expect(steps(page).nth(1)).toContainText("Done");
-  await expect(steps(page).nth(0)).toContainText("To do");
+  await expect(steps(page).nth(0)).toContainText("Done");
+  await expect(steps(page).nth(1)).toContainText("To do");
+  await expect(steps(page).nth(1)).toContainText("Next");
   await expect(steps(page).nth(2)).toContainText("To do");
-  await expect(checklist(page).getByText("1 of 6 done")).toBeVisible();
+  await expect(steps(page).nth(10)).toContainText("Optional");
+  await expect(checklist(page).getByText("1 of 10 done")).toBeVisible();
   for (const [index, name] of LINKS.entries()) await expect(steps(page).nth(index).getByRole("link", { name }), name).toBeVisible();
   await axe(page);
   await tabReaches(page, LINKS);
   await page.context().close();
 });
 
-test("AC6: each link lands on its page and tab", async ({ browser }) => {
+test("AC6, AC8: each link lands on a page with its own heading, and a tab link on that tab; none falls back to Overview", async ({ browser }) => {
   const page = await as(browser, "admin");
   await overview(page);
   const open = async (name: string) => {
     await go(page, "overview");
-    await steps(page).getByRole("link", { name }).click();
+    await steps(page).getByRole("link", { name, exact: true }).click();
   };
-  await open("Open Settings");
-  await expect(page).toHaveURL(`${ORIGIN}/#/settings`);
-  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-  await open("Go to Projects");
-  await expect(page).toHaveURL(`${ORIGIN}/#/projects`);
-  await expect(page.getByRole("heading", { level: 1, name: "Projects" })).toBeVisible();
+  for (const [link, hash, heading] of [
+    ["Open Settings", "settings", "Settings"],
+    ["Open Projects", "projects", "Projects"],
+    ["Open Run suites", "run", "Run suites"],
+    ["Start a run", "run", "Run suites"],
+    ["Open Test cases", "cases", "Test cases"],
+    ["Open Requirement documents", "documents", "Requirement documents"],
+    ["Open Manual QC", "manual", "Manual QC"],
+    ["Open AI workbench", "ai/new", "AI workbench"],
+  ] as const) {
+    await open(link);
+    await expect(page, link).toHaveURL(`${ORIGIN}/#/${hash}`);
+    await expect(page.getByRole("heading", { level: 1, name: heading, exact: true }), link).toBeVisible();
+  }
   for (const [link, tab] of [["Open Repositories", "Repositories"], ["Open Environments", "Environments"], ["Open Integrations", "Integrations"]]) {
     await open(link!);
     await expect(page).toHaveURL(new RegExp(`/#/projects/${project}\\?tab=${tab!.toLowerCase()}$`));
     await expect(page.getByRole("tab", { name: tab!, selected: true })).toBeVisible();
   }
-  await open("Open Run suites");
-  await expect(page).toHaveURL(`${ORIGIN}/#/run`);
-  await expect(page.getByRole("heading", { level: 1, name: "Run suites" })).toBeVisible();
   await page.context().close();
 });
 
-test("AC3, AC7: each step turns done from its data; all six collapse to one line that opens, closes and is collapsed again after a reload", async ({ browser }) => {
+test("AC3, AC7, AC12: each item turns done from its data; after 'Run it once' the panel is one line that opens, closes and is collapsed again after a reload", async ({ browser }) => {
   const page = await as(browser, "admin");
   const state = async (index: number, text: "Done" | "To do") => expect(steps(page).nth(index)).toContainText(text);
 
   await call("POST", "/users", { username: "helper", password: TEMPORARY });
   await overview(page);
   await state(0, "Done");
+  await state(8, "Done");
 
   // TB-003 AC73: a location under /data/repos is not enough; the runner service must see the folder.
   const repository = (await call("POST", `/projects/${project}/repositories`, { name: "web", location: "/data/repos/web" })) as { id: string };
@@ -197,35 +221,50 @@ test("AC3, AC7: each step turns done from its data; all six collapse to one line
   await overview(page);
   await state(2, "Done");
 
-  await state(3, "To do");
+  await state(1, "To do");
   await call("POST", `/projects/${project}/environments`, { name: "staging", baseUrl: "https://staging.example.test", allowedOrigins: [] });
+  await overview(page);
+  await state(1, "Done");
+
+  await state(3, "To do");
+  await call("POST", `/projects/${project}/suites`, { name: "Unit", kind: "vitest", repositoryId: repository.id });
   await overview(page);
   await state(3, "Done");
 
-  await state(4, "To do");
-  await call("POST", `/projects/${project}/suites`, { name: "Unit", kind: "vitest", repositoryId: repository.id });
-  await overview(page);
-  await state(4, "Done");
-
-  await state(5, "To do");
+  await state(9, "To do");
   await call("POST", `/projects/${project}/ingest-tokens`, { name: "CI" });
   await overview(page);
+  await state(9, "Done");
+  // Still open: "Run it once" is to do, whatever else is done; there is no Show steps.
+  await state(4, "To do");
+  await expect(page.getByRole("button", { name: "Show steps" })).toHaveCount(0);
 
+  // A second project gets a finished run (the CI upload path), a case and a cycle, so the first project keeps its empty runs for the tests below.
+  const second = ((await call("POST", "/projects", { name: "Done once" })) as { id: string }).id;
+  const { token } = (await call("POST", `/projects/${second}/ingest-tokens`, { name: "CI" })) as { token: string };
+  await call("POST", `/projects/${second}/cases`, { key: "ONB-1", title: "Onboarding case", status: "ready", steps: [{ action: "Open", expected: "Opens" }] });
+  await call("POST", `/projects/${second}/cycles`, { name: "Round", filter: {} });
+  const upload = await fetch(`${ORIGIN}/api/v1/ingest?label=Pipeline`, { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/octet-stream" }, body: JUNIT });
+  expect(upload.status).toBe(201);
+  await page.evaluate((id) => localStorage.setItem("test-bench-project", id), second);
+  await overview(page);
+  // Done: the project, the run, the case, the cycle, the accounts (helper) and the token: one line "Getting started: 6 of 10 done".
+  const collapsed = page.getByRole("heading", { level: 2, name: "Getting started: 6 of 10 done" });
+  await expect(collapsed).toBeVisible();
   const panel = checklist(page);
-  await expect(panel.getByText("6 of 6 done")).toBeVisible();
-  await expect(panel.getByText("Every step is done.")).toBeVisible();
   await expect(steps(page)).toHaveCount(0);
   const show = panel.getByRole("button", { name: "Show steps" });
   await expect(show).toHaveAttribute("aria-expanded", "false");
   await show.click();
-  await expect(steps(page)).toHaveCount(6);
+  await expect(steps(page)).toHaveCount(11);
+  await state(4, "Done");
   const hide = panel.getByRole("button", { name: "Hide steps" });
   await expect(hide).toHaveAttribute("aria-expanded", "true");
+  await axe(page);
   await hide.click();
   await expect(steps(page)).toHaveCount(0);
-  await show.click();
-  await expect(steps(page)).toHaveCount(6);
-  await axe(page);
+  await panel.getByRole("button", { name: "Show steps" }).click();
+  await expect(steps(page)).toHaveCount(11);
 
   await page.reload();
   await expect(checklist(page).getByRole("button", { name: "Show steps" })).toBeVisible();
@@ -269,7 +308,7 @@ for (const username of ["viewer.one", "client.qa"])
     await go(page, "overview");
     const main = page.locator("main");
     await expect(main.getByText("No runs yet. Runs are started by someone with permission to run suites.")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Set up this instance" })).toHaveCount(0);
+    await expect(panelHeading(page)).toHaveCount(0);
     await expect(main.getByRole("link", { name: /Run suites/ })).toHaveCount(0);
     await expect(main.getByRole("button", { name: /Run suites/ })).toHaveCount(0);
     await expect(main.getByRole("link", { name: "Run history" })).toHaveAttribute("href", "#/history");
@@ -282,7 +321,9 @@ for (const username of ["viewer.one", "client.qa"])
     await page.context().close();
   });
 
-test("AC13: Lead, Viewer, an external account and an account with no project ask for no admin-only data from Overview", async ({ browser }) => {
+// TB-002 AC13 kept: no /users for a non-admin, /ingest-tokens only with integrations.manage, nothing for an external account.
+// Superseded by TB-057: a Lead and a Member now have a panel (and its reads); a Viewer, an external account and an account with no project do not.
+test("AC13, AC17, AC18: a Viewer, an external account and an account with no project get no panel and ask for no panel data; a Lead asks for the CI tokens and never /users", async ({ browser }) => {
   await accounts();
   for (const username of ["lead.one", "viewer.one", "client.qa", "loner"]) {
     const requests: string[] = [];
@@ -292,12 +333,88 @@ test("AC13: Lead, Viewer, an external account and an account with no project ask
     // Wait for what the account's Overview ends up showing, so the page's requests have been sent.
     if (username === "loner") await expect(main.getByText("No project yet. Ask an admin to add you to one.")).toBeVisible();
     else await expect(main.getByRole("heading", { name: "Needs attention" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Set up this instance" })).toHaveCount(0);
+    if (username === "lead.one") {
+      await expect(panelHeading(page)).toBeVisible();
+      await expect(steps(page)).toHaveCount(8);
+      await expect(steps(page).filter({ hasText: "Add accounts and roles" })).toHaveCount(0);
+      await expect.poll(() => requests.filter((request) => /\/ingest-tokens$/.test(request)).length, { timeout: 10_000, message: "the Lead panel asks for the CI tokens (the page mounts again when the address changes from / to #/overview, so twice is fine)" }).toBeGreaterThanOrEqual(1);
+    } else {
+      await expect(panelHeading(page)).toHaveCount(0);
+      expect(requests.filter((request) => /\/ingest-tokens$/.test(request)), username + " ingest-tokens").toEqual([]);
+    }
     expect(requests.filter((request) => /\/api\/v1\/users$/.test(request)), username + " users").toEqual([]);
-    expect(requests.filter((request) => /\/ingest-tokens$/.test(request)), username + " ingest-tokens").toEqual([]);
-    if (username === "client.qa") expect(requests.filter((request) => /\/repositories$/.test(request)), username + " repositories").toEqual([]);
+    if (username !== "lead.one") expect(requests.filter((request) => /\/(repositories|documents)$|agent\/providers/.test(request)), username + " repositories, documents, providers").toEqual([]);
     await page.context().close();
   }
+});
+
+test("AC15: a Member with the default role sees only 'Run it once', 'Write a case by hand', 'Load a requirements document' and 'Run a manual cycle'", async ({ browser }) => {
+  await accounts();
+  const page = await as(browser, "member.one");
+  await go(page, "overview");
+  await expect(panelHeading(page)).toBeVisible();
+  await expect(steps(page)).toHaveCount(4);
+  for (const [index, title] of MEMBER_TITLES.entries()) await expect(steps(page).nth(index), title).toContainText(title);
+  await expect(main(page).getByRole("link", { name: /^Open (Environments|Repositories|Integrations|Settings)$/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Try the sample project" })).toHaveCount(0);
+  await axe(page);
+  await page.context().close();
+});
+
+test("AC16: an account whose custom role holds only suites.manage sees only 'Add a suite'", async ({ browser }) => {
+  await accounts();
+  const page = await as(browser, "suite.only");
+  await go(page, "overview");
+  await expect(panelHeading(page)).toBeVisible();
+  // The project already has a suite, so the one counted item is done and the panel is the collapsed line (criterion 12): open it.
+  await expect(page.getByRole("heading", { level: 2, name: "Getting started: 1 of 1 done" })).toBeVisible();
+  await checklist(page).getByRole("button", { name: "Show steps" }).click();
+  await expect(steps(page)).toHaveCount(1);
+  await expect(steps(page).first()).toContainText("Add a suite");
+  await page.context().close();
+});
+
+test("AC19: two accounts in one browser: the first hides the panel, the second signs in and still sees it, and the first still has it hidden", async ({ browser }) => {
+  await accounts();
+  const page = await as(browser, "member.one");
+  await go(page, "overview");
+  await expect(panelHeading(page)).toBeVisible();
+  await checklist(page).getByRole("button", { name: "Hide", exact: true }).click();
+  await expect(panelHeading(page)).toHaveCount(0);
+  expect(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("test-bench-start")).length)).toBe(1);
+  expect(await page.evaluate(() => localStorage.getItem("test-bench-start")), "the local key is not used on a hosted instance").toBeNull();
+
+  // The same browser (same storage): another account signs in.
+  await page.context().clearCookies();
+  await signIn(page, "suite.only", OWN);
+  await expect(page.getByRole("button", { name: /^Project:/ })).toBeVisible();
+  await go(page, "overview");
+  await expect(panelHeading(page)).toBeVisible();
+  await checklist(page).getByRole("button", { name: "Show steps" }).click();
+  await expect(steps(page)).toHaveCount(1);
+
+  await page.context().clearCookies();
+  await signIn(page, "member.one", OWN);
+  await expect(page.getByRole("button", { name: /^Project:/ })).toBeVisible();
+  await go(page, "overview");
+  await expect(page.getByRole("heading", { level: 2, name: "Needs attention" })).toBeVisible();
+  await expect(panelHeading(page)).toHaveCount(0);
+  await page.context().close();
+});
+
+test("AC36: hosted: POST /api/v1/sample-project answers 404 for an admin and for a Member, and no page offers the sample button", async ({ browser }) => {
+  await accounts();
+  const post = (page: Page) => page.evaluate(async () => (await fetch("/api/v1/sample-project", { method: "POST" })).status);
+  expect(await post(admin)).toBe(404);
+  const page = await as(browser, "member.one");
+  expect(await post(page)).toBe(404);
+  await go(page, "help");
+  await expect(page.getByRole("heading", { level: 1, name: "Help" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try the sample project" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 2, name: "Sample project" })).toHaveCount(0);
+  await page.context().close();
+  const projects = (await call("GET", "/projects")) as Array<{ name: string; sample?: boolean }>;
+  expect(projects.filter((item) => item.sample || /^Sample project/.test(item.name))).toEqual([]);
 });
 
 test("AC8: an account with no project gets the sentence and no link or button in the block", async ({ browser }) => {

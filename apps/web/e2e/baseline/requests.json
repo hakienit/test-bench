@@ -1,6 +1,7 @@
 {
   "no project": {
     "overview": [
+      "GET /api/v1/agent/providers",
       "GET /api/v1/live",
       "GET /api/v1/me",
       "GET /api/v1/projects"
@@ -96,11 +97,18 @@
   },
   "with project": {
     "overview": [
+      "GET /api/v1/agent/providers",
       "GET /api/v1/live",
       "GET /api/v1/me",
       "GET /api/v1/projects",
+      "GET /api/v1/projects/:id/cases",
+      "GET /api/v1/projects/:id/cycles",
       "GET /api/v1/projects/:id/dashboard",
-      "GET /api/v1/projects/:id/summary"
+      "GET /api/v1/projects/:id/documents",
+      "GET /api/v1/projects/:id/environments",
+      "GET /api/v1/projects/:id/repositories",
+      "GET /api/v1/projects/:id/summary",
+      "GET /api/v1/runs"
     ],
     "run": [
       "GET /api/v1/live",

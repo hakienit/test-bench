@@ -5,6 +5,8 @@ export interface Project {
   description: string;
   createdAt: string;
   updatedAt: string;
+  /** Local mode only: this is the demo project made by "Try the sample project" (TB-057). */
+  sample?: boolean;
 }
 
 export interface Environment {
@@ -175,6 +177,8 @@ export const api = {
   setSecret: (id: string, input: Input) => request<SecretInfo>("PUT", `/projects/${id}/secrets`, input),
   deleteSecret: (id: string) => request<void>("DELETE", `/secrets/${id}`),
   audit: () => request<AuditEntry[]>("GET", "/audit?limit=200"),
+  /** Local only (a hosted server answers 404): 201 when created, 200 with the same id when it already exists. */
+  sampleProject: () => request<{ id: string }>("POST", "/sample-project"),
   /** The newest finished run's numbered steps for a case; `result` is null when no run has recorded any. */
   caseAutomated: (caseId: string) => request<{ result: AutomatedResult | null }>("GET", `/cases/${caseId}/automated`),
 };

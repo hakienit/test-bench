@@ -41,7 +41,8 @@ export function executive(kind: ReportKind, d: ReportData, f: Facts) {
       kpi("Pass rate", pctText(f.passed, f.total), `${f.passed.toLocaleString("en")} of ${f.total.toLocaleString("en")} executions`) +
       kpi("Runs", f.done.length, `${f.done.filter((r) => r.failed).length} with failures`) +
       kpi("Failing cases", d.failures.length, `${f.untracked.length} without defect or quarantine`) +
-      kpi("Manual QC", d.manual ? pctText(f.manualDone, f.manualTotal) : "—", d.manual ? `${f.manualDone} of ${f.manualTotal} cases` : "no cycle");
+      kpi("Manual QC executed", d.manual ? pctText(f.manualDone, f.manualTotal) : "—", d.manual ? `${f.manualDone} of ${f.manualTotal} cases · ${d.manual.counts.failed ? d.manual.counts.failed + " failed" : "none failed"}` : "no cycle");
+    if (kind === "summary") body += `<p class="muted">${esc(f.reqLine)}</p>`;
     const outcome: Part[] = [
       { label: "Passed", value: f.passed - sum(f.done, (r) => r.flaky), color: COLOR.passed },
       { label: "Failed", value: sum(f.done, (r) => r.failed), color: COLOR.failed },

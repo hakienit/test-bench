@@ -302,7 +302,9 @@ test.describe("keys and flow", () => {
     await expect(mark(page, 1, "F")).toBeChecked();
     await expect(dialog(page)).toHaveCount(0);
     await expect(defect(page)).toBeFocused();
-    await expect(page.getByText("No tracker configured: type a defect key")).toBeVisible();
+    // Local mode: the link to the project's Integrations tab is there (TB-067 criterion 58).
+    await expect(page.getByText("No issue tracker is set up for this project.")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Integrations tab" })).toHaveAttribute("href", `#/projects/${seeded.project}?tab=integrations`);
   });
 
   test("AC17: a failing tracker shows the error in the dialog, saves nothing and keeps the marks", async ({ page }) => {

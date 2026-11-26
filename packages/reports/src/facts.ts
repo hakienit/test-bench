@@ -36,6 +36,7 @@ export function facts(d: ReportData) {
   const manualTotal = d.manual ? Object.values(d.manual.counts).reduce((a, b) => a + b, 0) : 0;
   const manualDone = d.manual ? manualTotal - d.manual.counts.untested : 0;
   const reqCovered = d.requirements.filter((r) => r.cases > 0).length;
+  const reqLine = `Requirements covered: ${d.requirements.length ? `${reqCovered} of ${d.requirements.length}` : "none loaded"}`;
   const criteria: Criterion[] = [
     { name: "Every suite ran in the period", target: "100%", actual: d.suites.length ? `${d.suites.length - unrun.length}/${d.suites.length}` : "no suites", met: d.suites.length ? !unrun.length : null },
     { name: "Pass rate of the latest run of each suite", target: "≥ 98%", actual: pctText(latestPassed, latestTotal), met: latestTotal ? latestPassed / latestTotal >= 0.98 : null },
@@ -47,7 +48,7 @@ export function facts(d: ReportData) {
   ];
   const failedCriteria = criteria.filter((c) => c.met === false);
   const verdict: Verdict = failedCriteria.length ? "no-go" : criteria.some((c) => c.met === null) ? "conditional" : "go";
-  return { done, passed, total, daily, latest, latestPassed, latestTotal, blocking, unrun, untracked, manualTotal, manualDone, criteria, failedCriteria, verdict, reqCovered };
+  return { done, passed, total, daily, latest, latestPassed, latestTotal, blocking, unrun, untracked, manualTotal, manualDone, criteria, failedCriteria, verdict, reqCovered, reqLine };
 }
 
 export type Facts = ReturnType<typeof facts>;

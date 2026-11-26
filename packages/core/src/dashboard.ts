@@ -204,12 +204,23 @@ export function projectDashboard(db: Db, projectId: string) {
   const recent = db
     .prepare("SELECT id, label, status, total, passed, failed, created_at AS createdAt FROM runs WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 5")
     .all(projectId) as Row[];
+  // Covered follows traceability(): a requirement with at least one linked case, deprecated cases included.
+  const counted = db
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM requirements WHERE project_id = ?1) AS total,
+              (SELECT COUNT(DISTINCT cr.requirement_id) FROM case_requirements cr
+                 JOIN cases c ON c.id = cr.case_id JOIN requirements r ON r.id = cr.requirement_id
+                WHERE c.project_id = ?1 AND r.project_id = ?1) AS covered`,
+    )
+    .get(projectId) as { total: number; covered: number };
+  const requirements = { total: counted.total, covered: counted.covered };
   return {
     counts: {
       failed: entries.filter((entry) => entry.latest === "failed").length,
       flaky: entries.filter(isFlaky).length,
       noResult: entries.filter(neverRun).length,
     },
+    requirements,
     suites,
     attention: { total: attention.length, items: attention.slice(0, 9).map(({ rank: _rank, ...item }) => item) },
     qc,

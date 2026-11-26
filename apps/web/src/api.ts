@@ -592,6 +592,8 @@ export interface Dashboard {
   };
   qc: { cycleId: string; name: string; tester: string; total: number; counts: Record<string, number>; next: string | null } | null;
   recent: RunRow[];
+  /** Requirements with at least one linked case (the traceability rule); total 0 when none are loaded. */
+  requirements: { total: number; covered: number };
 }
 
 export interface SearchResults {

@@ -42,7 +42,7 @@ function stub(permissions: string[] | null, route: Route = () => undefined) {
       if (path === "/projects") return reply(200, [PROJECT]);
       if (path === "/projects/" + P) return reply(200, PROJECT);
       if (path === "/live") return reply(200, { active: null, queued: [] });
-      if (path === `/projects/${P}/dashboard`) return reply(200, { counts: { failed: 0, flaky: 0, noResult: 0 }, suites: [], attention: { total: 0, items: [] }, qc: null, recent: [] });
+      if (path === `/projects/${P}/dashboard`) return reply(200, { counts: { failed: 0, flaky: 0, noResult: 0 }, suites: [], attention: { total: 0, items: [] }, qc: null, recent: [], requirements: { total: 0, covered: 0 } });
       return reply(200, []);
     }),
   );
@@ -120,7 +120,7 @@ describe("C3: run history days", () => {
 
 describe("C4: no decorative glyph is read", () => {
   it("C4: Overview 'Run suites' has the plain accessible name, the icon is hidden", async () => {
-    stub(null, (path) => (path === `/projects/${P}/dashboard` ? { counts: { failed: 0, flaky: 0, noResult: 0 }, suites: [{ id: "s1", name: "Unit", kind: "vitest", last: null, history: [] }], attention: { total: 0, items: [] }, qc: null, recent: [] } : undefined));
+    stub(null, (path) => (path === `/projects/${P}/dashboard` ? { counts: { failed: 0, flaky: 0, noResult: 0 }, suites: [{ id: "s1", name: "Unit", kind: "vitest", last: null, history: [] }], attention: { total: 0, items: [] }, qc: null, recent: [], requirements: { total: 0, covered: 0 } } : undefined));
     const { container } = mount(<OverviewPage />);
     await screen.findByText("No runs yet. Run Unit to set a baseline.");
     expect((await screen.findAllByRole("link", { name: "Run suites" })).length).toBeGreaterThan(0);

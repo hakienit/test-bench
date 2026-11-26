@@ -241,7 +241,7 @@ function ProjectCycles({ projectId }: { projectId: string }) {
                 items={[{ id: "none", label: "None" }, ...(environments.data ?? []).map((env) => ({ id: env.id, label: env.name }))]}
                 defaultSelectedKey="none"
               />
-              <Select name="folder" label="Folder" items={[{ id: "all", label: "All" }, ...folders.map((id) => ({ id, label: id }))]} defaultSelectedKey="all" />
+              <Select name="folder" label="Module" items={[{ id: "all", label: "All" }, ...folders.map((id) => ({ id, label: id }))]} defaultSelectedKey="all" />
               <Select name="tag" label="Tag" items={[{ id: "all", label: "All" }, ...tags.map((id) => ({ id, label: id }))]} defaultSelectedKey="all" />
               <Select
                 name="priority"
@@ -1008,7 +1008,27 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                   isDisabled={closed}
                   isInvalid={!!defectError}
                   errorMessage={defectError}
-                  description={noTracker === current.caseId ? "No tracker configured: type a defect key" : undefined}
+                  description={
+                    noTracker === current.caseId ? (
+                      <>
+                        No issue tracker is set up for this project.{" "}
+                        {data && can(data.projectId, "settings.manage") && can(data.projectId, "integrations.manage") ? (
+                          <>
+                            Set it up on the project's{" "}
+                            <a
+                              href={href("projects/" + data.projectId, { tab: "integrations" })}
+                              className="rounded-sm font-bold text-accent-fg underline outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                            >
+                              Integrations tab
+                            </a>
+                            , or type a defect key.
+                          </>
+                        ) : (
+                          "Ask a Lead to set it up on the project's Integrations tab, or type a defect key."
+                        )}
+                      </>
+                    ) : undefined
+                  }
                 />
               </div>
               {data && user?.kind !== "external" && (

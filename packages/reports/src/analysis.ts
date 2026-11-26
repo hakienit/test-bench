@@ -78,6 +78,7 @@ export function analysis(kind: ReportKind, d: ReportData, f: Facts) {
     // Only the release gate gives a recommendation; the summary states the pass rate.
     headline = `${esc(d.project)}${d.release ? " " + esc(d.release) : ""} · ${kind === "gate" ? status(tone === "ok" ? "passed" : tone === "bad" ? "failed" : "flaky", word) : esc(pctText(f.passed, f.total) + " passed")}`;
     side.push(`<dl><dt>Runs</dt><dd>${f.done.length}</dd><dt>Executions</dt><dd>${f.total.toLocaleString("en")}</dd><dt>Pass rate</dt><dd>${esc(pctText(f.passed, f.total))}</dd><dt>Failed runs</dt><dd>${f.done.filter((r) => r.failed).length}</dd><dt>Failing cases</dt><dd>${d.failures.length}</dd><dt>Flaky cases</dt><dd>${d.flaky.length}</dd><dt>Defects</dt><dd>${d.defects.length}</dd></dl>`);
+    if (kind === "summary") side.push(`<div>${esc(f.reqLine)}</div>`);
     if (kind === "gate") side.push(`<h3>Exit criteria</h3>${f.criteria.map((c) => `<div style="display:flex;gap:6px;margin:4px 0"><b>${c.met === true ? "✓" : c.met === false ? "✗" : "–"}</b><span>${esc(c.name)}</span></div>`).join("")}`);
     panels.push(panel("Pass rate per day", "", trend(f.daily, "Pass rate per day")));
     const most = Math.max(1, ...f.daily.map((x) => x.runs));

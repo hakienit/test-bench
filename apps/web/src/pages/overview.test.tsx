@@ -19,7 +19,7 @@ const SUITES_ONLY = ["suites.manage"];
 const SUITE = { id: "s1", name: "Unit", kind: "vitest", last: null, history: [] };
 const RUN = { id: "RUN-20260101T000000Z-AAAAAAAA", label: "Unit", status: "passed", total: 1, passed: 1, failed: 0, createdAt: "2026-01-01T00:00:00Z" };
 const dashboard = (suites: unknown[], recent: unknown[] = []) => ({
-  counts: { failed: 0, flaky: 0, noResult: 0 }, suites, attention: { total: 0, items: [] }, qc: null, recent,
+  counts: { failed: 0, flaky: 0, noResult: 0 }, suites, attention: { total: 0, items: [] }, qc: null, recent, requirements: { total: 0, covered: 0 },
 });
 
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });

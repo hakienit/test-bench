@@ -714,12 +714,14 @@ export function TraceabilityView({ projectId }: { projectId: string }) {
     ...(matrix.data?.unlinkedCases ?? []).map((item) => ({ id: "-/" + item.key, requirement: "—", covered: true, item })),
   ];
   const uncovered = matrix.data?.requirements.filter((requirement) => !requirement.covered).length ?? 0;
+  const resultOnly = matrix.data?.resultOnlyCases ?? 0;
   return (
     <div className="flex flex-col gap-4">
       <Panel>
         <p className="text-sm text-fg-muted">
-          {matrix.data?.requirements.length ?? 0} requirements, {uncovered} without a case; {matrix.data?.unlinkedCases.length ?? 0} cases not linked to a
+          {matrix.data?.requirements.length ?? 0} requirements, {uncovered} without a case. {matrix.data?.unlinkedCases.length ?? 0} saved cases are not linked to a
           requirement.
+          {resultOnly > 0 && ` ${resultOnly} cases that exist only as test results are not part of this matrix.`}
         </p>
       </Panel>
       <LoadState loading={matrix.loading} error={matrix.error} empty={!rows.length} onRetry={matrix.reload} emptyText="Nothing to trace yet.">

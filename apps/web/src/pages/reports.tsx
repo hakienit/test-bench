@@ -3,6 +3,7 @@ import { Download } from "lucide-react";
 import { Button, EmptyState, ErrorBlock, LinkButton, Loading, PageHeader, Panel, Select } from "@test-bench/ui";
 import type { ReportKind } from "@test-bench/reports/model";
 import { errorMessage, runsApi } from "../api";
+import { documentsApi } from "../api-documents";
 import { testApi } from "../api-testing";
 import { NoProject } from "../components";
 import { ExportDialog } from "../export-dialog";
@@ -19,7 +20,10 @@ function download(url: string) {
 /** Draft 1 Reports & exports: every report Test Bench builds, each exported through the same dialog. */
 export function ReportsPage() {
   const { projectId, projects } = useProject();
-  const { hosted } = useMe();
+  const { hosted, user, can } = useMe();
+  // Documents and requirement text are internal: an external account neither sees the card nor makes the request.
+  const internal = user?.kind !== "external";
+  const documents = useResource(() => (projectId && internal ? documentsApi.list(projectId) : Promise.resolve([])), "reports-documents:" + projectId + ":" + internal);
   const runs = useResource(() => (projectId ? runsApi.runs({ projectId, limit: 50 }) : Promise.resolve(null)), "reports-runs:" + projectId);
   const cycles = useResource(() => (projectId ? testApi.cycles(projectId) : Promise.resolve([])), "reports-cycles:" + projectId);
   const finished = (runs.data?.items ?? []).filter((run) => run.status !== "running" && run.status !== "queued");
@@ -100,6 +104,47 @@ export function ReportsPage() {
           <p className="-mt-1 text-xs text-fg-muted">Every case with owner, requirements and steps. XLSX, CSV and JSON keep the import format, so an export can be edited and imported again.</p>
           <div>{exportButton("cases", `/projects/${projectId}/cases/export`, project, "Test specification")}</div>
         </Panel>
+        {internal && (
+          <Panel title="Requirement coverage" aside="Per document">
+            {documents.error ? (
+              <ErrorBlock onRetry={documents.reload}>{errorMessage(documents.error)}</ErrorBlock>
+            ) : documents.data?.length ? (
+              <>
+                <p className="-mt-1 text-xs text-fg-muted">Open a document to see which of its requirements have cases and how those cases last ran.</p>
+                <ul className="flex flex-col gap-1.5 text-xs">
+                  {documents.data.map((item) => (
+                    <li key={item.id} className="flex items-baseline justify-between gap-2">
+                      <a
+                        href={href("documents/" + item.id + "/coverage")}
+                        aria-label={"Coverage of " + item.name}
+                        className="min-w-0 rounded-sm font-bold break-words text-accent-fg underline outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      >
+                        {item.name}
+                      </a>
+                      <span className="shrink-0 text-fg-muted tabular-nums">
+                        {item.requirementCount} requirement{item.requirementCount === 1 ? "" : "s"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : documents.loading ? (
+              <Loading />
+            ) : (
+              <EmptyState
+                action={
+                  can(projectId, "cases.write") ? (
+                    <LinkButton variant="secondary" size="sm" href={href("documents")}>
+                      Load a document
+                    </LinkButton>
+                  ) : undefined
+                }
+              >
+                No requirement documents are loaded yet.
+              </EmptyState>
+            )}
+          </Panel>
+        )}
         <Panel title="Empty import templates" aside="XLSX · CSV · JSON">
           <p className="-mt-1 text-xs text-fg-muted">Start an import from one of these.</p>
           <div className="flex flex-wrap gap-1.5">

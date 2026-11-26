@@ -83,8 +83,9 @@ function ProjectOverview({ projectId, name }: { projectId: string; name: string 
 }
 
 function Loaded({ data, projectId }: { data: Dashboard; projectId: string }) {
-  const { can } = useMe();
+  const { can, user } = useMe();
   const noRuns = !data.recent.length;
+  const requirements = data.requirements;
   const canRun = can(projectId, "runs.start");
   const canManage = can(projectId, "suites.manage");
   const hasSuites = data.suites.length > 0;
@@ -129,6 +130,15 @@ function Loaded({ data, projectId }: { data: Dashboard; projectId: string }) {
         <CountChip tone="none" label="No result" count={data.counts.noResult} onPress={() => navigate("cases", { view: "never-run" })} />
         <span className="hidden text-xs text-fg-muted sm:inline">Click a count to open Test cases filtered to it.</span>
       </div>
+
+      {/* Requirement text is internal; an external account never sees the line. Absent when no requirement is loaded. */}
+      {user?.kind !== "external" && requirements && requirements.total > 0 && (
+        <p className="text-xs text-fg-muted">
+          <a href={href("cases", { tab: "traceability" })} className={link + " font-bold text-accent-fg underline"}>
+            Requirements covered: {requirements.covered} of {requirements.total}
+          </a>
+        </p>
+      )}
 
       {noRuns && (
         <Panel>
@@ -183,7 +193,15 @@ function Loaded({ data, projectId }: { data: Dashboard; projectId: string }) {
                 <span className="text-[13px] font-normal text-fg-muted">/{data.qc.total}</span>
               </span>
               <QcBar qc={data.qc} />
-              <span className="flex">{data.qc.counts.untested ? <Badge>{data.qc.counts.untested} untested</Badge> : <Badge tone="success">done</Badge>}</span>
+              <span className="flex">
+                {data.qc.counts.untested ? (
+                  <Badge>{data.qc.counts.untested} untested</Badge>
+                ) : data.qc.counts.failed ? (
+                  <Badge tone="danger">done · {data.qc.counts.failed} failed</Badge>
+                ) : (
+                  <Badge tone="success">done</Badge>
+                )}
+              </span>
             </li>
           )}
         </ul>

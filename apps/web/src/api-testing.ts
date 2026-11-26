@@ -219,6 +219,8 @@ export interface TraceCase {
 export interface Traceability {
   requirements: Array<{ id: string; key: string; title: string; url: string | null; covered: boolean; cases: TraceCase[] }>;
   unlinkedCases: TraceCase[];
+  /** Cases that exist only as automatic results (no saved case): not part of the matrix. */
+  resultOnlyCases: number;
 }
 
 export async function upload<T>(path: string, file: File): Promise<T> {

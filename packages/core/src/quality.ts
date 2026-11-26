@@ -276,7 +276,10 @@ export function traceability(db: Db, projectId: string) {
     defects: defects.filter((defect) => defect.caseKey === item.key).map((defect) => ({ key: defect.key, url: defect.url })),
   });
   const linked = new Set(links.map((link) => link.caseId));
+  const savedKeys = new Set(cases.map((item) => item.key));
   return {
+    /** Cases that exist only as automatic results: they are not part of this matrix. */
+    resultOnlyCases: [...automated.keys()].filter((key) => !savedKeys.has(key)).length,
     requirements: requirements.map((requirement) => {
       const ids = new Set(links.filter((link) => link.key === requirement.key).map((link) => link.caseId));
       const rows = cases.filter((item) => ids.has(item.id)).map(caseRow);

@@ -27,6 +27,7 @@ function stubServer(hosted: boolean) {
       if (path === "/runs") return reply({ items: [], total: 0 });
       if (path === "/live") return reply({ active: null, queued: [] });
       if (path === "/roles") return reply({ permissions: [], roles: [] });
+      if (path.endsWith("/documents")) return reply([]);
       if (path === "/health") return reply({ version: "9.8.7", dataDir: "/srv/tb-data", vault: "keyring" });
       return reply([]);
     }),

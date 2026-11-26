@@ -145,5 +145,9 @@ test("TS-SEC-03: a script-shaped value in every typed field shows as text on eve
     expect(await injected(page), url + ": nothing was injected").toEqual([]);
   }
   expect(dialogs, "no script ran: no alert opened").toEqual([]);
-  if (previousTester) await call("PUT", "/tester", { name: previousTester });
+  if (previousTester) {
+    // After setContent the page has no address, so a relative fetch fails ("Failed to fetch"): go back to the app first.
+    await page.goto("/?token=" + TOKEN);
+    await call("PUT", "/tester", { name: previousTester });
+  }
 });

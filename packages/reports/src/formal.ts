@@ -38,6 +38,7 @@ export function formalDocument(kind: ReportKind, d: ReportData, f: Facts): Forma
       {
         p: `From ${d.from} to ${d.to}${d.environment ? " on " + d.environment : ""}, ${f.done.length} automated runs of ${d.project}${d.release ? " " + d.release : ""} executed ${f.total.toLocaleString("en")} test cases with a pass rate of ${pctText(f.passed, f.total)}. ${f.latest.length} of ${d.suites.length} suites finished a run in the period.${d.manual ? ` Manual QC executed ${f.manualDone} of ${f.manualTotal} planned cases.` : ""}`,
       },
+      { p: `${f.reqLine}.` },
     ]);
     sec("Progress", [
       { figure: { html: trend(f.daily, "Pass rate per day"), caption: "Pass rate per day", fallback: { head: ["Day", "Runs", "Passed", "Rate"], rows: f.daily.map((x) => [x.label, x.runs, `${x.passed}/${x.total}`, x.value + "%"]) } } },

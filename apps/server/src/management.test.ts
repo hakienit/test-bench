@@ -262,7 +262,7 @@ test("dashboard, catalog, search and live routes; run filters and run options ar
 
   const summary = (await json("GET", `/api/v1/projects/${project.id}/summary`)).body;
   assert.equal(summary.views.failing, 1);
-  assert.deepEqual(Object.keys((await json("GET", `/api/v1/projects/${project.id}/dashboard`)).body).sort(), ["attention", "counts", "qc", "recent", "suites"]);
+  assert.deepEqual(Object.keys((await json("GET", `/api/v1/projects/${project.id}/dashboard`)).body).sort(), ["attention", "counts", "qc", "recent", "requirements", "suites"]);
   assert.deepEqual((await json("GET", `/api/v1/projects/${project.id}/catalog?view=failing`)).body.map((e: { key: string }) => e.key), ["R02"]);
   assert.equal((await json("GET", `/api/v1/projects/${project.id}/catalog?view=nonsense`)).status, 400);
   assert.equal((await json("GET", `/api/v1/projects/${project.id}/search?q=timeout`)).body.errors.length, 1);

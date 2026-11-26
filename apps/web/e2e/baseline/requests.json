@@ -214,6 +214,7 @@
       "GET /api/v1/me",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/cycles",
+      "GET /api/v1/projects/:id/documents",
       "GET /api/v1/projects/:id/summary",
       "GET /api/v1/runs"
     ],

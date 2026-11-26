@@ -207,10 +207,10 @@ export function projectDashboard(db: Db, projectId: string) {
   // Covered follows traceability(): a requirement with at least one linked case, deprecated cases included.
   const counted = db
     .prepare(
-      `SELECT (SELECT COUNT(*) FROM requirements WHERE project_id = ?1) AS total,
+      `SELECT (SELECT COUNT(*) FROM requirements WHERE project_id = ?1 AND removed_at IS NULL) AS total,
               (SELECT COUNT(DISTINCT cr.requirement_id) FROM case_requirements cr
                  JOIN cases c ON c.id = cr.case_id JOIN requirements r ON r.id = cr.requirement_id
-                WHERE c.project_id = ?1 AND r.project_id = ?1) AS covered`,
+                WHERE c.project_id = ?1 AND r.project_id = ?1 AND r.removed_at IS NULL) AS covered`,
     )
     .get(projectId) as { total: number; covered: number };
   const requirements = { total: counted.total, covered: counted.covered };

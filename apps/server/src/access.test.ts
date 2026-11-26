@@ -128,6 +128,11 @@ const EXPECTED: Record<string, string> = {
   "POST projects/:id/proposals/accept-clean": "all:ai.use,cases.write",
   "GET jobs/:id/report": "ai.use",
   "GET projects/:id/documents/:id/coverage": "view-internal",
+  // TB-058d (ADR 0051): a version upload and "still valid" write cases or requirements (cases.write); the flags name cases and requirements, so internal reads
+  // (the generic project-read rule would let an external account see them).
+  "POST projects/:id/documents/:id/versions/extract": "cases.write",
+  "GET projects/:id/review-flags": "view-internal",
+  "POST cases/:id/review-flags/clear": "cases.write",
 };
 
 // A need that every permission must meet is `{ all: [...] }`; a list stays any-of.
@@ -157,6 +162,12 @@ test("TB-058c: the all-of need is an object with both permissions; lists elsewhe
   // The matrix would otherwise fall to the generic `view` GET rule, which admits external accounts.
   assert.equal(needOf("GET", `projects/${id}/documents/${id}/coverage`), "view-internal");
   assert.equal(needOf("GET", `jobs/${id}/report`), "ai.use");
+  // TB-058d: the flags and the clear rule come before the generic project and case rules.
+  assert.equal(needOf("GET", `projects/${id}/review-flags`), "view-internal");
+  assert.equal(needOf("POST", `cases/${id}/review-flags/clear`), "cases.write");
+  assert.equal(needOf("POST", `projects/${id}/documents/${id}/versions/extract`), "cases.write");
+  assert.equal(needOf("GET", `cases/${id}/review-flags/clear`), "admin", "another method is not opened");
+  assert.equal(needOf("GET", `projects/${id}/documents/${id}/versions/extract`), "admin");
   // Other methods on the same paths are not opened by these rules.
   assert.equal(needOf("GET", `proposals/${id}/accept`), "admin");
   assert.equal(needOf("DELETE", `proposals/${id}/reject`), "admin");

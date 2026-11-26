@@ -89,6 +89,10 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", new RegExp(`^${P}/documents/previews/${ID}/confirm$`), "cases.write"],
   ["GET", new RegExp(`^${P}/documents$`), "view-internal"],
   ["GET", new RegExp(`^requirements/${ID}$`), "view-internal"],
+  // TB-058d (ADR 0051): a new version of a document, the cases to review and "still valid".
+  ["POST", new RegExp(`^${P}/documents/${ID}/versions/extract$`), "cases.write"],
+  ["GET", new RegExp(`^${P}/review-flags$`), "view-internal"],
+  ["POST", new RegExp(`^cases/${ID}/review-flags/clear$`), "cases.write"],
   // TB-061: the automatic case review reads requirement text and other cases; internal members only, before the "view" rules below.
   ["GET", new RegExp(`^cases/${ID}/checks$`), "view-internal"],
   ["GET", new RegExp(`^${P}/checks$`), "view-internal"],

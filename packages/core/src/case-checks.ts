@@ -74,8 +74,11 @@ export interface CheckContext {
   similar: Array<{ key: string; bigrams: Set<string> }>;
   /** The case's own bigrams when the loader already has them (it holds one per candidate); computed here when absent. */
   ownBigrams?: Set<string>;
-  /** A linked requirement changed after the case's last version; null until the changes are recorded (TB-058d). */
-  requirementChanged: boolean | null;
+  /**
+   * TB-058d: true when the case has a review flag (a linked requirement changed after its last version), "removed" when a
+   * linked requirement was removed from its document; null when no linked requirement has a document (changes not recorded).
+   */
+  requirementChanged: boolean | "removed" | null;
   /** Flow model and mapping (TB-061b); null until a flow is linked. */
   flow: null;
 }
@@ -315,9 +318,10 @@ export function checkCase(c: CheckCase, ctx: CheckContext = NO_CONTEXT): Check[]
   if (!rule(7)(c)) set("B1", "not-met", "no requirement or risk linked");
   else set("B1", "met");
 
-  // B2: the data arrives with TB-058d.
+  // B2: from the document versions' review flags and removals (TB-058d).
   if (unlinked) set("B2", "not-applicable", "no requirement linked");
   else if (ctx.requirementChanged === null) set("B2", "not-applicable", "requirement changes not recorded");
+  else if (ctx.requirementChanged === "removed") set("B2", "not-met", "requirement removed from its document");
   else if (ctx.requirementChanged) set("B2", "not-met", "requirement changed since the case's last version");
   else set("B2", "met");
 

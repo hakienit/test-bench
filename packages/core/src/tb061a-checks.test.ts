@@ -11,7 +11,7 @@ import test from "node:test";
 import { caseScore, caseVerdict, checkCase, CHECKS, normaliseText, secretLike } from "./case-checks.ts";
 import { caseChecks, projectChecks } from "./case-review.ts";
 import { bigrams, DUPLICATE_AT, similarity, similarityText } from "./case-similarity.ts";
-import { createCase, createProject, createRequirement, getCase, InputError, listAudit, openDb, prepareDataDir, updateCase, type Db } from "./index.ts";
+import { createCase, createDocument, createProject, createRequirement, getCase, InputError, listAudit, openDb, prepareDataDir, updateCase, type Db } from "./index.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -363,7 +363,9 @@ test("AC13: a linked requirement without text is B3 not applicable 'requirement 
   }
 });
 
-test("AC14: with TB-058d not built, B2 is not applicable 'requirement changes not recorded' even after the requirement text changes; the pure check marks a changed requirement not met", async () => {
+// TB-058d (ADR 0051, decision 11) rewrote this: changes are recorded only for document requirements, so the n/a half stays for
+// projects and requirements without documents and the not-met half is added for the document ones.
+test("AC14: B2 is not applicable 'requirement changes not recorded' for a requirement without a document, even after a raw text change; the pure check marks changed or removed not met", async () => {
   const { db, project, close } = await setup();
   try {
     requirement(db, project.id, "FR-1", "Version one of the text.");
@@ -372,12 +374,61 @@ test("AC14: with TB-058d not built, B2 is not applicable 'requirement changes no
     assert.deepEqual([first.outcome, first.hint], ["not-applicable", "requirement changes not recorded"]);
     db.prepare("UPDATE requirements SET body = 'Version two of the text.' WHERE key = 'FR-1'").run();
     assert.equal(check(review(db, made.id), "B2").outcome, "not-applicable");
-    // The module already honours the 058d answer when the loader gives it (ctx.requirementChanged).
+    // The pure check takes the loader's answer: true, "removed", false or null.
     const c = { ...getCase(db, made.id), steps: getCase(db, made.id).steps };
-    const ctx = (changed: boolean | null) => ({ requirementTexts: [normaliseText("Version two of the text.")], otherCaseKeys: new Set<string>(), similar: [], requirementChanged: changed, flow: null });
-    assert.equal(checkCase(c as never, ctx(true) as never).find((item: Json) => item.id === "B2")?.outcome, "not-met");
-    assert.equal(checkCase(c as never, ctx(false) as never).find((item: Json) => item.id === "B2")?.outcome, "met");
-    assert.equal(checkCase(c as never, ctx(null) as never).find((item: Json) => item.id === "B2")?.outcome, "not-applicable");
+    const ctx = (changed: boolean | "removed" | null) => ({ requirementTexts: [normaliseText("Version two of the text.")], otherCaseKeys: new Set<string>(), similar: [], requirementChanged: changed, flow: null });
+    const b2 = (changed: boolean | "removed" | null) => checkCase(c as never, ctx(changed) as never).find((item: Json) => item.id === "B2")!;
+    assert.deepEqual([b2(true).outcome, b2(true).hint], ["not-met", "requirement changed since the case's last version"]);
+    assert.deepEqual([b2("removed").outcome, b2("removed").hint], ["not-met", "requirement removed from its document"]);
+    assert.equal(b2(false).outcome, "met");
+    assert.equal(b2(null).outcome, "not-applicable");
+  } finally {
+    await close();
+  }
+});
+
+test("AC14 (058d): for a document requirement B2 is met, then not met once the case is flagged, then not met 'removed' once the requirement is removed; the case review and the project review agree", async () => {
+  const { db, project, close } = await setup();
+  try {
+    createDocument(db, project.id, { name: "frd.md", format: "md", sha256: "a".repeat(64), size: 10, prefix: "FRD", rows: [{ key: "FR-D", title: "Locked sign in", anchor: "§1", text: REQUIREMENT_TEXT }] });
+    const row = db.prepare("SELECT id FROM requirements WHERE project_id = ? AND key = 'FR-D'").get(project.id) as { id: string };
+    const made = full(db, project.id, { key: "TC-D", requirementKeys: ["FR-D"] });
+    const both = (): Json[] => [check(review(db, made.id), "B2"), check(projectChecks(db, project.id).cases.find((item: Json) => item.key === "TC-D") as Json, "B2")];
+    const seen = (outcome: string, hint?: string) => {
+      for (const item of both()) {
+        assert.equal(item.outcome, outcome, JSON.stringify(item));
+        if (hint) assert.equal(item.hint, hint);
+      }
+    };
+    seen("met");
+    db.prepare("INSERT INTO case_review_flags (case_id, requirement_id, document_version, created_at) VALUES (?, ?, 2, ?)").run(made.id, row.id, new Date().toISOString());
+    seen("not-met", "requirement changed since the case's last version");
+    // Removal wins over a flag, and stays after the flag is cleared.
+    db.prepare("UPDATE requirements SET removed_at = ? WHERE id = ?").run(new Date().toISOString(), row.id);
+    seen("not-met", "requirement removed from its document");
+    db.prepare("DELETE FROM case_review_flags WHERE case_id = ?").run(made.id);
+    seen("not-met", "requirement removed from its document");
+    // Restored and clear: current again.
+    db.prepare("UPDATE requirements SET removed_at = NULL WHERE id = ?").run(row.id);
+    seen("met");
+  } finally {
+    await close();
+  }
+});
+
+test("AC14 (058d): a case linked only to requirements without a document keeps B2 not applicable in a project that has documents; one linked to both kinds follows the document one", async () => {
+  const { db, project, close } = await setup();
+  try {
+    createDocument(db, project.id, { name: "frd.md", format: "md", sha256: "b".repeat(64), size: 10, prefix: "FRD", rows: [{ key: "FR-D", title: "Locked sign in", anchor: "§1", text: REQUIREMENT_TEXT }] });
+    const row = db.prepare("SELECT id FROM requirements WHERE project_id = ? AND key = 'FR-D'").get(project.id) as { id: string };
+    requirement(db, project.id, "FR-X", "A requirement typed in by hand.");
+    const plain = full(db, project.id, { key: "TC-X", requirementKeys: ["FR-X"] });
+    const mixed = full(db, project.id, { key: "TC-M", requirementKeys: ["FR-X", "FR-D"] });
+    db.prepare("INSERT INTO case_review_flags (case_id, requirement_id, document_version, created_at) VALUES (?, ?, 2, ?)").run(mixed.id, row.id, new Date().toISOString());
+    const x = check(review(db, plain.id), "B2");
+    assert.deepEqual([x.outcome, x.hint], ["not-applicable", "requirement changes not recorded"]);
+    assert.equal(check(review(db, mixed.id), "B2").outcome, "not-met");
+    assert.equal(check(projectChecks(db, project.id).cases.find((item: Json) => item.key === "TC-X") as Json, "B2").outcome, "not-applicable");
   } finally {
     await close();
   }

@@ -92,6 +92,19 @@ export interface Requirement {
   source: string;
   anchor: string;
   textLength: number;
+  /** The version of its document that last wrote this requirement (TB-058d); null without a document and for external accounts. */
+  documentVersion: number | null;
+  /** When a newer version of its document dropped it; the requirement and its links stay. Null for external accounts. */
+  removedAt: string | null;
+}
+
+/** The text of an earlier version of a requirement, replaced by a newer version of its document. */
+export interface RequirementRevision {
+  version: number;
+  title: string;
+  anchor: string;
+  text: string;
+  replacedAt: string;
 }
 
 export type ItemStatus = "untested" | "passed" | "failed" | "blocked" | "skipped";
@@ -258,7 +271,7 @@ export const testApi = {
   templateUrl: (format: string) => `/api/v1/case-template?format=${format}`,
   requirements: (projectId: string) => request<Requirement[]>("GET", `/projects/${projectId}/requirements`),
   /** Internal accounts only (view-internal): carries the requirement's text. */
-  requirement: (id: string) => request<Requirement & { text: string; instructionLike: boolean }>("GET", `/requirements/${id}`),
+  requirement: (id: string) => request<Requirement & { text: string; instructionLike: boolean; revisions: RequirementRevision[]; revisionsTotal: number }>("GET", `/requirements/${id}`),
   createRequirement: (projectId: string, input: Input) => request<Requirement>("POST", `/projects/${projectId}/requirements`, input),
   deleteRequirement: (id: string) => request<void>("DELETE", `/requirements/${id}`),
   traceability: (projectId: string) => request<Traceability>("GET", `/projects/${projectId}/traceability`),

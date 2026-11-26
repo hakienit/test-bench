@@ -12,7 +12,23 @@ import {
   validateCandidates,
   xlsxCandidates,
 } from "@test-bench/cases";
-import { ConflictError, CONTROL, createDocument, type Db, documentExists, getProject, InputError, listRequirements, NotFoundError, text } from "@test-bench/core";
+import {
+  ConflictError,
+  confirmVersion,
+  CONTROL,
+  createDocument,
+  type Db,
+  DOCUMENT_ROWS_MAX,
+  documentExists,
+  getProject,
+  InputError,
+  listDocuments,
+  listRequirements,
+  NotFoundError,
+  previewVersion,
+  text,
+  versionDocument,
+} from "@test-bench/core";
 import { HttpError } from "./http.ts";
 
 /**
@@ -45,6 +61,9 @@ interface Preview {
   /** XLSX: the sheets and the chosen ID and text columns. */
   sheets: DocumentSheet[] | null;
   columns: SheetColumns[] | null;
+  /** TB-058d: a version preview's document and the version it was extracted against; null and 0 for a new document. */
+  documentId: string | null;
+  baseVersion: number;
 }
 
 const previews = new Map<string, Preview>();
@@ -77,9 +96,18 @@ export function uploadName(value: string | null): string {
   return name;
 }
 
-/** The candidates of the stored result with the preview's prefix and columns, checked against the project's keys. */
-function candidatesOf(db: Db, preview: Preview): DocumentCandidate[] {
-  return validateCandidates(build(preview), projectKeys(db, preview.projectId));
+/**
+ * The candidates of the stored result with the preview's prefix and columns, checked against the project's keys. In a
+ * version preview (TB-058d) a matched row carries its stored key and the checks leave the matched rows' keys out of `taken`.
+ */
+function candidatesOf(db: Db, preview: Preview): { candidates: DocumentCandidate[]; version: ReturnType<typeof previewVersion>["version"] | null } {
+  const built = build(preview);
+  if (!preview.documentId) return { candidates: validateCandidates(built, projectKeys(db, preview.projectId)), version: null };
+  // An identical file (decision 5) lists the live rows as unchanged and no candidate.
+  const identical = preview.sha256 === versionDocument(db, preview.projectId, preview.documentId).sha256;
+  const diff = previewVersion(db, preview.projectId, preview.documentId, identical ? null : built, preview.baseVersion);
+  if (identical) return { candidates: [], version: diff.version };
+  return { candidates: validateCandidates(built.map((item) => ({ ...item, key: diff.keys.get(item.index) ?? item.key })), diff.taken), version: diff.version };
 }
 
 const build = (preview: Preview) =>
@@ -88,7 +116,8 @@ const build = (preview: Preview) =>
 const projectKeys = (db: Db, projectId: string) => listRequirements(db, projectId).map((item) => item.key);
 
 function view(db: Db, preview: Preview) {
-  const candidates = candidatesOf(db, preview);
+  const { candidates, version } = candidatesOf(db, preview);
+  const built = version?.identical ? build(preview) : candidates;
   return {
     previewId: preview.id,
     document: {
@@ -98,9 +127,10 @@ function view(db: Db, preview: Preview) {
       pages: preview.pages,
       hiddenRuns: preview.hiddenRuns,
       images: preview.images,
-      instructionLike: candidates.some((item) => instructionLike(item.title) || instructionLike(item.text)),
+      instructionLike: built.some((item) => instructionLike(item.title) || instructionLike(item.text)),
       exists: documentExists(db, preview.projectId, preview.name),
     },
+    version,
     prefix: preview.prefix,
     sheets:
       preview.sheets?.map((sheet) => {
@@ -121,13 +151,16 @@ function find(projectId: string, accountId: string | undefined, id: string): Pre
   return preview;
 }
 
-/** Keeps the worker's result of an upload as a new preview. */
-export function addPreview(db: Db, projectId: string, accountId: string | undefined, name: string, buffer: Buffer, result: DocumentExtract) {
+/**
+ * Keeps the worker's result of an upload as a new preview. With `documentId`, or a name a loaded document has (decision 1),
+ * it is a version preview of that document: it starts from the stored key prefix (decision 5b).
+ */
+export function addPreview(db: Db, projectId: string, accountId: string | undefined, name: string, buffer: Buffer, result: DocumentExtract, documentId?: string) {
   getProject(db, projectId); // the project may have gone while the worker ran
+  const named = documentId ?? (db.prepare("SELECT id FROM documents WHERE project_id = ? AND name = ?").get(projectId, name) as { id: string } | undefined)?.id;
+  const document = named ? versionDocument(db, projectId, named) : null;
   checkPreviewRoom(accountId);
   const now = Date.now();
-  // Only the account's own oldest go, which also frees a slot when the store is full.
-  for (const preview of own(accountId).slice(0, -(MAX_PER_ACCOUNT - 1))) previews.delete(preview.id);
   const preview: Preview = {
     id: randomUUID(),
     projectId,
@@ -140,11 +173,16 @@ export function addPreview(db: Db, projectId: string, accountId: string | undefi
     pages: result.pages,
     hiddenRuns: result.hiddenRuns,
     images: result.images,
-    prefix: result.prefix,
+    prefix: document?.prefix || result.prefix,
     blocks: result.blocks,
     sheets: result.sheets,
     columns: result.columns,
+    documentId: document?.id ?? null,
+    baseVersion: document?.version ?? 0,
   };
+  bounded(preview);
+  // Only the account's own oldest go, which also frees a slot when the store is full.
+  for (const old of own(accountId).slice(0, -(MAX_PER_ACCOUNT - 1))) previews.delete(old.id);
   previews.set(preview.id, preview);
   return view(db, preview);
 }
@@ -177,6 +215,7 @@ export function updatePreview(db: Db, projectId: string, accountId: string | und
     }
     columns = preview.columns!.map((item) => chosen.get(item.name) ?? item);
   }
+  bounded({ ...preview, prefix, columns }); // other XLSX columns may give more rows
   // Applied only after every check, so a refused body leaves the preview as it was.
   preview.prefix = prefix;
   preview.columns = columns;
@@ -195,16 +234,20 @@ function overrides(value: unknown, field: string, count: number): Map<number, st
   );
 }
 
-/** Writes the preview, with per-row key and title overrides, as a document and its requirements; drops the preview. */
+/** At most DOCUMENT_ROWS_MAX requirements per file (the diff and the confirm stay bounded); more is 400 `too-many-requirements`. */
+function bounded(preview: Preview) {
+  if (build(preview).length > DOCUMENT_ROWS_MAX) throw new InputError("requirements", "too-many-requirements");
+}
+
+/** Writes the preview, with per-row key and title overrides, as a document and its requirements or as a version; drops the preview. */
 export function confirmPreview(db: Db, projectId: string, accountId: string | undefined, id: string, body: Record<string, unknown>) {
   getProject(db, projectId);
   const preview = find(projectId, accountId, id);
-  // 058a keeps one document per name; 058d turns a second upload into a version.
+  if (preview.documentId) return confirmVersionPreview(db, preview, body);
+  // 058a keeps one document per name; a second upload of a loaded name is a version preview (TB-058d).
   if (documentExists(db, projectId, preview.name)) throw new ConflictError("document-exists");
   const built = build(preview);
-  const keys = overrides(body.keys, "keys", built.length);
-  const titles = overrides(body.titles, "titles", built.length);
-  for (const title of titles.values()) if (!title || title.length > 300 || CONTROL.test(title)) throw new InputError("titles", "invalid");
+  const { keys, titles } = rowOverrides(body, built.length);
   const rows = validateCandidates(
     built.map((item) => ({ ...item, key: keys.get(item.index) ?? item.key, title: titles.get(item.index) ?? item.title })),
     projectKeys(db, projectId),
@@ -218,8 +261,54 @@ export function confirmPreview(db: Db, projectId: string, accountId: string | un
     sha256: preview.sha256,
     size: preview.size,
     prefix: preview.prefix,
-    rows: rows.map(({ key, title, anchor, text }) => ({ key, title, anchor, text })),
+    rows: rows.map(({ key, title, anchor, text, section }) => ({ key, title, anchor, text, section })),
   });
   previews.delete(preview.id);
-  return { document, created: rows.length };
+  return { document, created: rows.length, version: null };
+}
+
+function rowOverrides(body: Record<string, unknown>, count: number) {
+  const keys = overrides(body.keys, "keys", count);
+  const titles = overrides(body.titles, "titles", count);
+  for (const title of titles.values()) if (!title || title.length > 300 || CONTROL.test(title)) throw new InputError("titles", "invalid");
+  return { keys, titles };
+}
+
+/**
+ * Decisions 5-8: an identical file answers before any check and writes nothing; otherwise core writes the version in one
+ * transaction. Two confirms of one document never interleave: this runs synchronously once the body is read, and core's
+ * conditional base-version update answers the later one 409 `document-busy`, which drops its preview (the person loads the
+ * file again); other refusals keep it.
+ */
+function confirmVersionPreview(db: Db, preview: Preview, body: Record<string, unknown>) {
+  const current = versionDocument(db, preview.projectId, preview.documentId!);
+  if (preview.sha256 === current.sha256) {
+    previews.delete(preview.id);
+    const document = listDocuments(db, preview.projectId).find((item) => item.id === current.id)!;
+    return {
+      document,
+      created: 0,
+      version: { number: current.version, identical: true, counts: { new: 0, changed: 0, removed: 0, unchanged: document.requirementCount }, toReview: [], toReviewTotal: 0 },
+    };
+  }
+  const built = build(preview);
+  const { keys, titles } = rowOverrides(body, built.length);
+  try {
+    const result = confirmVersion(db, preview.projectId, current.id, {
+      baseVersion: preview.baseVersion,
+      name: preview.name,
+      format: preview.format,
+      sha256: preview.sha256,
+      size: preview.size,
+      prefix: preview.prefix,
+      candidates: built,
+      keys,
+      titles,
+    });
+    previews.delete(preview.id);
+    return result;
+  } catch (error) {
+    if (error instanceof ConflictError && error.message === "document-busy") previews.delete(preview.id);
+    throw error;
+  }
 }

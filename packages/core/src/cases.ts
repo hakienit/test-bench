@@ -81,6 +81,9 @@ export interface Requirement {
   source: string;
   anchor: string;
   textLength: number;
+  /** TB-058d: the document version that last changed its text (null without a document) and when a version removed it. */
+  documentVersion: number | null;
+  removedAt: string | null;
 }
 
 type Row = Record<string, string | number | null>;
@@ -378,6 +381,8 @@ export function updateCase(db: Db, id: string, input: Record<string, unknown>, o
     }
     linkRequirements(db, current.projectId, id, value.requirementKeys);
     snapshot(db, id);
+    // TB-058d: a new version is the review of a changed requirement (ADR 0051).
+    db.prepare("DELETE FROM case_review_flags WHERE case_id = ?").run(id);
   });
   audit(db, "case.update", id, { projectId: current.projectId, key: value.key, version });
   if (linkChanged) audit(db, "case.automation", id, { projectId: current.projectId, key: value.key, version, linked: !!automation });
@@ -553,7 +558,8 @@ export function listRequirements(db: Db, projectId: string): Requirement[] {
 
 /** A requirement with its document's name; the text stays out, its length only (ADR 0039). */
 export const REQUIREMENT_SELECT = `SELECT r.id, r.project_id, r.key, r.title, r.url, r.document_id, COALESCE(d.name, '') AS source, r.anchor,
-  length(r.body) AS text_length FROM requirements r LEFT JOIN documents d ON d.id = r.document_id`;
+  length(r.body) AS text_length, CASE WHEN r.document_id IS NULL THEN NULL ELSE r.document_version END AS document_version, r.removed_at
+  FROM requirements r LEFT JOIN documents d ON d.id = r.document_id`;
 
 export function requirementRow(row: Record<string, string | number | null>): Requirement {
   return {
@@ -566,6 +572,8 @@ export function requirementRow(row: Record<string, string | number | null>): Req
     source: row.source as string,
     anchor: row.anchor as string,
     textLength: row.text_length as number,
+    documentVersion: row.document_version as number | null,
+    removedAt: row.removed_at as string | null,
   };
 }
 

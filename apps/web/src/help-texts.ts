@@ -91,7 +91,7 @@ export const HELP_TEXTS = {
   "manual.assign": "Pick a project member who may run manual tests. Their name shows on each case you assign, and they can filter the list to their own cases.",
   "case.review": "Automatic checks of how well this case is written. They read the case and never change it. A flag is a hint to look again; it lowers the score like an unmet check, and a person decides.",
   "members.add.role": "The role decides what this person may change in the project. Every role can view the project.",
-  "documents.page": "Load a requirements document. You check the keys and titles first; nothing is saved until you confirm. Each section becomes one requirement.",
+  "documents.page": "Load a requirements document. You check the keys and titles first; nothing is saved until you confirm. Each section becomes one requirement. Load a new version of a document to update its requirements.",
   "documents.prefix": "Starts the key of every section that has no ID of its own, for example REQ gives REQ-3.4. The file name suggests one.",
   "documents.idColumn": "The column that holds each row's requirement ID. Choose None to number the rows with the prefix instead.",
   "queue.drafts": "Drafts the AI wrote, waiting for a person. Accepting one creates a draft case; rejecting it keeps the same title from coming back for that requirement. Nothing is created without a decision.",

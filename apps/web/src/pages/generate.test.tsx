@@ -13,9 +13,9 @@ const D = "33333333-3333-4333-8333-333333333333";
 const PROJECT = { id: P, name: "Shop", description: "", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-const DOCUMENT = { id: D, projectId: P, name: "frd.docx", format: "docx", size: 2048, sha256: "x", prefix: "FRD", requirementCount: 3, createdAt: "2026-05-01T09:00:00Z", updatedAt: "2026-05-01T09:00:00Z" };
+const DOCUMENT = { id: D, projectId: P, name: "frd.docx", format: "docx", size: 2048, sha256: "x", prefix: "FRD", requirementCount: 3, version: 1, toReview: 0, createdAt: "2026-05-01T09:00:00Z", updatedAt: "2026-05-01T09:00:00Z" };
 const requirement = (n: number, extra: Record<string, unknown> = {}) => ({
-  id: "r" + n, key: "FR-" + n, title: "Title " + n, url: null, documentId: D, source: "frd.docx", anchor: "§" + n, textLength: 100 + n, ...extra,
+  id: "r" + n, key: "FR-" + n, title: "Title " + n, url: null, documentId: D, source: "frd.docx", anchor: "§" + n, textLength: 100 + n, documentVersion: 1, removedAt: null, ...extra,
 });
 const ESTIMATE = {
   documentId: D, requirementCount: 2, characters: 12345, estimatedTokens: 4000, estimate: true, calls: 1, redaction: true,
@@ -132,6 +132,16 @@ describe("Generate screen", () => {
     mount();
     expect(await screen.findByText(GENERATE_NOTICE_HOSTED)).toBeTruthy();
     expect(GENERATE_NOTICE_HOSTED).toContain("this server's Claude subscription");
+  });
+
+  it("TB-058d: a requirement removed meanwhile is refused with a sentence that says what to do, and a removed one is not offered", async () => {
+    stubServer({ requirements: [requirement(1), requirement(2, { removedAt: "2026-05-02T09:00:00Z" })], estimate: () => reply(400, { error: "removed", field: "requirements" }) });
+    mount();
+    await screen.findByRole("checkbox", { name: /^FR-1 / });
+    expect(screen.queryByRole("checkbox", { name: /^FR-2 / })).toBeNull();
+    await choose("FR-1");
+    await userEvent.click(screen.getByRole("button", { name: "Estimate what will be sent" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("A selected requirement was removed from its document. Clear it from the selection.");
   });
 
   it("criterion 31 and 43: the estimate shows characters, tokens as an estimate, calls and counts per kind, never values", async () => {

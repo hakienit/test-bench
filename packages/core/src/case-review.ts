@@ -87,6 +87,24 @@ function review(db: Db, projectId: string, scope: TestCase[], group: CheckGroup 
   // Sorted by size once per requirement, so a case finds the candidates of a size that can match by binary search.
   for (const list of byRequirement.values()) list.sort((a, b) => a.bigrams.size - b.bigrams.size);
 
+  // B2 (TB-058d): which linked requirements come from a document and which a version removed; which cases hold a review flag.
+  const fromDocument = new Map<string, boolean>();
+  for (const row of db
+    .prepare("SELECT key, removed_at FROM requirements WHERE project_id = ? AND key IN (SELECT value FROM json_each(?)) AND document_id IS NOT NULL")
+    .all(projectId, requirementKeys) as Row[])
+    fromDocument.set(row.key as string, row.removed_at !== null);
+  const flagged = new Set(
+    (db.prepare("SELECT DISTINCT case_id FROM case_review_flags WHERE case_id IN (SELECT value FROM json_each(?))").all(JSON.stringify(live.map((item) => item.id))) as Row[]).map(
+      (row) => row.case_id as string,
+    ),
+  );
+  const changed = (item: TestCase): CheckContext["requirementChanged"] => {
+    const linked = item.requirementKeys.filter((key) => fromDocument.has(key));
+    if (!linked.length) return null;
+    if (linked.some((key) => fromDocument.get(key))) return "removed";
+    return flagged.has(item.id);
+  };
+
   return scope.map((item): CaseChecks => {
     const head = {
       caseId: item.id,
@@ -109,7 +127,7 @@ function review(db: Db, projectId: string, scope: TestCase[], group: CheckGroup 
       otherCaseKeys,
       similar,
       ownBigrams: own,
-      requirementChanged: null, // TB-058d records requirement changes
+      requirementChanged: changed(item),
       flow: null, // TB-061b
     };
     const results = checkCase(item, context);

@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { ShieldCheck, Sparkles, TriangleAlert } from "lucide-react";
 import { Button, Checkbox, LinkButton, PageHeader, Panel, Select, Switch, TextField } from "@test-bench/ui";
 import { ApiError, errorMessage, MESSAGES } from "../api";
@@ -85,6 +85,9 @@ function Generate({ projectId }: { projectId: string }) {
   // A document opened from the Requirement documents page arrives as `?document=<id>`.
   const [documentId, setDocumentId] = useState(() => readLocation().query.get("document"));
   const [chosen, setChosen] = useState<string[]>([]);
+  // `?preset=latest` (from "Generate for new and changed") chooses the requirements of the document's newest version once, when they have loaded.
+  const [preset, setPreset] = useState<{ shown: number; total: number } | null>(null);
+  const [presetDone, setPresetDone] = useState(() => readLocation().query.get("preset") !== "latest");
   const [techniques, setTechniques] = useState<Technique[]>(TECHNIQUES.map((item) => item.id));
   const [redaction, setRedaction] = useState(true);
   const [budget, setBudget] = useState("2");
@@ -95,8 +98,17 @@ function Generate({ projectId }: { projectId: string }) {
 
   const docs = documents.data ?? [];
   const current = docs.find((item) => item.id === documentId) ?? docs[0];
-  const items = (requirements.data ?? []).filter((item) => current && item.documentId === current.id);
+  // A requirement a newer version of its document dropped is not offered; its cases and links stay.
+  const items = (requirements.data ?? []).filter((item) => current && item.documentId === current.id && !item.removedAt);
   const usable = items.filter((item) => item.textLength > 0);
+  useEffect(() => {
+    if (presetDone || !current || !requirements.data) return;
+    setPresetDone(true);
+    if (documentId && current.id !== documentId) return;
+    const latest = items.filter((item) => item.textLength > 0 && item.documentVersion === current.version).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    setChosen(latest.slice(0, MAX_REQUIREMENTS).map((item) => item.id));
+    if (latest.length > MAX_REQUIREMENTS) setPreset({ shown: MAX_REQUIREMENTS, total: latest.length });
+  });
   const key = JSON.stringify([current?.id, [...chosen].sort(), [...techniques].sort(), redaction]);
   const shown = estimate?.key === key ? estimate.data : undefined;
   const full = chosen.length >= MAX_REQUIREMENTS;
@@ -117,6 +129,8 @@ function Generate({ projectId }: { projectId: string }) {
   const pickDocument = (id: string) => {
     setDocumentId(id);
     setChosen([]);
+    setPreset(null);
+    setPresetDone(true);
     setFailure(undefined);
   };
   const toggle = (id: string, on: boolean) => setChosen((all) => (on ? [...all, id] : all.filter((item) => item !== id)));
@@ -240,6 +254,7 @@ function Generate({ projectId }: { projectId: string }) {
                       </li>
                     ))}
                   </ul>
+                  {preset && <p className="text-xs text-fg-muted">{preset.shown} of {number.format(preset.total)} preset: the first {preset.shown} new and changed requirements by key. Choose the others in another generation.</p>}
                   {full && <p className="text-xs text-fg-muted">The limit is {MAX_REQUIREMENTS} requirements for one generation. Clear one to choose another.</p>}
                 </fieldset>
               </LoadState>

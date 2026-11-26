@@ -224,9 +224,15 @@ export function setTracker(db: Db, projectId: string, input: Record<string, unkn
 
 // ---------------------------------------------------------------- traceability
 
-/** Requirement → cases → latest automated result → latest manual result → linked defects. */
-export function traceability(db: Db, projectId: string) {
+/**
+ * Requirement → cases → latest automated result → latest manual result → linked defects. Requirements a document version
+ * removed (TB-058d) are left out unless `removed` asks for them (the document coverage matrix lists them apart).
+ */
+export function traceability(db: Db, projectId: string, options: { removed?: boolean } = {}) {
   getProject(db, projectId);
+  // The MCP server's read-only handle skips migrations: before migration 22 there is no removed_at to filter on.
+  const live =
+    !options.removed && db.prepare("SELECT 1 FROM pragma_table_info('requirements') WHERE name = 'removed_at'").get() ? " AND removed_at IS NULL" : "";
   const automated = new Map(
     (
       db
@@ -261,7 +267,7 @@ export function traceability(db: Db, projectId: string) {
   const links = db
     .prepare("SELECT cr.case_id AS caseId, r.key FROM case_requirements cr JOIN requirements r ON r.id = cr.requirement_id WHERE r.project_id = ?")
     .all(projectId) as Array<{ caseId: string; key: string }>;
-  const requirements = db.prepare("SELECT id, key, title, url FROM requirements WHERE project_id = ? ORDER BY key").all(projectId) as Array<{
+  const requirements = db.prepare(`SELECT id, key, title, url FROM requirements WHERE project_id = ?${live} ORDER BY key`).all(projectId) as Array<{
     id: string;
     key: string;
     title: string;

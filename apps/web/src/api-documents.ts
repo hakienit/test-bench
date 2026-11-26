@@ -1,4 +1,4 @@
-import { MESSAGES, request } from "./api";
+import { MESSAGES, params, request } from "./api";
 import type { Technique } from "./api-agent";
 import { upload } from "./api-testing";
 
@@ -12,7 +12,11 @@ export interface LoadedDocument {
   size: number;
   sha256: string;
   prefix: string;
+  /** Live requirements only: ones a later version removed are not counted. */
   requirementCount: number;
+  version: number;
+  /** Distinct cases flagged "To review" through this document's requirements. */
+  toReview: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -58,6 +62,65 @@ export interface Preview {
   sheets: SheetPreview[] | null;
   candidates: Candidate[];
   expiresAt: string;
+  /** Set when the file is a new version of a loaded document (TB-058d); null for a new document. */
+  version: VersionPreview | null;
+}
+
+export type VersionStatus = "new" | "changed" | "removed" | "unchanged";
+
+export interface VersionCounts {
+  new: number;
+  changed: number;
+  removed: number;
+  unchanged: number;
+}
+
+export interface VersionPreview {
+  documentId: string;
+  documentName: string;
+  baseVersion: number;
+  nextVersion: number;
+  identical: boolean;
+  counts: VersionCounts;
+  toReview: number;
+  items: Array<{
+    status: VersionStatus;
+    /** Candidate index; null for a removed row and for every row of an identical file. */
+    index: number | null;
+    requirementId: string | null;
+    key: string;
+    title: string;
+    anchor: string;
+    previousAnchor: string | null;
+    textLength: number;
+    previousTextLength: number | null;
+    match: "own-id" | "section-title" | "title" | null;
+    restored: boolean;
+    /** Linked cases that are not deprecated. */
+    cases: number;
+  }>;
+}
+
+/** What a confirm answers: a new document (`version` null) or a version of one. */
+export interface Confirmed {
+  document: LoadedDocument;
+  created: number;
+  version: null | { number: number; identical: boolean; counts: VersionCounts; toReview: Array<{ caseId: string; key: string; title: string; requirementKeys: string[] }>; toReviewTotal: number };
+}
+
+/** A case flagged because a requirement it covers changed in a new version of its document. */
+export interface ReviewFlag {
+  caseId: string;
+  caseKey: string;
+  caseTitle: string;
+  caseVersion: number;
+  caseStatus: string;
+  requirementId: string;
+  requirementKey: string;
+  documentId: string;
+  documentName: string;
+  documentVersion: number;
+  createdAt: string;
 }
 
 /** The requirement matrix of one document (TB-058c). Pending drafts are counted apart; they are not coverage. */
@@ -77,7 +140,7 @@ export interface Coverage {
     techniques: Technique[];
     latest: null | { status: string; at: string; caseKey: string; source: "automated" | "manual" };
     pending: number;
-    flag: null | "No cases";
+    flag: null | "No cases" | "Removed from document";
   }>;
 }
 
@@ -89,6 +152,9 @@ const base = (projectId: string) => `/projects/${projectId}/documents`;
 export const documentsApi = {
   list: (projectId: string) => request<LoadedDocument[]>("GET", base(projectId)),
   extract: (projectId: string, file: File) => upload<Preview>(`${base(projectId)}/extract?name=${encodeURIComponent(file.name)}`, file),
+  /** A new version of a loaded document, under any file name: the preview holds the diff. */
+  extractVersion: (projectId: string, documentId: string, file: File) =>
+    upload<Preview>(`${base(projectId)}/${documentId}/versions/extract?name=${encodeURIComponent(file.name)}`, file),
   /** Recomputes the preview: `prefix` for keys without their own ID, `sheets` for XLSX candidates. */
   update: (projectId: string, previewId: string, input: { prefix?: string; sheets?: Array<{ name: string; idColumn: number | null; textColumns: number[] }> }) =>
     request<Preview>("PUT", `${base(projectId)}/previews/${previewId}`, input),
@@ -96,7 +162,11 @@ export const documentsApi = {
   /** A plain link: the server answers with an attachment. */
   coverageUrl: (projectId: string, documentId: string) => `/api/v1${base(projectId)}/${documentId}/coverage?format=csv`,
   confirm: (projectId: string, previewId: string, input: { keys?: Record<string, string>; titles?: Record<string, string> }) =>
-    request<{ document: LoadedDocument; created: number }>("POST", `${base(projectId)}/previews/${previewId}/confirm`, input),
+    request<Confirmed>("POST", `${base(projectId)}/previews/${previewId}/confirm`, input),
+  /** Internal accounts only (view-internal). */
+  reviewFlags: (projectId: string, filter: { documentId?: string; caseId?: string } = {}) => request<{ items: ReviewFlag[]; total: number }>("GET", `/projects/${projectId}/review-flags` + params(filter)),
+  /** "Still valid": the case needs no change for the new version; deletes all of its flags. */
+  clearReviewFlags: (caseId: string) => request<{ cleared: number }>("POST", `/cases/${caseId}/review-flags/clear`),
 };
 
 // Worker codes come through verbatim (upper case); the sentences say what to do next.
@@ -126,10 +196,13 @@ Object.assign(MESSAGES, {
   TIMEOUT: "Reading this document took too long. Split it and load the parts one by one.",
   PARSE_FAILED: "Test Bench could not read this document. Check that it opens in its own application, then load it again.",
   "binary-required": "The file was not sent as a file. Reload the page and try again.",
-  "document-exists": "This project already has a document with this name. Rename your file and load it again.",
+  "document-exists": "Another document of this project already has this file name. Rename your file and load it again.",
+  "document-busy": "Another version of this document was confirmed at the same time. Load your file again to see the changes against it.",
+  removed: "A selected requirement was removed from its document. Clear it from the selection.",
   "invalid-key": "A key is not valid. Start with a letter or digit, then use up to 60 letters, digits, dots, dashes, underscores or slashes.",
   duplicate: "Two rows have the same key. Give each row its own key.",
   "text-too-long": "The text of a requirement is too long to import. Split that section in the document and load it again.",
+  "too-many-requirements": "This document has more than 20,000 requirements. Split it and load the parts one by one.",
   "extraction-busy": "Test Bench is reading many documents right now. Try again in a minute.",
   "too-many-previews": "Too many documents are being previewed on this server right now. Try again in a few minutes.",
   // Client-made.

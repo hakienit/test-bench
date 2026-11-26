@@ -543,6 +543,32 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX case_proposals_job ON case_proposals (job_id);
   CREATE INDEX case_proposals_case ON case_proposals (case_id);
   `,
+  // Document versions (TB-058, ADR 0051): a version updates requirement rows in place; the replaced text stays in
+  // requirement_revisions; a case linked to a changed requirement gets a review flag. Constant defaults, so no row is
+  // rewritten.
+  `
+  ALTER TABLE documents ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE requirements ADD COLUMN section TEXT NOT NULL DEFAULT '';
+  ALTER TABLE requirements ADD COLUMN document_version INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE requirements ADD COLUMN removed_at TEXT;
+  CREATE TABLE requirement_revisions (
+    requirement_id TEXT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    anchor TEXT NOT NULL,
+    body TEXT NOT NULL,
+    replaced_at TEXT NOT NULL,
+    PRIMARY KEY (requirement_id, version)
+  );
+  CREATE TABLE case_review_flags (
+    case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    requirement_id TEXT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    document_version INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (case_id, requirement_id)
+  );
+  CREATE INDEX case_review_flags_requirement ON case_review_flags (requirement_id);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

@@ -73,9 +73,11 @@ function select(db: Db, projectId: string, body: Record<string, unknown>): Selec
   if (!Array.isArray(ids) || !ids.length || ids.length > 50 || ids.some((id) => typeof id !== "string" || !UUID.test(id)) || new Set(ids).size !== ids.length)
     throw new InputError("requirements", "invalid");
   const rows = db
-    .prepare(`SELECT id, key, title, anchor, body, document_id FROM requirements WHERE project_id = ? AND id IN (${ids.map(() => "?").join(", ")})`)
+    .prepare(`SELECT id, key, title, anchor, body, document_id, removed_at FROM requirements WHERE project_id = ? AND id IN (${ids.map(() => "?").join(", ")})`)
     .all(projectId, ...(ids as string[])) as Row[];
   if (rows.length !== ids.length) throw new InputError("requirements", "unknown-requirement");
+  // TB-058d: a requirement a document version removed is kept for its cases, not generated from.
+  if (rows.some((row) => row.removed_at !== null)) throw new InputError("requirements", "removed");
   if (rows.some((row) => !row.body)) throw new InputError("requirements", "no-text");
   const documentId = rows[0]!.document_id;
   if (!documentId || rows.some((row) => row.document_id !== documentId)) throw new InputError("requirements", "one-document");

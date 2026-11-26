@@ -116,7 +116,7 @@ function Matrix({ projectId, documentId, focusKey }: { projectId: string; docume
                     )}
                   </td>
                   <td className={cell + " text-right tabular-nums"}>{number.format(item.pending)}</td>
-                  <td className={cell}>{item.flag && <Badge tone="danger">{item.flag}</Badge>}</td>
+                  <td className={cell}>{item.flag && <Badge tone={item.flag === "No cases" ? "danger" : "warning"}>{item.flag}</Badge>}</td>
                 </tr>
               ))}
             </tbody>

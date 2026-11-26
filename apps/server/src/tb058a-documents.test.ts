@@ -594,7 +594,7 @@ test("AC23: confirming creates one requirement per row with key, title, source, 
   assert.equal(done.created, view.candidates.length);
   assert.deepEqual(
     done.document,
-    { id: done.document.id, projectId: pid, name, format: "md", size: upload.length, sha256: sha256(upload), prefix: view.prefix, requirementCount: 2, createdAt: done.document.createdAt, updatedAt: done.document.updatedAt },
+    { id: done.document.id, projectId: pid, name, format: "md", size: upload.length, sha256: sha256(upload), prefix: view.prefix, requirementCount: 2, createdAt: done.document.createdAt, updatedAt: done.document.updatedAt, version: 1, toReview: 0 },
   );
   assert.ok(Date.parse(done.document.createdAt) > 0 && Date.parse(done.document.updatedAt) > 0);
   assert.deepEqual(done.list.map((item) => [item.key, item.title, item.source, item.anchor]), view.candidates.map((item: Json) => [item.key, item.title, name, item.anchor]));
@@ -623,22 +623,30 @@ test("AC23: per-row overrides of key and title are saved; a title over 300 chara
   assert.deepEqual(done.list.map((item) => [item.key, item.title]).sort(), [["CUSTOM-1", "Login"], [view.candidates[1].key, "Edited title"]].sort());
 });
 
-test("AC23: a second document of the same name is 409 document-exists; the preview says so first", async () => {
+// TB-058d (ADR 0051) moved this: an upload under the name of a loaded document is a new version of it, not a second document.
+// The 409 stays for a new-document preview whose name another document took meanwhile (more in tb058d-versions.test.ts).
+test("AC23 (moved by 058d): a same-name upload is a version preview and its confirm a version; a name taken meanwhile is still 409 document-exists", async () => {
   const pid = await project(hosted);
   const name = unique("same", "md");
-  await confirmed(hosted, pid, (await preview(hosted, pid, name, md())).previewId);
-  const again = await preview(hosted, pid, name, md("FR-900 Something else entirely.\n"));
+  const early = await preview(hosted, pid, name, md());
+  const rival = await preview(hosted, pid, name, md());
+  assert.deepEqual([early.document.exists, early.version, rival.version], [false, null, null], "no document of this name yet");
+  await confirmed(hosted, pid, early.previewId);
+  const refused = await confirm(hosted, "alice", pid, rival.previewId);
+  assert.deepEqual([refused.status, refused.json.error], [409, "document-exists"], "a new-document preview whose name was taken");
+  const again = await preview(hosted, pid, name, md("# Login\n\nThe system shall let users sign in.\n\n## Lockout\n\nThe account locks after three failed attempts.\n"));
   assert.equal(again.document.exists, true);
-  const refused = await confirm(hosted, "alice", pid, again.previewId);
-  assert.deepEqual([refused.status, refused.json.error], [409, "document-exists"]);
-  assert.equal((await requirements(hosted, "alice", pid)).length, 2, "the first document's rows only");
+  assert.deepEqual([again.version.baseVersion, again.version.nextVersion, again.version.counts.changed], [1, 2, 1]);
+  const version = await confirm(hosted, "alice", pid, again.previewId);
+  assert.deepEqual([version.status, version.json.version.number, version.json.document.version], [200, 2, 2]);
+  assert.equal((await requirements(hosted, "alice", pid)).length, 2, "the same two rows, updated in place");
 });
 
 test("AC24: a requirement made before this ticket (key, title, url) reads as before with empty source, anchor and text", async () => {
   const pid = await project(hosted);
   hosted.db.prepare("INSERT INTO requirements (id, project_id, key, title, url, created_at) VALUES (?, ?, ?, ?, ?, ?)").run("00000000-0000-4000-8000-0000000000a1", pid, "OLD-1", "Old requirement", "https://tracker.example.test/1", new Date().toISOString());
   const list = await requirements(hosted, "alice", pid);
-  assert.deepEqual(list, [{ id: "00000000-0000-4000-8000-0000000000a1", projectId: pid, key: "OLD-1", title: "Old requirement", url: "https://tracker.example.test/1", documentId: null, source: "", anchor: "", textLength: 0 }]);
+  assert.deepEqual(list, [{ id: "00000000-0000-4000-8000-0000000000a1", projectId: pid, key: "OLD-1", title: "Old requirement", url: "https://tracker.example.test/1", documentId: null, source: "", anchor: "", textLength: 0, documentVersion: null, removedAt: null }]);
   const one = await requirementText(hosted, list[0]!.id);
   assert.deepEqual([one.text, one.instructionLike, one.documentId], ["", false, null]);
   const created = await hosted.send("POST", `/projects/${pid}/requirements`, "alice", { json: { key: "NEW-1", title: "Made by the old route" } });
@@ -736,7 +744,7 @@ test("AC26 (decision 10): documents and requirement text are internal reads; an 
   for (const reply of [await hosted.send("GET", `/projects/${pid}/documents`, "outsider"), await hosted.send("GET", `/requirements/${id}`, "outsider")]) assert.deepEqual([reply.status, reply.json.error], [404, "not-found"]);
   const external = await requirements(hosted, "client", pid);
   assert.equal(external.length, 2);
-  for (const item of external) assert.deepEqual([item.documentId, item.source, item.anchor, item.textLength], [null, "", "", 0]);
+  for (const item of external) assert.deepEqual([item.documentId, item.source, item.anchor, item.textLength, item.documentVersion, item.removedAt], [null, "", "", 0, null, null]);
   assert.ok(external.every((item) => item.key && item.title), "key and title stay");
 });
 

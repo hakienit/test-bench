@@ -17,7 +17,7 @@ async function openGenerate(page: Page, name: string) {
   await page.goto("/#/documents");
   await expect(page.getByRole("heading", { level: 1, name: "Requirement documents", exact: true })).toBeVisible();
   const file = name.toLowerCase().replaceAll(" ", "-") + ".md";
-  await page.locator("input[type=file]").setInputFiles({ name: file, mimeType: "application/octet-stream", buffer: Buffer.from(MD) });
+  await page.getByLabel("Document to load", { exact: true }).setInputFiles({ name: file, mimeType: "application/octet-stream", buffer: Buffer.from(MD) });
   await expect(page.getByText("Preview: " + file)).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Confirm import" }).click();
   await expect(page.getByRole("status").filter({ hasText: `Loaded ${file}: 2 requirements created.` })).toBeVisible();

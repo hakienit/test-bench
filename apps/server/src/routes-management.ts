@@ -188,9 +188,11 @@ export const managementRoutes: Route[] = [
   [
     "GET",
     new RegExp(`^/api/v1/projects/${ID}/requirements$`),
-    // External accounts never see which document a requirement came from, nor its text (TB-058, ADR 0039).
+    // External accounts never see which document a requirement came from, nor its text or versions (TB-058, ADR 0039, 0051).
     (c, [id]) =>
-      listRequirements(c.db, id!).map((item) => (c.user?.kind === "external" ? { ...item, documentId: null, source: "", anchor: "", textLength: 0 } : item)),
+      listRequirements(c.db, id!).map((item) =>
+        c.user?.kind === "external" ? { ...item, documentId: null, source: "", anchor: "", textLength: 0, documentVersion: null, removedAt: null } : item,
+      ),
   ],
   [
     "GET",

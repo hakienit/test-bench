@@ -52,8 +52,8 @@ const DROP_TEMPLATE = ["objective", "test_data", "postconditions", "risk_keys", 
 const DROP_RECORD =
   "DROP INDEX results_case_key; ALTER TABLE results DROP COLUMN steps; ALTER TABLE results DROP COLUMN case_version; ALTER TABLE results DROP COLUMN case_key; ALTER TABLE runs DROP COLUMN record; ALTER TABLE environments DROP COLUMN version_url; ALTER TABLE environments DROP COLUMN production; ";
 
-// Undoes migrations 21 and 20 (TB-058): the case proposals, then the documents table and the requirement columns that point at it (the index goes first).
-const DROP_DOCUMENTS = "DROP TABLE case_proposals; DROP INDEX requirements_document; ALTER TABLE requirements DROP COLUMN body; ALTER TABLE requirements DROP COLUMN anchor; ALTER TABLE requirements DROP COLUMN document_id; DROP TABLE documents; ";
+// Undoes migrations 22, 21 and 20 (TB-058): the version tables and columns (022), the case proposals, then the documents table and the requirement columns that point at it (the index goes first).
+const DROP_DOCUMENTS = "DROP TABLE case_review_flags; DROP TABLE requirement_revisions; ALTER TABLE requirements DROP COLUMN removed_at; ALTER TABLE requirements DROP COLUMN document_version; ALTER TABLE requirements DROP COLUMN section; DROP TABLE case_proposals; DROP INDEX requirements_document; ALTER TABLE requirements DROP COLUMN body; ALTER TABLE requirements DROP COLUMN anchor; ALTER TABLE requirements DROP COLUMN document_id; DROP TABLE documents; ";
 
 // Undoes migration 19 (TB-051d): the assignee column of cycle items.
 const DROP_ASSIGNEE = "ALTER TABLE cycle_items DROP COLUMN assignee_id; ";

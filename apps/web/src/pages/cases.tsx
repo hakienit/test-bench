@@ -23,6 +23,7 @@ import {
   TextField,
 } from "@test-bench/ui";
 import { dashboardApi, errorMessage, runsApi, type CatalogEntry } from "../api";
+import { documentsApi, type ReviewFlag } from "../api-documents";
 import { EXECUTION_TYPES, type ShareItem, type TestCase, testApi } from "../api-testing";
 import { ConfirmDialog, LoadState, NoProject } from "../components";
 import { helpText } from "../help-texts";
@@ -432,7 +433,13 @@ function CaseDrawer({
   const suites = useResource(() => runsApi.suites(projectId), projectId + "-suites");
   // One request for the anchor lines ("FR-012 §3.2.1, p.7"), made only while a case is open.
   const requirements = useResource(() => (isOpen ? testApi.requirements(projectId) : Promise.resolve([])), projectId + "-drawer-requirements-" + isOpen);
-  const { hosted, can } = useMe();
+  const { hosted, can, me, user } = useMe();
+  // "To review" flags (TB-058d) quote requirement keys: internal accounts only, and only while a saved case is open.
+  const internal = Boolean(me) && user?.kind !== "external";
+  const flags = useResource(
+    () => (isOpen && item && internal ? documentsApi.reviewFlags(projectId, { caseId: item.id }).then((answer) => answer.items) : Promise.resolve<ReviewFlag[]>([])),
+    projectId + "-case-flags-" + (item ? item.id + "-" + item.version : "none") + "-" + internal,
+  );
   const [message, setMessage] = useState<{ ok: boolean; text: string; runId?: string }>();
   const [deleting, setDeleting] = useState(false);
   // The production environment of the suite whose name must be typed before the case runs.
@@ -470,6 +477,29 @@ function CaseDrawer({
                 </a>
               )}
             </div>
+            {item && flags.data?.length ? (
+              <div role="status" className="flex flex-col gap-1.5 rounded-lg border border-warning-fg bg-warning-subtle px-3 py-2 text-warning-fg">
+                {flags.data.map((flag) => (
+                  <p key={flag.requirementId} className="[overflow-wrap:anywhere]">
+                    To review: {flag.requirementKey} changed in version {flag.documentVersion} of {flag.documentName}
+                  </p>
+                ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  {can(projectId, "cases.write") && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onPress={() =>
+                        documentsApi.clearReviewFlags(item.id).then(flags.reload, (error) => setMessage({ ok: false, text: errorMessage(error, hosted) }))
+                      }
+                    >
+                      Still valid
+                    </Button>
+                  )}
+                  <span className="text-fg">Edit the case if the new text changes what it tests, or mark it Still valid.</span>
+                </div>
+              </div>
+            ) : null}
             <h3 className="text-[15px] leading-snug font-extrabold text-heading">{entry.title}</h3>
             <dl className="grid grid-cols-[96px_1fr] gap-x-2.5 gap-y-1">
               <dt className="text-fg-muted">Module</dt>

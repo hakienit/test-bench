@@ -85,11 +85,15 @@ describe("document intake screen", () => {
   });
 
   it("lists loaded documents with a right-aligned count", async () => {
-    stubServer({ documents: () => reply(200, [{ id: "d1", projectId: P, name: "frd.pdf", format: "pdf", size: 3072, sha256: "x", prefix: "FRD", requirementCount: 14, createdAt: "2026-05-01T09:00:00Z", updatedAt: "2026-05-01T09:00:00Z" }]) });
+    stubServer({ documents: () => reply(200, [{ id: "d1", projectId: P, name: "frd.pdf", format: "pdf", size: 3072, sha256: "x", prefix: "FRD", requirementCount: 14, version: 2, toReview: 0, createdAt: "2026-05-01T09:00:00Z", updatedAt: "2026-05-01T09:00:00Z" }]) });
     mount();
     const table = await screen.findByRole("grid", { name: "Loaded documents" });
     expect(within(table).getByText("frd.pdf")).toBeTruthy();
     expect(within(table).getByText("14").className).toContain("tabular-nums");
+    expect(within(table).getByText("2").className, "the version").toContain("tabular-nums");
+    // The per-document picker has its own name, so the plain "Document to load" picker stays the only one with that name.
+    expect(screen.getAllByLabelText("Document to load")).toHaveLength(1);
+    expect(screen.getAllByLabelText("Load new version of frd.pdf").length).toBeGreaterThan(0);
   });
 
   it("shows a failed list as an alert with the plain message", async () => {
@@ -268,7 +272,7 @@ describe("document intake screen", () => {
     expect(calls.find((call) => call.path.endsWith("/confirm"))!.body).toEqual({});
   });
 
-  it("a name that is already loaded disables Confirm and says to rename the file", async () => {
+  it("a name that is already loaded, without a version, disables Confirm and says to rename the file", async () => {
     stubServer({ extract: () => reply(200, preview({ document: { ...preview().document, exists: true } })) });
     mount();
     await load();
@@ -281,7 +285,20 @@ describe("document intake screen", () => {
     mount();
     await load();
     await userEvent.click(await screen.findByRole("button", { name: "Confirm import" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("This project already has a document with this name. Rename your file and load it again.");
+    expect((await screen.findByRole("alert")).textContent).toBe("Another document of this project already has this file name. Rename your file and load it again.");
+  });
+
+  it("a document with too many requirements is refused with a sentence, on upload and on confirm", async () => {
+    stubServer({ extract: () => reply(400, { error: "too-many-requirements", field: "requirements" }) });
+    mount();
+    await load();
+    expect((await screen.findByRole("alert")).textContent).toBe("frd.docx: This document has more than 20,000 requirements. Split it and load the parts one by one.");
+    cleanup();
+    stubServer({ confirm: () => reply(400, { error: "too-many-requirements", field: "requirements" }) });
+    mount();
+    await load();
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm import" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("This document has more than 20,000 requirements. Split it and load the parts one by one.");
   });
 
   it("an expired preview says to load the document again", async () => {

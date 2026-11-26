@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { FileUp, TriangleAlert } from "lucide-react";
-import { Button, Cell, Checkbox, Column, EmptyState, LinkButton, PageHeader, Panel, Row, ScrollArea, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
+import { Badge, type BadgeTone, Button, Cell, Checkbox, Column, EmptyState, LinkButton, PageHeader, Panel, Row, ScrollArea, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
 import { ApiError, errorMessage, MESSAGES } from "../api";
-import { DOCUMENT_ACCEPT, documentsApi, MAX_DOCUMENT_BYTES, type Preview, type SheetPreview } from "../api-documents";
+import { type Confirmed, DOCUMENT_ACCEPT, documentsApi, MAX_DOCUMENT_BYTES, type Preview, type ReviewFlag, type SheetPreview, type VersionCounts, type VersionPreview } from "../api-documents";
 import { type Requirement, testApi } from "../api-testing";
 import { formatTime, LoadState, NoProject } from "../components";
 import { helpText } from "../help-texts";
@@ -32,13 +32,16 @@ const formatSize = (bytes: number) =>
 
 const columnLabel = (name: string, index: number) => name.trim() || "Column " + (index + 1);
 
-/** The key rule, duplicates among the shown keys and keys the project has; the server's `text-too-long` stays because only it can count. */
+/** The key rule, duplicates among the shown keys and keys the project has (version previews: new rows only); the server's `text-too-long` stays because only it can count. */
 function checkRows(preview: Preview, keys: Record<number, string>, titles: Record<number, string>, taken: Set<string>): Map<number, RowError> {
+  // In a version preview a matched row keeps its stored key: only the rows that are new can be wrong.
+  const checked = preview.version ? new Set(preview.version.items.filter((item) => item.status === "new" && item.index !== null).map((item) => item.index)) : null;
   const shown = (index: number, key: string) => keys[index] ?? key;
   const counts = new Map<string, number>();
   for (const c of preview.candidates) counts.set(shown(c.index, c.key), (counts.get(shown(c.index, c.key)) ?? 0) + 1);
   const errors = new Map<number, RowError>();
   for (const c of preview.candidates) {
+    if (checked && !checked.has(c.index)) continue;
     const key = shown(c.index, c.key);
     const edited = c.index in keys;
     const title = titles[c.index] ?? c.title;
@@ -78,9 +81,11 @@ export function DocumentsPage() {
 }
 
 function Intake({ projectId }: { projectId: string }) {
-  const { can, hosted } = useMe();
+  const { can, hosted, me, user } = useMe();
   const mayWrite = can(projectId, "cases.write");
   const mayGenerate = can(projectId, "ai.use");
+  // Review flags name cases after requirement text: internal accounts only.
+  const mayReview = Boolean(me) && user?.kind !== "external";
   const documents = useResource(() => documentsApi.list(projectId), projectId + "-documents");
   // The keys the project already has; a row with one of them is in error.
   const requirements = useResource(() => (mayWrite ? testApi.requirements(projectId) : Promise.resolve<Requirement[]>([])), projectId + "-requirements-" + mayWrite);
@@ -88,7 +93,12 @@ function Intake({ projectId }: { projectId: string }) {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState<"read" | "apply" | "confirm" | null>(null);
   const [failure, setFailure] = useState<string>();
-  const [done, setDone] = useState<{ id: string; name: string; created: number }>();
+  const [done, setDone] = useState<{ id: string; name: string; created: number; version: Confirmed["version"] }>();
+  // The document whose "To review" list is open below the table.
+  const [reviewing, setReviewing] = useState<string | null>(null);
+  const flags = useResource(() => (reviewing ? documentsApi.reviewFlags(projectId, { documentId: reviewing }) : Promise.resolve<{ items: ReviewFlag[]; total: number }>({ items: [], total: 0 })), projectId + "-flags-" + reviewing);
+  const reviewPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => reviewPanel.current?.focus(), [reviewing]);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [keys, setKeys] = useState<Record<number, string>>({});
   const [titles, setTitles] = useState<Record<number, string>>({});
@@ -116,7 +126,7 @@ function Intake({ projectId }: { projectId: string }) {
     setSheets(next.sheets?.map((sheet) => ({ ...sheet })) ?? null);
   };
 
-  const readFile = async (file: File) => {
+  const readFile = async (file: File, documentId?: string) => {
     if (dirty && !confirm(LEAVE)) return;
     setFailure(undefined);
     setDone(undefined);
@@ -125,7 +135,7 @@ function Intake({ projectId }: { projectId: string }) {
     if (file.size > MAX_DOCUMENT_BYTES) return setFailure(`${file.name}: ${MESSAGES.UPLOAD_TOO_LARGE}`);
     setBusy("read");
     try {
-      show(await documentsApi.extract(projectId, file));
+      show(documentId ? await documentsApi.extractVersion(projectId, documentId, file) : await documentsApi.extract(projectId, file));
     } catch (error) {
       setFailure(`${file.name}: ${failureText(error, hosted)}`);
     } finally {
@@ -154,6 +164,14 @@ function Intake({ projectId }: { projectId: string }) {
 
   const taken = new Set((requirements.data ?? []).map((item) => item.key));
   const errors = preview ? checkRows(preview, keys, titles, taken) : new Map<number, RowError>();
+  const version = preview?.version ?? null;
+  const rowProps = {
+    keys,
+    titles,
+    errors,
+    onKey: (index: number, original: string, value: string) => setKeys((all) => withEdit(all, index, original, value)),
+    onTitle: (index: number, original: string, value: string) => setTitles((all) => withEdit(all, index, original, value)),
+  };
   const prefixError = prefix !== (preview?.prefix ?? "") && !PREFIX_RULE.test(prefix) ? "Use 1 to 40 letters, digits, dots, dashes, underscores or slashes, starting with a letter or digit." : undefined;
   const sheetsChanged = sheetsKey(sheets) !== sheetsKey(preview?.sheets ?? null);
   const sheetsReady = (sheets ?? []).every((sheet) => sheet.textColumns.length > 0);
@@ -170,13 +188,14 @@ function Intake({ projectId }: { projectId: string }) {
     setBusy("confirm");
     setFailure(undefined);
     try {
-      const { document, created } = await documentsApi.confirm(projectId, preview.previewId, { keys: sent(keys), titles: sent(titles) });
-      setDone({ id: document.id, name: document.name, created });
+      const { document, created, version } = await documentsApi.confirm(projectId, preview.previewId, { keys: sent(keys), titles: sent(titles) });
+      setDone({ id: document.id, name: document.name, created, version: version ?? null });
       setPreview(null);
       setKeys({});
       setTitles({});
       documents.reload();
       requirements.reload();
+      if (reviewing) flags.reload();
     } catch (error) {
       // The project's keys may have changed since the preview; read them again so the rows show it.
       if (error instanceof ApiError && error.status === 400) requirements.reload();
@@ -185,6 +204,12 @@ function Intake({ projectId }: { projectId: string }) {
       setBusy(null);
     }
   };
+
+  const stillValid = (caseId: string) =>
+    documentsApi.clearReviewFlags(caseId).then(
+      () => (setFailure(undefined), flags.reload(), documents.reload()),
+      (error) => setFailure(errorMessage(error, hosted)),
+    );
 
   return (
     <div className="flex flex-col gap-3.5">
@@ -225,11 +250,23 @@ function Intake({ projectId }: { projectId: string }) {
             {busy === "read" ? "Reading the document…" : busy === "apply" ? "Updating the preview…" : busy === "confirm" ? "Creating requirements…" : ""}
             {done && (
               <span className="text-success-fg">
-                Loaded {done.name}: {done.created} {done.created === 1 ? "requirement" : "requirements"} created.{" "}
+                {done.version ? (
+                  done.version.identical ? (
+                    <>This file was identical to version {done.version.number} of {done.name}. Nothing changed.</>
+                  ) : (
+                    <>
+                      Version {done.version.number} of {done.name} loaded: {countsText(done.version.counts)}.
+                    </>
+                  )
+                ) : (
+                  <>
+                    Loaded {done.name}: {done.created} {done.created === 1 ? "requirement" : "requirements"} created.
+                  </>
+                )}{" "}
                 <a href={href("cases", { tab: "requirements" })} className="font-bold underline">
                   Open Requirements
                 </a>
-                {mayGenerate && (
+                {mayGenerate && !done.version && (
                   <>
                     {" · "}
                     <a href={href("ai/generate", { document: done.id })} className="font-bold underline">
@@ -262,7 +299,7 @@ function Intake({ projectId }: { projectId: string }) {
               name="prefix"
               label="Key prefix"
               help={helpText("documents.prefix")}
-              description="Changing it rebuilds the keys and clears your edits."
+              description={version ? "Changing it rebuilds the keys of new rows and clears your edits." : "Changing it rebuilds the keys and clears your edits."}
               spellCheck="false"
               autoComplete="off"
               maxLength={40}
@@ -277,6 +314,7 @@ function Intake({ projectId }: { projectId: string }) {
             </Button>
           </form>
 
+          {sheets && version && <p className="text-xs text-fg-muted">Test Bench does not keep the columns chosen for the earlier version. Choose the same ID and text columns again.</p>}
           {sheets && (
             <SheetPicker
               sheets={sheets}
@@ -287,24 +325,32 @@ function Intake({ projectId }: { projectId: string }) {
             />
           )}
 
-          <Candidates
-            preview={preview}
-            keys={keys}
-            titles={titles}
-            errors={errors}
-            onKey={(index, original, value) => setKeys((all) => withEdit(all, index, original, value))}
-            onTitle={(index, original, value) => setTitles((all) => withEdit(all, index, original, value))}
-          />
+          {version && (
+            <div className="flex flex-col gap-1 text-xs">
+              <p className="font-semibold text-heading [overflow-wrap:anywhere]">
+                Version {version.nextVersion} of {version.documentName}, compared with version {version.baseVersion}
+              </p>
+              <p className="tabular-nums text-fg">{countsText(version.counts)}</p>
+            </div>
+          )}
+
+          {version ? <VersionRows {...rowProps} preview={preview} /> : <Candidates {...rowProps} preview={preview} />}
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <Button isDisabled={busy !== null || errors.size > 0 || preview.document.exists || preview.candidates.length === 0} onPress={confirmImport}>
-              Confirm import
+            <Button isDisabled={busy !== null || errors.size > 0 || (version ? version.identical : preview.document.exists || preview.candidates.length === 0)} onPress={confirmImport}>
+              {version ? "Confirm version " + version.nextVersion : "Confirm import"}
             </Button>
             <Button variant="secondary" isDisabled={busy !== null} onPress={discard}>
               Discard
             </Button>
             <p className="min-w-0 flex-1 text-xs text-fg-muted">
-              {preview.document.exists
+              {version
+                ? version.identical
+                  ? `This file is identical to version ${version.baseVersion}. Nothing changes.`
+                  : errors.size > 0
+                    ? `Fix the ${errors.size} ${errors.size === 1 ? "row" : "rows"} marked below to confirm.`
+                    : `Confirming makes this version ${version.nextVersion}.${version.toReview ? ` ${version.toReview} ${version.toReview === 1 ? "case is" : "cases are"} marked To review.` : ""}`
+                : preview.document.exists
                 ? "A document with this name is already in the project. Rename the file and load it again."
                 : preview.candidates.length === 0
                   ? "No requirements were found in this document."
@@ -313,6 +359,27 @@ function Intake({ projectId }: { projectId: string }) {
                     : `${preview.candidates.length} ${preview.candidates.length === 1 ? "requirement" : "requirements"} will be created.`}
             </p>
           </div>
+        </Panel>
+      )}
+
+      {done?.version && !done.version.identical && mayWrite && (done.version.toReviewTotal > 0 || (mayGenerate && done.version.counts.new + done.version.counts.changed > 0)) && (
+        <Panel title="Follow up" help={false}>
+          {done.version.toReviewTotal > 0 && (
+            <>
+              <p className="text-xs text-fg">
+                {number.format(done.version.toReviewTotal)} {done.version.toReviewTotal === 1 ? "case covers" : "cases cover"} a requirement whose text changed. Open each one, then edit it or mark it Still valid.
+                {done.version.toReviewTotal > done.version.toReview.length && " Showing the first " + number.format(done.version.toReview.length) + " of " + number.format(done.version.toReviewTotal) + "."}
+              </p>
+              <ReviewList items={done.version.toReview} />
+            </>
+          )}
+          {mayGenerate && done.version.counts.new + done.version.counts.changed > 0 && (
+            <div>
+              <LinkButton variant="secondary" href={href("ai/generate", { document: done.id, preset: "latest" })}>
+                Generate for new and changed
+              </LinkButton>
+            </div>
+          )}
         </Panel>
       )}
 
@@ -330,10 +397,13 @@ function Intake({ projectId }: { projectId: string }) {
               <Column isRowHeader>Name</Column>
               <Column>Format</Column>
               <Column className="text-right">Size</Column>
+              <Column className="text-right">Version</Column>
               <Column className="text-right">Requirements</Column>
               <Column>Loaded</Column>
+              {mayReview && <Column>To review</Column>}
               <Column>Coverage</Column>
               {mayGenerate && <Column>Cases</Column>}
+              {mayWrite && <Column>New version</Column>}
             </TableHeader>
             <TableBody items={documents.data ?? []}>
               {(item) => (
@@ -341,8 +411,20 @@ function Intake({ projectId }: { projectId: string }) {
                   <Cell className="font-semibold [overflow-wrap:anywhere]">{item.name}</Cell>
                   <Cell className="uppercase">{item.format}</Cell>
                   <Cell className="text-right tabular-nums">{formatSize(item.size)}</Cell>
+                  <Cell className="text-right tabular-nums">{item.version}</Cell>
                   <Cell className="text-right tabular-nums">{number.format(item.requirementCount)}</Cell>
                   <Cell>{formatTime(item.createdAt)}</Cell>
+                  {mayReview && (
+                    <Cell>
+                      {item.toReview > 0 ? (
+                        <Button size="sm" variant="secondary" aria-expanded={reviewing === item.id} onPress={() => setReviewing(reviewing === item.id ? null : item.id)}>
+                          To review ({item.toReview})
+                        </Button>
+                      ) : (
+                        <span className="text-fg-muted">None</span>
+                      )}
+                    </Cell>
+                  )}
                   <Cell>
                     <LinkButton size="sm" variant="secondary" href={href("documents/" + item.id + "/coverage")} aria-label={"Coverage of " + item.name}>
                       Coverage
@@ -355,13 +437,111 @@ function Intake({ projectId }: { projectId: string }) {
                       </LinkButton>
                     </Cell>
                   )}
+                  {mayWrite && (
+                    <Cell>
+                      <VersionPicker name={item.name} disabled={busy !== null} onFile={(file) => void readFile(file, item.id)} />
+                    </Cell>
+                  )}
                 </Row>
               )}
             </TableBody>
           </Table>
         </LoadState>
       </Panel>
+
+      {reviewing && (
+        <div ref={reviewPanel} tabIndex={-1} className="scroll-mt-4 outline-none">
+          <Panel
+            title={"To review: " + (documents.data?.find((item) => item.id === reviewing)?.name ?? "")}
+            help={false}
+            aside={
+              <Button size="sm" variant="ghost" onPress={() => setReviewing(null)}>
+                Close
+              </Button>
+            }
+          >
+            <p className="text-xs text-fg-muted">These cases cover a requirement whose text changed in a new version. Open a case to compare, then edit it or mark it Still valid.</p>
+            <LoadState loading={flags.loading} error={flags.error} empty={!flags.data?.items.length} onRetry={flags.reload} emptyText="No case is waiting for review in this document.">
+              {flags.data && flags.data.total > flags.data.items.length && (
+                <p className="text-xs text-fg-muted">
+                  Showing the first {number.format(flags.data.items.length)} of {number.format(flags.data.total)} flags.
+                </p>
+              )}
+              <ReviewList items={groupFlags(flags.data?.items ?? [])} onStillValid={mayWrite ? stillValid : undefined} />
+            </LoadState>
+          </Panel>
+        </div>
+      )}
     </div>
+  );
+}
+
+const countsText = (counts: VersionCounts) => `${counts.new} new, ${counts.changed} changed, ${counts.removed} removed, ${counts.unchanged} unchanged`;
+
+interface ReviewCase {
+  caseId: string;
+  key: string;
+  title: string;
+  requirementKeys: string[];
+}
+
+/** One entry per case, with the requirements that flagged it. */
+function groupFlags(flags: ReviewFlag[]): ReviewCase[] {
+  const cases = new Map<string, ReviewCase>();
+  for (const flag of flags) {
+    const entry = cases.get(flag.caseId) ?? { caseId: flag.caseId, key: flag.caseKey, title: flag.caseTitle, requirementKeys: [] };
+    entry.requirementKeys.push(flag.requirementKey);
+    cases.set(flag.caseId, entry);
+  }
+  return [...cases.values()];
+}
+
+/** The cases to review, each a link to the case; "Still valid" only where the person may write cases. */
+function ReviewList({ items, onStillValid }: { items: ReviewCase[]; onStillValid?: (caseId: string) => void }) {
+  return (
+    <ul className="flex flex-col gap-1.5 text-xs">
+      {items.map((item) => (
+        <li key={item.caseId} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            <a href={href("cases", { case: item.key })} className="font-mono font-bold text-accent-fg underline">
+              {item.key}
+            </a>{" "}
+            {item.title} <span className="text-fg-muted">· {item.requirementKeys.join(", ")}</span>
+          </span>
+          {onStillValid && (
+            <Button size="sm" variant="secondary" aria-label={"Still valid: " + item.key} onPress={() => onStillValid(item.caseId)}>
+              Still valid
+            </Button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A document's own file picker. The hidden input comes first and carries the name that screen readers and tests find. */
+function VersionPicker({ name, disabled, onFile }: { name: string; disabled: boolean; onFile: (file: File) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <input
+        ref={input}
+        type="file"
+        name="version"
+        accept={DOCUMENT_ACCEPT}
+        className="sr-only"
+        aria-label={"Load new version of " + name}
+        tabIndex={-1}
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file) onFile(file);
+        }}
+      />
+      <Button size="sm" variant="secondary" isDisabled={disabled} aria-label={"Load new version of " + name} onPress={() => input.current?.click()}>
+        Load new version
+      </Button>
+    </>
   );
 }
 
@@ -533,6 +713,122 @@ function Candidates({
                       <TriangleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0" />
                       {ROW_ERRORS[error]}
                     </span>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </ScrollArea>
+  );
+}
+
+const STATUS_TONE: Record<VersionPreview["items"][number]["status"], BadgeTone> = { new: "success", changed: "warning", removed: "danger", unchanged: "neutral" };
+const STATUS_LABEL = { new: "New", changed: "Changed", removed: "Removed", unchanged: "Unchanged" } as const;
+const th = "sticky top-0 border-b border-border bg-surface px-2.5 py-[7px] font-bold";
+
+/** The diff of a version: every requirement of the document or the file with its status in words. Only new rows can be edited. */
+function VersionRows({
+  preview,
+  keys,
+  titles,
+  errors,
+  onKey,
+  onTitle,
+}: {
+  preview: Preview;
+  keys: Record<number, string>;
+  titles: Record<number, string>;
+  errors: Map<number, RowError>;
+  onKey: (index: number, original: string, value: string) => void;
+  onTitle: (index: number, original: string, value: string) => void;
+}) {
+  const items = preview.version?.items ?? [];
+  if (!items.length) return null;
+  return (
+    <ScrollArea label="Requirements of the new version" className="max-h-[32rem] overflow-y-auto">
+      <table aria-label="Requirements of the new version" className="w-full min-w-[48rem] border-separate border-spacing-0 text-xs">
+        <thead>
+          <tr className="text-left text-fg-muted">
+            {["Status", "Key", "Title", "Anchor"].map((label) => (
+              <th key={label} scope="col" className={th}>
+                {label}
+              </th>
+            ))}
+            <th scope="col" className={th + " text-right"}>
+              Text length
+            </th>
+            <th scope="col" className={th}>
+              Note
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item, row) => {
+            const c = item.status === "new" && item.index !== null ? preview.candidates.find((candidate) => candidate.index === item.index) : undefined;
+            const error = c && errors.get(c.index);
+            const note = "problem-" + row;
+            return (
+              <tr key={item.requirementId ?? "new-" + item.index} className="align-top">
+                <td className="border-b border-border px-2.5 py-2.5">
+                  <Badge tone={STATUS_TONE[item.status]}>{STATUS_LABEL[item.status]}</Badge>
+                </td>
+                <td className="w-44 border-b border-border px-2.5 py-1.5">
+                  {c ? (
+                    <TextField
+                      name="key"
+                      label={`Key, row ${row + 1}`}
+                      hideLabel
+                      help={false}
+                      spellCheck="false"
+                      autoComplete="off"
+                      value={keys[c.index] ?? c.key}
+                      onChange={(value) => onKey(c.index, c.key, value)}
+                      isInvalid={Boolean(error && error !== "empty-title" && error !== "text-too-long")}
+                      aria-describedby={error ? note : undefined}
+                      className="font-mono"
+                    />
+                  ) : (
+                    <span className="block py-1 font-mono [overflow-wrap:anywhere]">{item.key}</span>
+                  )}
+                </td>
+                <td className="min-w-64 border-b border-border px-2.5 py-1.5">
+                  {c ? (
+                    <TextField
+                      name="title"
+                      label={`Title, row ${row + 1}`}
+                      hideLabel
+                      help={false}
+                      maxLength={300}
+                      value={titles[c.index] ?? c.title}
+                      onChange={(value) => onTitle(c.index, c.title, value)}
+                      isInvalid={error === "empty-title"}
+                      aria-describedby={error ? note : undefined}
+                    />
+                  ) : (
+                    <span className="block py-1 [overflow-wrap:anywhere]">{item.title}</span>
+                  )}
+                </td>
+                <td className="max-w-56 border-b border-border px-2.5 py-2.5 text-fg-muted [overflow-wrap:anywhere]">
+                  {item.anchor}
+                  {item.previousAnchor && <span className="block">was {item.previousAnchor}</span>}
+                </td>
+                <td className="border-b border-border px-2.5 py-2.5 text-right tabular-nums">
+                  {item.status === "changed" && item.previousTextLength !== null ? `${number.format(item.previousTextLength)} → ${number.format(item.textLength)}` : number.format(item.textLength)}
+                </td>
+                <td id={note} className="min-w-48 border-b border-border px-2.5 py-2.5">
+                  {error ? (
+                    <span className="flex items-start gap-1.5 text-danger-fg">
+                      <TriangleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0" />
+                      {ROW_ERRORS[error]}
+                    </span>
+                  ) : (
+                    <>
+                      {item.status === "changed" && item.cases > 0 && <span className="block text-fg">{item.cases === 1 ? "1 case to review" : `${item.cases} cases to review`}</span>}
+                      {item.restored && <span className="block text-fg-muted">Comes back: it was removed before.</span>}
+                      {item.status === "removed" && <span className="block text-fg-muted">Not in this file. Its cases stay linked.</span>}
+                    </>
                   )}
                 </td>
               </tr>

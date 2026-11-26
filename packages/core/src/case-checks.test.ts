@@ -123,6 +123,9 @@ test("B1 and B2: unlinked is not met and B2 not applicable; linked without recor
   assert.equal(run({}).B2!.hint, "requirement changes not recorded");
   assert.equal(run({}, { requirementChanged: true }).B2!.outcome, "not-met");
   assert.equal(run({}, { requirementChanged: false }).B2!.outcome, "met");
+  // TB-058d: a removed requirement is not met with its own hint, the changed hint stays for a flag.
+  assert.deepEqual([run({}, { requirementChanged: "removed" }).B2!.outcome, run({}, { requirementChanged: "removed" }).B2!.hint], ["not-met", "requirement removed from its document"]);
+  assert.equal(run({}, { requirementChanged: true }).B2!.hint, "requirement changed since the case's last version");
 });
 
 test("B3: a value missing from the text is a flag naming value and step; '5' is not found in '15'", () => {

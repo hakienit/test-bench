@@ -259,7 +259,10 @@ export class AgentManager {
         });
       case "coverage-gaps":
         return gapsPrompt({
-          requirements: listRequirements(db, job.projectId).map(({ key, title }) => ({ key, title })),
+          // TB-058d: a requirement removed from its document is no gap to fill.
+          requirements: listRequirements(db, job.projectId)
+            .filter((item) => !item.removedAt)
+            .map(({ key, title }) => ({ key, title })),
           cases: listCases(db, job.projectId).map(({ key, title, requirementKeys, steps }) => ({
             key,
             title,

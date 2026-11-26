@@ -129,7 +129,7 @@ test("AC86 (F-29): at 1366x768 a refused start puts a red message on the Generat
   const { call, P } = await start(page, "Shift");
   await page.goto("/#/documents");
   await expect(page.getByRole("heading", { level: 1, name: "Requirement documents", exact: true })).toBeVisible();
-  await page.locator("input[type=file]").setInputFiles({ name: "shift.md", mimeType: "application/octet-stream", buffer: Buffer.from(MD) });
+  await page.getByLabel("Document to load", { exact: true }).setInputFiles({ name: "shift.md", mimeType: "application/octet-stream", buffer: Buffer.from(MD) });
   await expect(page.getByText("Preview: shift.md")).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Confirm import" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Loaded shift.md: 2 requirements created." })).toBeVisible();

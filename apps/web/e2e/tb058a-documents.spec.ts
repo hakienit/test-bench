@@ -23,7 +23,7 @@ async function open(page: Page) {
   await expect(page.getByRole("heading", { level: 1, name: "Requirement documents", exact: true })).toBeVisible();
 }
 
-const load = (page: Page, name: string, buffer: Buffer) => page.locator("input[type=file]").setInputFiles({ name, mimeType: "application/octet-stream", buffer });
+const load = (page: Page, name: string, buffer: Buffer) => page.getByLabel("Document to load", { exact: true }).setInputFiles({ name, mimeType: "application/octet-stream", buffer });
 const table = (page: Page) => page.getByRole("table", { name: "Requirements read from the document" });
 const keyField = (page: Page, row: number) => page.getByRole("textbox", { name: `Key, row ${row}` });
 const titleField = (page: Page, row: number) => page.getByRole("textbox", { name: `Title, row ${row}` });

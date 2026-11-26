@@ -475,7 +475,11 @@ export function Requirements({
                     item.key
                   )}
                 </Cell>
-                <Cell>{item.title}</Cell>
+                <Cell>
+                  {item.title}
+                  {item.removedAt && <span className="block text-xs font-semibold text-warning-fg">Removed from document</span>}
+                  {item.documentVersion !== null && item.documentVersion > 1 && !item.removedAt && <span className="block text-xs text-fg-muted">Changed in v{item.documentVersion}</span>}
+                </Cell>
                 <Cell className="text-fg-muted [overflow-wrap:anywhere]">{item.source}</Cell>
                 <Cell className="text-fg-muted [overflow-wrap:anywhere]">{item.anchor}</Cell>
                 <Cell className="text-right">
@@ -585,6 +589,19 @@ function RequirementDetail({
               ) : (
                 <p className="text-fg-muted">This requirement has no text.</p>
               )}
+              {item.removedAt && <p className="font-semibold text-warning-fg">Removed from its document in a newer version. Its cases stay linked.</p>}
+              {text.data?.revisions && (text.data.revisionsTotal ?? 0) > text.data.revisions.length && (
+                <p className="text-fg-muted">
+                  Showing the newest {text.data.revisions.length} of {text.data.revisionsTotal} earlier versions.
+                </p>
+              )}
+              {text.data?.revisions?.map((revision) => (
+                <div key={revision.version} className="flex flex-col gap-1 border-l-2 border-border pl-2.5">
+                  <SectionLabel>{"Version " + revision.version + ", replaced " + formatTime(revision.replacedAt)}</SectionLabel>
+                  <p className="font-semibold [overflow-wrap:anywhere]">{revision.title}</p>
+                  <p className="whitespace-pre-wrap text-fg-muted [overflow-wrap:anywhere]">{revision.text || "No text."}</p>
+                </div>
+              ))}
               <SectionLabel>Cases</SectionLabel>
               {trace.error ? (
                 <ErrorBlock onRetry={trace.reload}>{errorMessage(trace.error, hosted)}</ErrorBlock>

@@ -218,7 +218,7 @@ test("AC81 AC78 AC79: the matrix of a document with 500 requirements opens withi
   const { call, P } = await start(page, "Coverage 500");
   await page.goto("/#/documents");
   await expect(page.getByRole("heading", { level: 1, name: "Requirement documents", exact: true })).toBeVisible();
-  await page.locator("input[type=file]").setInputFiles({ name: "big.md", mimeType: "application/octet-stream", buffer: Buffer.from(MD) });
+  await page.getByLabel("Document to load", { exact: true }).setInputFiles({ name: "big.md", mimeType: "application/octet-stream", buffer: Buffer.from(MD) });
   await expect(page.getByText("Preview: big.md")).toBeVisible({ timeout: 60_000 });
   await page.getByRole("button", { name: "Confirm import" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Loaded big.md: 500 requirements created." })).toBeVisible({ timeout: 60_000 });

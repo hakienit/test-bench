@@ -725,6 +725,8 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
         "ALTER TABLE runs DROP COLUMN record", "ALTER TABLE environments DROP COLUMN version_url", "ALTER TABLE environments DROP COLUMN production",
         // TB-051: the history table and the item columns of migration 17.
         "DROP TABLE IF EXISTS cycle_item_history", "ALTER TABLE cycle_items DROP COLUMN revision", "ALTER TABLE cycle_items DROP COLUMN executed_by_name", "ALTER TABLE cycle_items DROP COLUMN executed_by",
+        // TB-058d: the version tables and requirement columns of migration 22 (the tables first, as they point at requirements and cases).
+        "DROP TABLE IF EXISTS case_review_flags", "DROP TABLE IF EXISTS requirement_revisions", "ALTER TABLE requirements DROP COLUMN removed_at", "ALTER TABLE requirements DROP COLUMN document_version", "ALTER TABLE requirements DROP COLUMN section",
         // TB-058b: the case proposals of migration 21, before the requirement columns of migration 20.
         "DROP TABLE IF EXISTS case_proposals",
         // TB-058: the documents table and the requirement columns of migration 20 (the index goes first).

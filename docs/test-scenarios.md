@@ -50,7 +50,7 @@ How a person gets Test Bench running and what the first minutes look like: the s
 | TS-SETUP-06 | `start --help` shows help for the command instead of a stack trace | P2 | usability | GAP |
 | TS-SETUP-07 | A second start on the same data directory or the same port is refused with its own exit code | P1 | negative | Automated |
 | TS-SETUP-08 | The data directory is created owner-only and refused when others can read it or it is a link | P1 | security | Partial |
-| TS-SETUP-09 | A restart keeps projects, cases and runs, and a stored secret is still usable | P0 | data | Partial |
+| TS-SETUP-09 | A restart keeps projects, cases and runs, and a stored secret is still usable | P0 | data | Automated |
 | TS-SETUP-10 | A passphrase of 11 characters is refused and 12 is accepted | P2 | boundary | Automated |
 | TS-SETUP-11 | The first screen of a new install has one clear next step and a navigable sidebar | P1 | usability | Partial |
 | TS-SETUP-12 | Settings can be reached without scrolling the sidebar, and every page can be reached from the search box | P2 | usability | Partial |
@@ -208,7 +208,7 @@ Preconditions:
 
 | Priority | Type | Risk | Needs | Covered by |
 | -------- | ---- | ---- | ----- | ---------- |
-| P0 | data | R-DATA | plain local install | **Partial.** desk e2e: `desktop.spec` "AC11: a data directory made by `test-bench start` lists its projects, cases and runs", "AC18: a different passphrase on a passphrase-created data directory says it does not match and asks again"; vault: `vault.test` "refuses to open without the right master key". A secret reaching a run after restart is manual (needs a real keystore). |
+| P0 | data | R-DATA | plain local install | **Automated.** server: `tb068-restart.test` "TS-SETUP-09: a restart with the same passphrase keeps the project, case, run and secrets and the secret still reaches a run; a different passphrase is refused and changes nothing" (the restart is made in one process with a passphrase key, so no keystore is touched; the secret is proven by a run whose failing message carries the mask where the value was); `main-desktop.test` "a passphrase that does not open the vault exits 4; a short one exits 1" (the exit code of the real process); `tb068-secrets.test` "TS-SEC-01 step 3: after a clean stop (exit 0) ..." (Ctrl+C equivalent ends with 0); desk e2e: `desktop.spec` "AC11: a data directory made by `test-bench start` lists its projects, cases and runs", "AC18: a different passphrase on a passphrase-created data directory says it does not match and asks again"; vault: `vault.test` "refuses to open without the right master key". The same restart with a real OS keystore is manual. |
 
 Preconditions:
 
@@ -2745,7 +2745,7 @@ What a lead reads and hands on: the Overview, the release readiness verdict, and
 | TS-RES-07 | The export dialog offers layout, date range, release and prepared-by, and downloads under the name the server gave | P2 | usability | Partial |
 | TS-RES-08 | The Overview shows the current state of each suite and the numbers match the pages they open | P1 | data | Partial |
 | TS-RES-09 | Coverage can be exported and found from the Reports page | P2 | usability | GAP |
-| TS-RES-10 | Report and export text never holds a secret value or a credential | P0 | security | Partial |
+| TS-RES-10 | Report and export text never holds a secret value or a credential | P0 | security | Automated |
 
 ### TS-RES-01 The release readiness report gives GO or NO-GO from its exit criteria and names every unmet one
 
@@ -2903,7 +2903,7 @@ Preconditions:
 
 | Priority | Type | Risk | Needs | Covered by |
 | -------- | ---- | ---- | ----- | ---------- |
-| P0 | security | R-SECRET | plain local install | **Partial.** server: `server.test` "secrets are write-only: no response, export, audit or file ever contains the value"; runners: `execute.test` redaction. A sweep across every report kind is GAP. |
+| P0 | security | R-SECRET | plain local install | **Automated.** server: `tb068-secrets.test` "TS-RES-10: every report kind, format and layout (PDF aside) after the leaking runs holds no canary; the case's own credential-like line is shown as its text" (every kind, every format and the three layouts, 69 reports, DOCX and XLSX opened inside their zip; the PDF prints the same HTML, whose bytes are compressed and so not searched); `server.test` "secrets are write-only: no response, export, audit or file ever contains the value"; runners: `execute.test` redaction. |
 
 Preconditions:
 
@@ -3434,7 +3434,7 @@ A hosted instance serves a team with accounts and roles (Admin, Lead, Member, Vi
 | ID | Title | Priority | Type | Coverage |
 | -- | ----- | -------- | ---- | -------- |
 | TS-HOST-01 | The first admin signs in with a temporary password and must change it before anything else | P0 | security | Automated |
-| TS-HOST-02 | Five wrong passwords lock the account for 15 minutes, every failure looks the same and a session ends on sign-out | P0 | security | Partial |
+| TS-HOST-02 | Five wrong passwords lock the account for 15 minutes, every failure looks the same and a session ends on sign-out | P0 | security | Automated |
 | TS-HOST-03 | Wrong sign-in shows an alert on both fields and the button cannot send twice | P2 | usability | Automated |
 | TS-HOST-04 | An admin adds internal and external accounts; an external account needs an end date, is Viewer only and stops working after it | P0 | security | Automated |
 | TS-HOST-05 | A Viewer reads everything in the project and writes nothing, an external account reads less | P0 | security | Automated |
@@ -3475,7 +3475,7 @@ Test data:
 
 | Priority | Type | Risk | Needs | Covered by |
 | -------- | ---- | ---- | ----- | ---------- |
-| P0 | security | R-PERM | a hosted instance | **Partial.** core: `accounts.test` "sign-in: temporary password, change, sessions, lockout and unknown accounts"; server: `server.test` "hosted: accounts sign in, roles decide what each one may do, and external accounts only view". The timing equality and the cookie flags over HTTPS are GAP. |
+| P0 | security | R-PERM | a hosted instance | **Automated.** server: `tb068-hosted-signin.test` "TS-HOST-02 step 1" (the lock and its 15 minutes crossed with node's mock of `Date`; the answer while locked is the same as for any failure and for an unknown name), "step 2: an unknown username gets the same answer as a wrong password and costs the same one password hash; it is never locked" (equal timing class shown by the same answer and the same one scrypt call, not by milliseconds), "step 3: the session cookie is HttpOnly, Secure, SameSite=Strict, lasts 12 hours, and a copy of it stops working after sign-out", "step 4: an admin's reset ends the account's sessions ..."; core: `accounts.test` "sign-in: temporary password, change, sessions, lockout and unknown accounts"; server: `server.test` "hosted: accounts sign in, roles decide what each one may do, and external accounts only view". The cookie flags are read on a server with an HTTPS public origin, not over a real TLS connection. |
 
 Preconditions:
 
@@ -3732,22 +3732,22 @@ Cross-cutting checks that follow one kind of data through every surface, instead
 
 | ID | Title | Priority | Type | Coverage |
 | -- | ----- | -------- | ---- | -------- |
-| TS-SEC-01 | A canary secret never appears on any surface after a run that prints it | P0 | security | Partial |
-| TS-SEC-02 | The local server listens only on the loopback address and every child process starts with a credential-free environment | P0 | security | Partial |
+| TS-SEC-01 | A canary secret never appears on any surface after a run that prints it | P0 | security | Automated |
+| TS-SEC-02 | The local server listens only on the loopback address and every child process starts with a credential-free environment | P0 | security | Automated |
 | TS-SEC-03 | Untrusted text is shown as text on every page | P1 | security | Partial |
 | TS-SEC-04 | Uploaded and downloaded file names cannot leave their folder, and only the built web files are served | P1 | security | Automated |
 | TS-SEC-05 | A hostile case or document file cannot read other files, use the network or run code | P0 | security | Automated |
 | TS-SEC-06 | A text AI job never gets a tool, a secret or a network path, and a code job never leaves its worktree | P0 | security | Partial |
 | TS-SEC-07 | Git actions of Test Bench never push, reset, rebase, clean or stash a clone the tester owns | P1 | security | Automated |
-| TS-SEC-08 | Resource limits hold: queue sizes, upload sizes, evidence quotas, preview counts and job counts | P1 | boundary | Partial |
+| TS-SEC-08 | Resource limits hold: queue sizes, upload sizes, evidence quotas, preview counts and job counts | P1 | boundary | Automated |
 | TS-SEC-09 | The licence, notices, coupling and image checks pass on a release candidate | P1 | functional | Automated |
-| TS-SEC-10 | Every audit entry names an action and counts or names, and never a value or document text | P1 | security | Partial |
+| TS-SEC-10 | Every audit entry names an action and counts or names, and never a value or document text | P1 | security | Automated |
 
 ### TS-SEC-01 A canary secret never appears on any surface after a run that prints it
 
 | Priority | Type | Risk | Needs | Covered by |
 | -------- | ---- | ---- | ----- | ---------- |
-| P0 | security | R-SECRET | plain local install | **Partial.** Pieces are automated: server: `server.test` "secrets are write-only: no response, export, audit or file ever contains the value"; runners: `execute.test`, `evidence.test`; server: `tb052-runs.test` AC14. One sweep across every surface after a real leaking run is GAP (an e2e candidate). |
+| P0 | security | R-SECRET | plain local install | **Automated.** server: `tb068-secrets.test` against a real `main.ts` process: "TS-SEC-01 step 1" (a Vitest unit run with SAMPLE_LEAK=1, a Playwright run whose failing message and logs carry the value, and its rerun of the failed case; a Vitest suite cannot be rerun by failed case), "step 2: no API read of the project and its runs holds the canary" (51 reads), "step 2: the stored logs of the runs are clean, with the printed value replaced in every form", "step 2: no artifact download holds the canary, trace.zip included, and a Basic header's password is masked in a real trace" (a real Playwright trace that holds `Authorization: Basic base64(user:secret)`), "step 4: the terminal output of `start` has no value", "step 3: after a clean stop (exit 0) no file under the data directory holds the canary in clear text"; pieces: `server.test` "secrets are write-only: no response, export, audit or file ever contains the value"; runners: `execute.test`, `evidence.test`; server: `tb052-runs.test` AC14, `artifacts-redact.test` (TB-069: traces and `error-context.md` are stored redacted). |
 
 Preconditions:
 
@@ -3769,7 +3769,7 @@ Test data:
 
 | Priority | Type | Risk | Needs | Covered by |
 | -------- | ---- | ---- | ----- | ---------- |
-| P0 | security | R-SECRET | plain local install | **Partial.** server: `main-env.test` "TB-022: a child that inherits the server's environment keeps the Windows system names and no other variable"; the loopback bind and the real LAN check are not asserted by a test title. |
+| P0 | security | R-SECRET | plain local install | **Automated.** server: `tb068-secrets.test` "TS-SEC-02 step 1: the server listens on 127.0.0.1 only; this computer's own network address and ::1 refuse the connection" (the check is made from this computer to its own network address; a second computer is not used), "TS-SEC-02 step 2: a run's child sees its own secret and the safe set, and no credential-like variable of the server's parent" (four planted credential-like variables in the environment of the real `main.ts` process, none reaches a suite that prints its environment); `main-env.test` "TB-022: a child that inherits the server's environment keeps the Windows system names and no other variable". |
 
 Preconditions:
 
@@ -3784,7 +3784,7 @@ Preconditions:
 
 | Priority | Type | Risk | Needs | Covered by |
 | -------- | ---- | ---- | ----- | ---------- |
-| P1 | security | R-SECRET | plain local install | **Partial.** web e2e: `tb058c-review.spec` "AC49 AC74" (AI drafts); reports: `reports.test`, `tb052-reports.test` "AC28"; server: `tb058b-generation.test` AC49. A sweep over all human-typed fields is GAP. |
+| P1 | security | R-SECRET | plain local install | **Partial.** web e2e: `tb068-untrusted-text.spec` "TS-SEC-03: a script-shaped value in every typed field shows as text on every page and in the HTML reports" (all 11 fields of the test data, 14 pages, the case drawer, the search palette and four HTML reports rendered in the browser; a control proves the watchers see an image and an alert); `tb058c-review.spec` "AC49 AC74" (AI drafts); reports: `reports.test` ("poison": Word and Excel), `tb052-reports.test` "AC28"; server: `tb058b-generation.test` AC49. The run bar of a live run and the dialogs that echo a value are GAP. |
 
 Preconditions:
 
@@ -3880,7 +3880,7 @@ Preconditions:
 
 | Priority | Type | Risk | Needs | Covered by |
 | -------- | ---- | ---- | ----- | ---------- |
-| P1 | boundary | R-DATA | plain local install | **Partial.** server: `tb058a-documents.test` "TB-058 fix round 2: uploads past 2 running and 8 waiting are 429 {error: 'extraction-busy'}"; `tb059-evidence.test` AC13, AC14, AC15; `server.test` "rejects non-JSON and oversized bodies". The 20-run queue limit (architecture, Automated run) has no test title: GAP. |
+| P1 | boundary | R-DATA | plain local install | **Automated.** server: `tb068-limits.test` "TS-SEC-08 step 1: 20 queued runs are accepted, the 21st is refused as queue-full and leaves no run; a cancelled place can be taken again" (the limit counts runs that wait; the run that is running is not one of the 20); `tb058a-documents.test` "TB-058 fix round 2: uploads past 2 running and 8 waiting are 429 {error: 'extraction-busy'}"; `tb059-evidence.test` AC13, AC14, AC15; `server.test` "rejects non-JSON and oversized bodies". |
 
 Preconditions:
 
@@ -3919,7 +3919,7 @@ Preconditions:
 
 | Priority | Type | Risk | Needs | Covered by |
 | -------- | ---- | ---- | ----- | ---------- |
-| P1 | security | R-SECRET | plain local install | **Partial.** server: `tb058b-generation.test` AC56 and AC57; `tb059-evidence.test` AC24; `repositories.test` "AC28, AC29" (hosted token), "AC67"; `server.test` "secrets are write-only". A single reading of every audited action is GAP. |
+| P1 | security | R-SECRET | plain local install | **Automated.** server: `tb068-audit.test` "TS-SEC-10: one of each audited action leaves its entries, and no entry holds a typed value, document sentence, file content or token" (48 kinds of action performed and counted, eleven planted values and an ingest token searched for in every entry, every detail checked for scalars of 120 characters at most); `tb068-hosted-signin.test` "TS-SEC-10 (accounts)" (sign-in, lockout, reset and change entries hold no password, hash or session token); `tb058b-generation.test` AC56 and AC57 (generation start and end); `tb058c-review.test` "AC65" (the `case.create` entry of an accepted AI draft, with source ai); `agent.test` "a write job works in its worktree and moves on only through verify, commit, push and merge request" (the four entries of a code job hold no file content, token or description); `tb059-evidence.test` AC24; `repositories.test` "AC28, AC29" (hosted token), "AC67"; `server.test` "secrets are write-only". |
 
 Preconditions:
 
@@ -4107,46 +4107,46 @@ Counted from this file. The importable project holds exactly one case for each s
 
 | Area | Automated | Partial | GAP | Manual only | Total |
 | ---- | --------- | ------- | --- | ----------- | ----- |
-| SETUP | 4 | 7 | 4 | 0 | 15 |
+| SETUP | 5 | 6 | 4 | 0 | 15 |
 | PROJ | 5 | 9 | 1 | 0 | 15 |
 | RUN | 10 | 7 | 3 | 0 | 20 |
 | CASE | 13 | 6 | 3 | 0 | 22 |
 | REQ | 10 | 3 | 3 | 0 | 16 |
 | AI | 13 | 4 | 2 | 2 | 21 |
 | MAN | 13 | 8 | 0 | 1 | 22 |
-| RES | 3 | 5 | 2 | 0 | 10 |
+| RES | 4 | 4 | 2 | 0 | 10 |
 | TEAM | 7 | 3 | 0 | 0 | 10 |
 | DESK | 5 | 5 | 0 | 7 | 17 |
-| HOST | 11 | 5 | 0 | 0 | 16 |
-| SEC | 4 | 6 | 0 | 0 | 10 |
+| HOST | 12 | 4 | 0 | 0 | 16 |
+| SEC | 8 | 2 | 0 | 0 | 10 |
 | UX | 4 | 1 | 2 | 1 | 8 |
-| **Total** | **102** | **69** | **20** | **11** | **202** |
+| **Total** | **109** | **62** | **20** | **11** | **202** |
 
 ### Coverage by priority
 
 | Priority | Automated | Partial | GAP | Manual only | Total |
 | -------- | --------- | ------- | --- | ----------- | ----- |
-| P0 | 33 | 13 | 2 | 3 | 51 |
-| P1 | 51 | 34 | 7 | 4 | 96 |
+| P0 | 38 | 8 | 2 | 3 | 51 |
+| P1 | 53 | 32 | 7 | 4 | 96 |
 | P2 | 17 | 20 | 5 | 4 | 46 |
 | P3 | 1 | 2 | 6 | 0 | 9 |
 
 ### Ranked end-to-end backlog (top 15)
 
-P0 first. `now` means the product already behaves correctly and only the test is missing; `after TB-067` means the test is written together with the first-use fix. A GAP scenario is one with no automated test; a Partial one has tests for part of it (see its Covered by text).
+P0 first. `now` means the product already behaves correctly and only the test is missing; `after TB-067` means the test is written together with the first-use fix. A GAP scenario is one with no automated test; a Partial one has tests for part of it (see its Covered by text). `done` means the test was written in TB-068 step 2.
 
 | Rank | ID | Priority | Grade | Ready | What to automate | Title |
 | ---- | -- | -------- | ----- | ----- | ---------------- | ----- |
-| 1 | TS-SEC-01 | P0 | Partial | now | A serial e2e: run the unit suite with SAMPLE_LEAK=1 and a canary secret, fetch every API read, export and the audit log, then search the data directory; the canary must be nowhere. | A canary secret never appears on any surface after a run that prints it |
+| 1 | TS-SEC-01 | P0 | Automated | done | Done in `tb068-secrets.test`; the Playwright failure evidence is stored redacted since TB-069 and the tests gate (a real trace with a Basic header included). | A canary secret never appears on any surface after a run that prints it |
 | 2 | TS-SETUP-15 | P0 | GAP | after TB-067 | The serial journey from an empty data directory to a Release readiness report (TB-068 step 2), written once the first-use fixes land, so that it describes the fixed product. | A new user goes from an empty install to a report using only what is on screen |
 | 3 | TS-RES-02 | P0 | GAP | after TB-067 | Report content test: the wording of the manual tile and whether the Test summary report counts covered requirements. | The Test summary report tells the truth about manual results and shows requirement coverage |
-| 4 | TS-SETUP-09 | P0 | Partial | now | Desktop or server e2e: start with a passphrase, create a project, a case and a secret, restart on the same directory, check the data, a run that uses the secret and the wrong-passphrase refusal. | A restart keeps projects, cases and runs, and a stored secret is still usable |
-| 5 | TS-SEC-02 | P0 | Partial | now | Server tests: the listening address is loopback only; a run's child process sees none of the server's credential-like environment variables. | The local server listens only on the loopback address and every child process starts with a credential-free environment |
-| 6 | TS-RES-10 | P0 | Partial | now | One test that exports every report kind and layout after a leaking run and searches for the canary. | Report and export text never holds a secret value or a credential |
-| 7 | TS-HOST-02 | P0 | Partial | now | Hosted server test: five wrong passwords lock for 15 minutes, equal timing for unknown users, cookie flags, replay of a session after sign-out. | Five wrong passwords lock the account for 15 minutes, every failure looks the same and a session ends on sign-out |
-| 8 | TS-SEC-03 | P1 | Partial | now | A page-by-page sweep that enters a script-shaped value in every typed field and asserts it renders as text. | Untrusted text is shown as text on every page |
-| 9 | TS-SEC-08 | P1 | Partial | now | Server test for the 20-run queue limit (the 21st is refused) next to the existing document-queue and evidence-quota tests. | Resource limits hold: queue sizes, upload sizes, evidence quotas, preview counts and job counts |
-| 10 | TS-SEC-10 | P1 | Partial | now | One test that performs each audited action and reads every audit entry for values. | Every audit entry names an action and counts or names, and never a value or document text |
+| 4 | TS-SETUP-09 | P0 | Automated | done | Done in `tb068-restart.test` (a passphrase restart in one process; the exit code 4 is `main-desktop.test`). | A restart keeps projects, cases and runs, and a stored secret is still usable |
+| 5 | TS-SEC-02 | P0 | Automated | done | Done in `tb068-secrets.test` (loopback bind from this computer to its own address; planted credential-like variables). | The local server listens only on the loopback address and every child process starts with a credential-free environment |
+| 6 | TS-RES-10 | P0 | Automated | done | Done in `tb068-secrets.test` (69 reports; PDF aside). | Report and export text never holds a secret value or a credential |
+| 7 | TS-HOST-02 | P0 | Automated | done | Done in `tb068-hosted-signin.test` (mocked clock, one scrypt call for an unknown name, the same answer while locked, cookie flags, replay, reset). | Five wrong passwords lock the account for 15 minutes, every failure looks the same and a session ends on sign-out |
+| 8 | TS-SEC-03 | P1 | Partial | done, two gaps | Done in `tb068-untrusted-text.spec`; the run bar of a live run and the dialogs that echo a value are not covered. | Untrusted text is shown as text on every page |
+| 9 | TS-SEC-08 | P1 | Automated | done | Done in `tb068-limits.test` (the 21st queued run is refused). | Resource limits hold: queue sizes, upload sizes, evidence quotas, preview counts and job counts |
+| 10 | TS-SEC-10 | P1 | Automated | done | Done in `tb068-audit.test` and `tb068-hosted-signin.test` (every audited action counted, no value). | Every audit entry names an action and counts or names, and never a value or document text |
 | 11 | TS-MAN-03 | P1 | Partial | now | Browser test for the fast Esc-then-Note typing race (F-33), written as a failing test for TB-067. | Typing in Actual, Note or Defect only types, and Esc leaves the box without losing the text |
 | 12 | TS-AI-04 | P1 | Partial | after TB-067 | A cost in USD next to the token estimate (D7). | The estimate shows characters, tokens, model calls and redaction counts, never the values, and starts nothing |
 | 13 | TS-REQ-12 | P1 | GAP | after TB-067 | Linking by picker and the truthful message for an unknown requirement (F-18, F-31). | A case is linked to a requirement by choosing from the existing requirements, and a missing one gets a truthful message |
@@ -4174,17 +4174,12 @@ Scenarios with no automated test at all. Every one of them waits for a fix: each
 | ID | Priority | Title | What is covered and what is missing |
 | -- | -------- | ----- | ----------------------------------- |
 | TS-SETUP-01 | P0 | Starting on an empty data directory prints a sign-in link that opens an empty Overview | web e2e: `projects.spec` (every spec signs in through the link; `playwright.config.ts` starts the server with `start`); server: `server.test` "the sign-in link sets an HttpOnly SameSite=Strict cookie and a wrong token does not". The three printed lines and the token leaving the address bar are not asserted. |
-| TS-SETUP-09 | P0 | A restart keeps projects, cases and runs, and a stored secret is still usable | desk e2e: `desktop.spec` "AC11: a data directory made by `test-bench start` lists its projects, cases and runs", "AC18: a different passphrase on a passphrase-created data directory says it does not match and asks again"; vault: `vault.test` "refuses to open without the right master key". A secret reaching a run after restart is manual (needs a real keystore). |
 | TS-RUN-02 | P0 | A failing run opens on its errors, groups the message and shows how to reproduce the failure | web e2e: `runs.spec` "add suites, run them, read results, rerun failed cases and see screenshots"; `evidence.spec` "AC26-31: the Evidence tab lists a failed run's files by test, filters failed results, opens a log with search and downloads a trace". The README hint for SAMPLE_FAIL is GAP. |
 | TS-MAN-01 | P0 | A cycle is created from filters, leaves drafts out and never takes deprecated cases | web e2e: `manual-scope.spec` "AC66, AC67: a new cycle leaves drafts out; ticking Include drafts takes them in; deprecated cases never come"; server: `cycle-scope.test` "hosted new cycle: drafts left out unless includeDrafts, deprecated never", "local: add and drafts work as before". The words cycle, plan and round (open finding F-35) have no test. |
 | TS-RES-01 | P0 | The release readiness report gives GO or NO-GO from its exit criteria and names every unmet one | reports: `reports.test` "the verdict follows the exit criteria"; web e2e: `management.spec` (quarantine turns the gate green). The three-requirement end to end scenario is manual. |
-| TS-RES-10 | P0 | Report and export text never holds a secret value or a credential | server: `server.test` "secrets are write-only: no response, export, audit or file ever contains the value"; runners: `execute.test` redaction. A sweep across every report kind is GAP. |
 | TS-TEAM-02 | P0 | Nothing secret, no run, result, cycle note, defect or quarantine reason reaches the shared folder | server: `share-sync.test` "AC5: no secret, token, run, result, cycle note, defect or quarantine reason reaches the folder"; core: `tb050-share.test`, `share.test` "TB-032 AC1, AC5, AC7, AC8". The requirement-text rule of TB-058 criterion 94 is not a separate test. |
 | TS-TEAM-03 | P0 | A teammate's new case appears with their name, and a changed case arrives as a new version | web e2e: `share.spec` "AC10: a teammate's file appears in the cases list with the teammate as last author"; server: `share-sync.test` AC10, AC11, AC31, AC32. The real two-install flow over git is manual. |
-| TS-HOST-02 | P0 | Five wrong passwords lock the account for 15 minutes, every failure looks the same and a session ends on sign-out | core: `accounts.test` "sign-in: temporary password, change, sessions, lockout and unknown accounts"; server: `server.test` "hosted: accounts sign in, roles decide what each one may do, and external accounts only view". The timing equality and the cookie flags over HTTPS are GAP. |
 | TS-HOST-11 | P0 | A hosted repository is connected over HTTPS with a read-only token and the token never reaches a page, a log or the audit | web e2e: `repositories-hosted.spec` AC1 AC3 AC29 AC39 AC70, AC4 AC6 AC7 AC12 AC40 AC52 AC53, AC51, AC65, AC73, AC72, "TB-003: nothing the pages received held the token or the user name"; server: `repositories.test` AC28 AC29, AC36, AC52 AC53. A real GitLab and real containers are manual only (not proven on this laptop). |
-| TS-SEC-01 | P0 | A canary secret never appears on any surface after a run that prints it | Pieces are automated: server: `server.test` "secrets are write-only: no response, export, audit or file ever contains the value"; runners: `execute.test`, `evidence.test`; server: `tb052-runs.test` AC14. One sweep across every surface after a real leaking run is GAP (an e2e candidate). |
-| TS-SEC-02 | P0 | The local server listens only on the loopback address and every child process starts with a credential-free environment | server: `main-env.test` "TB-022: a child that inherits the server's environment keeps the Windows system names and no other variable"; the loopback bind and the real LAN check are not asserted by a test title. |
 | TS-SEC-06 | P0 | A text AI job never gets a tool, a secret or a network path, and a code job never leaves its worktree | agent: `agent.test` "the escape probe passes a contained agent, fails one that breaks out and does not count one that never tried", "runAgent: a background process the agent leaves behind cannot edit the worktree after the job", "a planted .git pointer in a worktree is never used", "the agent's .gitattributes cannot hide code", `commit-policy.test`; `text-args.test`. The real OS sandbox on macOS and Linux is manual; the first real probe showed 0 blocked attempts (open finding D10, for the security reviewer). |
 | TS-SETUP-03 | P1 | A second visit without the link tells a returning user how to get back in | web e2e: `projects.spec` "without the sign-in link the API refuses and the page says how to sign in" proves a message with the instruction; the wording for first-time and desktop users is open finding F-42 and fails today. |
 | TS-SETUP-05 | P1 | The test-only switches are refused when the data directory is outside the OS temp folder | core: `core.test` "isTemporaryDir only accepts paths inside the OS temp folder" proves the rule; the refusal of the real start command and the help text are GAP. |
@@ -4217,9 +4212,7 @@ Scenarios with no automated test at all. Every one of them waits for a fix: each
 | TS-DESK-13 | P1 | A stored GitLab access token is kept in the keystore, shown only as stored and sent only to the release host | desk e2e: `updates.spec` "AC54 and AC55: a stored token is kept encrypted, shown only as `stored`", "AC54: a token that is not valid is refused", "AC50: a redirect to another host or port fails"; `updates-ui.spec` "TB-045 B5" (four titles). The real keystore is manual (`MANUAL.md` U8). |
 | TS-HOST-07 | P1 | Roles: Lead has all permissions, Member the default five, custom roles any set, and Viewer none | server: `server.test` "hosted: accounts sign in, roles decide what each one may do, and external accounts only view"; web e2e: `baseline.spec` "baseline: hosted controls per role"; `manual-assign-hosted.spec` AC76. The full permission-by-permission matrix is not one test: only a sample of permissions is exercised. |
 | TS-HOST-12 | P1 | A hosted run runs in its own container with memory limits, and without a runner service it ends runner-unavailable | server: `runs.test` "TB-008 C18: hosted without a launcher ends runner-unavailable: nothing spawned, no secret decrypted", "TB-008 C3/C4"; runners: `confined.test`, `launcher.test`, `launcher-job.test` (stand-in Docker engine); server: `run-live.test` "headed is dropped for other kinds and refused on a hosted runner". Real containers and the live-frame probe are not proven (see the handoff). |
-| TS-SEC-03 | P1 | Untrusted text is shown as text on every page | web e2e: `tb058c-review.spec` "AC49 AC74" (AI drafts); reports: `reports.test`, `tb052-reports.test` "AC28"; server: `tb058b-generation.test` AC49. A sweep over all human-typed fields is GAP. |
-| TS-SEC-08 | P1 | Resource limits hold: queue sizes, upload sizes, evidence quotas, preview counts and job counts | server: `tb058a-documents.test` "TB-058 fix round 2: uploads past 2 running and 8 waiting are 429 {error: 'extraction-busy'}"; `tb059-evidence.test` AC13, AC14, AC15; `server.test` "rejects non-JSON and oversized bodies". The 20-run queue limit (architecture, Automated run) has no test title: GAP. |
-| TS-SEC-10 | P1 | Every audit entry names an action and counts or names, and never a value or document text | server: `tb058b-generation.test` AC56 and AC57; `tb059-evidence.test` AC24; `repositories.test` "AC28, AC29" (hosted token), "AC67"; `server.test` "secrets are write-only". A single reading of every audited action is GAP. |
+| TS-SEC-03 | P1 | Untrusted text is shown as text on every page | web e2e: `tb068-untrusted-text.spec` (all 11 fields, 14 pages, the case drawer, search and four HTML reports); `tb058c-review.spec` "AC49 AC74" (AI drafts); reports: `reports.test`, `tb052-reports.test` "AC28"; server: `tb058b-generation.test` AC49. The run bar of a live run and the dialogs that echo a value are GAP. |
 
 ### Manual-only scenarios
 

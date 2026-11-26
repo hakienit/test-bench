@@ -88,7 +88,6 @@ Object.assign(MESSAGES, {
   "password-change-required": "Choose a new password first.",
   forbidden: "Your role does not allow this.",
   "invalid-credentials": "The username or password is wrong.",
-  "account-locked": "Too many failed attempts. Try again in 15 minutes.",
   "wrong-password": "The current password is wrong.",
   unchanged: "Choose a password different from the current one.",
   "too-short": "Use at least 12 characters.",

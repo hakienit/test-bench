@@ -11,6 +11,7 @@ const NOT_STORED: Record<string, string> = {
   size: "some files went over a size limit",
   quota: "the project is over its storage quota",
   count: "the run left more than the 2,000 files a run keeps",
+  unreadable: "some traces could not be checked for secrets and were not kept",
 };
 const STATUS_TONE: Record<string, BadgeTone> = { failed: "danger", flaky: "warning", passed: "success", skipped: "neutral" };
 

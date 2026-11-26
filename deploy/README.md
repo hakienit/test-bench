@@ -225,6 +225,8 @@ The CI rows below need the hosted jobs on (`HOSTED_PIPELINE=true`, section 1 ste
 | Health from outside | `curl https://<hostname>/healthz` returns `{"status":"ok"}`; the full check is the smoke test above |
 | Restart | Same prefix, `restart app` |
 
+**Playwright traces from before TB-069.** Traces stored before TB-069 were not redacted. Until they are deleted, anyone with `view-internal` on the project can download them, and they are in backups. Count the affected traces per instance with `SELECT COUNT(*) AS traces, COUNT(DISTINCT a.run_id) AS runs FROM artifacts a JOIN runs r ON r.id = a.run_id JOIN suites s ON s.id = r.suite_id WHERE a.kind = 'trace' AND s.secret_names <> '[]'`, and count the `error-context.md` files under `<data>/artifacts/`. Remedy: delete those runs or their artifacts. Even now, the text and zip files of a run whose container was not confirmed gone (`left-in-place` in the log) and of a run that ended in a server error before its files were registered are not redacted on disk: they are not served, but backups include them.
+
 ## 3. Accounts (admins, in the UI)
 
 | Task | How |
@@ -277,6 +279,8 @@ in `app`):
 **Memory.** Each job container may use `TB_JOB_MEMORY` (default `2g`, at least `512m`; set it in `.env`, then run `deploy.sh` again). Size it so `TB_JOB_MEMORY` plus `pdf`'s 2 GB plus `app` fit in the VM. A job above it fails with reason `out-of-memory`.
 
 Each suite run container is limited to `TB_RUN_MEMORY` (default `3g`, at least `1g`; same place, same `deploy.sh` step). The run's tmpfs mounts (`/tmp` 1g, `/home/node` 256m, `/run` 16m) count against it. Size it so `TB_RUN_MEMORY` plus `pdf`'s 2 GB plus `app` fit in the VM; on a 16 GiB VM raise it (for example `6g`). A run above it ends `error / out-of-memory`. The defaults are estimates.
+
+The `app` process also starts a worker of at most 768 MB heap while it redacts a finished run's traces and text files (TB-069); count it with `app` in the VM memory budget.
 
 **Updates from GitLab.** A connected checkout is updated before each run starts, and by "Update now" on the
 Repositories tab (needs the right to start runs or manage settings). Saving another branch in the Change dialog

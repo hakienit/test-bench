@@ -168,10 +168,11 @@ function frameLine(line: string): { caseId: string | null; jpeg: Buffer } | null
  * Every string of a parsed report or event, redacted before anything cuts it: in the raw JSON a secret with `"`, `\` or a
  * control character is escaped and the raw pass misses it, and a cut first would keep the secret's start.
  */
-function redactStrings(value: unknown, redact: (text: string) => string): unknown {
+export function redactStrings(value: unknown, redact: (text: string) => string, keys = false): unknown {
   if (typeof value === "string") return redact(value);
-  if (Array.isArray(value)) return value.map((item) => redactStrings(item, redact));
-  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactStrings(item, redact)]));
+  if (Array.isArray(value)) return value.map((item) => redactStrings(item, redact, keys));
+  // `keys`: a stored file's names too (TB-069); a report's names stay, the parser reads them.
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [keys ? redact(key) : key, redactStrings(item, redact, keys)]));
   return value;
 }
 

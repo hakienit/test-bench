@@ -58,7 +58,7 @@ test("sign-in: temporary password, change, sessions, lockout and unknown account
 
     assert.throws(() => signIn(db, "nobody", PASSWORD), code("invalid-credentials"));
     for (let i = 0; i < 5; i++) assert.throws(() => signIn(db, "admin", "wrong password!!"), code("invalid-credentials"));
-    assert.throws(() => signIn(db, "admin", "a new long password"), code("account-locked"), "five failures lock the account");
+    assert.throws(() => signIn(db, "admin", "a new long password"), code("invalid-credentials"), "five failures lock the account; the answer is that of any failure (TB-069)");
     resetPassword(db, user.id, "temporary password 2");
     assert.equal(signIn(db, "admin", "temporary password 2").user.mustChangePassword, true, "a reset unlocks and asks for a change");
   } finally {

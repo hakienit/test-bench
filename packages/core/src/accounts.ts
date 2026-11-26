@@ -233,8 +233,9 @@ export function changePassword(db: Db, id: string, current: unknown, next: unkno
 const usable = (row: Row, at: Date) => row.disabled !== 1 && (!row.expires_at || new Date(row.expires_at as string) > at);
 
 /**
- * Checks a username and password and opens a session. Every failure looks the same to the caller,
- * except a locked account; five failures in a row lock it for 15 minutes.
+ * Checks a username and password and opens a session. Every failure looks the same to the caller and costs
+ * one password hash, a locked account's too (TB-069); five failures in a row lock it for 15 minutes, and
+ * tries while it is locked neither count nor extend the lock.
  */
 export function signIn(db: Db, name: unknown, secret: unknown): { token: string; user: User } {
   const row = typeof name === "string" ? userByName(db, name.trim().toLowerCase()) : undefined;
@@ -244,8 +245,9 @@ export function signIn(db: Db, name: unknown, secret: unknown): { token: string;
     verifyPassword(given, (dummy ??= hashPassword(randomBytes(16).toString("hex"))));
     throw new InputError("credentials", "invalid-credentials");
   }
-  if (row.locked_until && new Date(row.locked_until as string) > at) throw new InputError("credentials", "account-locked");
-  if (!verifyPassword(given, row.password_hash as string) || !usable(row, at)) {
+  const valid = verifyPassword(given, row.password_hash as string);
+  if (row.locked_until && new Date(row.locked_until as string) > at) throw new InputError("credentials", "invalid-credentials");
+  if (!valid || !usable(row, at)) {
     const failed = (row.failed_logins as number) + 1;
     const lock = failed >= LOCK_AFTER ? new Date(at.getTime() + LOCK_MINUTES * 60_000).toISOString() : null;
     db.prepare("UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?").run(lock ? 0 : failed, lock, row.id as string);

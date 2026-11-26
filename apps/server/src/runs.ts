@@ -626,6 +626,8 @@ export class RunManager {
           appendEvent(this.db, runId, seq++, event);
         },
       });
+      // The values the run's files are redacted with (TB-069), kept only until they are registered.
+      const values = [...secrets.values()].map((secret) => secret.value);
       secrets.clear();
       if (suite.kind === "playwright" && outcome.errorCode !== "config-invalid" && record.appVersion === null) record.appVersion = versionUrl ? "unknown" : "not-exposed";
       record.notFound = notFoundKeys(run.caseFilter, outcome.results);
@@ -640,7 +642,7 @@ export class RunManager {
       });
       saveResults(this.db, runId, results);
       // Before the final status, so a hosted list stays empty until the files are registered; never changes the outcome.
-      await registerRun({ db: this.db, dataDir: this.dataDir }, runId, outcome).catch(() => process.stderr.write(`runner: evidence-failed ${runId}\n`));
+      await registerRun({ db: this.db, dataDir: this.dataDir }, runId, outcome, values).catch(() => process.stderr.write(`runner: evidence-failed ${runId}\n`));
       updateRunStatus(this.db, runId, none ? "error" : outcome.status, none ? "no-matching-tests" : outcome.errorCode);
     } catch (error) {
       updateRunStatus(this.db, runId, "error", error instanceof Refusal ? error.message : "runner-failed");

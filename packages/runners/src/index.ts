@@ -1,4 +1,4 @@
-export { executeRun, resolveTool, type RunnerKind, type RunOutcome, type RunSpec } from "./execute.ts";
+export { executeRun, redactStrings, resolveTool, type RunnerKind, type RunOutcome, type RunSpec } from "./execute.ts";
 export {
   IDLE_TIMEOUT_MS,
   type JobResult,

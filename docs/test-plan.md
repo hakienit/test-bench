@@ -293,7 +293,8 @@ says so and is expected to fail until the fix.
   says; the plan does not say that it passed today.
 - **The first-use journey has no test.** No single test walks the main path from an empty data directory to a
   report. It is the first item of the e2e backlog (TB-068 step 2). The sweeps that follow one kind of data across
-  every page (a canary secret, untrusted text in every typed field) are also not single tests.
+  every page are single tests: a canary secret after leaking runs (`tb068-secrets.test`), untrusted text in every typed
+  field (`tb068-untrusted-text.spec`) and every audited action (`tb068-audit.test`).
 - **Open findings fail today by design**: F-01 to F-43 and D1 to D10 as listed under each scenario.
 - **Real services.** Real GitLab or Jira, a real Claude beyond one run, redaction reaching a real model (it cannot be
   observed; only counts and a length change are evidence), the real OS sandbox of code jobs and the hosted Docker

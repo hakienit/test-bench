@@ -31,6 +31,7 @@ import {
   transaction,
 } from "@test-bench/core";
 import { openContained, resolveTool } from "@test-bench/runners";
+import { ENTRY_MAX, evidenceRedaction } from "./artifacts-redact.ts";
 import { HttpError, readBuffer } from "./http.ts";
 
 /** What registration and the file helpers need from the server. */
@@ -61,6 +62,8 @@ const RUN_ID = /^RUN-[0-9TZ]+-[A-F0-9]{8}$/;
 const UUID = /^[0-9a-f-]{36}$/;
 const TEXT = "text/plain; charset=utf-8";
 const DIFF = /^(.*)-(expected|actual|diff)\.png$/i;
+/** Pictures, videos and PDFs a run leaves: never rewritten by the redaction (TB-069). */
+const BINARY = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "video/webm"]);
 /** The PNG files the folder scan looks at, as the images route did. */
 const MAX_SCAN = 500;
 /** Folder entries a scan reads at most: a run could leave millions. shortcut: PNG files past the first 20,000 entries are not listed. */
@@ -125,8 +128,10 @@ function environmentName(db: Db, id: string | null): string | null {
   }
 }
 
-/** The first MAX_SCAN PNG file names (relative, with `/`, sorted) under `root` that are not in `skip`; reads at most `budget` entries. Links are not followed. */
-export async function listPng(root: string, skip: Set<string> = new Set(), budget = MAX_VISIT): Promise<string[]> {
+const isPng = (name: string) => name.toLowerCase().endsWith(".png");
+
+/** The first `max` PNG (or `match`) file names (relative, with `/`, sorted) under `root` that are not in `skip`; reads at most `budget` entries. Links are not followed. */
+export async function listPng(root: string, skip: Set<string> = new Set(), budget = MAX_VISIT, match = isPng, max = MAX_SCAN): Promise<string[]> {
   const found: string[] = [];
   const queue = [""];
   let visited = 0;
@@ -137,10 +142,10 @@ export async function listPng(root: string, skip: Set<string> = new Set(), budge
       if (++visited > budget) break;
       const name = queue[at]! + entry.name;
       if (entry.isDirectory()) queue.push(name + "/");
-      else if (entry.name.toLowerCase().endsWith(".png") && !skip.has(name)) found.push(name);
+      else if (match(entry.name) && !skip.has(name)) found.push(name);
     }
   }
-  return found.sort().slice(0, MAX_SCAN);
+  return found.sort().slice(0, max);
 }
 
 type Pending = NewArtifact & { file?: string; text?: string };
@@ -149,12 +154,16 @@ type Pending = NewArtifact & { file?: string; text?: string };
  * Registers a finished run's files (called before its final status is written). Attachments are classified and capped
  * (per file, 2,000 rows, then 500 MB per run: videos first, then traces, then pictures); passed attempts keep no trace or video; failed attempts get
  * an `error` artifact; stdout and stderr become `log` artifacts. Files not kept are deleted; nothing is moved. When the
- * run container was not confirmed gone, nothing the run wrote is read: logs only.
+ * run container was not confirmed gone, nothing the run wrote is read: logs only. With the run's `secrets` (values), each
+ * kept trace is redacted in place (TB-069), then every other file left in the run's folder but pictures, videos and PDFs
+ * (`error-context.md`, attachments of a run that ended without results); one that cannot be is deleted, a trace noted
+ * (`size` or `unreadable`).
  */
-export async function registerRun(c: Store, runId: string, outcome: RunFiles): Promise<void> {
+export async function registerRun(c: Store, runId: string, outcome: RunFiles, secrets: string[] = []): Promise<void> {
   const run = getRun(c.db, runId);
   const { appVersion, testCommit } = run.record ?? {};
   const root = artifactsDir(c.dataDir, runId);
+  const redact = secrets.length ? evidenceRedaction(secrets) : null;
   const base = {
     projectId: run.projectId,
     source: "run" as const,
@@ -167,6 +176,8 @@ export async function registerRun(c: Store, runId: string, outcome: RunFiles): P
   const rows: Pending[] = [];
   const notStored = new Set<string>();
   const drop = (path: string) => unlink(path).catch(() => undefined);
+  // A file that could not be redacted and stays on disk is logged by run id only.
+  const discard = (path: string) => unlink(path).catch((error: NodeJS.ErrnoException) => error.code !== "ENOENT" && process.stderr.write(`artifacts: redact-failed ${runId}\n`));
 
   if (outcome.artifactsReadable) {
     const seen = new Set<string>();
@@ -236,6 +247,30 @@ export async function registerRun(c: Store, runId: string, outcome: RunFiles): P
       notStored.add("size");
     }
   }
+  if (redact)
+    try {
+      // After the caps, so the work is bounded by the run's cap: a trace that cannot be redacted whole is not stored.
+      for (const row of rows.filter((item) => item.kind === "trace")) {
+        const size = await redact.file(row.file!, root, CAPS.trace!);
+        if (typeof size === "number") {
+          row.size = size;
+          continue;
+        }
+        rows.splice(rows.indexOf(row), 1);
+        await discard(row.file!);
+        notStored.add(size);
+      }
+      // Never stored or served, but left in the run's folder: every other file loses the secrets too, or goes.
+      const kept = new Set(rows.flatMap((row) => (row.file ? [row.path.slice(`artifacts/${runId}/`.length)] : [])));
+      for (const name of outcome.artifactsReadable ? await listPng(root, kept, MAX_VISIT, () => true, MAX_VISIT) : []) {
+        const file = join(root, name);
+        const found = await probe(file, root);
+        if (!found || BINARY.has(found.type ?? "")) continue;
+        if (typeof (await redact.file(file, root, found.type === "application/zip" ? LIMITS.trace : ENTRY_MAX)) !== "number") await discard(file);
+      }
+    } finally {
+      await redact.close();
+    }
 
   const own = join(c.dataDir, "evidence", "runs", runId);
   for (const row of rows) {

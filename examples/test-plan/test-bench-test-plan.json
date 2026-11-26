@@ -400,7 +400,7 @@
         "area:setup",
         "type:data",
         "priority:P0",
-        "coverage:part"
+        "coverage:auto"
       ],
       "owner": "QA",
       "status": "ready",
@@ -6829,7 +6829,7 @@
         "area:res",
         "type:security",
         "priority:P0",
-        "coverage:part"
+        "coverage:auto"
       ],
       "owner": "QA",
       "status": "ready",
@@ -8248,7 +8248,7 @@
         "area:host",
         "type:security",
         "priority:P0",
-        "coverage:part",
+        "coverage:auto",
         "needs:hosted"
       ],
       "owner": "QA",
@@ -8997,7 +8997,7 @@
         "area:sec",
         "type:security",
         "priority:P0",
-        "coverage:part"
+        "coverage:auto"
       ],
       "owner": "QA",
       "status": "ready",
@@ -9040,7 +9040,7 @@
         "area:sec",
         "type:security",
         "priority:P0",
-        "coverage:part"
+        "coverage:auto"
       ],
       "owner": "QA",
       "status": "ready",
@@ -9324,7 +9324,7 @@
         "area:sec",
         "type:boundary",
         "priority:P1",
-        "coverage:part"
+        "coverage:auto"
       ],
       "owner": "QA",
       "status": "ready",
@@ -9411,7 +9411,7 @@
         "area:sec",
         "type:security",
         "priority:P1",
-        "coverage:part"
+        "coverage:auto"
       ],
       "owner": "QA",
       "status": "ready",

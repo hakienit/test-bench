@@ -236,6 +236,11 @@ test("a write job works in its worktree and moves on only through verify, commit
     assert.equal(final.mergeRequestUrl, "https://gitlab.example.test/g/p/-/merge_requests/9");
     assert.equal(mergeRequest.target_branch, "main");
     assert.match(String(mergeRequest.description), /## Contributors\n\n- Test Bench: automated job/);
+    // TB-068 (TS-SEC-10): the audit entries of the job's steps hold project, branch and address only: no file content, token or description.
+    const entries = listAudit(db, 200).filter((entry) => entry.target === job.id);
+    assert.deepEqual(entries.map((entry) => entry.action).sort(), ["agent.commit", "agent.merge-request", "agent.push", "agent.start"]);
+    const text = JSON.stringify(entries);
+    for (const value of ["AI01 added by the agent", "glpat-test", "TOKEN=secret", "Adds AI01", "changed after the run"]) assert.ok(!text.includes(value), "an audit entry of the code job holds: " + value);
   } finally {
     await new Promise((closed) => server.close(closed));
   }

@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { createContext, type ComponentType } from "react";
 import {
   Bot,
   CircleDashed,
@@ -45,12 +45,18 @@ export interface NavGroup {
   bottom?: boolean;
 }
 
+/** The open run's state for the shell: the Run page publishes it, so a finished run is marked under Run history (no extra request). */
+export interface OpenRun {
+  final: boolean;
+}
+export const RunStatusContext = createContext<(run: OpenRun | undefined) => void>(() => {});
+
 const at = (section: string, sub?: string) => (location: Location) =>
   location.path[0] === section && (sub === undefined || location.path[1] === sub);
 const view = (name: string | null) => (location: Location) => location.path[0] === "cases" && location.query.get("view") === name;
 
 /** Draft 1 sidebar: groups follow the work, saved views sit under Test cases. */
-export function navGroups(summary: Summary | undefined): NavGroup[] {
+export function navGroups(summary: Summary | undefined, run?: OpenRun): NavGroup[] {
   const job = summary?.currentJob;
   return [
     { label: "Overview", items: [{ label: "Overview", to: href("overview"), icon: LayoutDashboard, current: (l) => !l.path[0] || at("overview")(l) }] },
@@ -58,7 +64,7 @@ export function navGroups(summary: Summary | undefined): NavGroup[] {
       label: "Execute",
       items: [
         { label: "Run suites", to: href("run"), icon: Play, current: at("run") },
-        { label: "Live runs", to: href("runs"), icon: Radio, count: summary?.live || undefined, current: at("runs") },
+        { label: "Live runs", to: href("runs"), icon: Radio, count: summary?.live || undefined, current: (l) => at("runs")(l) && !(run?.final && l.path[1]) },
         { label: "Manual QC", to: href("manual"), icon: ClipboardCheck, count: summary?.manualLeft || undefined, current: at("manual") },
       ],
     },
@@ -69,8 +75,8 @@ export function navGroups(summary: Summary | undefined): NavGroup[] {
         { label: "Failing", to: href("cases", { view: "failing" }), icon: CircleX, sub: true, count: summary?.views.failing, warn: Boolean(summary?.views.failing), current: view("failing") },
         { label: "Never run", to: href("cases", { view: "never-run" }), icon: CircleDashed, sub: true, count: summary?.views.neverRun, current: view("never-run") },
         { label: "Flaky", to: href("cases", { view: "flaky" }), icon: Shuffle, sub: true, count: summary?.views.flaky, current: view("flaky") },
-        { label: "Import", to: href("import"), icon: Upload, need: "cases.write", current: at("import") },
-        { label: "Documents", to: href("documents"), icon: FileText, need: "cases.write", current: at("documents") },
+        { label: "Import cases", to: href("import"), icon: Upload, need: "cases.write", current: at("import") },
+        { label: "Requirement documents", to: href("documents"), icon: FileText, need: "cases.write", current: at("documents") },
       ],
     },
     {
@@ -95,7 +101,7 @@ export function navGroups(summary: Summary | undefined): NavGroup[] {
     {
       label: "Insights",
       items: [
-        { label: "Run history", to: href("history"), icon: History, current: at("history") },
+        { label: "Run history", to: href("history"), icon: History, current: (l) => at("history")(l) || (Boolean(run?.final) && at("runs")(l) && Boolean(l.path[1])) },
         { label: "Reports & exports", to: href("reports"), icon: FileBarChart, current: at("reports") },
       ],
     },
@@ -111,22 +117,23 @@ export function navGroups(summary: Summary | undefined): NavGroup[] {
 }
 
 /** Breadcrumb trail for a route; the last entry is the current page. */
-export function crumbs(location: Location): string[] {
+export function crumbs(location: Location, run?: OpenRun): string[] {
   const [section, id, sub] = location.path;
   const viewName = { failing: "Failing", "never-run": "Never run", flaky: "Flaky" }[location.query.get("view") ?? ""];
   switch (section) {
     case "run":
       return ["Execute", "Run suites"];
     case "runs":
-      return id ? ["Live runs", "Run " + runTag(id)] : ["Execute", "Live runs"];
+      if (!id) return ["Execute", "Live runs"];
+      return run?.final ? ["Insights", "Run history", "Run " + runTag(id)] : ["Live runs", "Run " + runTag(id)];
     case "manual":
       return id ? ["Execute", "Manual QC", "Cycle"] : ["Execute", "Manual QC"];
     case "cases":
       return viewName ? ["Library", "Test cases", viewName] : ["Library", "Test cases"];
     case "import":
-      return ["Library", "Import"];
+      return ["Library", "Import cases"];
     case "documents":
-      return sub === "coverage" ? ["Library", "Documents", "Coverage"] : ["Library", "Documents"];
+      return sub === "coverage" ? ["Library", "Requirement documents", "Coverage"] : ["Library", "Requirement documents"];
     case "workbench":
       return id ? ["AI", "Jobs", "#" + id.slice(0, 8)] : ["AI", "AI workbench"];
     case "ai":
@@ -142,7 +149,10 @@ export function crumbs(location: Location): string[] {
       return id ? ["System", "Projects", "Project"] : ["System", "Projects"];
     case "settings":
       return ["System", "Settings"];
-    default:
+    case undefined:
+    case "overview":
       return ["Overview"];
+    default:
+      return ["Page not found"];
   }
 }

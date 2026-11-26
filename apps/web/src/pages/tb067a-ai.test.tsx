@@ -174,7 +174,7 @@ describe("Generate cases: no verified Claude Code text provider", () => {
     const notice = await screen.findByText(/Claude Code is not verified yet\./, { selector: "p" });
     expect(notice.textContent).toBe("Claude Code is not verified yet. Verify it in the AI workbench before you generate.");
     expect(within(notice).getByRole("link", { name: "AI workbench" }).getAttribute("href")).toBe("#/ai/new");
-    expect(screen.getByText(/No documents yet\. Load one on Documents/)).toBeTruthy();
+    expect(screen.getByText(/No documents yet\. Load one on Requirement documents/)).toBeTruthy();
   });
 
   it("AC4: with a verified Claude Code text provider no notice shows and Start generating is enabled", async () => {

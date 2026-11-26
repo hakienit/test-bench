@@ -164,9 +164,9 @@ describe("TB-067 requirement picker in the New case dialog", () => {
   it("AC38: a project with no requirements shows the sentence with links to Documents and the Requirements tab", async () => {
     stub((path) => (path === `/projects/${P}/requirements` ? [] : undefined));
     const dialog = await openDialog();
-    const sentence = "No requirements yet. Load a document on Documents or add one on the Requirements tab.";
+    const sentence = "No requirements yet. Load a document on Requirement documents or add one on the Requirements tab.";
     await waitFor(() => expect(flat(dialog.textContent)).toContain(sentence));
-    expect(within(dialog).getByRole("link", { name: "Documents" }).getAttribute("href")).toBe("#/documents");
+    expect(within(dialog).getByRole("link", { name: "Requirement documents" }).getAttribute("href")).toBe("#/documents");
     expect(within(dialog).getByRole("link", { name: "Requirements tab" }).getAttribute("href")).toBe("#/cases?tab=requirements");
   });
 

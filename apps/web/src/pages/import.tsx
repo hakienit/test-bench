@@ -90,7 +90,7 @@ export function ImportPage() {
   return (
     <>
       <PageHeader
-        title="Import"
+        title="Import cases"
         description="Cases with the same ID are updated as a new version; nothing is deleted."
         actions={
           projectId && (

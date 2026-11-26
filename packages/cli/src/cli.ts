@@ -222,12 +222,14 @@ async function mcp() {
   }
 }
 
-const HELP = `test-bench <command>
-
-  start [--port 4319] [--data-dir <dir>] [--passphrase-stdin] [--ssh-auth-sock <path>]
+const START_USAGE = `  start [--port 4319] [--data-dir <dir>] [--passphrase-stdin] [--ssh-auth-sock <path>]
         Start the dashboard on 127.0.0.1 and print the sign-in link. The SSH agent socket for GitLab
         clones defaults to SSH_AUTH_SOCK.
-  doctor [--verify <provider>] [--model <model>]
+`;
+
+const HELP = `test-bench <command>
+
+${START_USAGE}  doctor [--verify <provider>] [--model <model>]
         Check Node, SQLite, the data directory, the OS keystore and AI providers; --verify runs a
         provider's escape probe (one short agent call) and records the result.
   secrets import --project <name> --env-file <path> [--environment <name>] [--keys A,B] [--file-keys C]
@@ -240,7 +242,8 @@ const HELP = `test-bench <command>
         Serve read-only Test Bench data to AI agents over stdio (Model Context Protocol).
 `;
 
-if (command === "start") start();
+if (command === "start" && (args.includes("--help") || args.includes("-h"))) process.stdout.write(START_USAGE);
+else if (command === "start") start();
 else if (command === "doctor") await doctor();
 else if (command === "import-legacy") await importLegacy();
 else if (command === "secrets") await importSecrets();

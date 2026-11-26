@@ -20,7 +20,7 @@ async function start(page: Page, name: string) {
 
 async function open(page: Page) {
   await page.goto("/#/documents");
-  await expect(page.getByRole("heading", { level: 1, name: "Documents" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Requirement documents", exact: true })).toBeVisible();
 }
 
 const load = (page: Page, name: string, buffer: Buffer) => page.locator("input[type=file]").setInputFiles({ name, mimeType: "application/octet-stream", buffer });

@@ -5,6 +5,9 @@ for macOS on Apple silicon, Windows 11 on x64 and Ubuntu LTS on x64. The install
 [why](#why-the-installers-are-unsigned)), so macOS and Windows show a warning the first time you open the app.
 This guide shows each warning and the steps past it.
 
+The sample project in the repository (`examples/sample-project`) passes its tests by default. To see a failing test
+on purpose, add the Variable `SAMPLE_FAIL=1` to a suite that runs it; the README of the sample project lists the tests.
+
 ## Download and check
 
 1. Open the release page of the version on GitLab (Deploy, Releases, then the version). Download the installer for

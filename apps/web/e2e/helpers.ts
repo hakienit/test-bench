@@ -230,7 +230,7 @@ export function routes(f: Fixture): Array<[string, string]> {
     ["Manual QC", "manual"],
     ["Manual cycle", "manual/" + f.cycle],
     ["Test cases", "cases"],
-    ["Import", "import"],
+    ["Import cases", "import"],
     ["AI workbench", "ai/new"],
     ["Drafts inbox", "ai/drafts"],
     ["Run history", "history"],

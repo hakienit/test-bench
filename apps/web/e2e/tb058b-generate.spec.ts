@@ -25,7 +25,7 @@ async function start(page: Page, name: string) {
 /** Loads a Markdown document through the Documents page and returns its generate link target. */
 async function loadDocument(page: Page, name: string) {
   await page.goto("/#/documents");
-  await expect(page.getByRole("heading", { level: 1, name: "Documents" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Requirement documents", exact: true })).toBeVisible();
   await page.locator("input[type=file]").setInputFiles({ name, mimeType: "application/octet-stream", buffer: Buffer.from(MD) });
   await expect(page.getByText("Preview: " + name)).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Confirm import" }).click();

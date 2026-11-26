@@ -214,7 +214,7 @@ describe("C5: header and row actions follow the permission (hosted); local shows
   describe("Test cases", () => {
     const cases = () => mount(<CasesPage location={{ path: ["cases"], query: new URLSearchParams() }} />);
     // The empty catalog repeats both actions in its body, so count every match: none may remain without cases.write.
-    const names = () => [screen.queryAllByRole("link", { name: "Import" }), screen.queryAllByRole("button", { name: "New case" })].map((found) => found.length > 0);
+    const names = () => [screen.queryAllByRole("link", { name: "Import cases" }), screen.queryAllByRole("button", { name: "New case" })].map((found) => found.length > 0);
 
     it("C5: local: Import and New case are there", async () => {
       stub(null);

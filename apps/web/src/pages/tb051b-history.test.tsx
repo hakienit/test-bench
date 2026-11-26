@@ -77,7 +77,7 @@ const saved = (caseId: string, revision: number, over: Record<string, unknown> =
 });
 
 describe("manual runner: who, when, history", () => {
-  it("shows who executed the case (a dash for a null name), lists the history newest first and sends the revision with a save", async () => {
+  it("shows who executed the case (local, a null name says it is not set; TB-067 75), lists the history newest first and sends the revision with a save", async () => {
     const { bodies, calls } = stub((path, method) => {
       if (path === "/cycles/C1" && method === "GET")
         return reply(200, { ...CYCLE, counts: counts(1, 1), items: [item("c1", "TC-1", { status: "passed", executedAt: "2026-11-09T09:00:00Z", revision: 2, stepResults: [{ status: "passed", actual: "" }] }), item("c2", "TC-2", { revision: 4 })] });
@@ -91,7 +91,7 @@ describe("manual runner: who, when, history", () => {
     await screen.findByRole("region", { name: "Case TC-2" });
     expect(screen.queryByText(/Executed by/)).toBeNull();
     await userEvent.click(row("TC-1"));
-    expect(await screen.findByText(/Executed by — ·/)).toBeTruthy();
+    expect(await screen.findByText(/^Executed by: your name is not set[.]/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Show history" }));
     const list = await screen.findByRole("list", { name: "History of TC-1" });
     const rows = within(list).getAllByRole("listitem");
@@ -129,7 +129,7 @@ describe("manual runner: who, when, history", () => {
     await userEvent.click(screen.getByRole("button", { name: "Reload case" }));
     await waitFor(() => expect(screen.queryByText(/Saved by Lee/)).toBeNull());
     expect(calls.filter((call) => call === "GET /cycles/C1")).toHaveLength(2);
-    expect(screen.getByText(/Executed by — ·/)).toBeTruthy();
+    expect(screen.getByText(/^Executed by: your name is not set[.]/)).toBeTruthy();
     expect(screen.getAllByText("unsaved").length).toBeGreaterThan(0);
 
     // Saving again replaces the other result and sends the fresh revision.

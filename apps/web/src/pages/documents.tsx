@@ -71,7 +71,7 @@ export function DocumentsPage() {
   const { projectId } = useProject();
   return (
     <>
-      <PageHeader title="Documents" help={helpText("documents.page")} description="Turn the sections of a PDF, DOCX, Markdown or XLSX document into requirements." />
+      <PageHeader title="Requirement documents" help={helpText("documents.page")} description="Turn the sections of a PDF, DOCX, Markdown or XLSX document into requirements." />
       {projectId ? <Intake projectId={projectId} /> : <NoProject />}
     </>
   );

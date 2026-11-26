@@ -85,7 +85,7 @@ test("add suites, run them, read results, rerun failed cases and see screenshots
   await page.getByRole("button", { name: "Add suite" }).click();
   const pw = page.getByRole("dialog", { name: "Add suite" });
   await pw.getByRole("textbox", { name: "Name" }).fill("UI");
-  await pw.getByRole("button", { name: "Tool" }).click();
+  await pw.getByRole("button", { name: /^(?!Help: ).*\bTool\b/ }).click();
   await page.getByRole("option", { name: "Playwright" }).click();
   await pw.getByRole("textbox", { name: "Variables" }).fill("SAMPLE_FAIL=1");
   await pw.getByRole("button", { name: "Add suite" }).click();

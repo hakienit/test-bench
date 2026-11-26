@@ -67,8 +67,9 @@ test.describe("local mode", () => {
     await page.keyboard.press("p");
     await expect(row(page, "H01")).toContainText("pass");
     await row(page, "H01").click();
-    const line = page.getByText(/^Executed by /);
-    await expect(line).toHaveText(new RegExp(`^Executed by ${tester} · \\S.*\\d`));
+    // TB-067 75: with no saved name the line says so, with a link to Settings, instead of showing a dash.
+    const line = page.getByText(/^Executed by/);
+    await expect(line).toHaveText(tester === "—" ? /^Executed by: your name is not set\. Set it in Settings\./ : new RegExp(`^Executed by ${tester} · \\S.*\\d`));
 
     // A second result for the same case: F on the last step, then Esc leaves the Actual box and saves.
     await page.keyboard.press("f");
@@ -106,7 +107,7 @@ test.describe("local mode", () => {
     expect((await itemsOf(call, seeded.cycle)).find((item) => item.caseId === caseId)!.status, "nothing of the older state was stored").toBe("failed");
 
     await page.getByRole("button", { name: "Reload case" }).click();
-    await expect(page.getByText(/^Executed by /)).toBeVisible();
+    await expect(page.getByText(/^Executed by/)).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
     await expect(mark(page, 1, "P")).toBeChecked();
     await expect(mark(page, 2, "P")).toBeChecked();

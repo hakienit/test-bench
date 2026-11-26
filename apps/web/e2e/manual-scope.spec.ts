@@ -108,9 +108,9 @@ test("AC71: an untested case without evidence leaves the cycle after a confirmat
   const cycle = await cycleOf(call, seeded.project, "Remove " + unique(), Object.values(seeded.ids));
   await openRunner(page, cycle, "RM-1");
 
-  await page.getByRole("button", { name: "Remove from cycle" }).click();
+  await page.getByRole("button", { name: "Remove from cycle", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: /^Remove RM-1 from the cycle/ });
-  await dialog.getByRole("button", { name: "Remove from cycle" }).click();
+  await dialog.getByRole("button", { name: "Remove from cycle", exact: true }).click();
   await expect(row(page, "RM-1")).toHaveCount(0);
   await expect(list(page).getByRole("listitem")).toHaveCount(1);
   await expect(page.getByRole("region", { name: "Case RM-2" })).toBeVisible();
@@ -126,16 +126,16 @@ test("AC72: a case with a result cannot be removed: the button is disabled with 
   await openRunner(page, cycle, "KP-2");
   await row(page, "KP-1").click();
   await expect(page.getByRole("region", { name: "Case KP-1" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Remove from cycle" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Remove from cycle", exact: true })).toBeDisabled();
   await expect(page.getByText("Has a result, history or evidence, so it cannot be removed.")).toBeVisible();
 
   // KP-2 looks untested to this page; a result lands before the click.
   await row(page, "KP-2").click();
   await expect(page.getByRole("region", { name: "Case KP-2" })).toBeVisible();
   await call("POST", `/cycles/${cycle.id}/results`, { results: [{ caseId: seeded.ids["KP-2"], status: "failed" }] });
-  await page.getByRole("button", { name: "Remove from cycle" }).click();
+  await page.getByRole("button", { name: "Remove from cycle", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: /^Remove KP-2 from the cycle/ });
-  await dialog.getByRole("button", { name: "Remove from cycle" }).click();
+  await dialog.getByRole("button", { name: "Remove from cycle", exact: true }).click();
   await expect(dialog.getByRole("alert")).toContainText("already has a result, history or evidence");
   expect((await call("GET", `/cycles/${cycle.id}`)).items).toHaveLength(2);
 });

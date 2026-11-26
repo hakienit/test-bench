@@ -29,25 +29,28 @@ describe("HelpTip", () => {
   });
 
   it("opens by click, Enter and Space with aria-expanded, and shows the text", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<TextField label="Name" help="Shown in lists." />);
     const tip = screen.getByRole("button", { name: "Help: Name" });
     expect(tip.getAttribute("aria-expanded")).toBe("false");
+    const expanded = (value: "true" | "false") => waitFor(() => expect(tip.getAttribute("aria-expanded")).toBe(value));
 
     await user.click(tip);
-    expect(tip.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByRole("dialog", { name: "Help: Name" }).textContent).toBe("Shown in lists.");
+    await expanded("true");
+    expect((await screen.findByRole("dialog", { name: "Help: Name" })).textContent).toBe("Shown in lists.");
     await user.click(tip);
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     tip.focus();
     await user.keyboard("{Enter}");
-    expect(tip.getAttribute("aria-expanded")).toBe("true");
+    await expanded("true");
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // React Aria gives focus back to the (?) on the next frame; a key sent before that reaches the body, not the button.
+    await waitFor(() => expect(document.activeElement).toBe(tip));
 
     await user.keyboard(" ");
-    expect(tip.getAttribute("aria-expanded")).toBe("true");
+    await expanded("true");
   });
 
   it("closes on Esc and returns focus to the (?)", async () => {

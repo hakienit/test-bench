@@ -200,7 +200,7 @@ test.describe("accounts that may not act", () => {
         counts[username]![hash] = await page.locator("main").getByRole("button", { name: action }).count();
       }
       await go(page, "cases");
-      counts[username]!.import = await page.locator("main").getByRole("link", { name: "Import" }).count();
+      counts[username]!.import = await page.locator("main").getByRole("link", { name: "Import cases" }).count();
       await go(page, "projects");
       counts[username]!.newProject = await page.locator("main").getByRole("button", { name: "New project" }).count();
       await page.context().close();

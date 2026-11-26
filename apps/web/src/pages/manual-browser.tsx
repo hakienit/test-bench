@@ -294,7 +294,7 @@ export function BrowserOnlyNotice({ projectId, environmentId }: { projectId: str
   const url = env?.manualBrowser === true && env.production === false && env.baseUrl && /^https?:\/\//i.test(env.baseUrl) ? env.baseUrl : null;
   return (
     <p className="text-xs text-fg-muted">
-      The manual browser needs the desktop app.
+      The manual browser needs the desktop app. It opens the test site next to your steps.
       {url && (
         <>
           {" "}

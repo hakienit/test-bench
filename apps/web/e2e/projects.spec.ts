@@ -6,7 +6,7 @@ const CANARY = "canary-e2e-9d2f-do-not-leak";
 
 test("without the sign-in link the API refuses and the page says how to sign in", async ({ page }) => {
   await page.goto("/#/projects");
-  await expect(page.getByRole("alert")).toContainText("Open the link printed by test-bench start");
+  await expect(page.getByRole("alert")).toContainText("Test Bench needs its sign-in link. Open the link printed when you started it, or open the desktop app. This address alone does not sign you in.");
 });
 
 test("configure a project end to end; the secret value never comes back", async ({ page }) => {

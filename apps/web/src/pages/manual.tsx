@@ -8,6 +8,7 @@ import {
   cx,
   EmptyState,
   ErrorBlock,
+  HelpTip,
   Kbd,
   LinkButton,
   Loading,
@@ -358,7 +359,7 @@ type Advance = "stay" | "auto" | "next";
 function CyclePage({ cycleId }: { cycleId: string }) {
   const cycle = useResource(() => testApi.cycle(cycleId), cycleId);
   const [index, setIndex] = useState(0);
-  const [stepState, setStepState] = useState<{ key: string; step: number }>();
+  const [stepState, setStepState] = useState<{ caseId: string; step: number }>();
   // One draft per case, in memory only: marks and text survive switching cases and are gone after a reload of the tab.
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [autoAdvance, setAutoAdvance] = useState(true);
@@ -404,8 +405,8 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const saving = useRef(false);
   /** Set while a key moves the focus into an Actual box, so that the box does not take over as the current step. */
   const skipStep = useRef(false);
-  /** Cases saved since the last reload; their drafts go once the saved item is back. */
-  const savedIds = useRef(new Set<string>());
+  /** Cases saved since the last reload, with the draft that was saved (none for a bulk mark); that draft goes once the saved item is back, text typed during the save stays. */
+  const savedIds = useRef(new Map<string, Draft | undefined>());
   /** Revision fetched after a 409, per case: the next save sends it and replaces the other result. */
   const freshRevision = useRef<Record<string, number>>({});
   /** The 409 message per case with the revision it was found at, for a case that was left meanwhile. */
@@ -420,11 +421,13 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const setDraft = (value: Draft) => current && setDrafts((all) => ({ ...all, [current.caseId]: value }));
   const unsavedIds = new Set(items.filter((item) => drafts[item.caseId] && isUnsaved(item, drafts[item.caseId]!)).map((item) => item.caseId));
   const unsaved = unsavedIds.size;
-  // The current step belongs to one case and save; a new case or a saved one starts on its first open step. Derived
-  // in render, not set in an effect, so that a key pressed right after a switch never acts on the old case's step.
-  const stepKey = current ? current.caseId + ":" + current.revision + ":" + current.executedAt : "";
-  const step = stepState?.key === stepKey ? stepState.step : Math.max(draft.steps.findIndex((item) => item.status === "untested"), 0);
-  const setStep = (value: number) => setStepState({ key: stepKey, step: value });
+  // The current step belongs to one case; a save of the same case keeps it (an Esc save rebuilds the item, the step must not jump
+  // back to 1), a new case starts on its first open step, else its first failed one. Derived in render, not set in an effect,
+  // so that a key pressed right after a switch never acts on the old case's step.
+  const untested = draft.steps.findIndex((item) => item.status === "untested");
+  const firstStep = untested !== -1 ? untested : Math.max(draft.steps.findIndex((item) => item.status === "failed"), 0);
+  const step = stepState && current && stepState.caseId === current.caseId ? Math.min(stepState.step, Math.max(draft.steps.length - 1, 0)) : firstStep;
+  const setStep = (value: number) => current && setStepState({ caseId: current.caseId, step: value });
 
   // Open on the first untested case once the cycle loads.
   useEffect(() => {
@@ -453,8 +456,8 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   useEffect(() => {
     if (!savedIds.current.size) return;
     const gone = savedIds.current;
-    savedIds.current = new Set();
-    setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !gone.has(id))));
+    savedIds.current = new Map();
+    setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([id, kept]) => !gone.has(id) || (gone.get(id) !== undefined && gone.get(id) !== kept))));
   }, [cycle.data, saved]);
 
   // Closing the tab or following a link away asks first, but only while marks or text are unsaved.
@@ -508,7 +511,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
       setConflict(false);
       setDefectError(undefined);
       pending.current = false;
-      savedIds.current.add(current.caseId);
+      savedIds.current.set(current.caseId, value);
       keepSaved(response);
       if (advance !== "stay") {
         if (autoAdvance && next !== -1) setIndex(next);
@@ -1082,7 +1085,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                             rest.map((item) => ({ caseId: item.caseId, status: key as ItemStatus, note: item.note, defectKey: item.defectKey, revision: item.revision })),
                           )
                           .then(
-                            (response) => (rest.forEach((item) => savedIds.current.add(item.caseId)), keepSaved(response)),
+                            (response) => (rest.forEach((item) => savedIds.current.set(item.caseId, undefined)), keepSaved(response)),
                             (error) => {
                               const failed = saveFailure(error, current, current.defectKey ?? "");
                               setConflict(failed.kind === "conflict");
@@ -1098,12 +1101,14 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                       ))}
                     </Menu>
                   </MenuTrigger>
+                  <HelpTip subject="Marking the rest">{helpText("manual.markRemaining")}</HelpTip>
                   {data && can(data.projectId, "manual.execute") && (
                     <>
                       <Button variant="ghost" isDisabled={blocked !== null} aria-describedby={blocked ? "remove-reason" : undefined} onPress={() => setRemoving(current)}>
                         <Trash2 aria-hidden="true" />
                         Remove from cycle
                       </Button>
+                      <HelpTip subject="Remove from cycle">{helpText("manual.removeCase")}</HelpTip>
                       {blocked && (
                         <span id="remove-reason" className="text-[11px] text-fg-muted">
                           {blocked}
@@ -1118,11 +1123,23 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-x-3 text-[11px] text-fg-muted">
-                {current.executedAt && (
-                  <p>
-                    Executed by {who(current.executedByName)} · {formatTime(current.executedAt)}
-                  </p>
-                )}
+                {current.executedAt &&
+                  (!hosted && !current.executedByName ? (
+                    <>
+                      <p>
+                        Executed by: your name is not set.{" "}
+                        <a href={href("settings")} className="rounded-sm font-bold text-accent-fg underline outline-none focus-visible:ring-2 focus-visible:ring-focus">
+                          Set it in Settings
+                        </a>
+                        .
+                      </p>
+                      <p>{formatTime(current.executedAt)}</p>
+                    </>
+                  ) : (
+                    <p>
+                      Executed by {who(current.executedByName)} · {formatTime(current.executedAt)}
+                    </p>
+                  ))}
                 <Button variant="ghost" size="sm" aria-expanded={showHistory} onPress={() => setShowHistory(!showHistory)}>
                   {showHistory ? "Hide history" : "Show history"}
                 </Button>

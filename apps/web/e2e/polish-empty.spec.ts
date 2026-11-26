@@ -50,7 +50,7 @@ const NO_PROJECT_PAGES: Array<[string, string]> = [
   ["Run suites", "run"],
   ["Manual QC", "manual"],
   ["Test cases", "cases"],
-  ["Import", "import"],
+  ["Import cases", "import"],
   ["AI workbench", "ai/new"],
   ["Drafts inbox", "ai/drafts"],
   ["Run history", "history"],
@@ -128,7 +128,7 @@ test.describe.serial("an empty project", () => {
       await noPageScroll(page);
     }
     // Cases with no cases also offers Import (not "No cases match these filters").
-    await expect(main(page).getByRole("link", { name: "Import" })).not.toHaveCount(0);
+    await expect(main(page).getByRole("link", { name: "Import cases" })).not.toHaveCount(0);
     await expect(main(page).getByText(/No cases match/)).toHaveCount(0);
     await main(page).getByRole("button", { name: "New case" }).nth(1).click();
     await expect(page.getByRole("dialog", { name: "New case" })).toBeVisible();

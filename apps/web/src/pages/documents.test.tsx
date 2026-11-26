@@ -79,7 +79,7 @@ describe("document intake screen", () => {
   it("shows the loading text, then the empty state saying what to do", async () => {
     stubServer();
     mount();
-    expect(await screen.findByRole("heading", { name: "Documents", level: 1 })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Requirement documents", level: 1 })).toBeTruthy();
     expect(screen.getByText("Loading…")).toBeTruthy();
     expect(await screen.findByText(/No documents yet\. Choose a file/)).toBeTruthy();
   });

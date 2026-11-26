@@ -228,10 +228,10 @@ export function projectDashboard(db: Db, projectId: string) {
   };
 }
 
-/** Global search: cases, runs and error messages. */
-export function search(db: Db, projectId: string, query: string) {
-  const q = query.trim();
-  if (q.length < 2) return { cases: [], runs: [], errors: [] };
+/** Global search: cases, runs, error messages and requirements (none for an external account: `internal` false). */
+export function search(db: Db, projectId: string, query: string, internal: boolean) {
+  const q = query.trim().slice(0, 100);
+  if (q.length < 2) return { cases: [], runs: [], errors: [], requirements: [] };
   const like = "%" + q.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
   const lower = q.toLowerCase();
   const cases = catalog(db, projectId)
@@ -243,9 +243,15 @@ export function search(db: Db, projectId: string, query: string) {
     .all(projectId, like, like);
   const errors = db
     .prepare(
-      `SELECT r.run_id AS runId, r.case_id AS caseId, r.message FROM results r JOIN runs u ON u.id = r.run_id
+      `SELECT r.run_id AS runId, r.case_id AS caseId, r.message, u.created_at AS createdAt FROM results r JOIN runs u ON u.id = r.run_id
         WHERE u.project_id = ? AND r.status = 'failed' AND r.message LIKE ? ESCAPE '\\' ORDER BY u.created_at DESC LIMIT 6`,
     )
     .all(projectId, like);
-  return { cases, runs, errors };
+  // LIKE ignores case for ASCII only (a non-ASCII title matches by exact case); the project's key index orders the scan.
+  const requirements = internal
+    ? db
+        .prepare("SELECT id, key, title FROM requirements WHERE project_id = ? AND (key LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\') ORDER BY key LIMIT 6")
+        .all(projectId, like, like)
+    : [];
+  return { cases, runs, errors, requirements };
 }

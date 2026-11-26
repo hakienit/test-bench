@@ -15,7 +15,7 @@ async function openGenerate(page: Page, name: string) {
   await setProject(page, project.id);
   await page.reload(); // the init script runs on a load, not on the hash change that follows
   await page.goto("/#/documents");
-  await expect(page.getByRole("heading", { level: 1, name: "Documents" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Requirement documents", exact: true })).toBeVisible();
   const file = name.toLowerCase().replaceAll(" ", "-") + ".md";
   await page.locator("input[type=file]").setInputFiles({ name: file, mimeType: "application/octet-stream", buffer: Buffer.from(MD) });
   await expect(page.getByText("Preview: " + file)).toBeVisible({ timeout: 30_000 });

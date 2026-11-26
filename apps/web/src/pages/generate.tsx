@@ -82,7 +82,7 @@ function Generate({ projectId }: { projectId: string }) {
   const requirements = useResource(() => (mayUse ? testApi.requirements(projectId) : Promise.resolve<Requirement[]>([])), projectId + "-requirements-" + mayUse);
   const settings = useResource(agentApi.settings, "ai-settings");
   const providers = useResource(() => (mayUse ? agentApi.providers() : Promise.resolve([])), "providers-" + mayUse);
-  // A document opened from the Documents page arrives as `?document=<id>`.
+  // A document opened from the Requirement documents page arrives as `?document=<id>`.
   const [documentId, setDocumentId] = useState(() => readLocation().query.get("document"));
   const [chosen, setChosen] = useState<string[]>([]);
   const [techniques, setTechniques] = useState<Technique[]>(TECHNIQUES.map((item) => item.id));
@@ -189,8 +189,8 @@ function Generate({ projectId }: { projectId: string }) {
           error={documents.error}
           empty={!docs.length}
           onRetry={documents.reload}
-          emptyText="No documents yet. Load one on Documents, then come back to generate cases."
-          emptyAction={can(projectId, "cases.write") ? <LinkButton href={href("documents")}>Go to Documents</LinkButton> : undefined}
+          emptyText="No documents yet. Load one on Requirement documents, then come back to generate cases."
+          emptyAction={can(projectId, "cases.write") ? <LinkButton href={href("documents")}>Go to Requirement documents</LinkButton> : undefined}
         >
           <form onSubmit={start} autoComplete="off" className="flex flex-col gap-3.5">
             <Panel title="Document and requirements" help={false}>
@@ -208,7 +208,7 @@ function Generate({ projectId }: { projectId: string }) {
                 error={requirements.error}
                 empty={!items.length}
                 onRetry={requirements.reload}
-                emptyText="This document has no requirements. Load it again on Documents."
+                emptyText="This document has no requirements. Load it again on Requirement documents."
               >
                 <fieldset className="flex min-w-0 flex-col gap-2">
                   <legend className="mb-1.5 text-xs font-semibold text-fg">

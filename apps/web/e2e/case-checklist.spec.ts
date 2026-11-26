@@ -99,7 +99,7 @@ test("AC52: 'Copy agent brief' in the case view carries objective, test data, nu
   await page.goto("/#/cases");
   await page.reload();
   await page.getByRole("link", { name: "BRF-01", exact: true }).click();
-  await page.getByRole("dialog", { name: "BRF-01" }).getByRole("button", { name: "Copy agent brief" }).click();
+  await page.getByRole("dialog", { name: "BRF-01" }).getByRole("button", { name: "Copy agent brief", exact: true }).click();
   await expect(page.getByText("Copied the agent brief.")).toBeVisible();
   const copied = await page.evaluate(() => (window as unknown as { copied: string }).copied);
   expect(copied).toContain("Objective: A locked user is refused.");

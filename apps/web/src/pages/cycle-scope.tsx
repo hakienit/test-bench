@@ -108,7 +108,7 @@ export function AddCasesDialog({
       <div className="flex flex-col gap-3">
         <TextField name="search" label="Search" help={false} placeholder="Key or title, e.g. LOGIN-01" spellCheck="false" value={search} onChange={setSearch} />
         <div className="grid grid-cols-3 gap-3">
-          <Select label="Folder" help={false} items={[{ id: "all", label: "All" }, ...folders.map((id) => ({ id, label: id }))]} selectedKey={folder} onSelectionChange={(key) => setFolder(String(key))} />
+          <Select label="Module" help={false} items={[{ id: "all", label: "All" }, ...folders.map((id) => ({ id, label: id }))]} selectedKey={folder} onSelectionChange={(key) => setFolder(String(key))} />
           <Select label="Tag" help={false} items={[{ id: "all", label: "All" }, ...tags.map((id) => ({ id, label: id }))]} selectedKey={tag} onSelectionChange={(key) => setTag(String(key))} />
           <Select
             label="Priority"

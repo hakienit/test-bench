@@ -51,31 +51,49 @@ const envName = (key: string) => (process.platform === "win32" ? key.replace(/[a
 const safe = new Set(Object.keys(safeEnvironment(process.env)).map(envName));
 for (const key of Object.keys(process.env)) if (!safe.has(envName(key))) delete process.env[key];
 
-const { values } = parseArgs({
-  options: {
-    "data-dir": { type: "string" },
-    port: { type: "string", default: "4319" },
-    "web-dist": { type: "string" },
-    "passphrase-stdin": { type: "boolean", default: false },
-    // Hosted (docs/architecture.md): the public HTTPS origin, and the admin account created on first start.
-    "public-origin": { type: "string" },
-    "bootstrap-admin": { type: "string" },
-    "bootstrap-password-file": { type: "string" },
-    // Hosted: print PDFs in the `pdf` container through this socket (ADR 0002). An argument, as variables are cleared above.
-    "pdf-socket": { type: "string" },
-    // Hosted: run suites in a container per run through the `runner` service's socket (ADR 0005).
-    "run-socket": { type: "string" },
-    // Hosted: hosts a GitLab token may be sent to (TB-003, VM setting TB_GIT_HOSTS); "" refuses every connect.
-    "git-hosts": { type: "string" },
-    // Local: the user's SSH agent socket, given only to the git children of a clone (TB-042, ADR 0022). Never put into
-    // process.env, so suites and agents never see it.
-    "ssh-auth-sock": { type: "string" },
-    "insecure-memory-key": { type: "boolean", default: false },
-    "insecure-token": { type: "string" },
-    // Tests: text-agent.mjs and write-agent.mjs in this folder stand in for real agent CLIs.
-    "insecure-agent-scripts": { type: "string" },
-  },
-});
+// A mistyped option answers one line, not a stack trace (TB-067e); the message names the option, never a value.
+const argsError = (error: unknown): never => {
+  const code = (error as { code?: string } | null)?.code;
+  const message = error instanceof Error ? error.message : "";
+  const option = /'(-{1,2}[\w-]{1,60})/.exec(message)?.[1] ?? "";
+  const hint = " Run test-bench start --help.";
+  if (code === "ERR_PARSE_ARGS_UNKNOWN_OPTION") return fail(`Unknown option '${option}'.` + hint);
+  if (code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE") return fail(`Option '${option}' needs a value, or takes none.` + hint);
+  if (code === "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL") return fail("Unexpected argument." + hint);
+  throw error;
+};
+
+const { values } = (() => {
+  try {
+    return parseArgs({
+      options: {
+        "data-dir": { type: "string" },
+        port: { type: "string", default: "4319" },
+        "web-dist": { type: "string" },
+        "passphrase-stdin": { type: "boolean", default: false },
+        // Hosted (docs/architecture.md): the public HTTPS origin, and the admin account created on first start.
+        "public-origin": { type: "string" },
+        "bootstrap-admin": { type: "string" },
+        "bootstrap-password-file": { type: "string" },
+        // Hosted: print PDFs in the `pdf` container through this socket (ADR 0002). An argument, as variables are cleared above.
+        "pdf-socket": { type: "string" },
+        // Hosted: run suites in a container per run through the `runner` service's socket (ADR 0005).
+        "run-socket": { type: "string" },
+        // Hosted: hosts a GitLab token may be sent to (TB-003, VM setting TB_GIT_HOSTS); "" refuses every connect.
+        "git-hosts": { type: "string" },
+        // Local: the user's SSH agent socket, given only to the git children of a clone (TB-042, ADR 0022). Never put into
+        // process.env, so suites and agents never see it.
+        "ssh-auth-sock": { type: "string" },
+        "insecure-memory-key": { type: "boolean", default: false },
+        "insecure-token": { type: "string" },
+        // Tests: text-agent.mjs and write-agent.mjs in this folder stand in for real agent CLIs.
+        "insecure-agent-scripts": { type: "string" },
+      },
+    });
+  } catch (error) {
+    return argsError(error);
+  }
+})();
 
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) fail("--port must be between 1024 and 65535.");

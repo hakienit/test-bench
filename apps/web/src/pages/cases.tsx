@@ -6,6 +6,7 @@ import {
   Button,
   Dialog,
   EmptyState,
+  HelpTip,
   HistoryStrip,
   LinkButton,
   PageHeader,
@@ -24,6 +25,7 @@ import {
 import { dashboardApi, errorMessage, runsApi, type CatalogEntry } from "../api";
 import { EXECUTION_TYPES, type ShareItem, type TestCase, testApi } from "../api-testing";
 import { ConfirmDialog, LoadState, NoProject } from "../components";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { useProject } from "../project-context";
@@ -205,13 +207,16 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
             {can(projectId, "cases.write") && (
               <LinkButton variant="secondary" href={href("import")}>
                 <Upload aria-hidden="true" />
-                Import
+                Import cases
               </LinkButton>
             )}
-            <Button variant="secondary" onPress={copyBrief}>
-              <Copy aria-hidden="true" />
-              Copy agent brief
-            </Button>
+            <span className="inline-flex h-8 items-center gap-0.5">
+              <Button variant="secondary" onPress={copyBrief}>
+                <Copy aria-hidden="true" />
+                Copy agent brief
+              </Button>
+              <HelpTip subject="Copy agent brief">{helpText("cases.agentBrief")}</HelpTip>
+            </span>
             {can(projectId, "cases.write") && (
               <Button onPress={() => setEditing("new")}>
                 <Plus aria-hidden="true" />
@@ -313,7 +318,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
                     </Button>
                     <LinkButton variant="secondary" href={href("import")}>
                       <Upload aria-hidden="true" />
-                      Import
+                      Import cases
                     </LinkButton>
                   </>
                 )

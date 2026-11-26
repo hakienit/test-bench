@@ -107,11 +107,11 @@ describe("Generate screen", () => {
     expect(screen.getByText("Requirements: 0 of 3 chosen (1 to 50)", { exact: false })).toBeTruthy();
   });
 
-  it("empty: says what to do next and links to Documents", async () => {
+  it("empty: says what to do next and links to Requirement documents", async () => {
     stubServer({ documents: [] });
     mount();
-    expect(await screen.findByText(/No documents yet\. Load one on Documents/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Go to Documents" }).getAttribute("href")).toBe("#/documents");
+    expect(await screen.findByText(/No documents yet\. Load one on Requirement documents, then come back to generate cases./)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Go to Requirement documents" }).getAttribute("href")).toBe("#/documents");
   });
 
   it("error: a failed document list is an alert with the plain message", async () => {

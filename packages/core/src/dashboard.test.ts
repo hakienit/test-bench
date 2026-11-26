@@ -9,6 +9,7 @@ import {
   createCycle,
   createProject,
   createRun,
+  createRequirement,
   createSuite,
   openDb,
   prepareDataDir,
@@ -80,9 +81,23 @@ test("catalog, summary, dashboard and search read one project's cases and runs",
     assert.equal(dashboard.suites[0]!.history.length, 3);
     assert.equal(dashboard.qc?.counts.blocked, 1);
 
-    const found = search(db, project.id, "timeout");
+    const found = search(db, project.id, "timeout", true);
     assert.equal(found.errors.length, 4);
-    assert.deepEqual(search(db, project.id, "manual").cases.map((item) => item.key), ["M01", "M02"]);
+    assert.deepEqual(search(db, project.id, "manual", true).cases.map((item) => item.key), ["M01", "M02"]);
+    assert.match(String(found.errors[0]!.createdAt), /^\d{4}-\d\d-\d\dT/);
+
+    for (const key of ["REQ-9", "REQ-1"]) createRequirement(db, project.id, { key, title: "Pay by Card 100%" });
+    createRequirement(db, project.id, { key: "OTHER", title: "Unrelated" });
+    const hits = search(db, project.id, "req-", true).requirements;
+    assert.deepEqual(hits.map((item) => item.key), ["REQ-1", "REQ-9"]);
+    assert.deepEqual(Object.keys(hits[0]!).sort(), ["id", "key", "title"]);
+    assert.deepEqual(search(db, project.id, "pay by CARD", true).requirements.length, 2);
+    assert.equal(search(db, project.id, "100%", true).requirements.length, 2);
+    assert.equal(search(db, project.id, "%%", true).requirements.length, 0);
+    assert.deepEqual(search(db, project.id, "req-", false).requirements, []);
+    assert.deepEqual(search(db, project.id, "r", true).requirements, []);
+    const long = search(db, project.id, "x".repeat(5000), true);
+    assert.deepEqual([long.cases, long.runs, long.errors, long.requirements], [[], [], [], []]);
   } finally {
     db.close();
     await rm(base, { recursive: true, force: true });

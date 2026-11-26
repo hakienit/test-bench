@@ -26,7 +26,7 @@ async function start(page: Page, name: string) {
 
 const upload = async (page: Page, file: { name: string; buffer: Buffer }) => {
   await page.goto("/#/import");
-  await expect(page.getByRole("heading", { level: 1, name: "Import" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Import cases", exact: true })).toBeVisible();
   await page.locator("input[type=file]").setInputFiles({ name: file.name, mimeType: "application/octet-stream", buffer: file.buffer });
 };
 

@@ -396,7 +396,7 @@ function RequirementPicker({
         <EmptyState>
           No requirements yet. Load a document on{" "}
           <a href={href("documents")} onClick={onNavigate} className={linkClass}>
-            Documents
+            Requirement documents
           </a>{" "}
           or add one on the{" "}
           <a href={href("cases", { tab: "requirements" })} onClick={onNavigate} className={linkClass}>

@@ -197,7 +197,7 @@ test("AC74: a Viewer sees the assignees but no assign, add or remove controls; a
   await expect(row(vera.page, "AS-1")).toContainText("Bob K");
   await expect(vera.page.getByRole("button", { name: /^(?!Help).* Assign to$/ })).toHaveCount(0);
   await expect(vera.page.getByRole("button", { name: "Add cases" })).toHaveCount(0);
-  await expect(vera.page.getByRole("button", { name: "Remove from cycle" })).toHaveCount(0);
+  await expect(vera.page.getByRole("button", { name: "Remove from cycle", exact: true })).toHaveCount(0);
   await expect(vera.page.getByRole("checkbox", { name: /^Select / })).toHaveCount(0);
   await vera.page.context().close();
 
@@ -209,7 +209,7 @@ test("AC74: a Viewer sees the assignees but no assign, add or remove controls; a
   expect(await assigneeOf(cycle.cycle)).toMatchObject({ "AS-1": "bob", "AS-2": "bob" });
   await expect(client.page.getByRole("radiogroup", { name: "Assignee" })).toHaveCount(0);
   await expect(client.page.getByText(/Bob K|Assigned to/)).toHaveCount(0);
-  await expect(client.page.getByRole("button", { name: /^(?!Help).* Assign to$|Add cases|Remove from cycle/ })).toHaveCount(0);
+  await expect(client.page.getByRole("button", { name: /^(?!Help).* Assign to$|^Add cases$|^Remove from cycle$/ })).toHaveCount(0);
   const seen = await client.call("GET", `/cycles/${cycle.cycle}`);
   expect(seen.items.every((item: { assignee: unknown }) => item.assignee === null)).toBe(true);
   await client.page.context().close();

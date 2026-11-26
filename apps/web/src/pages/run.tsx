@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Bug, Check, CircleDot, Download, Loader, MoreHorizontal, RotateCcw, ShieldOff } from "lucide-react";
 import {
   Badge,
@@ -27,6 +27,7 @@ import { api, errorMessage, HOSTED_RUN_ERRORS, type Result, RUN_ERRORS, type Run
 import { testApi } from "../api-testing";
 import { FormDialog } from "../components";
 import { ExportDialog } from "../export-dialog";
+import { RunStatusContext } from "../shell/nav";
 import { shortcutsOn } from "../shell/shortcuts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
@@ -52,6 +53,12 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
   const data = run.data;
   const live = data?.status === "queued" || data?.status === "running";
   usePolling(live, run.reload, 1000);
+  // Tell the shell whether this run is final: a finished run belongs under Run history, not Live runs.
+  const publish = useContext(RunStatusContext);
+  useEffect(() => {
+    publish(data ? { final: !live } : undefined);
+    return () => publish(undefined);
+  }, [data === undefined, live]);
   // The server pages events 200 at a time after `since`, so keep what was read and fetch only newer ones; seq gaps (pruned events) are fine.
   const seen = useRef<{ runId: string; list: RunEvent[] }>({ runId, list: [] });
   const events = useResource(async () => {

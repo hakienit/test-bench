@@ -54,8 +54,9 @@ describe("App shell", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeTruthy();
   });
 
-  it("falls back to Overview for an unknown hash", async () => {
-    location.hash = "#/nope";
+  // TB-067 criterion 85: an unknown first part is a "Page not found" page (tb067e-nav.test.tsx); only a missing one is Overview.
+  it("falls back to Overview for an empty hash", async () => {
+    location.hash = "#/";
     await renderApp();
     expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeTruthy();
   });

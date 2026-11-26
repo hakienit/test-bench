@@ -5,6 +5,7 @@ import {
   Button,
   Checkbox,
   ChoiceChips,
+  HelpTip,
   Kbd,
   LinkButton,
   Menu,
@@ -223,28 +224,34 @@ function Launcher({ projectId }: { projectId: string }) {
             <dd>{chosen.length ? chosen.map((suite) => target(suite).label).join(", ") : "—"}</dd>
             <dt className="text-fg-muted">Estimate</dt>
             <dd>{estimateText(chosen.map((suite) => stats.get(suite.id)))}</dd>
-            <dt className="self-center text-fg-muted">Workers</dt>
+            <dt className="flex items-center gap-0.5 self-center text-fg-muted">
+              Workers
+              <HelpTip subject="Workers">{helpText("run.toolDefault")}</HelpTip>
+            </dt>
             <dd>
               <SegmentedControl
                 label="Workers"
                 value={workers}
                 onChange={setWorkers}
                 items={[
-                  { id: "tool", label: "Config" },
+                  { id: "tool", label: "Tool default" },
                   { id: "1", label: "1" },
                   { id: "2", label: "2" },
                   { id: "4", label: "4" },
                 ]}
               />
             </dd>
-            <dt className="self-center text-fg-muted">Retries</dt>
+            <dt className="flex items-center gap-0.5 self-center text-fg-muted">
+              Retries
+              <HelpTip subject="Retries">{helpText("run.toolDefault")}</HelpTip>
+            </dt>
             <dd>
               <SegmentedControl
                 label="Retries"
                 value={retries}
                 onChange={setRetries}
                 items={[
-                  { id: "tool", label: "Config" },
+                  { id: "tool", label: "Tool default" },
                   { id: "0", label: "0" },
                   { id: "1", label: "1" },
                   { id: "2", label: "2" },

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronsUpDown, CircleHelp, CircleUser, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu as MenuIcon, Moon, MoreHorizontal, Radio, Search, Sparkles, Sun } from "lucide-react";
-import { Button, cx, Dialog, ErrorBlock, HelpContext, Kbd, Loading, Menu, MenuItem, MenuTrigger } from "@test-bench/ui";
+import { Button, cx, Dialog, EmptyState, ErrorBlock, HelpContext, Kbd, LinkButton, Loading, Menu, MenuItem, MenuTrigger, PageHeader } from "@test-bench/ui";
 import { dashboardApi, errorMessage } from "./api";
 import { accountsApi } from "./api-accounts";
 import { setHelpOn, useHelpOn } from "./help";
@@ -25,7 +25,7 @@ import { WorkbenchPage } from "./pages/workbench";
 import { ProjectProvider, useProject } from "./project-context";
 import { href, type Location, navigate, useLocation } from "./router";
 import { usePolling } from "./run-ui";
-import { crumbs, navGroups, type NavGroup } from "./shell/nav";
+import { crumbs, navGroups, type NavGroup, type OpenRun, RunStatusContext } from "./shell/nav";
 import { RunBar } from "./shell/run-bar";
 import { SearchPalette } from "./shell/search";
 import { ShortcutSheet, useGlobalShortcuts } from "./shell/shortcuts";
@@ -58,9 +58,22 @@ function PageContent({ location }: { location: Location }) {
       return id ? <ProjectPage projectId={id} /> : <ProjectsPage />;
     case "settings":
       return <SettingsPage />;
-    default:
+    case undefined:
+    case "overview":
       return <OverviewPage />;
+    default:
+      return <NotFoundPage />;
   }
+}
+
+/** A hash route whose first part is unknown (a typo such as `#/live`) says so instead of showing the Overview. */
+function NotFoundPage() {
+  return (
+    <>
+      <PageHeader title="Page not found" />
+      <EmptyState action={<LinkButton href={href("overview")}>Go to Overview</LinkButton>}>This address does not match a page of Test Bench.</EmptyState>
+    </>
+  );
 }
 
 export function App() {
@@ -76,6 +89,8 @@ export function App() {
 /** Hosted: sign in and replace a temporary password before the app. Local: straight to the app. */
 function Gate() {
   const { me, user, signIn, loading, error, reload } = useMe();
+  // The open Run page publishes whether its run is final, for the sidebar and breadcrumb (decision 13).
+  const [run, setRun] = useState<OpenRun>();
   if (signIn) return <SignInPage />;
   if (!me && (loading || error !== undefined))
     return (
@@ -95,22 +110,24 @@ function Gate() {
     );
   if (user?.mustChangePassword) return <ChangePasswordPage />;
   return (
-    <ProjectProvider>
-      <Shell />
-    </ProjectProvider>
+    <RunStatusContext value={setRun}>
+      <ProjectProvider>
+        <Shell run={run} />
+      </ProjectProvider>
+    </RunStatusContext>
   );
 }
 
-function Shell() {
+function Shell({ run }: { run: OpenRun | undefined }) {
   const location = useLocation();
   const { projectId } = useProject();
   const { can, hosted } = useMe();
   const summary = useResource(() => (projectId ? dashboardApi.summary(projectId) : Promise.resolve(undefined)), "summary:" + projectId);
   usePolling(Boolean(projectId), summary.reload, 5000);
-  const groups = navGroups(summary.data)
+  const groups = navGroups(summary.data, run)
     .map((group) => ({ ...group, items: group.items.filter((item) => !item.need || can(projectId, item.need)) }))
     .filter((group) => group.items.length);
-  const trail = crumbs(location);
+  const trail = crumbs(location, run);
   const [theme, setTheme] = useState<Theme>(() => (document.documentElement.classList.contains("dark") ? "dark" : "light"));
   const [searching, setSearching] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
@@ -210,10 +227,10 @@ function Shell() {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <nav aria-label="Primary" className="hidden w-[232px] shrink-0 overflow-y-auto border-r border-border bg-surface px-2.5 py-3.5 lg:flex lg:flex-col">
+        <nav aria-label="Primary" className="hidden w-[232px] shrink-0 border-r border-border bg-surface px-2.5 py-3.5 lg:flex lg:flex-col">
           <SideNav groups={groups} location={location} />
         </nav>
-        <main id="main" className="flex min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 py-4 lg:px-[22px] lg:py-[18px]">
+        <main id="main" className="relative flex min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 py-4 lg:px-[22px] lg:py-[18px]">
           <PageContent key={location.path.join("/") + "|" + projectId} location={location} />
         </main>
       </div>
@@ -301,39 +318,45 @@ function ProjectSwitcher() {
   );
 }
 
+/** The System group (Projects, Settings) is pinned under a scrolling list, so Settings never needs a sidebar scroll. */
 function SideNav({ groups, location }: { groups: NavGroup[]; location: Location }) {
   return (
     <>
-      {groups.map((group) => (
-        <div key={group.label} className={cx("flex flex-col gap-0.5", group.bottom && "mt-auto")}>
-          <h2 className="mx-2 mt-3.5 mb-1 text-[11px] font-bold tracking-[0.08em] text-fg-muted uppercase">{group.label}</h2>
-          {group.items.map((item) => {
-            const current = item.current(location);
-            return (
-              <a
-                key={item.to}
-                href={item.to}
-                aria-current={current ? "page" : undefined}
-                className={cx(
-                  "flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] outline-none max-lg:min-h-11 focus-visible:ring-2 focus-visible:ring-focus",
-                  item.sub ? "pl-[30px] text-xs" : "text-[13px]",
-                  current ? "bg-accent-subtle font-bold text-accent-fg" : cx("hover:bg-surface-muted", item.sub ? "text-fg-muted" : "text-fg"),
-                )}
-              >
-                <item.icon aria-hidden="true" className={cx("shrink-0", item.sub ? "size-3" : "size-4")} />
-                <span className="truncate">{item.label}</span>
-                {item.count !== undefined && (
-                  <span className={cx("ml-auto text-[11px] tabular-nums", item.warn ? "font-bold text-danger-fg" : "text-fg-muted")}>
-                    <span className="sr-only">, </span>
-                    {item.count}
-                  </span>
-                )}
-              </a>
-            );
-          })}
-        </div>
-      ))}
+      <div className="-mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1">{groups.filter((group) => !group.bottom).map((group) => navGroup(group, location))}</div>
+      <div className="flex shrink-0 flex-col border-t border-border">{groups.filter((group) => group.bottom).map((group) => navGroup(group, location))}</div>
     </>
+  );
+}
+
+function navGroup(group: NavGroup, location: Location) {
+  return (
+    <div key={group.label} className="flex flex-col gap-0.5">
+      <h2 className="mx-2 mt-2.5 mb-1 text-[11px] font-bold tracking-[0.08em] text-fg-muted uppercase">{group.label}</h2>
+      {group.items.map((item) => {
+        const current = item.current(location);
+        return (
+          <a
+            key={item.to}
+            href={item.to}
+            aria-current={current ? "page" : undefined}
+            className={cx(
+              "flex items-center gap-2.5 rounded-lg px-2.5 py-[5px] outline-none max-lg:min-h-11 focus-visible:ring-2 focus-visible:ring-focus",
+              item.sub ? "pl-[30px] text-xs" : "text-[13px]",
+              current ? "bg-accent-subtle font-bold text-accent-fg" : cx("hover:bg-surface-muted", item.sub ? "text-fg-muted" : "text-fg"),
+            )}
+          >
+            <item.icon aria-hidden="true" className={cx("shrink-0", item.sub ? "size-3" : "size-4")} />
+            <span className="truncate">{item.label}</span>
+            {item.count !== undefined && (
+              <span className={cx("ml-auto text-[11px] tabular-nums", item.warn ? "font-bold text-danger-fg" : "text-fg-muted")}>
+                <span className="sr-only">, </span>
+                {item.count}
+              </span>
+            )}
+          </a>
+        );
+      })}
+    </div>
   );
 }
 

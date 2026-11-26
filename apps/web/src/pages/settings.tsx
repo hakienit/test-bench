@@ -21,7 +21,8 @@ function TesterPanel() {
   const [saved, setSaved] = useState(false);
   const { errors, busy, submit } = useFormSubmit(async (values) => {
     setSaved(false);
-    await testApi.setTester((values.name ?? "").trim());
+    // Nothing saved yet and nothing typed: save the suggestion, as the note promises.
+    await testApi.setTester((values.name ?? "").trim() || (tester.data?.name ? "" : (tester.data?.suggested ?? "")));
     setSaved(true);
     tester.reload();
   });
@@ -34,7 +35,9 @@ function TesterPanel() {
             name="name"
             label="Your name"
             help={helpText("settings.tester.name")}
-            defaultValue={tester.data?.name ?? tester.data?.suggested ?? ""}
+            defaultValue={tester.data?.name ?? ""}
+            placeholder={tester.data?.suggested}
+            description={tester.data && tester.data.name === null && tester.data.suggested ? `Not saved yet. Press Save to use "${tester.data.suggested}" on your results and case changes.` : undefined}
             maxLength={80}
             isInvalid={!!errors.name}
             errorMessage={errors.name}

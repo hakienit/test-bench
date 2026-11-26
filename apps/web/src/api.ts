@@ -191,7 +191,7 @@ export const MESSAGES: Record<string, string> = {
   "invalid-location": "Use an absolute path, an https URL or git@host:group/repo.git.",
   "invalid-branch": "Not a valid branch name.",
   "invalid-secret-name": "Use UPPER_SNAKE_CASE, starting with a letter.",
-  "session-required": "Your session ended. Open the link printed by test-bench start.",
+  "session-required": "Test Bench needs its sign-in link. Open the link printed when you started it, or open the desktop app. This address alone does not sign you in.",
   "not-found": "It no longer exists.",
   "case-in-cycle": "This case is in a cycle, so it cannot be deleted. Mark it deprecated instead.",
   "queue-full": "The queue is full. Wait for a run to finish.",
@@ -599,7 +599,9 @@ export interface Dashboard {
 export interface SearchResults {
   cases: Array<{ key: string; title: string; latest: CaseOutcome | null; caseId: string | null }>;
   runs: Array<{ id: string; label: string; status: RunStatus; createdAt: string }>;
-  errors: Array<{ runId: string; caseId: string; message: string }>;
+  errors: Array<{ runId: string; caseId: string; message: string; createdAt: string }>;
+  /** Internal accounts only; external accounts always get none. */
+  requirements: Array<{ id: string; key: string; title: string }>;
 }
 
 export interface Live {

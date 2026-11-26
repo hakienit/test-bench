@@ -28,7 +28,12 @@ export const dashboardRoutes: Route[] = [
       );
     },
   ],
-  ["GET", new RegExp(`^/api/v1/projects/${ID}/search$`), (c, [id], r) => (getProject(c.db, id!), search(c.db, id!, query(r).get("q") ?? ""))],
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/search$`),
+    // Requirement hits are internal data: an external account gets none.
+    (c, [id], r) => (getProject(c.db, id!), search(c.db, id!, query(r).get("q") ?? "", c.user?.kind !== "external")),
+  ],
   [
     "GET",
     /^\/api\/v1\/live$/,

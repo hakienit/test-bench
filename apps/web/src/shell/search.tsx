@@ -2,13 +2,13 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { Dialog, SectionLabel, StatusIcon, TextField } from "@test-bench/ui";
 import { dashboardApi, type SearchResults } from "../api";
 import { href } from "../router";
-import { StatusBadge } from "../run-ui";
+import { ago, runTag, StatusBadge } from "../run-ui";
 import type { NavGroup } from "./nav";
 
-const EMPTY: SearchResults = { cases: [], runs: [], errors: [] };
+const EMPTY: SearchResults = { cases: [], runs: [], errors: [], requirements: [] };
 
 /**
- * Global search and command palette (Draft 1 `/` and Ctrl+K): results grouped Cases, Runs, Errors,
+ * Global search and command palette (Draft 1 `/` and Ctrl+K): results grouped Cases, Requirements, Runs, Errors,
  * Pages; with no query it lists pages and actions. Arrow keys move between results.
  */
 export function SearchPalette({
@@ -36,7 +36,7 @@ export function SearchPalette({
     const timer = setTimeout(
       () =>
         dashboardApi.search(projectId, q).then(
-          (data) => current && (setResults(data), setFailed(false)),
+          (data) => current && (setResults({ ...EMPTY, ...data }), setFailed(false)),
           () => current && setFailed(true),
         ),
       150,
@@ -65,7 +65,7 @@ export function SearchPalette({
     const next = event.key === "ArrowDown" ? Math.min(index + 1, all.length - 1) : index - 1;
     (next < 0 ? document.querySelector<HTMLElement>("[data-palette-input] input") : all[next])?.focus();
   };
-  const nothing = q.length >= 2 && !failed && !results.cases.length && !results.runs.length && !results.errors.length && !pages.length;
+  const nothing = q.length >= 2 && !failed && !results.cases.length && !results.requirements.length && !results.runs.length && !results.errors.length && !pages.length;
 
   return (
     <Dialog title="Search" isOpen={isOpen} onOpenChange={(open) => (open ? onOpenChange(true) : close())}>
@@ -76,13 +76,21 @@ export function SearchPalette({
         <div ref={list} className="flex flex-col gap-4">
           {failed && <p role="alert" className="text-danger-fg">Search is not available. Check that Test Bench is running.</p>}
           <p role="status" className="sr-only">
-            {q.length >= 2 && !failed ? `${results.cases.length + results.runs.length + results.errors.length + pages.length} results` : ""}
+            {q.length >= 2 && !failed ? `${results.cases.length + results.requirements.length + results.runs.length + results.errors.length + pages.length} results` : ""}
           </p>
           {nothing && <p>Nothing matches “{query.trim()}”.</p>}
           <Group label="Cases" show={results.cases.length > 0}>
             {results.cases.map((item) => (
               <Result key={item.key} to={href("cases", { case: item.key })} onSelect={close}>
                 <StatusIcon outcome={item.latest ?? "none"} label={item.latest ?? "no result"} />
+                <span className="font-mono text-[11px]">{item.key}</span>
+                <span className="truncate">{item.title}</span>
+              </Result>
+            ))}
+          </Group>
+          <Group label="Requirements" show={results.requirements.length > 0}>
+            {results.requirements.map((item) => (
+              <Result key={item.id} to={href("cases", { tab: "requirements", requirement: item.key })} onSelect={close}>
                 <span className="font-mono text-[11px]">{item.key}</span>
                 <span className="truncate">{item.title}</span>
               </Result>
@@ -100,7 +108,9 @@ export function SearchPalette({
           <Group label="Errors" show={results.errors.length > 0}>
             {results.errors.map((item, index) => (
               <Result key={item.runId + item.caseId + index} to={href("runs/" + item.runId, { tab: "errors", case: item.caseId })} onSelect={close}>
-                <span className="font-mono text-[11px]">{item.caseId}</span>
+                <span className="shrink-0 font-mono text-[11px]">
+                  {item.caseId} · run {runTag(item.runId)} · {ago(item.createdAt)}
+                </span>
                 <span className="truncate">{item.message}</span>
               </Result>
             ))}

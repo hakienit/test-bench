@@ -1,6 +1,7 @@
 import { Select, TextField } from "@test-bench/ui";
 import { api, runsApi, type Suite } from "../api";
 import { FormDialog, list } from "../components";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 
 /** `id: arg arg "quoted arg"` per line. */
@@ -86,6 +87,7 @@ export function SuiteDialog({
           <Select
             name="kind"
             label="Tool"
+            help={helpText("suite.tool")}
             items={[
               { id: "vitest", label: "Vitest" },
               { id: "playwright", label: "Playwright" },
@@ -103,15 +105,25 @@ export function SuiteDialog({
           <TextField
             name="workingDir"
             label="Working directory"
+            help={helpText("suite.workingDir")}
             description="Inside the repository; empty for its root."
             defaultValue={suite?.workingDir}
             isInvalid={!!errors.workingDir}
             errorMessage={errors.workingDir}
           />
-          <Select name="environmentId" label="Default environment" items={envItems} defaultSelectedKey={suite?.environmentId ?? "none"} />
+          <Select
+            // One environment is the obvious default for a new suite; the key remounts the select once the list has loaded.
+            key={envItems.length}
+            name="environmentId"
+            label="Default environment"
+            help={helpText("suite.environment")}
+            items={envItems}
+            defaultSelectedKey={suite ? (suite.environmentId ?? "none") : envItems.length === 2 ? envItems[1]!.id : "none"}
+          />
           <TextField
             name="targets"
             label="Targets"
+            help={helpText("suite.targets")}
             description='One per line: "id: arguments". Example: auth: --project auth-live'
             multiline
             rows={3}
@@ -122,6 +134,7 @@ export function SuiteDialog({
           <TextField
             name="env"
             label="Variables"
+            help={helpText("suite.env")}
             description="Not secret. One KEY=value per line."
             multiline
             rows={2}
@@ -134,6 +147,7 @@ export function SuiteDialog({
           <TextField
             name="secretNames"
             label="Secrets the run receives"
+            help={helpText("suite.secrets")}
             description="Names from the project's secrets, comma-separated."
             defaultValue={suite?.secretNames.join(", ")}
             isInvalid={!!errors.secretNames}
@@ -142,13 +156,14 @@ export function SuiteDialog({
           <TextField
             name="originKeys"
             label="URL keys checked against allowed origins"
+            help={helpText("suite.originKeys")}
             description="The run is refused if any of these points outside the environment's allowed origins."
             defaultValue={suite?.originKeys.join(", ")}
             isInvalid={!!errors.originKeys}
             errorMessage={errors.originKeys}
           />
           <div className="grid grid-cols-2 gap-3">
-            <TextField name="pinScript" label="Pinned package script" placeholder="test:e2e" defaultValue={suite?.scriptPin?.script} />
+            <TextField name="pinScript" label="Pinned package script" help={helpText("suite.scriptPin")} placeholder="test:e2e" defaultValue={suite?.scriptPin?.script} />
             <TextField name="pinExpected" label="Expected command" placeholder="playwright test" defaultValue={suite?.scriptPin?.expected} />
           </div>
           <TextField

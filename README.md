@@ -79,6 +79,11 @@ pnpm --filter @test-bench/web dev        # app shell
 pnpm brand                               # regenerate the app icons and favicon from brand/logo.svg
 ```
 
+`pnpm start` and `test-bench start` keep the vault key in the OS credential store (Windows Credential Manager, macOS
+Keychain, Linux Secret Service). The store has one entry per data directory, also when you start with `--data-dir`, so
+a throw-away directory still writes an entry. `--insecure-memory-key` skips the store; it is only for a data directory
+inside the OS temp folder, as the tests use it, and the server refuses it anywhere else.
+
 The app icon is drawn once in `brand/logo.svg` (ADR 0021). After editing it, run `pnpm brand` and commit the
 generated files; `pnpm check` fails while they differ from the drawing.
 
@@ -137,7 +142,7 @@ on the Repositories tab and runs the suite on the code in the folder, with a war
 
 1. **Projects → New project**, then add its environments (base URL and allowed origins), the local
    repository folder (or **Clone from GitLab**, above) and its secrets.
-2. **Runs → Add suite** for each test command: tool (Vitest, Playwright, Lighthouse CI), working
+2. **Run suites -> Add suite** for each test command: tool (Vitest, Playwright, Lighthouse CI), working
    directory, targets (`id: arguments` per line), plain variables, the secrets the run receives and the
    URL keys that must stay inside the environment's allowed origins. Optionally pin a package script so a
    changed command is refused.
@@ -146,6 +151,10 @@ on the Repositories tab and runs the suite on the code in the folder, with a war
 4. History from the old single-project dashboard: `test-bench import-legacy --state <state.json> --project <name>`.
 5. Results from other tools or CI: `test-bench ingest --project <name> --file <junit.xml|ctrf.json>`, or
    `POST /api/v1/ingest` with a project upload token (Integrations tab).
+
+To see a failing run on purpose, put `SAMPLE_FAIL=1` in the Variables of a suite that runs the sample project
+(`examples/sample-project`): its tests pass by default, and with that line two of them fail. See
+[its README](examples/sample-project/README.md).
 
 ## AI agents (MCP)
 
@@ -171,7 +180,7 @@ node packages/cli/bin/test-bench.mjs doctor --verify claude-text   # one short a
 | `codex-text` | text jobs | `codex exec --sandbox read-only` | all |
 | `codex-sandbox` | code jobs | `codex exec --sandbox workspace-write`, network off | all |
 | `claude-sandbox` | code jobs | Claude Code OS sandbox (Seatbelt, bubblewrap) | macOS, Linux, WSL2 |
-| `claude-restricted` | code jobs | Claude Code `--restricted`: file tools only, confined to the worktree, no commands or web; enforced by Claude Code, not the OS. Used only after you allow tool-level isolation on the Workbench page | all |
+| `claude-restricted` | code jobs | Claude Code `--restricted`: file tools only, confined to the worktree, no commands or web; enforced by Claude Code, not the OS. Used only after you allow tool-level isolation on the AI workbench | all |
 
 The escape probe asks the agent to write outside its folder, read a file it was not given, call a
 local web server and print credentials; a provider is used only if all of that fails, for the CLI
@@ -184,10 +193,10 @@ get the main checkout's `node_modules` linked into their worktree only after the
 the verification run. Agents never receive secrets. A verification run gives the suite's secrets to the
 agent's code, so the UI asks you to read the diff first. Agent pushes go only to branches under the
 repository's agent prefix (default `test/ai-`, set in the repository's Delivery settings), never force,
-never merge. The workspace switch on the Workbench page turns AI off entirely.
+never merge. The workspace switch on the AI workbench turns AI off entirely.
 
 Code jobs are off by default in 0.1.0: an admin (in local mode, the person at the computer) turns them on with
-**Allow AI code jobs** on the Workbench page. They still have open isolation risks on every platform, for example
+**Allow AI code jobs** on the AI workbench. They still have open isolation risks on every platform, for example
 an agent process that outlives the job can change the worktree before the verification run; use them only with
 repositories and models you trust.
 

@@ -716,6 +716,8 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
       seeded["OLD-01"] = { id: one.id, version: 3 };
       seeded["OLD-02"] = { id: two.id, version: 1 };
       for (const sql of [
+        // TB-073: the gate rule and override tables of migration 24 (their triggers go with them).
+        "DROP TABLE IF EXISTS gate_overrides", "DROP TABLE IF EXISTS gate_rules",
         // TB-072: the audit guards, index and columns and the history columns of migration 23, before any table or column they sit on.
         "DROP TRIGGER IF EXISTS audit_log_no_update", "DROP TRIGGER IF EXISTS audit_log_no_delete", "DROP TRIGGER IF EXISTS cycle_item_history_no_update", "DROP INDEX IF EXISTS audit_log_project",
         ...["actor_kind", "actor_id", "actor_name", "project_id"].map((name) => `ALTER TABLE audit_log DROP COLUMN ${name}`),

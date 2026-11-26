@@ -1,3 +1,5 @@
+import type { GateCheck } from "@test-bench/core/gate-check";
+
 /** Report kinds, their file formats and the three layouts a person chooses from when exporting. */
 export const REPORT_KINDS = ["run", "cycle", "cases", "summary", "gate"] as const;
 export type ReportKind = (typeof REPORT_KINDS)[number];
@@ -90,7 +92,39 @@ export interface RunDetail extends ReportRun {
   previous: { passed: number; total: number } | null;
   newFailures: string[];
   recovered: string[];
-  gate: { passed: boolean; blocking: number; quarantined: number } | null;
+  /** `decision`, `checks` and `override` (TB-073) are the live gate view; data without them reads from `passed`. */
+  gate: {
+    passed: boolean;
+    blocking: number;
+    quarantined: number;
+    decision?: "passed" | "failed" | "overridden";
+    checks?: GateCheck[];
+    /** `byName` is null when withheld from an external account or not recorded. */
+    override?: { reason: string; byName: string | null; at: string } | null;
+  } | null;
+}
+
+/** A run's gate in a few words: "passes", "overridden" or "failed: " and the checks not met. */
+export function gateText(gate: RunDetail["gate"]): string {
+  if (!gate) return "—";
+  const decision = gate.decision ?? (gate.passed ? "passed" : "failed");
+  if (decision !== "failed") return decision === "passed" ? "passes" : "overridden";
+  const unmet = (gate.checks ?? []).filter((c) => !c.met).map((c) => {
+    const [name, limit, actual] = gateCheckText(c);
+    return `${name.toLowerCase()} ${limit} (${actual})`;
+  });
+  return "failed: " + (unmet.length ? unmet.join(", ") : `${gate.blocking} blocking`);
+}
+
+/** The gate of a suite's latest finished run: live, plus the override with the checks it overrode. */
+export interface ReportGate {
+  suite: string;
+  runId: string;
+  ruleVersion: number;
+  decision: "passed" | "failed" | "overridden";
+  checks: GateCheck[];
+  /** `byName` is null when withheld from an external account or not recorded. */
+  override: { reason: string; byName: string | null; at: string; ruleVersion: number; checks: GateCheck[] } | null;
 }
 
 export interface CycleDetail {
@@ -157,6 +191,40 @@ export interface ReportData {
   run: RunDetail | null;
   cycle: CycleDetail | null;
   cases: Array<{ key: string; title: string; module: string; priority: string; owner: string; type: string; last: string | null; steps: Array<{ action: string; expected: string }>; requirements: string[] }>;
+  /** Release readiness report only (TB-073): the gate of each suite's latest finished run. */
+  gates?: ReportGate[];
+}
+
+const GATE_RULE: Record<string, string> = {
+  completed: "Run finished",
+  maxFailed: "Blocking failures at most",
+  minPassRate: "Pass rate at least",
+  maxFlaky: "Flaky cases at most",
+  requireEnvironment: "Environment recorded",
+};
+const percent = (rule: string, value: number) => (rule === "minPassRate" ? value + "%" : String(value));
+
+/** A gate check as text cells: rule, limit, actual, result. */
+export function gateCheckText(check: GateCheck): [string, string, string, string] {
+  const limit = check.limit === null ? "off" : typeof check.limit === "boolean" ? (check.limit ? "yes" : "no") : percent(check.rule, check.limit);
+  const actual = check.actual === null ? "—" : typeof check.actual === "number" ? percent(check.rule, check.actual) : check.actual;
+  return [GATE_RULE[check.rule] ?? check.rule, limit, actual, check.met ? "Met" : "Not met"];
+}
+
+export const GATE_DECISION: Record<ReportGate["decision"], string> = { passed: "Passed", failed: "Failed", overridden: "Overridden" };
+
+/** Rows of the gate section every layout prints: the live checks, then each override with the checks it overrode. */
+export function gateTables(gates: ReportGate[]) {
+  return {
+    checks: gates.flatMap((g) => g.checks.map((c) => [g.suite, g.runId, `v${g.ruleVersion}`, GATE_DECISION[g.decision], ...gateCheckText(c)])),
+    overrides: gates.flatMap((g) =>
+      g.override
+        ? [[g.suite, g.runId, g.override.reason, g.override.byName ?? "—", g.override.at, `v${g.override.ruleVersion}: ` + g.override.checks.map((c) => gateCheckText(c).join(" ")).join("; ")]]
+        : [],
+    ),
+    checksHead: ["Suite", "Run", "Rules", "Decision", "Check", "Limit", "Actual", "Result"],
+    overridesHead: ["Suite", "Run", "Reason", "By", "At", "Checks overridden"],
+  };
 }
 
 /** PDF refuses reports with more rows than this (ADR 0014); HTML, DOCX and XLSX have no limit. */

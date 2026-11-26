@@ -133,6 +133,11 @@ const EXPECTED: Record<string, string> = {
   "POST projects/:id/documents/:id/versions/extract": "cases.write",
   "GET projects/:id/review-flags": "view-internal",
   "POST cases/:id/review-flags/clear": "cases.write",
+  // TB-073 (ADR 0057) AC9: editing the gate rules is a settings write, overriding a failed gate follows quarantine.manage;
+  // reading the gate and its rules stays `view` (external accounts read them, the handler nulls the names).
+  "PUT projects/:id/gate-rules": "settings.manage",
+  "POST runs/RUN/gate/override": "quarantine.manage",
+  "GET runs/RUN/gate": "view",
 };
 
 // A need that every permission must meet is `{ all: [...] }`; a list stays any-of.
@@ -172,4 +177,22 @@ test("TB-058c: the all-of need is an object with both permissions; lists elsewhe
   assert.equal(needOf("GET", `proposals/${id}/accept`), "admin");
   assert.equal(needOf("DELETE", `proposals/${id}/reject`), "admin");
   assert.equal(needOf("POST", `jobs/${id}/report`), "admin");
+});
+
+test("TB-073 AC9: gate rules and the override have their own rules, ahead of the generic reads; other methods are not opened", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  const run = "RUN-20261021T000000Z-ABCDEF12";
+  assert.equal(needOf("GET", `projects/${id}/gate-rules`), "view");
+  assert.equal(needOf("GET", `projects/${id}/gate-rules/history`), "view");
+  assert.equal(needOf("PUT", `projects/${id}/gate-rules`), "settings.manage");
+  assert.equal(needOf("POST", `runs/${run}/gate/override`), "quarantine.manage");
+  assert.equal(needOf("GET", `runs/${run}/gate`), "view");
+  // No other method on these paths: a PATCH, DELETE or POST of the rules, a GET, PUT or DELETE of the override fall to admin-only.
+  assert.equal(needOf("POST", `projects/${id}/gate-rules`), "admin");
+  assert.equal(needOf("PATCH", `projects/${id}/gate-rules`), "admin");
+  assert.equal(needOf("DELETE", `projects/${id}/gate-rules`), "admin");
+  assert.equal(needOf("PUT", `projects/${id}/gate-rules/history`), "admin");
+  assert.equal(needOf("GET", `runs/${run}/gate/override`), "admin");
+  assert.equal(needOf("PUT", `runs/${run}/gate/override`), "admin");
+  assert.equal(needOf("DELETE", `runs/${run}/gate/override`), "admin");
 });

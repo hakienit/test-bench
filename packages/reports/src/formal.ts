@@ -2,7 +2,7 @@
 // numbered tables, approvals. Built as data first, so the HTML and the Word document say the same thing.
 import { type Facts, runParts, VERDICT } from "./facts.ts";
 import { CATEGORY, donut, duration, esc, legend, type Part, COLOR, pctText, status, statusWord, strip, sum, trend, when } from "./html.ts";
-import { cycleDeviations, executorText, KIND_TITLES, notExecuted, type ReportData, type ReportKind } from "./model.ts";
+import { cycleDeviations, executorText, gateTables, gateText, KIND_TITLES, notExecuted, type ReportData, type ReportKind } from "./model.ts";
 
 export type FormalCell = string | number | { status: string; word?: string } | { strip: string };
 export type Block =
@@ -80,6 +80,13 @@ export function formalDocument(kind: ReportKind, d: ReportData, f: Facts): Forma
     ]);
     sec("Deviations from the plan", d.deviations.length ? [{ list: d.deviations }] : [{ p: "No deviations were recorded in Test Bench." }]);
     sec("Test completion evaluation", [{ table: { caption: "Exit criteria", head: ["Criterion", "Target", "Actual", "Result"], rows: f.criteria.map((c) => [c.name, c.target, c.actual, yes(c.met)]) } }]);
+    if (d.gates) {
+      const g = gateTables(d.gates);
+      sec("Release gate", [
+        { table: { caption: "Gate of the latest run of each suite", head: g.checksHead, rows: g.checks, empty: "No suite has a finished run in the period." } },
+        { table: { caption: "Overrides", head: g.overridesHead, rows: g.overrides, empty: "No gate was overridden." } },
+      ]);
+    }
     sec("Test measures", [
       { figure: { html: trend(f.daily, "Pass rate per day"), caption: "Pass rate per day", fallback: { head: ["Day", "Runs", "Passed", "Rate"], rows: f.daily.map((x) => [x.label, x.runs, `${x.passed}/${x.total}`, x.value + "%"]) } } },
       {
@@ -124,7 +131,8 @@ export function formalDocument(kind: ReportKind, d: ReportData, f: Facts): Forma
             ["Duration", duration(r.durationMs)],
             ["Environment", r.environment ?? "—"],
             ["Target", r.target ?? "—"],
-            ["Gate", r.gate ? (r.gate.passed ? "passes" : `blocked: ${r.gate.blocking} failing`) : "—"],
+            ["Gate", gateText(r.gate)],
+            ...(r.gate?.override ? [["Gate override", `${r.gate.override.reason} (${r.gate.override.byName ?? "—"}, ${when(r.gate.override.at)})`]] : []),
           ],
         },
       },

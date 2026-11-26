@@ -137,6 +137,7 @@
       "GET /api/v1/runs/:id",
       "GET /api/v1/runs/:id/compare",
       "GET /api/v1/runs/:id/events",
+      "GET /api/v1/runs/:id/gate",
       "GET /api/v1/runs/:id/results"
     ],
     "manual": [
@@ -247,6 +248,8 @@
     "projects/:id#Repositories": [],
     "projects/:id#Secrets": [],
     "projects/:id#Integrations": [
+      "GET /api/v1/projects/:id/gate-rules",
+      "GET /api/v1/projects/:id/gate-rules/history",
       "GET /api/v1/projects/:id/ingest-tokens",
       "GET /api/v1/projects/:id/quarantine",
       "GET /api/v1/projects/:id/tracker"

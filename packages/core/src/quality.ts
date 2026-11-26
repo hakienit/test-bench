@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { audit } from "./audit.ts";
 import { type Db, transaction } from "./db.ts";
+import { evaluateGate } from "./gate.ts";
 import { getProject, listEnvironments, NotFoundError } from "./projects.ts";
 import { allResults, createRun, environmentKey, environmentKeySql, getRun, type NewResult, type Result, type Run, type RunRecord, saveResults, updateRunStatus } from "./runs.ts";
 import { httpUrl, InputError, multilineText, secretName, text } from "./validate.ts";
@@ -50,20 +51,9 @@ export function removeQuarantine(db: Db, projectId: string, caseKey: string) {
   audit(db, "quarantine.remove", projectId, { caseKey });
 }
 
-const baseKey = (caseId: string) => caseId.replace(/-[A-F0-9]{6}$/, "");
-
-/** Gate result: failures of cases under active quarantine are reported but do not fail it. */
+/** Gate result: failures of cases under active quarantine are reported but do not fail it; the project's rules decide the rest (gate.ts). */
 export function runGate(db: Db, runId: string) {
-  const run = getRun(db, runId);
-  const quarantined = new Set(listQuarantine(db, run.projectId, true).map((item) => item.caseKey));
-  const failed = allResults(db, runId, "failed");
-  const blocking = failed.filter((item) => !quarantined.has(item.caseId) && !quarantined.has(baseKey(item.caseId)));
-  return {
-    passed: run.status === "passed" || (run.status === "failed" && blocking.length === 0),
-    blockingFailures: blocking.length,
-    quarantinedFailures: failed.length - blocking.length,
-    quarantined: [...quarantined],
-  };
+  return evaluateGate(db, runId);
 }
 
 // ---------------------------------------------------------------- run comparison

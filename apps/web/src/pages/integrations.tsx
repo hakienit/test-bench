@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
-import { Button, Cell, Column, Panel, Row, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
-import { errorMessage } from "../api";
-import { testApi } from "../api-testing";
+import { Button, Cell, Checkbox, Column, Panel, Row, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
+import { ApiError, errorMessage } from "../api";
+import { type GateRules, type GateRulesVersion, testApi } from "../api-testing";
 import { FormDialog, formatTime, LoadState } from "../components";
 import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
@@ -169,6 +169,8 @@ export function Integrations({ projectId }: { projectId: string }) {
         </LoadState>
       </Panel>
 
+      <ReleaseGate projectId={projectId} />
+
       <FormDialog
         title="Issue tracker"
         submitLabel="Save tracker"
@@ -245,5 +247,164 @@ export function Integrations({ projectId }: { projectId: string }) {
         {(errors) => <TextField name="name" label="Name" help={helpText("integrations.token.name")} placeholder="GitLab pipeline" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />}
       </FormDialog>
     </div>
+  );
+}
+
+const ruleLine = (rules: GateRules) =>
+  [
+    `at most ${rules.maxFailed} blocking`,
+    rules.minPassRate === null ? null : `pass rate at least ${rules.minPassRate}%`,
+    rules.maxFlaky === null ? null : `at most ${rules.maxFlaky} flaky`,
+    rules.requireEnvironment ? "environment required" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+/** Empty means "not checked" (null) for the two optional limits; anything else must be a whole number or one-decimal rate in range. */
+function readRules(values: Record<string, string>): GateRules {
+  const fail = (code: string, field: string): never => {
+    throw new ApiError(400, code, field);
+  };
+  const count = (text: string | undefined, field: string, code: string) => {
+    const value = (text ?? "").trim();
+    return /^\d{1,6}$/.test(value) && Number(value) <= 100000 ? Number(value) : fail(code, field);
+  };
+  const rate = (values.minPassRate ?? "").trim();
+  return {
+    maxFailed: count(values.maxFailed, "maxFailed", "gate-max-failed"),
+    minPassRate: rate === "" ? null : /^\d{1,3}(\.\d)?$/.test(rate) && Number(rate) <= 100 ? Number(rate) : fail("gate-pass-rate", "minPassRate"),
+    maxFlaky: (values.maxFlaky ?? "").trim() === "" ? null : count(values.maxFlaky, "maxFlaky", "gate-max-flaky"),
+    requireEnvironment: values.requireEnvironment === "yes",
+  };
+}
+
+/** The four release gate rules and the versions saved so far; only settings.manage may save. */
+function ReleaseGate({ projectId }: { projectId: string }) {
+  const { can, hosted } = useMe();
+  const mayEdit = can(projectId, "settings.manage");
+  const rules = useResource(() => testApi.gateRules(projectId), projectId + "-gate-rules");
+  const history = useResource(() => testApi.gateRuleHistory(projectId), projectId + "-gate-history");
+  // The version the dialog was opened on: the save is sent against it, and the typed values stay if it turns out stale.
+  const [base, setBase] = useState<GateRulesVersion | null>(null);
+  const stale = useRef(false);
+  const [editing, setEditing] = useState(false);
+  const current = rules.data?.rules ? rules.data : undefined;
+  const saved = Array.isArray(history.data) ? history.data : [];
+
+  return (
+    <Panel title="Release gate" help={helpText("integrations.gate")}>
+      <p className="text-sm text-fg-muted">A finished run passes the gate when every rule below is met. Failures under an active quarantine are not counted.</p>
+      <LoadState loading={rules.loading} error={rules.error} onRetry={rules.reload} empty={!current} emptyText="The rules could not be read.">
+        {current && (
+          <>
+            <p className="text-sm font-semibold">{current.version === 0 ? "Default rules (none saved yet)" : `Rules version ${current.version}`}</p>
+            <ul className="list-disc space-y-0.5 pl-5 text-sm">
+              <li>Blocking failures allowed: {current.rules.maxFailed}</li>
+              <li>Lowest pass rate: {current.rules.minPassRate === null ? "not checked" : `${current.rules.minPassRate}%`}</li>
+              <li>Flaky passes allowed: {current.rules.maxFlaky === null ? "not checked" : current.rules.maxFlaky}</li>
+              <li>Environment must be recorded: {current.rules.requireEnvironment ? "yes" : "no"}</li>
+            </ul>
+          </>
+        )}
+      </LoadState>
+      <div className="min-h-8">
+        {mayEdit ? (
+          <Button size="sm" variant="secondary" isDisabled={!current} onPress={() => (setBase(current ?? null), (stale.current = false), setEditing(true))}>
+            Edit rules
+          </Button>
+        ) : (
+          <p className="text-sm text-fg-muted">Only people who manage this project's settings can change the rules.</p>
+        )}
+      </div>
+      <LoadState loading={history.loading} error={history.error} onRetry={history.reload} empty={!saved.length} emptyText="No version saved yet. Every run uses the default rules until you save one.">
+        <Table aria-label="Gate rule versions">
+          <TableHeader>
+            <Column isRowHeader className="text-right">
+              Version
+            </Column>
+            <Column>Saved by</Column>
+            <Column>When</Column>
+            <Column>Rules</Column>
+            <Column>Note</Column>
+          </TableHeader>
+          <TableBody items={saved.map((item) => ({ ...item, id: String(item.version) }))}>
+            {(item) => (
+              <Row id={item.id}>
+                <Cell className="text-right font-semibold tabular-nums">{item.version}</Cell>
+                <Cell className="text-fg-muted">{item.createdByName ?? (hosted ? "Not shown" : "Not recorded")}</Cell>
+                <Cell className="text-fg-muted">{item.createdAt ? formatTime(item.createdAt) : "—"}</Cell>
+                <Cell className="text-fg-muted [overflow-wrap:anywhere]">{ruleLine(item.rules)}</Cell>
+                <Cell className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.note}</Cell>
+              </Row>
+            )}
+          </TableBody>
+        </Table>
+      </LoadState>
+
+      {mayEdit && (
+        <FormDialog
+          title="Edit release gate rules"
+          submitLabel="Save rules"
+          isOpen={editing}
+          onOpenChange={setEditing}
+          onSubmit={async (values) => {
+            if (!base) return;
+            // After a 409 the values on screen belong to an old version: no second save, the dialog is closed and opened again.
+            if (stale.current) throw new ApiError(409, "version-changed");
+            const note = (values.note ?? "").trim();
+            if (note.length > 500) throw new ApiError(400, "gate-note-length", "note");
+            try {
+              await testApi.saveGateRules(projectId, { baseVersion: base.version, rules: readRules(values), note: note || undefined });
+            } catch (failure) {
+              if (failure instanceof ApiError && failure.status === 409) ((stale.current = true), rules.reload(), history.reload());
+              throw failure;
+            }
+            rules.reload();
+            history.reload();
+          }}
+        >
+          {(errors) => (
+            <>
+              <TextField
+                name="maxFailed"
+                label="Blocking failures allowed"
+                help={helpText("integrations.gate.maxFailed")}
+                inputMode="numeric"
+                defaultValue={String(base?.rules.maxFailed ?? 0)}
+                autoFocus
+                isInvalid={!!errors.maxFailed}
+                errorMessage={errors.maxFailed}
+              />
+              <TextField
+                name="minPassRate"
+                label="Lowest pass rate (%)"
+                help={helpText("integrations.gate.minPassRate")}
+                inputMode="decimal"
+                placeholder="95"
+                description="Leave empty to skip this check."
+                defaultValue={base?.rules.minPassRate?.toString() ?? ""}
+                isInvalid={!!errors.minPassRate}
+                errorMessage={errors.minPassRate}
+              />
+              <TextField
+                name="maxFlaky"
+                label="Flaky passes allowed"
+                help={helpText("integrations.gate.maxFlaky")}
+                inputMode="numeric"
+                placeholder="0"
+                description="Leave empty to skip this check."
+                defaultValue={base?.rules.maxFlaky?.toString() ?? ""}
+                isInvalid={!!errors.maxFlaky}
+                errorMessage={errors.maxFlaky}
+              />
+              <Checkbox name="requireEnvironment" value="yes" defaultSelected={base?.rules.requireEnvironment} help={helpText("integrations.gate.requireEnvironment")}>
+                Require a recorded environment
+              </Checkbox>
+              <TextField name="note" label="Note" help={helpText("integrations.gate.note")} description="Optional, up to 500 characters." multiline rows={2} isInvalid={!!errors.note} errorMessage={errors.note} />
+            </>
+          )}
+        </FormDialog>
+      )}
+    </Panel>
   );
 }

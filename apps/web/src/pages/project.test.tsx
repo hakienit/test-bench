@@ -100,8 +100,8 @@ describe("deep link ?tab= (AC6)", () => {
     expect(selected()).toEqual(["Environments"]);
   });
 
-  it("AC6, AC20: ?tab=integrations without integrations.manage falls back to Environments, no Integrations tab", async () => {
-    stubServer({ user: user(), permissions: ["settings.manage"] });
+  it("AC6, AC20: ?tab=integrations without integrations.manage or settings.manage falls back to Environments, no Integrations tab", async () => {
+    stubServer({ user: user(), permissions: ["runs.start"] });
     await renderProject("?tab=integrations");
     expect(screen.queryByRole("tab", { name: "Integrations" })).toBeNull();
     expect(selected()).toEqual(["Environments"]);

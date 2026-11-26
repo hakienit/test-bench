@@ -16,6 +16,7 @@ export * from "./proposals.ts";
 export * from "./proposal-report.ts";
 export * from "./cycles.ts";
 export * from "./quality.ts";
+export * from "./gate.ts";
 export * from "./agent-jobs.ts";
 export * from "./dashboard.ts";
 export * from "./accounts.ts";

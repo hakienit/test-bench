@@ -151,7 +151,7 @@ multi-workspace mode can partition data from there.
 | Area | Tables |
 | ---- | ------ |
 | Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
-| Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine` |
+| Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE) |
 | Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans`, `cycles`, `cycle_items`, `defects` |
 | AI | `agent_jobs`, `agent_events`, `case_proposals` (v21) |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
@@ -393,6 +393,24 @@ such runs. `GET /runs?environmentId=<uuid>|none` filters the history. The CLI ta
 `--app-version` and `--commit`. Flaky-case counts, the overview and the report suite history are not keyed by
 environment yet.
 
+### Release gate
+
+`GET runs/:id/gate` evaluates a finished run against the project's current rule version
+(`packages/core/src/gate.ts`, [ADR 0057](adr/0057-release-gate-rules-are-versioned-project-data-and-an-override-keeps-the-evaluation-it-overrode.md)).
+Rules are `{maxFailed, minPassRate, maxFlaky, requireEnvironment}`; with none saved (version 0) the answer is the
+old one: blocking failures (failed results not under active quarantine) must be 0. Each check reports rule, limit,
+actual and met; the view names the rule version, a `fingerprint` of the evaluation and the `decision`
+(`passed`, `failed`, `overridden`). The evaluation reads two aggregate queries, never the run's rows.
+`PUT projects/:id/gate-rules` (`settings.manage`) stores the next version against a `baseVersion` (409
+`version-changed`); `GET .../gate-rules` and `.../history` read it (`view`). `POST runs/:id/gate/override`
+(`quarantine.manage`) records a 10 to 500 character reason with the evaluation as it was, once per run, for a
+passed or failed run whose live gate fails; an optional `fingerprint` of the gate the person read makes a changed
+gate answer 409 `gate-changed`. Changing rules or quarantine afterwards changes the live answer, never the
+recorded evaluation; an override never reads as `passed`. Audit rows `gate.rules` and `gate.override` carry the
+acting account and never the reason or note. External accounts read no author names. The release readiness report
+prints each suite's latest gate (rule version, checks, decision, any override); its verdict counts a suite as
+blocking only when its gate decision is `failed`. The run report prints the decision.
+
 ### Case import
 
 The upload goes to a sandboxed Node worker (`--permission`, read access only to its own code, 5 s,
@@ -526,7 +544,7 @@ once for the instance by admins and used in every project.
 | `manual.execute` | Plans and cycles: create, record results, close, delete |
 | `runs.start` | Start, cancel and rerun suite runs; retry a hosted repository's clone or install, update it now |
 | `defects.write` | Link and open defects |
-| `quarantine.manage` | Quarantine cases (affects the release gate) |
+| `quarantine.manage` | Quarantine cases (affects the release gate) and override a failed gate |
 | `suites.manage` | Add, change and delete suites (their commands run with project secrets) |
 | `ai.use` | AI jobs: start, review, accept or reject proposals; accepting a proposal from a document job also needs `cases.write` |
 | `ai.deliver` | Verify, commit, push and open merge requests for AI code jobs |

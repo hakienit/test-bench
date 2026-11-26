@@ -30,7 +30,10 @@ export function facts(d: ReportData) {
   const latest = d.suites.flatMap((suite) => (suite.last ? [suite.last] : []));
   const latestPassed = sum(latest, (run) => run.passed);
   const latestTotal = sum(latest, (run) => run.total);
-  const blocking = d.suites.filter((suite) => suite.last && suite.last.failed > 0);
+  // With the release gate (TB-073) a suite blocks when its latest run's gate decision is failed (an override does not
+  // block); without it, when that run has a failed case.
+  const failedGates = d.gates && new Set(d.gates.filter((gate) => gate.decision === "failed").map((gate) => gate.runId));
+  const blocking = d.suites.filter((suite) => suite.last && (failedGates ? failedGates.has(suite.last.id) : suite.last.failed > 0));
   const unrun = d.suites.filter((suite) => !suite.last);
   const untracked = d.failures.filter((failure) => !failure.tracked);
   const manualTotal = d.manual ? Object.values(d.manual.counts).reduce((a, b) => a + b, 0) : 0;
@@ -40,7 +43,7 @@ export function facts(d: ReportData) {
   const criteria: Criterion[] = [
     { name: "Every suite ran in the period", target: "100%", actual: d.suites.length ? `${d.suites.length - unrun.length}/${d.suites.length}` : "no suites", met: d.suites.length ? !unrun.length : null },
     { name: "Pass rate of the latest run of each suite", target: "≥ 98%", actual: pctText(latestPassed, latestTotal), met: latestTotal ? latestPassed / latestTotal >= 0.98 : null },
-    { name: "No suite blocked by a failing case", target: "0", actual: String(blocking.length), met: latest.length ? !blocking.length : null },
+    { name: failedGates ? "No suite blocked by its release gate" : "No suite blocked by a failing case", target: "0", actual: String(blocking.length), met: latest.length ? !blocking.length : null },
     { name: "Every failing case has a defect or a quarantine", target: "all", actual: d.failures.length ? `${d.failures.length - untracked.length}/${d.failures.length}` : "no failures", met: !untracked.length },
     { name: "Manual QC executed", target: "≥ 95%", actual: d.manual ? pctText(manualDone, manualTotal) : "no cycle", met: d.manual ? manualDone / manualTotal >= 0.95 : null },
     { name: "Requirements with at least one case", target: "100%", actual: d.requirements.length ? `${reqCovered}/${d.requirements.length}` : "no requirements", met: d.requirements.length ? reqCovered === d.requirements.length : null },

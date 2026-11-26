@@ -208,3 +208,164 @@ test("TB-004: every rendered report starts with REPORT_HEAD, which ends with the
   for (const kind of REPORT_KINDS)
     for (const style of REPORT_STYLES) for (const print of [false, true]) assert.ok(renderHtml(kind, style, SAMPLE_REPORT, { print }).startsWith(REPORT_HEAD), `${kind}/${style}/${print}`);
 });
+
+// TB-073 (ADR 0057) AC10: the release readiness report prints the rule version, each check, the decision and, when overridden,
+// the reason and the checks it overrode. The reason is a person's text: escaped everywhere it is printed.
+const GATE_REASON = '=HYPERLINK("http://x") <script>alert(1)</script> & "quoted" reason';
+type GateChecks = NonNullable<ReportData["gates"]>[number]["checks"];
+const LIVE: GateChecks = [
+  { rule: "maxFailed", limit: 0, actual: 2, met: false },
+  { rule: "minPassRate", limit: 95, actual: 90.5, met: false },
+  { rule: "maxFlaky", limit: null, actual: 1, met: true },
+  { rule: "requireEnvironment", limit: true, actual: null, met: false },
+];
+const FROZEN: GateChecks = [
+  { rule: "maxFailed", limit: 5, actual: 2, met: true },
+  { rule: "minPassRate", limit: 99, actual: 90.5, met: false },
+  { rule: "maxFlaky", limit: null, actual: 1, met: true },
+  { rule: "requireEnvironment", limit: false, actual: null, met: true },
+];
+const gateData = (over: Partial<NonNullable<ReportData["gates"]>[number]> = {}): ReportData => ({
+  ...SAMPLE_REPORT,
+  gates: [
+    { suite: "UI suite", runId: "RUN-20261120T100000Z-AB12CD34", ruleVersion: 7, decision: "overridden", checks: LIVE, override: { reason: GATE_REASON, byName: "Dana Lead", at: "2026-11-20T11:00:00Z", ruleVersion: 6, checks: FROZEN }, ...over },
+    { suite: "API suite", runId: "RUN-20261120T100100Z-EF56AB78", ruleVersion: 7, decision: "passed", checks: FROZEN.map((check) => ({ ...check, met: true })), override: null },
+  ],
+});
+/** What a reader sees: tags removed, entities decoded, white space folded. */
+const plain = (html: string) =>
+  html
+    .replace(/<style[\s\S]*?<\/style>/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ");
+
+test("TB-073 AC10: every layout of the release readiness report prints the rules version, each check with its numbers, the decision, the override reason, who, and the checks it overrode", () => {
+  for (const style of REPORT_STYLES)
+    for (const print of [false, true]) {
+      const html = renderHtml("gate", style, gateData(), { print });
+      const where = `${style}/${print}`;
+      const text = plain(html);
+      assert.match(text, /v7|version 7/i, where + ": the live rules version");
+      assert.match(text, /v6|version 6/i, where + ": the rules version the override saw");
+      for (const word of ["UI suite", "API suite", "Overridden", "Passed", "Not met", "Met", "Dana Lead"]) assert.ok(text.includes(word), `${where}: ${word}`);
+      // Every rule once for the live checks and once for the frozen ones, with its limit and actual.
+      for (const rule of [/Blocking failures/i, /Pass rate/i, /Flaky/i, /Environment/i]) assert.ok((text.match(new RegExp(rule.source, "gi")) ?? []).length >= 3, `${where}: ${rule}`);
+      assert.ok(text.includes("90.5%"), where + ": the actual pass rate");
+      assert.ok(text.includes("95%") && text.includes("99%"), where + ": the live and the frozen limit of the pass rate");
+      // The reason as written, as text.
+      assert.ok(text.includes(GATE_REASON), where + ": the reason, as the person wrote it");
+      assert.ok(!html.includes("<script>alert(1)</script>"), where + ": the reason is escaped in the markup");
+      assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), where);
+      // Both orders: the override's frozen checks are a separate listing from the live checks.
+      assert.ok(text.indexOf("Dana Lead") > -1 && text.indexOf(GATE_REASON) > -1);
+    }
+});
+
+test("TB-073 AC10: no override: the report says so; a failed gate reads Failed; an external account's override shows no name", () => {
+  const none = gateData({ decision: "failed", override: null });
+  for (const style of REPORT_STYLES) {
+    const text = plain(renderHtml("gate", style, none));
+    assert.match(text, /No gate was overridden/, style);
+    assert.match(text, /Failed/, style);
+    assert.doesNotMatch(text, /Overridden/, style);
+  }
+  const external = gateData({ override: { reason: "Approved after review by the owner", byName: null, at: "2026-11-20T11:00:00Z", ruleVersion: 6, checks: FROZEN } });
+  for (const style of REPORT_STYLES) {
+    const text = plain(renderHtml("gate", style, external));
+    assert.ok(text.includes("Approved after review by the owner"), style);
+    assert.ok(!text.includes("Dana"), style);
+  }
+  // The other reports do not print a gate section: the data has none.
+  assert.doesNotMatch(plain(renderHtml("run", "analysis", SAMPLE_REPORT)), /Overrides/);
+  // A gate report with no suite that ran says so.
+  assert.match(plain(renderHtml("gate", "formal", { ...SAMPLE_REPORT, gates: [] })), /No suite has a finished run in the period/);
+});
+
+test("TB-073 AC10: the Word report holds the same gate section, with the reason escaped as text", async () => {
+  const xml = unzip(await renderDocx("gate", gateData()), "word/document.xml");
+  assert.doesNotMatch(xml, /<script|<img/);
+  assert.match(xml, /Release gate/);
+  assert.ok(xml.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "the reason is there as text");
+  assert.match(xml, /Dana Lead/);
+  assert.match(xml, /UI suite/);
+  assert.match(xml, /Not met/);
+  assert.match(xml, /v7|version 7/i);
+});
+
+test("TB-073 AC10: without gates in the data (older callers, other kinds) no layout prints a gate section", async () => {
+  for (const style of REPORT_STYLES) assert.doesNotMatch(plain(renderHtml("gate", style, SAMPLE_REPORT)), /No gate was overridden|Checks overridden/, style);
+  assert.doesNotMatch(unzip(await renderDocx("gate", SAMPLE_REPORT), "word/document.xml"), /Release gate|No gate was overridden/);
+});
+
+test("TB-073 AC10: the PDF of a release readiness report with an override and a hostile reason prints", async (t) => {
+  if (!(await findBrowser())) return t.skip("no Chromium-family browser on this computer");
+  const scratch = await mkdtemp(join(tmpdir(), "tb-reports-gate-"));
+  try {
+    const pdf = await htmlToPdf(renderHtml("gate", "formal", gateData(), { print: true }), scratch);
+    assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+
+// TB-073 round 2: the run report says what the gate decided, and the release report's verdict follows the gate decision.
+const runWithGate = (gate: NonNullable<ReportData["run"]>["gate"]): ReportData => ({ ...SAMPLE_REPORT, run: { ...SAMPLE_REPORT.run!, gate } });
+
+test("TB-073: the run report prints the gate decision in every layout: passes, overridden with its reason and who, failed with the checks not met; never 'blocked: N failing'", () => {
+  const cases: Array<[string, NonNullable<ReportData["run"]>["gate"], RegExp]> = [
+    ["passed", { passed: true, blocking: 0, quarantined: 1, decision: "passed", checks: FROZEN.map((c) => ({ ...c, met: true })), override: null }, /Gate passes/],
+    ["overridden", { passed: false, blocking: 2, quarantined: 0, decision: "overridden", checks: LIVE, override: { reason: "Owner signed off the beta", byName: "Dana Lead", at: "2026-11-20T11:00:00Z" } }, /Gate overridden/],
+    ["failed", { passed: false, blocking: 2, quarantined: 0, decision: "failed", checks: LIVE, override: null }, /Gate failed: blocking failures at most 0 \(2\), pass rate at least 95% \(90\.5%\), environment recorded yes \(—\)/],
+    ["legacy data (no decision)", { passed: false, blocking: 2, quarantined: 1 }, /Gate failed: 2 blocking/],
+  ];
+  for (const [name, gate, expected] of cases)
+    for (const style of REPORT_STYLES) {
+      const text = plain(renderHtml("run", style, runWithGate(gate)));
+      assert.match(text, expected, `${name}/${style}`);
+      assert.doesNotMatch(text, /blocked: \d+ failing/, `${name}/${style}`);
+    }
+  // An override prints its reason, name and time in every layout, escaped; an external account has no name.
+  const overridden = cases[1]![1];
+  for (const style of REPORT_STYLES) {
+    const text = plain(renderHtml("run", style, runWithGate(overridden)));
+    assert.ok(text.includes("Owner signed off the beta") && text.includes("Dana Lead"), style);
+    assert.ok(/2026|Nov/.test(text), style + ": a time");
+    const hostile = renderHtml("run", style, runWithGate({ ...overridden!, override: { reason: GATE_REASON, byName: null, at: "2026-11-20T11:00:00Z" } }));
+    assert.ok(!hostile.includes("<script>alert(1)</script>") && hostile.includes("&lt;script&gt;"), style);
+    assert.ok(!plain(hostile).includes("Dana"), style);
+  }
+});
+
+test("TB-073: the release verdict follows the gate decision: an overridden or passing gate does not block, a failed one does; without gates the failing-case rule is as before", () => {
+  const last = (id: string, failed: number) => ({ id, label: "UI", suite: "UI", kind: "playwright", status: failed ? "failed" : "passed", createdAt: "2026-10-20T10:00:00Z", durationMs: 1000, total: 1000, passed: 1000 - failed, failed, flaky: 0, skipped: 0, environment: null, target: null });
+  const data = (decision?: "passed" | "failed" | "overridden"): ReportData => ({
+    ...EMPTY,
+    suites: [{ name: "UI", kind: "playwright", last: last("RUN-A", 3), history: ["F"] }],
+    ...(decision ? { gates: [{ suite: "UI", runId: "RUN-A", ruleVersion: 1, decision, checks: LIVE, override: decision === "overridden" ? { reason: "Signed off", byName: "Dana", at: "2026-11-20T11:00:00Z", ruleVersion: 1, checks: LIVE } : null }] } : {}),
+  });
+  const blocked = (d: ReportData) => facts(d).criteria.find((c) => /^No suite blocked/.test(c.name))!;
+  // No gates: a failing case blocks, as before.
+  assert.deepEqual([blocked(data()).name, blocked(data()).met, facts(data()).verdict], ["No suite blocked by a failing case", false, "no-go"]);
+  // A gate that passes by its rules (maxFailed allows the 3 failures) or was overridden does not block.
+  for (const decision of ["passed", "overridden"] as const) {
+    assert.deepEqual([blocked(data(decision)).name, blocked(data(decision)).actual, blocked(data(decision)).met], ["No suite blocked by its release gate", "0", true], decision);
+    assert.notEqual(facts(data(decision)).verdict, "no-go", decision);
+    assert.equal(facts(data(decision)).blocking.length, 0, decision);
+  }
+  // A failed gate blocks: NO-GO.
+  assert.deepEqual([blocked(data("failed")).met, blocked(data("failed")).actual, facts(data("failed")).verdict], [false, "1", "no-go"]);
+  // The words: the recommendation follows the verdict.
+  for (const style of REPORT_STYLES) {
+    assert.doesNotMatch(plain(renderHtml("gate", style, data("overridden"))), /NO-GO/, style);
+    assert.match(plain(renderHtml("gate", style, data("failed"))), /NO-GO/, style);
+  }
+  // A suite whose latest run has no gate row (not in the period) is not blocked by another run's gate.
+  const other = { ...data("failed"), gates: [{ ...data("failed").gates![0]!, runId: "RUN-OTHER" }] };
+  assert.equal(facts(other).blocking.length, 0);
+});

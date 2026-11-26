@@ -1,7 +1,7 @@
 // Engineering analysis: dense and diagnostic, for developers and QA engineers. Prints landscape.
 import { type Facts, runParts, VERDICT } from "./facts.ts";
 import { CATEGORY, COLOR, duration, esc, legend, type Part, pctText, raw, stacked, status, strip, sum, table, tag, trend, when, type Cell } from "./html.ts";
-import { executorText, KIND_TITLES, notExecuted, type FailureCategory, type ReportData, type ReportKind } from "./model.ts";
+import { executorText, gateTables, gateText, KIND_TITLES, notExecuted, type FailureCategory, type ReportData, type ReportKind } from "./model.ts";
 
 export const ANALYSIS_CSS = `
 body{background:#0d1520}
@@ -36,7 +36,7 @@ export function analysis(kind: ReportKind, d: ReportData, f: Facts) {
     const p = runParts(r, d.failures);
     headline = `${esc(r.label)} ${esc(tag(r.id))} · ${status(r.failed ? "failed" : r.status)}`;
     side.push(`<dl><dt>Cases</dt><dd>${r.total}</dd><dt>Passed</dt><dd>${r.passed}</dd><dt>Failed</dt><dd>${r.failed}</dd><dt>Flaky</dt><dd>${p.flakyResults.length}</dd><dt>Skipped</dt><dd>${r.skipped}</dd><dt>Duration</dt><dd>${esc(duration(r.durationMs))}</dd><dt>Started</dt><dd>${esc(when(r.createdAt))}</dd></dl>`);
-    side.push(`<h3>Environment</h3><div>${esc([r.environment, r.target].filter(Boolean).join(" · ") || "—")}</div><h3>Gate</h3><div>${r.gate ? (r.gate.passed ? status("passed", "Passes") : status("failed", `Blocked · ${r.gate.blocking}`)) : "—"}</div>`);
+    side.push(`<h3>Environment</h3><div>${esc([r.environment, r.target].filter(Boolean).join(" · ") || "—")}</div><h3>Gate</h3><div>${r.gate ? status(r.gate.decision === "overridden" ? "flaky" : r.gate.passed ? "passed" : "failed", gateText(r.gate)) : "—"}</div>${r.gate?.override ? `<div>${esc(r.gate.override.reason)}</div><div class="muted">${esc(r.gate.override.byName ?? "—")} · ${esc(when(r.gate.override.at))}</div>` : ""}`);
     if (r.previous) side.push(`<h3>Previous run</h3><div>${esc(pctText(r.previous.passed, r.previous.total))} passed</div><div>New failures: ${esc(r.newFailures.join(", ") || "none")}</div><div>Recovered: ${esc(r.recovered.join(", ") || "none")}</div>`);
     const cats: Part[] = (Object.keys(CATEGORY) as FailureCategory[]).map((key) => ({ label: CATEGORY[key][0], color: CATEGORY[key][1], value: p.groups.filter((g) => g.category === key).reduce((a, g) => a + g.cases.length, 0) }));
     panels.push(panel("Failure categories", `${r.failed} failed`, `${stacked(cats, "Failure categories", 14)}${legend(cats)}`));
@@ -80,6 +80,10 @@ export function analysis(kind: ReportKind, d: ReportData, f: Facts) {
     side.push(`<dl><dt>Runs</dt><dd>${f.done.length}</dd><dt>Executions</dt><dd>${f.total.toLocaleString("en")}</dd><dt>Pass rate</dt><dd>${esc(pctText(f.passed, f.total))}</dd><dt>Failed runs</dt><dd>${f.done.filter((r) => r.failed).length}</dd><dt>Failing cases</dt><dd>${d.failures.length}</dd><dt>Flaky cases</dt><dd>${d.flaky.length}</dd><dt>Defects</dt><dd>${d.defects.length}</dd></dl>`);
     if (kind === "summary") side.push(`<div>${esc(f.reqLine)}</div>`);
     if (kind === "gate") side.push(`<h3>Exit criteria</h3>${f.criteria.map((c) => `<div style="display:flex;gap:6px;margin:4px 0"><b>${c.met === true ? "✓" : c.met === false ? "✗" : "–"}</b><span>${esc(c.name)}</span></div>`).join("")}`);
+    if (kind === "gate" && d.gates) {
+      const g = gateTables(d.gates);
+      panels.push(panel("Release gate", d.gates[0] ? `rules v${d.gates[0].ruleVersion}` : "", table("", g.checksHead, g.checks, { empty: "No suite has a finished run in the period." }) + table("Overrides", g.overridesHead, g.overrides, { empty: "No gate was overridden." })));
+    }
     panels.push(panel("Pass rate per day", "", trend(f.daily, "Pass rate per day")));
     const most = Math.max(1, ...f.daily.map((x) => x.runs));
     panels.push(panel("Runs per day", "red: a run failed", `<div class="bars" role="img" aria-label="${esc("Runs per day: " + f.daily.map((x) => x.label + " " + x.runs).join(", "))}">${f.daily.map((x) => `<i class="${x.failedRuns ? "f" : ""}" style="height:${Math.max(4, (x.runs / most) * 100)}%" title="${esc(x.label + ": " + x.runs + " runs")}"></i>`).join("")}</div>`));

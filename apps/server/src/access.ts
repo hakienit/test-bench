@@ -132,6 +132,11 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["GET", new RegExp(`^jobs/${ID}/report$`), "ai.use"],
   ["GET", new RegExp(`^${P}/documents/${ID}/coverage$`), "view-internal"],
 
+  // Release gate (TB-073, ADR 0057): rules by settings.manage; an override by quarantine.manage, which already excuses failures.
+  ["GET", new RegExp(`^${P}/gate-rules(/history)?$`), "view"],
+  ["PUT", new RegExp(`^${P}/gate-rules$`), "settings.manage"],
+  ["POST", new RegExp(`^runs/${RUN}/gate/override$`), "quarantine.manage"],
+
   // Everything else a member reads
   ["GET", new RegExp(`^${P}(/[a-z-]+(/[a-z-]+)?)?$`), "view"],
   ["GET", new RegExp(`^(environments|suites|cases|requirements|plans|cycles|defects)/${ID}(/[a-z]+)?$`), "view"],

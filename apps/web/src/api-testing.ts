@@ -194,11 +194,42 @@ export interface Comparison {
   groups: Array<{ signature: string; cases: CaseRef[] }>;
 }
 
+export interface GateRules {
+  maxFailed: number;
+  minPassRate: number | null;
+  maxFlaky: number | null;
+  requireEnvironment: boolean;
+}
+
+export interface GateCheck {
+  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment";
+  limit: number | boolean | null;
+  actual: number | string | null;
+  met: boolean;
+}
+
 export interface Gate {
   passed: boolean;
   blockingFailures: number;
   quarantinedFailures: number;
   quarantined: string[];
+  ruleVersion: number;
+  evaluatedAt: string;
+  checks: GateCheck[];
+  decision: "passed" | "failed" | "overridden";
+  /** Names the evaluation a person saw; the override sends it back so a changed gate is refused (409 gate-changed). */
+  fingerprint: string;
+  /** Plain text; `byName` is null for an external account. `evaluation` is what the override overrode. */
+  override: null | { reason: string; byName: string | null; at: string; evaluation: { ruleVersion: number; checks: GateCheck[]; quarantined: string[] } };
+}
+
+/** Version 0 is the default (nothing saved): `createdAt` and `createdByName` are null; `createdByName` is null for external accounts too. */
+export interface GateRulesVersion {
+  version: number;
+  rules: GateRules;
+  note: string;
+  createdAt: string | null;
+  createdByName: string | null;
 }
 
 export interface Quarantine {
@@ -305,6 +336,13 @@ export const testApi = {
   deleteCycle: (id: string) => request<void>("DELETE", `/cycles/${id}`),
   compare: (runId: string) => request<Comparison>("GET", `/runs/${runId}/compare`),
   gate: (runId: string) => request<Gate>("GET", `/runs/${runId}/gate`),
+  /** 201; refused with 409 run-not-finished, gate-passed, already-overridden or gate-changed. */
+  overrideGate: (runId: string, reason: string, fingerprint: string) => request<Gate>("POST", `/runs/${runId}/gate/override`, { reason, fingerprint }),
+  gateRules: (projectId: string) => request<GateRulesVersion>("GET", `/projects/${projectId}/gate-rules`),
+  gateRuleHistory: (projectId: string) => request<GateRulesVersion[]>("GET", `/projects/${projectId}/gate-rules/history`),
+  /** `baseVersion` is the version the form was read from; a newer one answers 409 version-changed. */
+  saveGateRules: (projectId: string, input: { baseVersion: number; rules: GateRules; note?: string }) =>
+    request<GateRulesVersion>("PUT", `/projects/${projectId}/gate-rules`, input),
   quarantine: (projectId: string) => request<Quarantine[]>("GET", `/projects/${projectId}/quarantine`),
   setQuarantine: (projectId: string, input: Input) => request<Quarantine>("PUT", `/projects/${projectId}/quarantine`, input),
   removeQuarantine: (projectId: string, key: string) =>
@@ -343,6 +381,17 @@ Object.assign(MESSAGES, {
   "case-deprecated": "Deprecated cases cannot be added.",
   "invalid-assignee": "Choose an active team member who may run manual tests in this project.",
   "has-result": "This case already has a result, history or evidence in this cycle, so it cannot be removed.",
+  "version-changed": "Someone saved the rules meanwhile. Cancel, then choose Edit rules again to see them.",
+  "already-overridden": "This run's gate was already overridden. Cancel to see who did it.",
+  "gate-passed": "The gate passes now, so there is nothing to override. Cancel to see the result.",
+  "run-not-finished": "The run has not finished. Override the gate after it ends.",
+  "gate-changed": "The gate changed while you were reading it. Check the new result, then override again.",
+  // Client-made: the form found the field to fix before sending anything.
+  "gate-reason-length": "Write 10 to 500 characters.",
+  "gate-max-failed": "Enter a whole number from 0 to 100,000.",
+  "gate-pass-rate": "Leave empty, or enter a number from 0 to 100 with at most one decimal.",
+  "gate-max-flaky": "Leave empty, or enter a whole number from 0 to 100,000.",
+  "gate-note-length": "Use at most 500 characters.",
   "tracker-not-configured": "Set up the issue tracker on the project's Integrations tab.",
   "tracker-unreachable": "The issue tracker could not be reached.",
   "tracker-denied": "The issue tracker refused the token.",

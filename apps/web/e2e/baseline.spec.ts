@@ -46,6 +46,7 @@ const ALLOWED_ADDITIONS: string[] = [
   "Clear filters",
   "Download CSV", // TB-072: the log's two downloads
   "Download JSON Lines",
+  "Edit rules", // TB-073: the Integrations tab's Release gate panel (accounts with settings.manage)
 ];
 
 /** Criterion 44: each "Export…" button now names its report; the old name stands in the baseline. */

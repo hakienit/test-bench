@@ -1,7 +1,7 @@
 // Executive brief: the decision first, then KPI tiles, charts and short lists. For managers and product owners.
 import { type Facts, runParts, VERDICT } from "./facts.ts";
-import { CATEGORY, COLOR, donut, duration, esc, legend, type Part, pctText, stacked, status, strip, sum, tag, trend, when } from "./html.ts";
-import { executorText, KIND_TITLES, notExecuted, type ReportData, type ReportKind } from "./model.ts";
+import { CATEGORY, COLOR, donut, duration, esc, legend, type Part, pctText, stacked, status, strip, sum, table, tag, trend, when } from "./html.ts";
+import { executorText, gateTables, gateText, KIND_TITLES, notExecuted, type ReportData, type ReportKind } from "./model.ts";
 
 export const EXECUTIVE_CSS = `
 .sheet{padding:0;border-radius:14px;overflow:hidden}
@@ -58,6 +58,10 @@ export function executive(kind: ReportKind, d: ReportData, f: Facts) {
           "No criteria.",
         ),
       );
+    if (kind === "gate" && d.gates) {
+      const g = gateTables(d.gates);
+      body += card("Release gate", table("", g.checksHead, g.checks, { empty: "No suite has a finished run in the period." }) + table("Overrides", g.overridesHead, g.overrides, { empty: "No gate was overridden." }));
+    }
     body += card(
       "Suites",
       list(
@@ -91,7 +95,8 @@ export function executive(kind: ReportKind, d: ReportData, f: Facts) {
       { label: "Flaky", value: p.flakyResults.length, color: COLOR.flaky },
       { label: "Skipped", value: r.skipped, color: COLOR.skipped },
     ];
-    hero = `<div class="verdict">${esc(r.label)} ${esc(tag(r.id))} <b class="${r.failed ? "bad" : "ok"}">${r.failed ? "FAILED" : r.status === "passed" ? "PASSED" : esc(r.status.toUpperCase())}</b> <span class="muted">${esc(when(r.createdAt))} · ${esc(duration(r.durationMs))}</span></div>`;
+    hero = `<div class="verdict">${esc(r.label)} ${esc(tag(r.id))} <b class="${r.failed ? "bad" : "ok"}">${r.failed ? "FAILED" : r.status === "passed" ? "PASSED" : esc(r.status.toUpperCase())}</b> <span class="muted">${esc(when(r.createdAt))} · ${esc(duration(r.durationMs))}${r.gate ? " · Gate " + esc(gateText(r.gate)) : ""}</span></div>`;
+    if (r.gate?.override) body += card("Gate override", `<p>${esc(r.gate.override.reason)}</p><small class="muted">${esc(r.gate.override.byName ?? "—")} · ${esc(when(r.gate.override.at))}</small>`);
     kpis = kpi("Pass rate", pctText(r.passed, r.total), `${r.passed} of ${r.total}`) + kpi("Failed", r.failed, r.newFailures.length ? `${r.newFailures.length} new` : "") + kpi("Flaky", p.flakyResults.length, "passed on a retry") + kpi("Duration", duration(r.durationMs), r.environment ?? "");
     body += `<div class="grid2">${card("Outcome", `<div class="split">${donut(parts, "Outcome")}${legend(parts)}</div>`)}${card(
       "Compared with the previous run",

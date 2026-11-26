@@ -7,6 +7,7 @@ import {
   cycleItems,
   type Db,
   failureSignature,
+  gateView,
   getCycle,
   getEnvironment,
   getProject,
@@ -26,7 +27,6 @@ import {
   type Result,
   type Run,
   type RunRecord,
-  runGate,
   traceability,
 } from "@test-bench/core";
 import type { FailureCategory, HistoryMark, ReportData, ReportKind, ReportRun, RunDetail } from "@test-bench/reports";
@@ -125,13 +125,13 @@ function commitText(value: ShownRecord["testCommit"]) {
   return value === "unknown" ? value : value.sha + (value.dirty ? " (uncommitted changes)" : "");
 }
 
-function runDetail(db: Db, runId: string, shownRecord: ReportRequest["shownRecord"], shownResults: ReportRequest["shownResults"]): RunDetail {
+function runDetail(db: Db, runId: string, shownRecord: ReportRequest["shownRecord"], shownResults: ReportRequest["shownResults"], external?: boolean): RunDetail {
   const run = getRun(db, runId);
   const record = shownRecord ? shownRecord(run) : run.record;
   const results = shownResults ? shownResults(allResults(db, runId)) : allResults(db, runId);
   const previous = previousRun(db, run);
   const comparison = compareRun(db, runId);
-  const gate = run.status === "failed" || run.status === "passed" ? runGate(db, runId) : null;
+  const gate = run.status === "failed" || run.status === "passed" ? gateView(db, runId, { external }) : null;
   return {
     ...toRun(db, run),
     // The environment as the run used it, kept when it is renamed or deleted; runs before TB-052 have none.
@@ -145,7 +145,16 @@ function runDetail(db: Db, runId: string, shownRecord: ReportRequest["shownRecor
     previous: previous ? { passed: previous.passed, total: previous.total } : null,
     newFailures: comparison.newFailures.map((x) => x.caseId),
     recovered: comparison.recovered.map((x) => x.caseId),
-    gate: gate ? { passed: gate.passed, blocking: gate.blockingFailures, quarantined: gate.quarantinedFailures } : null,
+    gate: gate
+      ? {
+          passed: gate.passed,
+          blocking: gate.blockingFailures,
+          quarantined: gate.quarantinedFailures,
+          decision: gate.decision,
+          checks: gate.checks,
+          override: gate.override && { reason: gate.override.reason, byName: gate.override.byName, at: gate.override.at },
+        }
+      : null,
   };
 }
 
@@ -311,7 +320,18 @@ export function buildReportData(db: Db, request: ReportRequest): ReportData {
       })
     : [];
 
-  const run = request.runId ? runDetail(db, request.runId, request.shownRecord, request.shownResults) : null;
+  // Release readiness (TB-073): the live gate of each suite's latest finished run, with any override and what it overrode.
+  const gates: ReportData["gates"] =
+    request.kind === "gate"
+      ? suites.flatMap((suite) => {
+          if (!suite.last) return [];
+          const gate = gateView(db, suite.last.id, { external: request.external });
+          const override = gate.override && { reason: gate.override.reason, byName: gate.override.byName, at: gate.override.at, ruleVersion: gate.override.evaluation.ruleVersion, checks: gate.override.evaluation.checks };
+          return [{ suite: suite.name, runId: suite.last.id, ruleVersion: gate.ruleVersion, decision: gate.decision, checks: gate.checks, override }];
+        })
+      : undefined;
+
+  const run = request.runId ? runDetail(db, request.runId, request.shownRecord, request.shownResults, request.external) : null;
   if (run) {
     const previous = previousRun(db, getRun(db, run.id));
     const before = new Map(previous ? allResults(db, previous.id).map((x) => [x.caseId, x.durationMs]) : []);
@@ -345,6 +365,7 @@ export function buildReportData(db: Db, request: ReportRequest): ReportData {
       run,
       cycle,
       cases,
+      ...(gates && { gates }),
       ...extra,
     };
   }

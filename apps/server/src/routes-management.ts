@@ -40,7 +40,11 @@ import {
   recordResults,
   removeCycleItem,
   removeQuarantine,
-  runGate,
+  gateRuleHistory,
+  gateRules,
+  gateView,
+  overrideGate,
+  saveGateRules,
   setQuarantine,
   setTracker,
   multilineText,
@@ -309,7 +313,12 @@ export const managementRoutes: Route[] = [
   ],
   // Run analysis and reports
   ["GET", new RegExp(`^/api/v1/runs/${RUN}/compare$`), (c, [id]) => compareRun(c.db, id!)],
-  ["GET", new RegExp(`^/api/v1/runs/${RUN}/gate$`), (c, [id]) => runGate(c.db, id!)],
+  // Release gate (TB-073, ADR 0057): external accounts never see who saved rules or overrode.
+  ["GET", new RegExp(`^/api/v1/runs/${RUN}/gate$`), (c, [id]) => gateView(c.db, id!, { external: c.user?.kind === "external" })],
+  ["POST", new RegExp(`^/api/v1/runs/${RUN}/gate/override$`), async (c, [id], r) => overrideGate(c.db, id!, await readJson(r)), 201],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/gate-rules$`), (c, [id]) => gateRules(c.db, id!, { external: c.user?.kind === "external" })],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/gate-rules/history$`), (c, [id]) => gateRuleHistory(c.db, id!, { external: c.user?.kind === "external" })],
+  ["PUT", new RegExp(`^/api/v1/projects/${ID}/gate-rules$`), async (c, [id], r) => saveGateRules(c.db, id!, await readJson(r))],
   // Quarantine
   ["GET", new RegExp(`^/api/v1/projects/${ID}/quarantine$`), (c, [id]) => (getProject(c.db, id!), listQuarantine(c.db, id!))],
   ["PUT", new RegExp(`^/api/v1/projects/${ID}/quarantine$`), async (c, [id], r) => setQuarantine(c.db, id!, await readJson(r))],

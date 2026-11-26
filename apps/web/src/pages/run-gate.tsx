@@ -1,0 +1,174 @@
+import { useRef, useState } from "react";
+import { Check, X } from "lucide-react";
+import { Badge, type BadgeTone, Button, Cell, Column, ErrorBlock, Loading, Panel, Row, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
+import { ApiError, errorMessage } from "../api";
+import { type Gate, type GateCheck, testApi } from "../api-testing";
+import { FormDialog, formatTime } from "../components";
+import { helpText } from "../help-texts";
+import { useMe } from "../me-context";
+
+/** The badge next to the run title; the words carry the state, the tone only backs them. The texts before TB-073 stay as they were. */
+export function gateBadge(gate: Gate): [BadgeTone, string] {
+  if (gate.decision === "overridden") return ["warning", "Gate overridden"];
+  if (gate.decision === "passed") return ["success", gate.quarantinedFailures > 0 ? "Gate passes with quarantine" : "Gate passed"];
+  return ["danger", gate.blockingFailures > 0 ? `Gate: ${gate.blockingFailures} blocking` : "Gate failed"];
+}
+
+const RULE: Record<GateCheck["rule"], string> = {
+  completed: "Run finished",
+  maxFailed: "Blocking failures",
+  minPassRate: "Pass rate",
+  maxFlaky: "Flaky passes",
+  requireEnvironment: "Environment recorded",
+};
+
+function limitText({ rule, limit }: GateCheck) {
+  if (rule === "completed") return "Finished";
+  if (rule === "requireEnvironment") return limit ? "Required" : "Not required";
+  if (limit === null) return "Not checked";
+  return rule === "minPassRate" ? `at least ${limit}%` : `at most ${limit}`;
+}
+
+function actualText({ rule, actual }: GateCheck) {
+  if (actual === null) return rule === "requireEnvironment" ? "None" : rule === "minPassRate" ? "No cases counted" : "—";
+  return rule === "minPassRate" ? `${actual}%` : String(actual);
+}
+
+function ChecksTable({ label, checks }: { label: string; checks: GateCheck[] }) {
+  return (
+    <Table aria-label={label}>
+      <TableHeader>
+        <Column isRowHeader>Rule</Column>
+        <Column>Limit</Column>
+        <Column className="text-right">Actual</Column>
+        <Column>Result</Column>
+      </TableHeader>
+      <TableBody items={checks.map((check) => ({ ...check, id: check.rule }))}>
+        {(check) => (
+          <Row id={check.rule}>
+            <Cell className="font-semibold">{RULE[check.rule]}</Cell>
+            <Cell className="text-fg-muted">{limitText(check)}</Cell>
+            <Cell className="text-right tabular-nums [overflow-wrap:anywhere]">{actualText(check)}</Cell>
+            <Cell>
+              <span className={"inline-flex items-center gap-1 font-semibold " + (check.met ? "text-success-fg" : "text-danger-fg")}>
+                {check.met ? <Check aria-hidden="true" className="size-3.5" /> : <X aria-hidden="true" className="size-3.5" />}
+                {check.met ? "Met" : "Not met"}
+              </span>
+            </Cell>
+          </Row>
+        )}
+      </TableBody>
+    </Table>
+  );
+}
+
+/** Draft 1 run page: the gate of a finished run with each check, the override and the checks it overrode. */
+export function GatePanel({
+  runId,
+  projectId,
+  gate,
+  loading,
+  error,
+  reload,
+}: {
+  runId: string;
+  projectId: string;
+  gate: Gate | null;
+  loading: boolean;
+  error: unknown;
+  reload: () => void;
+}) {
+  const mayOverride = useMe().can(projectId, "quarantine.manage");
+  const [overriding, setOverriding] = useState(false);
+  // The gate the dialog was opened on: the override is sent for it, and after a 409 the dialog must be closed and opened again.
+  const [shown, setShown] = useState<string | null>(null);
+  const stale = useRef(false);
+  const override = gate?.override;
+
+  return (
+    <Panel title="Release gate" help={helpText("run.gate")} aside={gate && <Badge tone={gate.decision === "failed" ? "danger" : gate.decision === "overridden" ? "warning" : "success"}>Decision: {gate.decision}</Badge>}>
+      {error && !gate ? (
+        <ErrorBlock onRetry={reload}>{errorMessage(error)}</ErrorBlock>
+      ) : !gate ? (
+        loading && <Loading />
+      ) : (
+        <>
+          <p className="text-xs text-fg-muted">
+            {gate.ruleVersion === 0 ? "Default rules (none saved yet)" : `Rules version ${gate.ruleVersion}`} · checked {formatTime(gate.evaluatedAt)}
+          </p>
+          <ChecksTable label="Gate checks" checks={gate.checks} />
+          {gate.quarantined.length > 0 && (
+            <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">
+              Quarantined, not counted: <span className="font-mono">{gate.quarantined.join(", ")}</span>
+            </p>
+          )}
+          {override && (
+            <>
+              <div className="rounded-lg border border-warning bg-warning-subtle px-3 py-2.5 text-xs text-warning-fg">
+                <p className="font-bold">
+                  Overridden{override.byName ? ` by ${override.byName}` : ""} · {formatTime(override.at)}
+                </p>
+                {gate.decision === "passed" && <p className="mt-1">The gate passes now; the override stays on record.</p>}
+                <p className="mt-1.5 font-semibold">Reason</p>
+                <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{override.reason}</p>
+              </div>
+              <h3 className="text-xs font-bold text-heading">Checks when it was overridden · rules version {override.evaluation.ruleVersion}</h3>
+              <ChecksTable label="Checks when overridden" checks={override.evaluation.checks} />
+              {override.evaluation.quarantined.length > 0 && (
+                <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">
+                  Quarantined then: <span className="font-mono">{override.evaluation.quarantined.join(", ")}</span>
+                </p>
+              )}
+            </>
+          )}
+          {mayOverride && gate.decision === "failed" && (
+            <div>
+              <Button size="sm" variant="secondary" onPress={() => (setShown(gate.fingerprint), (stale.current = false), setOverriding(true))}>
+                Override…
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+      {mayOverride && (
+        <FormDialog
+          title="Override the gate"
+          submitLabel="Record override"
+          isOpen={overriding}
+          onOpenChange={setOverriding}
+          onSubmit={async (values) => {
+            const reason = (values.reason ?? "").trim();
+            if (reason.length < 10 || reason.length > 500) throw new ApiError(400, "gate-reason-length", "reason");
+            if (!shown) return;
+            if (stale.current) throw new ApiError(409, "gate-changed");
+            try {
+              await testApi.overrideGate(runId, reason, shown);
+            } catch (failure) {
+              // Another person got there first or the answer changed: show the live gate behind the dialog.
+              if (failure instanceof ApiError && failure.status === 409) ((stale.current = true), reload());
+              throw failure;
+            }
+            reload();
+          }}
+        >
+          {(errors) => (
+            <>
+              <p className="text-xs text-fg-muted">The run's result does not change. Your name, the time, your reason and the checks as they are now are kept with the run and printed in the release readiness report. This cannot be undone.</p>
+              <TextField
+                name="reason"
+                label="Reason"
+                help={helpText("run.gate.reason")}
+                description="10 to 500 characters, plain text."
+                multiline
+                rows={4}
+                autoFocus
+                isInvalid={!!errors.reason}
+                errorMessage={errors.reason}
+              />
+            </>
+          )}
+        </FormDialog>
+      )}
+    </Panel>
+  );
+}

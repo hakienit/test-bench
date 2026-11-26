@@ -56,7 +56,8 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   const secrets = useResource(() => (showSecrets ? api.secrets(projectId) : Promise.resolve([])), projectId);
   const canDelete = !hosted || Boolean(user?.admin);
   // `?tab=` picks a tab only if this account sees it; anything else keeps the first tab.
-  const showIntegrations = can(projectId, "integrations.manage");
+  // settings.manage reaches the tab for the Release gate rules.
+  const showIntegrations = can(projectId, "integrations.manage") || manage;
   const showMembers = hosted && user?.kind === "internal";
   // Sharing through a folder exists on local instances only.
   const showShare = !hosted;

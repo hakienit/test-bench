@@ -24,7 +24,7 @@ import {
   type Outcome,
 } from "@test-bench/ui";
 import { api, errorMessage, HOSTED_RUN_ERRORS, type Result, RUN_ERRORS, type Run, type RunArtifact, type RunEvent, runsApi } from "../api";
-import { testApi } from "../api-testing";
+import { type Gate, testApi } from "../api-testing";
 import { FormDialog } from "../components";
 import { ExportDialog } from "../export-dialog";
 import { RunStatusContext } from "../shell/nav";
@@ -33,6 +33,7 @@ import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { environmentName, needsConfirmation, ProductionConfirm } from "../production-confirm";
 import { Evidence, openTrace, VisualDiffs } from "./run-evidence";
+import { GatePanel, gateBadge } from "./run-gate";
 import { LivePanel } from "./run-live";
 import { RunRecordPanel, StepList } from "./run-record";
 import { href, navigate } from "../router";
@@ -89,8 +90,11 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
   const [failure, setFailure] = useState<string>();
   const [defect, setDefect] = useState<{ caseId: string; title: string; message: string | null } | null>(null);
   const [quarantine, setQuarantine] = useState<string | null>(null);
-  // Bumped after a quarantine so the gate badge reads again.
-  const [gateVersion, setGateVersion] = useState(0);
+  // The gate of a passed or failed run (a rule such as requireEnvironment can fail a passed one); read again after a quarantine or an override.
+  const gated = data?.status === "passed" || data?.status === "failed";
+  const gateState = useResource(() => (gated ? testApi.gate(runId) : Promise.resolve(null)), runId + (gated ? "-gate" : "-none"));
+  // A body without a decision (an older server) shows no gate rather than half of one.
+  const gate = gateState.data?.decision ? gateState.data : null;
   const finishedOnce = useRef(false);
 
   // A run that finishes with failures opens on Errors, as Draft 1 asks.
@@ -158,7 +162,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
   const counts = liveCounts(data);
   return (
     <>
-      <Header run={data} counts={counts} gateVersion={gateVersion} onCancelError={setFailure} onRerun={rerun} />
+      <Header run={data} counts={counts} gate={gate} onCancelError={setFailure} onRerun={rerun} />
       {failure && (
         <ErrorBlock>{failure}</ErrorBlock>
       )}
@@ -223,6 +227,8 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
         </div>
       )}
 
+      {gated && (gate || gateState.loading || !!gateState.error) && <GatePanel runId={runId} projectId={data.projectId} gate={gate} loading={gateState.loading} error={gateState.error} reload={gateState.reload} />}
+
       {view === "overview" &&
         (live ? (
           <div className="grid min-h-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
@@ -256,7 +262,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
 
       <ProductionConfirm environment={confirming} title="Rerun on production?" confirmLabel="Rerun failed" onConfirm={rerunConfirmed} onClose={() => setConfirming(null)} />
       <DefectDialog projectId={data.projectId} runId={runId} item={defect} onClose={() => setDefect(null)} />
-      <QuarantineDialog projectId={data.projectId} caseId={quarantine} onClose={() => setQuarantine(null)} onSaved={() => setGateVersion((value) => value + 1)} />
+      <QuarantineDialog projectId={data.projectId} caseId={quarantine} onClose={() => setQuarantine(null)} onSaved={gateState.reload} />
     </>
   );
 }
@@ -287,13 +293,13 @@ const FINISHED: Record<string, [BadgeTone, string]> = {
 function Header({
   run,
   counts,
-  gateVersion,
+  gate,
   onCancelError,
   onRerun,
 }: {
   run: Run;
   counts: ReturnType<typeof liveCounts>;
-  gateVersion: number;
+  gate: Gate | null;
   onCancelError: (message: string) => void;
   onRerun: () => void;
 }) {
@@ -302,7 +308,6 @@ function Header({
   const mayRun = useMe().can(run.projectId, "runs.start");
   const environments = useResource(() => api.environments(run.projectId), run.projectId);
   const environment = environments.data?.find((env) => env.id === run.environmentId)?.name;
-  const gate = useResource(() => (run.status === "failed" ? testApi.gate(run.id) : Promise.resolve(null)), run.id + run.status + gateVersion);
   const live = run.status === "running" || run.status === "queued";
   const progress = run.progress;
   const total = progress?.total ?? 0;
@@ -336,11 +341,7 @@ function Header({
           )}
           {run.source === "legacy" && <Badge>Imported</Badge>}
           {run.record?.environment && "production" in run.record.environment && run.record.environment.production && <Badge tone="warning">Production</Badge>}
-          {gate.data && run.status === "failed" && (
-            <Badge tone={gate.data.passed ? "success" : "danger"}>
-              {gate.data.passed ? "Gate passes with quarantine" : `Gate: ${gate.data.blockingFailures} blocking`}
-            </Badge>
-          )}
+          {gate && <Badge tone={gateBadge(gate)[0]}>{gateBadge(gate)[1]}</Badge>}
           <span className="text-xs text-fg-muted">
             {[
               live ? (run.startedAt ? "started " + new Date(run.startedAt).toLocaleTimeString() : "not started") : ago(run.createdAt),

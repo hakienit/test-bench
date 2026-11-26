@@ -589,6 +589,31 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE cycle_item_history ADD COLUMN revision INTEGER;
   CREATE TRIGGER cycle_item_history_no_update BEFORE UPDATE ON cycle_item_history BEGIN SELECT RAISE(ABORT, 'history-append-only'); END;
   `,
+  // Release gate (TB-073, ADR 0057): rule versions per project and one override per run, which keeps the evaluation it
+  // overrode. Rows are never updated. No existing row changes.
+  `
+  CREATE TABLE gate_rules (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    rules TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_by TEXT,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, version)
+  );
+  CREATE TABLE gate_overrides (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    rule_version INTEGER NOT NULL,
+    evaluation TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    by_id TEXT,
+    by_name TEXT NOT NULL DEFAULT '',
+    at TEXT NOT NULL
+  );
+  CREATE TRIGGER gate_rules_no_update BEFORE UPDATE ON gate_rules BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  CREATE TRIGGER gate_overrides_no_update BEFORE UPDATE ON gate_overrides BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

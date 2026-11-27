@@ -149,7 +149,7 @@ describe("TB-052 environment settings", () => {
     const calls = stub((path, method) => (path === `/projects/${P}/environments` ? [STAGING, LIVE] : method === "PATCH" ? { ...STAGING, production: true } : undefined));
     mount(<ProjectPage projectId={P} />);
     const table = await screen.findByRole("grid", { name: "Environments" });
-    expect(within(table).getByText("Production", { selector: "span" })).toBeTruthy();
+    expect(await within(table).findByText("Production", { selector: "span" })).toBeTruthy();
     await userEvent.click(await screen.findByRole("button", { name: "Edit environment staging" }));
     const dialog = await screen.findByRole("dialog");
     const production = within(dialog).getByRole("switch", { name: "Production" }) as HTMLInputElement;
@@ -192,7 +192,7 @@ describe("TB-052 external accounts", () => {
     stub((path) => (path === `/projects/${P}/environments` ? [{ id: "e1", name: "staging" }] : undefined));
     mount(<ProjectPage projectId={P} />);
     const table = await screen.findByRole("grid", { name: "Environments" });
-    expect(within(table).getByText("staging")).toBeTruthy();
+    expect(await within(table).findByText("staging")).toBeTruthy();
   });
 
   it("a step without an error key lists cleanly, failed or not", async () => {

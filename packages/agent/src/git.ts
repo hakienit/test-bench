@@ -56,7 +56,7 @@ export async function git(args: string[], cwd: string, extra: Record<string, str
   });
 }
 
-type WorktreeGit = ((args: string[], extra?: Record<string, string>, input?: string) => Promise<string>) & { dir: string };
+type WorktreeGit = ((args: string[], extra?: Record<string, string>, input?: string) => Promise<string>) & { dir: string; path: string };
 
 /**
  * Git for a job's worktree, located through the main repository. The worktree's .git file is
@@ -80,7 +80,7 @@ async function worktreeGit(repository: string, path: string, walk = true): Promi
     // Started in the git directory, which the agent cannot write; git itself then moves into the worktree.
     const run = Object.assign(
       (args: string[], extra?: Record<string, string>, input?: string) => git(["-C", path, "--git-dir=" + dir, "--work-tree=" + path, ...args], dir, extra, input),
-      { dir },
+      { dir, path },
     );
     if (walk) await assertPlainWorktree(run, repository, path, self);
     return run;
@@ -106,18 +106,23 @@ async function assertPlainWorktree(run: WorktreeGit, repository: string, path: s
     const folder = pending.pop()!;
     for (const entry of await readdir(folder, { withFileTypes: true })) {
       const full = join(folder, entry.name);
-      if (entry.name.toLowerCase() === ".git") {
-        // The folder holding it is the nested repository: an ignore rule for ".git" alone must not pass it.
-        if (folder !== path) suspect.push(folder);
-        continue;
-      }
+      // Links first: the .git name rule below would judge a .git link as a nested repository and let it pass where ignored.
       if (entry.isSymbolicLink()) {
+        // A .git link hands git a repository (config, hooks, objects) the agent chose.
+        if (entry.name.toLowerCase() === ".git") throw new GitError("worktree-tampered");
         const target = await realpath(full).catch(() => null);
-        // A dangling link is stored as its text and reads nothing.
-        if (target === null) continue;
+        if (target === null) {
+          // A dangling link is stored as its text and reads nothing; a loop, a denied or an odd target git may still follow.
+          const code = await stat(full).then(() => "", (error: NodeJS.ErrnoException) => error.code);
+          if (code === "ENOENT") continue;
+          throw new GitError("worktree-tampered");
+        }
         if (folder === path && entry.name === "node_modules" && modules && target === modules) continue;
         if ((await stat(full)).isDirectory()) throw new GitError("worktree-tampered");
         if (!target.startsWith(root + sep)) suspect.push(full);
+      } else if (entry.name.toLowerCase() === ".git") {
+        // The folder holding it is the nested repository: an ignore rule for ".git" alone must not pass it.
+        if (folder !== path) suspect.push(folder);
       } else if (entry.isDirectory()) pending.push(full);
     }
   }
@@ -169,7 +174,7 @@ export async function linkModules(repository: string, path: string, reviewed?: s
   const modules = join(repository, "node_modules");
   const target = join(path, "node_modules");
   await unlinkModules(path);
-  await stageAll(run);
+  await stageAll(run, "HEAD");
   const tree = (await run(["write-tree"])).trim();
   if (reviewed && tree !== reviewed) throw new GitError("changed-since-review");
   // The run executes the reviewed files themselves, not worktree bytes that only stage to them (ident, eol, a
@@ -220,15 +225,42 @@ export interface Diff {
   tree?: string;
 }
 
-/** Stages everything except the linked node_modules (projects that do not ignore it would commit the link). */
-async function stageAll(run: WorktreeGit, extra?: Record<string, string>) {
+/** True for a regular file with a second name; a path that does not stat fails closed unless git reported it deleted. */
+const hardLinked = (run: WorktreeGit, name: string, deleted = false) =>
+  lstat(join(run.path, name)).then(
+    (s) => s.isFile() && s.nlink > 1,
+    (error: NodeJS.ErrnoException) => !(deleted && error.code === "ENOENT"),
+  );
+
+/**
+ * Stages everything except the linked node_modules (projects that do not ignore it would commit the link).
+ * A changed file with a second name (a hard link) is refused: add stages the bytes of a file outside the
+ * worktree, and whoever holds the other name can change them after the review. Checked before add, so
+ * refused bytes are never hashed into the object store, and again after it for a file swapped in between;
+ * files unchanged against `base` are never looked at.
+ */
+async function stageAll(run: WorktreeGit, base: string, extra?: Record<string, string>) {
+  // status writes no objects; submodules ignored, else it would start git in a folder the agent controls.
+  const status = await run(["status", "--porcelain=v1", "-z", "-uall", "--no-renames", "--ignore-submodules=all", "--", ".", ":(exclude)node_modules"], extra);
+  const entries = status.split("\0").filter(Boolean);
+  if ((await Promise.all(entries.map((entry) => hardLinked(run, entry.slice(3), entry.slice(0, 2).includes("D"))))).includes(true))
+    throw new GitError("worktree-tampered");
   await run(["add", "-A"], extra);
   await run(["rm", "-r", "--cached", "--ignore-unmatch", "-q", "--", "node_modules"], extra);
   // A submodule entry the branch did not have points at code nobody can review.
   const links = (await run(["ls-files", "-s"], extra)).split("\n").filter((line) => line.startsWith("160000 "));
-  if (!links.length) return;
-  const known = new Set((await run(["ls-tree", "-r", "HEAD"])).split("\n").filter((line) => line.startsWith("160000 ")).map((line) => line.split("\t")[1]));
-  if (links.some((line) => !known.has(line.split("\t")[1]))) throw new GitError("worktree-tampered");
+  if (links.length) {
+    const known = new Set((await run(["ls-tree", "-r", "HEAD"])).split("\n").filter((line) => line.startsWith("160000 ")).map((line) => line.split("\t")[1]));
+    if (links.some((line) => !known.has(line.split("\t")[1]))) throw new GitError("worktree-tampered");
+  }
+  const changed = async (exclude: string[]) =>
+    (await run(["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z", "--end-of-options", base, "--", ".", ...exclude], extra)).split("\0").filter(Boolean);
+  const staged = await changed([]);
+  const shown = new Set(await changed(EXCLUDE));
+  // A staged path the diff hides (a file named node_modules below the root) would be committed unreviewed.
+  if (staged.some((name) => !shown.has(name))) throw new GitError("worktree-tampered");
+  // A path that no longer stats (removed after add, or a name git output could not carry) fails closed.
+  if ((await Promise.all(staged.map((name) => hardLinked(run, name)))).includes(true)) throw new GitError("worktree-tampered");
 }
 
 /**
@@ -245,7 +277,7 @@ export async function worktreeDiff(repository: string, path: string, base: strin
     // index's mtime: git's racy-entry check compares file mtimes with it, so a fresh mtime would hide a file
     // rewritten with the same size in the same second.
     if (!stage) await cp(join(run.dir, "index"), join(scratch, "index"), { preserveTimestamps: true }).catch(() => undefined);
-    await stageAll(run, extra);
+    await stageAll(run, base, extra);
     await assertBaseFilters(run, base, join(scratch, "base"), extra);
     // No textconv: the converters are configured, but the agent's .gitattributes picks the files they read.
     const numstat = await run(["diff", "--cached", "--numstat", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE], extra);
@@ -296,7 +328,7 @@ export async function revertHunks(
   scratchFile: string,
 ): Promise<Diff> {
   const run = await worktreeGit(repository, path);
-  await stageAll(run);
+  await stageAll(run, base);
   // The same hunks the page showed (--text, as in worktreeDiff); the result below checks the filters.
   const patch = await run(["diff", "--cached", "--no-color", "--text", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE]);
   const parts: string[] = [];

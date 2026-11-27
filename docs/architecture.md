@@ -536,7 +536,12 @@ push run without repository hooks. Every git call in a worktree passes `--git-di
 from the main repository and turns off `core.fsmonitor` and hooks, so a `.git` file the agent rewrote is
 never followed: the job fails as `worktree-tampered`, as it does for any link or junction to a folder, for nested
 repositories and file links outside ignored folders, and for a changed `filter`, `working-tree-encoding` or `ident`
-attribute. The verification run executes the reviewed files: the worktree is rewritten from the reviewed tree first. Diffs are shown with `--text`, so an
+attribute, for a changed file that has a second hard link (even one inside the worktree), for a link whose target cannot be
+resolved for any reason but a missing file (a loop, no access), and for a link named `.git` in any case at any depth
+(a file name that is not valid UTF-8 also fails the job, safely, as tampered)
+([ADR 0062](adr/0062-ai-code-jobs-verify-a-fresh-checkout-of-the-reviewed-tree-and-contain-agent-processes-in-a-windows-job-object.md)).
+The hard-link check runs after the changes are staged, so bytes of a file outside the worktree can sit unreferenced
+in the object store; they are never committed or pushed. The verification run executes the reviewed files: the worktree is rewritten from the reviewed tree first. Diffs are shown with `--text`, so an
 agent's `.gitattributes` cannot hide code from review. Commit records exactly the tree that the verification
 run checked; files written later, including by the run itself, are not committed. Details: README, "AI
 workbench".

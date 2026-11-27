@@ -75,13 +75,19 @@ const renderRun = () =>
   );
 const gatePanel = async () => (await screen.findByRole("heading", { name: "Release gate" })).closest("section")!;
 const rowsOf = (table: HTMLElement) => within(table).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("rowheader").concat(within(row).getAllByRole("gridcell")).map((cell) => cell.textContent));
+// The grid renders before its rows: wait for a data row before reading them.
+const gridOf = async (scope: HTMLElement, name: string) => {
+  const grid = await within(scope).findByRole("grid", { name });
+  await waitFor(() => expect(within(grid).getAllByRole("row").length).toBeGreaterThan(1));
+  return grid;
+};
 
 describe("Run page: budget checks in the Release gate table (AC35)", () => {
   it("each budget check shows its name, limit with unit, actual and Met / Not met after the four rules; a null actual reads Not measured; no raw key", async () => {
     stubRun(gateBody());
     renderRun();
     const section = await gatePanel();
-    const checks = await within(section).findByRole("grid", { name: "Gate checks" });
+    const checks = await gridOf(section, "Gate checks");
     expect(within(checks).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Rule", "Limit", "Actual", "Result"]);
     const rows = rowsOf(checks);
     expect(rows.map((row) => row[0])).toEqual(["Blocking failures", "Pass rate", "Flaky passes", "Environment recorded", "LCP", "TBT", "CLS", "Performance score"]);
@@ -99,7 +105,7 @@ describe("Run page: budget checks in the Release gate table (AC35)", () => {
   it("a run with no budget check shows the four rules only, as before", async () => {
     stubRun(gateBody({ passed: true, decision: "passed", checks: FOUR_CHECKS }));
     renderRun();
-    const checks = await within(await gatePanel()).findByRole("grid", { name: "Gate checks" });
+    const checks = await gridOf(await gatePanel(), "Gate checks");
     expect(rowsOf(checks).map((row) => row[0])).toEqual(["Blocking failures", "Pass rate", "Flaky passes", "Environment recorded"]);
   });
 
@@ -112,7 +118,7 @@ describe("Run page: budget checks in the Release gate table (AC35)", () => {
     );
     renderRun();
     const section = await gatePanel();
-    const frozen = await within(section).findByRole("grid", { name: "Checks when overridden" });
+    const frozen = await gridOf(section, "Checks when overridden");
     expect(rowsOf(frozen).slice(4)).toEqual([["LCP", "at most 2500 ms", "3100 ms", "Not met"], ["Performance score", "at least 90", "Not measured", "Not met"]]);
     for (const key of RAW_KEYS) expect(section.textContent, key).not.toContain(key);
   });
@@ -312,7 +318,7 @@ describe("Integrations tab: the rules form and the budgets (AC39)", () => {
     const section = await releaseGate();
     expect(await within(section).findByText("Rules version 2")).toBeTruthy();
     for (const text of ["LCP at most: 2500 ms", "TBT at most: not checked", "CLS at most: 0.1", "Performance score at least: not checked"]) expect(section.textContent, text).toContain(text);
-    const versions = await within(section).findByRole("grid", { name: "Gate rule versions" });
+    const versions = await gridOf(section, "Gate rule versions");
     const rows = rowsOf(versions);
     expect(rows[0]![3]).toContain("LCP at most 2500 ms");
     expect(rows[0]![3]).toContain("CLS at most 0.1");

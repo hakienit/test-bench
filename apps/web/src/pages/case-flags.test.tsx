@@ -95,7 +95,7 @@ describe("the Requirements tab", () => {
     stub({ requirements: [REQUIREMENT, { ...REQUIREMENT, id: "r2", key: "FR-2", title: "Unlock", removedAt: "2026-05-03T09:00:00Z" }] });
     mountCases("tab=requirements&requirement=FR-1");
     const table = await screen.findByRole("grid", { name: "Requirements", hidden: true });
-    expect(within(table).getByText("Changed in v3")).toBeTruthy();
+    expect(await within(table).findByText("Changed in v3")).toBeTruthy();
     expect(within(table).getByText("Removed from document")).toBeTruthy();
     expect(await screen.findByText("The account locks after three failed attempts.")).toBeTruthy();
     expect(screen.getByText("The account locks after five failed attempts.")).toBeTruthy();

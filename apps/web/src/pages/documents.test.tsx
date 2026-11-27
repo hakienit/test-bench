@@ -88,7 +88,8 @@ describe("document intake screen", () => {
     stubServer({ documents: () => reply(200, [{ id: "d1", projectId: P, name: "frd.pdf", format: "pdf", size: 3072, sha256: "x", prefix: "FRD", requirementCount: 14, version: 2, toReview: 0, createdAt: "2026-05-01T09:00:00Z", updatedAt: "2026-05-01T09:00:00Z" }]) });
     mount();
     const table = await screen.findByRole("grid", { name: "Loaded documents" });
-    expect(within(table).getByText("frd.pdf")).toBeTruthy();
+    // The grid renders before its rows: wait for the row, not just the table.
+    expect(await within(table).findByText("frd.pdf")).toBeTruthy();
     expect(within(table).getByText("14").className).toContain("tabular-nums");
     expect(within(table).getByText("2").className, "the version").toContain("tabular-nums");
     // The per-document picker has its own name, so the plain "Document to load" picker stays the only one with that name.

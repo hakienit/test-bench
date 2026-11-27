@@ -97,6 +97,12 @@ const renderRun = () =>
   );
 const panel = async () => (await screen.findByRole("heading", { name: "Release gate" })).closest("section")!;
 const rowsOf = (table: HTMLElement) => within(table).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("rowheader").concat(within(row).getAllByRole("gridcell")).map((cell) => cell.textContent));
+// The grid renders before its rows: wait for a data row before reading them.
+const gridOf = async (scope: HTMLElement, name: string) => {
+  const grid = await within(scope).findByRole("grid", { name });
+  await waitFor(() => expect(within(grid).getAllByRole("row").length).toBeGreaterThan(1));
+  return grid;
+};
 
 describe("Run page: Release gate panel", () => {
   it("AC11: shows each check with its rule, limit, actual and result, the rules version and the decision badge", async () => {
@@ -106,7 +112,7 @@ describe("Run page: Release gate panel", () => {
     expect(await screen.findByText("Gate: 2 blocking")).toBeTruthy();
     expect(within(section).getByText("Decision: failed")).toBeTruthy();
     expect(section.textContent).toContain("Rules version 3");
-    const checks = await within(section).findByRole("grid", { name: "Gate checks" });
+    const checks = await gridOf(section, "Gate checks");
     const names = within(checks).getAllByRole("columnheader").map((cell) => cell.textContent);
     expect(names).toEqual(["Rule", "Limit", "Actual", "Result"]);
     const rows = rowsOf(checks);
@@ -322,7 +328,7 @@ describe("Integrations tab: Release gate panel", () => {
     const section = await gatePanel();
     expect(await within(section).findByText("Rules version 2")).toBeTruthy();
     for (const text of ["Blocking failures allowed: 2", "Lowest pass rate: 95%", "Flaky passes allowed: not checked", "Environment must be recorded: yes"]) expect(section.textContent).toContain(text);
-    const versions = await within(section).findByRole("grid", { name: "Gate rule versions" });
+    const versions = await gridOf(section, "Gate rule versions");
     expect(within(versions).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Version", "Saved by", "When", "Rules", "Note"]);
     const rows = rowsOf(versions);
     expect(rows.map((row) => [row[0], row[1], row[4]])).toEqual([["2", "lena", "Tighter"], ["1", "dana", "Before the release"]]);
@@ -349,7 +355,7 @@ describe("Integrations tab: Release gate panel", () => {
     expect(await within(section).findByText("Rules version 1")).toBeTruthy();
     expect(within(section).queryByRole("button", { name: "Edit rules" })).toBeNull();
     expect(section.textContent).toMatch(/Only people who manage this project's settings can change the rules/);
-    const versions = await within(section).findByRole("grid", { name: "Gate rule versions" });
+    const versions = await gridOf(section, "Gate rule versions");
     expect(rowsOf(versions)[0]![1]).toBe("Not shown");
   });
 
@@ -487,11 +493,11 @@ describe("Integrations tab: rules dialog against the version it opened on", () =
   it("Saved by reads Not recorded on a local instance and Not shown for an external account", async () => {
     stubIntegrations({ history: [VERSION(1, { createdByName: null })] });
     renderIntegrations();
-    expect(rowsOf(await within(await gatePanel()).findByRole("grid", { name: "Gate rule versions" }))[0]![1]).toBe("Not recorded");
+    expect(rowsOf(await gridOf(await gatePanel(), "Gate rule versions"))[0]![1]).toBe("Not recorded");
     cleanup();
     stubIntegrations({ me: hostedMe([]), history: [VERSION(1, { createdByName: null })] });
     renderIntegrations();
-    expect(rowsOf(await within(await gatePanel()).findByRole("grid", { name: "Gate rule versions" }))[0]![1]).toBe("Not shown");
+    expect(rowsOf(await gridOf(await gatePanel(), "Gate rule versions"))[0]![1]).toBe("Not shown");
   });
 });
 

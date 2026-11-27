@@ -121,7 +121,7 @@ describe("the Documents screen: versions", () => {
     const calls = stubServer({ documents: [{ ...DOCUMENT, requirementCount: 5, version: 3, toReview: 2 }] });
     mountDocuments();
     const table = await screen.findByRole("grid", { name: "Loaded documents" });
-    expect(within(table).getByText("frd.docx")).toBeTruthy();
+    expect(await within(table).findByText("frd.docx")).toBeTruthy();
     expect(within(table).getByText(/To review \(2\)/)).toBeTruthy();
     expect(within(table).getByText(/\b3\b/)).toBeTruthy();
     await loadVersion("frd v2.docx");

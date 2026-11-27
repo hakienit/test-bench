@@ -72,6 +72,8 @@ describe("Run page: Performance panel", () => {
     renderRun();
     const section = await panel();
     const table = await within(section).findByRole("grid", { name: URL_A });
+    // The grid renders before its rows: wait for the data rows.
+    await waitFor(() => expect(within(table).getAllByRole("row").length).toBeGreaterThan(2));
     expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
       "Date and environment", "LCP (ms)", "FCP (ms)", "TBT (ms)", "Speed index (ms)", "CLS", "Performance", "Accessibility", "Best practices", "SEO", "Runs", "Previous in this environment", "Drop",
     ]);
@@ -112,6 +114,7 @@ describe("Run page: Performance panel", () => {
     );
     renderRun();
     const table = await within(await panel()).findByRole("grid", { name: URL_A });
+    await waitFor(() => expect(within(table).getAllByRole("row").length).toBeGreaterThan(3));
     const rows = within(table).getAllByRole("row").slice(1) as HTMLElement[];
     const drop = (row: HTMLElement) => cells(row).at(-1)!;
     expect(drop(rows[0]!)).toBe("Drop: Performance −12 points, LCP +34%, CLS +0.08");
@@ -135,6 +138,7 @@ describe("Run page: Performance panel", () => {
     stub(() => reply(body({ urls: [{ url: URL_A, occurrence: 1, rows: [ROW(1, { values: { ...NULLS, lcpMs: 2000, seo: 0 }, previous: NULLS })] }] })));
     renderRun();
     const table = await within(await panel()).findByRole("grid", { name: URL_A });
+    await waitFor(() => expect(within(table).getAllByRole("row").length).toBeGreaterThan(1));
     const row = cells(within(table).getAllByRole("row")[1]!);
     expect(row.slice(1, 11)).toEqual([number(2000), "—", "—", "—", "—", "—", "—", "—", number(0), "3"]);
     expect(row[11]).toContain("FCP —");

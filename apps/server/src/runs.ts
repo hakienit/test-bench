@@ -25,15 +25,17 @@ import {
   runCode,
   type RunOptions,
   runOptions,
+  type RunMetrics,
   type RunRecord,
   saveResults,
+  saveRunMetrics,
   setRunCode,
   setRunRecord,
   transaction,
   updateRunStatus,
   withActor,
 } from "@test-bench/core";
-import { executeRun, type ProgressEvent, readContained, runnerReady } from "@test-bench/runners";
+import { executeRun, type ProgressEvent, readContained, redactor, runnerReady, urlSecretForms } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
 import { listPng, registerRun } from "./artifacts.ts";
 import { HttpError } from "./http.ts";
@@ -647,7 +649,21 @@ export class RunManager {
         if (!known.has(result.caseId)) known.set(result.caseId, caseAtRunStart(this.db, run.projectId, result.caseId, run.startedAt));
         return { ...result, ...known.get(result.caseId)!, steps: result.steps ?? null };
       });
-      saveResults(this.db, runId, results);
+      // Metrics only for a Lighthouse run that ran (TB-077); checked before any secret is read, so other runs read none.
+      let metrics: RunMetrics | null = null;
+      if (suite.kind === "lighthouse" && !none && (outcome.status === "passed" || outcome.status === "failed") && outcome.metrics?.rows.length) {
+        try {
+          metrics = this.redactUrls(suite.projectId, environment?.id ?? null, outcome.metrics);
+        } catch {
+          // Metrics never fail a run: the run is saved without them.
+          process.stderr.write(`runner: metrics-failed ${runId}\n`);
+        }
+      }
+      // One commit for both, so a gate read never sees results without metrics; a metrics failure rolls back only its savepoint.
+      transaction(this.db, () => {
+        saveResults(this.db, runId, results);
+        if (metrics) saveRunMetrics(this.db, runId, suite.id, metrics);
+      });
       // Before the final status, so a hosted list stays empty until the files are registered; never changes the outcome.
       await registerRun({ db: this.db, dataDir: this.dataDir }, runId, outcome, values).catch(() => process.stderr.write(`runner: evidence-failed ${runId}\n`));
       updateRunStatus(this.db, runId, none ? "error" : outcome.status, none ? "no-matching-tests" : outcome.errorCode);
@@ -703,6 +719,23 @@ export class RunManager {
     } finally {
       this.updating = null;
     }
+  }
+
+  /**
+   * The metric URLs with every project- and environment-scope secret value `[redacted]` (ADR 0061, the manual browser's
+   * rule). Each scope is resolved on its own, so a project value the environment overrides is found too; at most two
+   * `secret.resolve` audit rows. The values live only in this call.
+   */
+  private redactUrls(projectId: string, environmentId: string | null, metrics: RunMetrics): RunMetrics {
+    const secrets = this.vault.list(projectId);
+    const values: string[] = [];
+    for (const scope of environmentId ? [null, environmentId] : [null]) {
+      const names = [...new Set(secrets.filter((secret) => secret.environmentId === scope).map((secret) => secret.name))];
+      if (names.length) for (const secret of this.vault.resolve(projectId, scope, names).values()) values.push(secret.value);
+    }
+    const redact = redactor(values.flatMap(urlSecretForms), "[redacted]");
+    values.length = 0;
+    return { truncated: metrics.truncated, rows: metrics.rows.map((row) => ({ ...row, url: redact(row.url) })) };
   }
 
   /** The hosted launcher's socket (`--run-socket`); repository jobs and the presence check go through it. */

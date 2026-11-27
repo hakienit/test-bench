@@ -35,6 +35,7 @@ import { environmentName, needsConfirmation, ProductionConfirm } from "../produc
 import { Evidence, openTrace, VisualDiffs } from "./run-evidence";
 import { GatePanel, gateBadge } from "./run-gate";
 import { LivePanel } from "./run-live";
+import { PerformancePanel } from "./run-performance";
 import { RunRecordPanel, StepList } from "./run-record";
 import { href, navigate } from "../router";
 import { ago, CodeWarnings, duration, runTag, usePolling } from "../run-ui";
@@ -228,6 +229,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
       )}
 
       {gated && (gate || gateState.loading || !!gateState.error) && <GatePanel runId={runId} projectId={data.projectId} gate={gate} loading={gateState.loading} error={gateState.error} reload={gateState.reload} />}
+      {!live && data.suiteKind === "lighthouse" && <PerformancePanel runId={runId} />}
 
       {view === "overview" &&
         (live ? (

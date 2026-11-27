@@ -153,7 +153,7 @@ column stays `local` and new tables do not add it ([ADR 0058](adr/0058-a-hosted-
 | ---- | ------ |
 | Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE) |
-| Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter; v26: `revision_of`), `plan_baselines` and `plan_baseline_items` (v26, append-only), `plan_decisions` (v27, append-only), `cycles`, `cycle_items`, `defects` |
+| Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter; v26: `revision_of`), `plan_baselines` and `plan_baseline_items` (v26, append-only), `plan_decisions` (v27, append-only), `run_metrics` (v28: one row per Lighthouse run and URL), `cycles`, `cycle_items`, `defects` |
 | AI | `agent_jobs`, `agent_events`, `case_proposals` (v21) |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
 | System | `meta` (vault salt, wrapped data key, settings), `audit_log` (v23: `actor_kind`, `actor_id`, `actor_name`, `project_id`; triggers refuse UPDATE and DELETE with `audit-append-only`) |
@@ -266,6 +266,24 @@ container cannot confine itself, `error / confinement-failed`. A run container h
 `TB_RUN_MEMORY` (default 3 GiB, at least 1 GiB) and sized tmpfs (`/tmp` 1 GiB, `/home/node` 256 MiB, `/run` 16 MiB); a
 run that exits non-zero after Docker reports a memory kill ends `error / out-of-memory` with no results
 ([ADR 0015](adr/0015-hosted-run-containers-have-a-memory-limit-and-sized-tmpfs.md)).
+
+### Performance metrics (Lighthouse runs)
+
+After a Lighthouse suite run that ended `passed` or `failed`, the runner reads the reports the project's own
+Lighthouse CI wrote and keeps, per URL, the median LCP, FCP, TBT, speed index, CLS and the four category scores as
+numbers in `run_metrics` ([ADR 0061](adr/0061-lighthouse-metrics-are-stored-per-run-and-url-and-performance-budgets-are-optional-gate-rule-keys.md));
+no report body is stored. The reports are untrusted input: each path must lie inside the project's `.lighthouseci`
+folder and is read through the contained reader (no link, no directory, 20 MB per file, 200 files and 100 MB per
+run, none while the scratch folder is kept or after cancel or timeout); the walk, the reads and the parse run in a
+worker thread with a 256 MB heap limit and a 10 s clock, so a crafted file ends in "no metrics", never a blocked
+server or a failed run (the results and the metrics are saved in one transaction, the metrics in their own
+savepoint). A URL is kept only as http or https text of at most 2,000 characters without credentials or fragment,
+with query values and every project and environment secret value masked; at most 50 URLs per run. `GET
+runs/:id/performance` (`view`) answers the Performance panel of the run page: per URL the last 20 runs, the previous
+value in the same environment (looked up in the suite's newest 500 runs) and a drop mark (a score down more than 10
+points, LCP or TBT worse by more than 20% and by 300 or 100 ms, CLS up more than 0.05). The run detail carries
+`suiteKind` so the panel mounts only for Lighthouse runs. Runs from before v28 and runs of other tools have no
+metrics; deleting a suite removes its metrics and keeps its runs.
 
 ### Repository from GitLab (hosted)
 

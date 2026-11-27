@@ -1520,6 +1520,16 @@ const C3 = "c3c3c3c3c3c3";
 const D4 = "d4d4d4d4d4d4";
 const jobsOf = (id: string) => `/repositories/${id}/git/jobs`;
 const press = (account: string, id: string, kind = "update") => hosted.call(as(account), "POST", jobsOf(id), { kind });
+/**
+ * Update now right after the repository read ready or failed: the state is written before the server frees the repository
+ * (its job slot clears a moment later), so a press in that gap is answered 409 repository-busy. Press again until it is
+ * not that refusal; any other answer, a 202 included, is returned as it came. The busy refusals of AC27 use `press`.
+ */
+const pressFree = (account: string, id: string) =>
+  until("Update now to be accepted, not repository-busy", async () => {
+    const reply = await press(account, id);
+    return !(reply.status === 409 && reply.json?.error === "repository-busy") && reply;
+  });
 const updateJobs = () => fake().jobs("update");
 const opsOf = () => fake().jobs().map((job) => `${job.body!.op}:${String(job.body!.repository).split("/").pop()}`);
 
@@ -1624,7 +1634,7 @@ test("AC25, AC12, AC29 to AC33: every outcome of an update keeps the commit, bra
   for (const [reply, reason] of cases) {
     fake().requests.length = 0;
     fake().script("update", reply);
-    assert.equal((await press("lead.one", id)).status, 202, reason);
+    assert.equal((await pressFree("lead.one", id)).status, 202, reason);
     const failed = await idle(body.name);
     assert.deepEqual([failed.git.state, failed.git.reason], ["failed", reason]);
     assert.deepEqual([failed.git.commit, failed.git.checkedOutBranch, failed.git.updatedAt, failed.git.ready], [A1, "main", row.git.updatedAt, true], reason + ": the last good code stays shown");
@@ -1634,7 +1644,7 @@ test("AC25, AC12, AC29 to AC33: every outcome of an update keeps the commit, bra
   // From failed, with a commit, Update now updates (AC25).
   fake().requests.length = 0;
   fake().script("update", { lines: [resultLine("main", full(B2), false)] });
-  assert.equal((await press("lead.one", id)).status, 202);
+  assert.equal((await pressFree("lead.one", id)).status, 202);
   const done = await idle(body.name);
   assert.deepEqual([done.git.state, done.git.reason, done.git.commit], ["up-to-date", null, B2]);
   assert.equal(updateJobs()[0]!.body!.base, full(A1), "the base is still the last good commit after failures");

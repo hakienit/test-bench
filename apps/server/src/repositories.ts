@@ -247,7 +247,7 @@ async function fetchJob(job: Job, op: "clone" | "update"): Promise<{ reason: str
   let lockfileChanged = false;
   let notes: string[] = [];
   let prune: { before: number; after: number } | null = null;
-  let removed: Promise<void> | undefined;
+  let end: Parameters<typeof updateRepositoryGit>[2] = { state: "failed", reason };
   try {
     const git = getRepositoryGit(job.db, job.repositoryId);
     if (!git) return null;
@@ -292,7 +292,7 @@ async function fetchJob(job: Job, op: "clone" | "update"): Promise<{ reason: str
     lockfileChanged = op === "clone" || result?.lockfileChanged === true;
     if (result) {
       notes = ran.notes;
-      updateRepositoryGit(job.db, job.repositoryId, {
+      end = {
         state: "up-to-date",
         reason: null,
         checkedOutBranch: result.branch,
@@ -301,20 +301,21 @@ async function fetchJob(job: Job, op: "clone" | "update"): Promise<{ reason: str
         output: notes,
         // The install follows in the same slot: the row shows it as waiting from now, never idle in between.
         ...(lockfileChanged ? { dependencies: "waiting" as const, dependenciesReason: null } : {}),
-      });
-    } else updateRepositoryGit(job.db, job.repositoryId, { state: "failed", reason, output: storedOutput(job, ran.lines) });
+      };
+    } else end = { state: "failed", reason, output: storedOutput(job, ran.lines) };
     // Connected without a branch: GitLab's default branch becomes the repository's (agent jobs start from it).
     const checkedOut = result && git.branch === null ? repositoryBranch(result.branch) : null;
     if (checkedOut && checkedOut !== repository.defaultBranch) setDefaultBranch(job.db, job.repositoryId, checkedOut);
   } catch {
-    updateRepositoryGit(job.db, job.repositoryId, { state: "failed", reason });
+    end = { state: "failed", reason };
   } finally {
-    // Awaited after the audit entry: a reader who sees the job's end state also finds its entry.
-    if (scratch && !keepScratch) removed = rm(scratch, { recursive: true, force: true }).catch(() => {});
+    if (scratch && !keepScratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
+  // The end state and its audit entry are written last, with no await after them: once a reader sees the job ended, the
+  // job slot frees in the same turn of the event loop, so "Update now" is never refused repository-busy in between.
+  updateRepositoryGit(job.db, job.repositoryId, end);
   const pruned = prune ? { pruned: true, sizeBefore: prune.before, sizeAfter: prune.after } : { pruned: false };
   auditGit(job.db, op, job.repositoryId, job.user, reason ?? "up-to-date", { ...(op === "update" ? { trigger: job.trigger, runId: job.runId } : {}), ...pruned });
-  await removed;
   return { reason, lockfileChanged: !reason && lockfileChanged, notes: reason ? [] : notes };
 }
 

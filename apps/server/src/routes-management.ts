@@ -50,6 +50,7 @@ import {
   planReadiness,
   recordDecision,
   revisePlan,
+  runPerformance,
   saveGateRules,
   setQuarantine,
   setTracker,
@@ -336,6 +337,8 @@ export const managementRoutes: Route[] = [
   // Release gate (TB-073, ADR 0057): external accounts never see who saved rules or overrode.
   ["GET", new RegExp(`^/api/v1/runs/${RUN}/gate$`), (c, [id]) => gateView(c.db, id!, { external: c.user?.kind === "external" })],
   ["POST", new RegExp(`^/api/v1/runs/${RUN}/gate/override$`), async (c, [id], r) => overrideGate(c.db, id!, await readJson(r)), 201],
+  // Performance panel (TB-077, ADR 0061): numbers and URLs only, no person field, so external accounts get the same body.
+  ["GET", new RegExp(`^/api/v1/runs/${RUN}/performance$`), (c, [id]) => runPerformance(c.db, id!)],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/gate-rules$`), (c, [id]) => gateRules(c.db, id!, { external: c.user?.kind === "external" })],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/gate-rules/history$`), (c, [id]) => gateRuleHistory(c.db, id!, { external: c.user?.kind === "external" })],
   ["PUT", new RegExp(`^/api/v1/projects/${ID}/gate-rules$`), async (c, [id], r) => saveGateRules(c.db, id!, await readJson(r))],

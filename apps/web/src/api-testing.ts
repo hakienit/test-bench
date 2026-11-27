@@ -333,6 +333,54 @@ export interface Gate {
   override: null | { reason: string; byName: string | null; at: string; evaluation: { ruleVersion: number; checks: GateCheck[]; quarantined: string[] } };
 }
 
+/** Lighthouse values of one URL in one run (TB-077): times in ms, CLS with 3 decimals, scores 0-100; null is "not measured", never 0. */
+export interface Metrics {
+  lcpMs: number | null;
+  fcpMs: number | null;
+  tbtMs: number | null;
+  speedIndexMs: number | null;
+  cls: number | null;
+  performance: number | null;
+  accessibility: number | null;
+  bestPractices: number | null;
+  seo: number | null;
+}
+
+/** Scores: points lower. lcpMs and tbtMs: percent worse (null when the previous was 0). cls: the increase. */
+export interface Drop {
+  metric: "performance" | "accessibility" | "bestPractices" | "seo" | "lcpMs" | "tbtMs" | "cls";
+  previous: number;
+  current: number;
+  change: number | null;
+}
+
+export interface PerformanceRow {
+  runId: string;
+  createdAt: string;
+  environmentName: string | null;
+  runs: number;
+  values: Metrics;
+  /** The newest older row of the same suite, environment, URL and occurrence; null when none. */
+  previous: Metrics | null;
+  drops: Drop[];
+}
+
+export interface PerformanceUrl {
+  /** Stored (redacted) URL: text only, never a link. */
+  url: string;
+  /** 1; 2, 3… only when an earlier row of the same run has the same stored URL. */
+  occurrence: number;
+  /** Newest first, at most 20; rows[0] is this run. */
+  rows: PerformanceRow[];
+}
+
+/** `applicable` is false for a run that is not a Lighthouse run: show no panel. */
+export interface Performance {
+  applicable: boolean;
+  truncated: boolean;
+  urls: PerformanceUrl[];
+}
+
 /** Version 0 is the default (nothing saved): `createdAt` and `createdByName` are null; `createdByName` is null for external accounts too. */
 export interface GateRulesVersion {
   version: number;
@@ -458,6 +506,7 @@ export const testApi = {
   gate: (runId: string) => request<Gate>("GET", `/runs/${runId}/gate`),
   /** 201; refused with 409 run-not-finished, gate-passed, already-overridden or gate-changed. */
   overrideGate: (runId: string, reason: string, fingerprint: string) => request<Gate>("POST", `/runs/${runId}/gate/override`, { reason, fingerprint }),
+  performance: (runId: string) => request<Performance>("GET", `/runs/${runId}/performance`),
   gateRules: (projectId: string) => request<GateRulesVersion>("GET", `/projects/${projectId}/gate-rules`),
   gateRuleHistory: (projectId: string) => request<GateRulesVersion[]>("GET", `/projects/${projectId}/gate-rules/history`),
   /** `baseVersion` is the version the form was read from; a newer one answers 409 version-changed. */

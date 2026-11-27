@@ -161,6 +161,11 @@ or later; on Windows use Command Prompt, because PowerShell may block `npm`). Bo
 installed on the computer. Production environments are allowed: the tests only open pages, and starting them still
 asks for confirmation.
 
+A Lighthouse suite run also stores the numbers it measured (LCP, FCP, TBT, speed index, CLS and the four category
+scores, a median per URL when it ran several times). The run page shows them in a **Performance** panel with the
+last 20 runs of the same environment and marks a drop. Reports are read from the project's `.lighthouseci` folder
+only; an unreadable or oversized report gives no numbers, never a failed run.
+
 A release is a **plan** (Manual QC → Plans): choose its cases (keys and folders), one environment, start and end
 day and the gate rule version that counts as its exit criteria. **Freeze baseline** records the case versions
 once; its cycles then test exactly those versions, and a later change to a case is shown as "Not the baseline

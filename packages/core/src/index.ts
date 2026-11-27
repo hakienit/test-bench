@@ -18,6 +18,7 @@ export * from "./plans.ts";
 export * from "./cycles.ts";
 export * from "./quality.ts";
 export * from "./gate.ts";
+export * from "./metrics.ts";
 export * from "./releases.ts";
 export * from "./agent-jobs.ts";
 export * from "./dashboard.ts";

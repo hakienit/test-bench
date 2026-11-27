@@ -140,6 +140,8 @@ const EXPECTED: Record<string, string> = {
   "PUT projects/:id/gate-rules": "settings.manage",
   "POST runs/RUN/gate/override": "quarantine.manage",
   "GET runs/RUN/gate": "view",
+  // TB-077 AC24: the Performance panel read is `view`, like the gate read next to it.
+  "GET runs/RUN/performance": "view",
   // TB-075 AC61: editing plan fields follows manual.execute, like creating and deleting a plan; reading one plan stays `view`.
   "PATCH plans/:id": "manual.execute",
   "GET plans/:id": "view",
@@ -248,6 +250,15 @@ test("TB-075c AC61: the decision route needs quarantine.manage and nothing weake
   assert.equal(needOf("POST", `plans/${id}/decision/extra`), "admin");
   assert.equal(needOf("POST", `cycles/${id}/decision`), "admin", "the rule is for plans only");
   assert.notEqual(needOf("POST", `plans/${id}/decision`), "manual.execute", "a Member (manual.execute) does not decide");
+});
+
+test("TB-077 AC24, AC24a: the performance read needs `view` and nothing weaker; no other method opens it; the run reads keep their rules", () => {
+  const run = "RUN-20261021T000000Z-ABCDEF12";
+  assert.equal(needOf("GET", `runs/${run}/performance`), "view");
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `runs/${run}/performance`), "admin", method + " performance");
+  assert.equal(needOf("GET", `runs/${run}/performance/extra`), "admin");
+  for (const tail of ["", "/results", "/events", "/compare", "/gate", "/report"]) assert.equal(needOf("GET", `runs/${run}${tail}`), "view", "GET runs/RUN" + tail);
+  assert.equal(needOf("POST", `runs/${run}/cancel`), "runs.start");
 });
 
 test("TB-074 AC39: the starter-tests route has its own rule, open to every account (the handler answers 404 on hosted); other methods and paths fall to admin-only", () => {

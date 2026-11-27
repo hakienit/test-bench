@@ -145,7 +145,7 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   // Everything else a member reads
   ["GET", new RegExp(`^${P}(/[a-z-]+(/[a-z-]+)?)?$`), "view"],
   ["GET", new RegExp(`^(environments|suites|cases|requirements|plans|cycles|defects)/${ID}(/[a-z]+)?$`), "view"],
-  ["GET", new RegExp(`^runs/${RUN}(/(results|events|compare|gate|report))?$`), "view"],
+  ["GET", new RegExp(`^runs/${RUN}(/(results|events|compare|gate|report|performance))?$`), "view"],
 ];
 
 // The table that tells which project a resource belongs to, by the first path segment.

@@ -383,6 +383,8 @@ export interface Run {
   id: string;
   projectId: string;
   suiteId: string | null;
+  /** The suite's kind; null when the suite is gone. Only a Lighthouse run gets the Performance panel. */
+  suiteKind?: SuiteKind | null;
   label: string;
   target: string;
   environmentId: string | null;

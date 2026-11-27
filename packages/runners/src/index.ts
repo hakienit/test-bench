@@ -11,6 +11,7 @@ export {
   writeRunEnv,
 } from "./confined.ts";
 export { openContained, readContained } from "./contained.ts";
+export { lighthouseMetrics, metricUrl, readLighthouseMetrics, reportMetrics, urlSecretForms } from "./lighthouse.ts";
 export { type ProcessResult, runProcess } from "./process.ts";
 export { redactor, redactQuery } from "./redact.ts";
 export {

@@ -669,6 +669,30 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE TRIGGER plan_decisions_no_update BEFORE UPDATE ON plan_decisions BEGIN SELECT RAISE(ABORT, 'append-only'); END;
   `,
+  // Performance metrics (TB-077, ADR 0061): one row per Lighthouse run and URL (manifest place) with the median of its
+  // reports. The run's, the suite's or the project's deletion removes them (a suite's deletion keeps its runs). No existing
+  // row changes.
+  `
+  CREATE TABLE run_metrics (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    suite_id TEXT NOT NULL REFERENCES suites(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    report_count INTEGER NOT NULL,
+    lcp_ms INTEGER,
+    fcp_ms INTEGER,
+    tbt_ms INTEGER,
+    speed_index_ms INTEGER,
+    cls REAL,
+    performance INTEGER,
+    accessibility INTEGER,
+    best_practices INTEGER,
+    seo INTEGER,
+    truncated INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (run_id, seq)
+  );
+  CREATE INDEX run_metrics_suite ON run_metrics (suite_id, url);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

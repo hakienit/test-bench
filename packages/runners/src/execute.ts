@@ -2,11 +2,12 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { safeEnvironment, textArtifact } from "@test-bench/core";
+import { type RunMetrics, safeEnvironment, textArtifact } from "@test-bench/core";
 import { runConfined, unlockTree, writeRunEnv } from "./confined.ts";
 import { readContained } from "./contained.ts";
 import { MAX_REPORT_BYTES } from "./junit.ts";
 import { jpegFrame } from "./frame.ts";
+import { lighthouseMetrics } from "./lighthouse.ts";
 import { type ProcessResult, runProcess } from "./process.ts";
 import { redactor } from "./redact.ts";
 import { CASE_ID, type CaseResult, parseCtrf, parseLighthouseManifest, type ProgressEvent, sanitizeEvent } from "./results.ts";
@@ -56,6 +57,8 @@ export interface RunOutcome {
   logs: { stdout: string; stderr: string };
   /** False when the run container was not confirmed gone: nothing in its folders may be read or deleted then. */
   artifactsReadable: boolean;
+  /** Lighthouse only (TB-077): per-URL medians of the run's reports; null when nothing could be read. Absent for other kinds. */
+  metrics?: RunMetrics | null;
 }
 
 const PREFIX = "TEST_BENCH_PROGRESS:";
@@ -187,6 +190,7 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
   const redact = redactor(spec.secrets.map((secret) => secret.value));
   const ctrfPath = join(spec.scratchDir, "report.ctrf.json");
   let keepScratch = false;
+  let metrics: RunMetrics | null = null;
   try {
     // A confined run gets PATH, HOME and TMPDIR from its container, never the server's.
     const env: Record<string, string> = {
@@ -253,6 +257,7 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
       ...outcome,
       logs: { stdout: log("stdout"), stderr: log("stderr") },
       artifactsReadable: !keepScratch,
+      ...(spec.kind === "lighthouse" ? { metrics } : {}),
     });
     let result: ProcessResult;
     if (spec.confinement) {
@@ -286,8 +291,12 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
     } else if (spec.kind === "lighthouse") {
       const manifest = join(spec.cwd, ".lighthouseci", "manifest.json");
       const fresh = await stat(manifest).then((s) => s.mtimeMs >= started, () => false);
-      const raw = fresh ? await read(manifest, spec.confinement?.repository ?? spec.cwd) : null;
-      if (raw) results = parseLighthouseManifest(JSON.parse(raw), result.exitCode === 0);
+      const root = spec.confinement?.repository ?? spec.cwd;
+      const raw = fresh ? await read(manifest, root) : null;
+      const parsed: unknown = raw ? JSON.parse(raw) : null;
+      if (raw) results = parseLighthouseManifest(parsed, result.exitCode === 0);
+      // Metrics never fail a run (TB-077): read in a worker, any failure is "no metrics"; a cut-short run has none.
+      if (raw && !result.cancelled && !result.timedOut && !result.outputLimited) metrics = await lighthouseMetrics(raw, { cwd: spec.cwd, root });
     } else {
       const raw = await read(ctrfPath, spec.scratchDir);
       if (raw) results = parseCtrf(redactStrings(JSON.parse(redact(raw)), redact));

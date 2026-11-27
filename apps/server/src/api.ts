@@ -8,6 +8,7 @@ import {
   flakyCases,
   getRun,
   getSuite,
+  suiteKind,
   InputError,
   listEvents,
   listResults,
@@ -444,13 +445,18 @@ export const routes: Route[] = [
   [
     "GET",
     new RegExp(`^/api/v1/runs/${RUN}$`),
-    (c, [id]) => ({
-      ...withCode(c, [getRun(c.db, id!)])[0]!,
-      progress: c.runs.progress(id!),
-      queuePosition: c.runs.queued().indexOf(id!),
-      // Step titles are the tests' raw tool calls: internal only, as the frame (ADR 0045).
-      ...(c.user?.kind === "external" ? {} : { live: c.runs.live(id!) }),
-    }),
+    (c, [id]) => {
+      const run = getRun(c.db, id!);
+      return {
+        ...withCode(c, [run])[0]!,
+        // TB-077: the run page shows the Performance panel for "lighthouse" only.
+        suiteKind: suiteKind(c.db, run),
+        progress: c.runs.progress(id!),
+        queuePosition: c.runs.queued().indexOf(id!),
+        // Step titles are the tests' raw tool calls: internal only, as the frame (ADR 0045).
+        ...(c.user?.kind === "external" ? {} : { live: c.runs.live(id!) }),
+      };
+    },
   ],
   [
     "GET",

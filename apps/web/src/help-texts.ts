@@ -75,6 +75,7 @@ export const HELP_TEXTS = {
   "integrations.gate.requireEnvironment": "Fails the gate for a run that does not record which environment it ran on, such as an upload without an environment name.",
   "integrations.gate.note": "Optional. Why the rules changed. It is listed with this version.",
   "run.gate": "The release check of this finished run, against the project's current gate rules. It can change when rules or quarantines change. An override keeps the checks as they were.",
+  "run.performance": "Per URL: this run's median beside the suite's last 20 runs. A drop is worse than the run before in the same environment: a score over 10 points lower, LCP over 20% and 300 ms slower, TBT over 20% and 100 ms slower, or CLS over 0.05 higher.",
   "run.gate.reason": "Why a failed gate is accepted anyway. It is kept with your name and the checks as they are now, and shows in the release readiness report. It cannot be changed or removed.",
   "integrations.tracker.kind": "Which issue service to use. Pick the one your team files bugs in.",
   "integrations.tracker.baseUrl": "The web address of your GitLab or Jira site, as you open it in a browser.",

@@ -66,7 +66,10 @@ test("cases, requirements, a keyboard-driven manual cycle and an ingested run wi
   // L01 has two steps: P records each one; the last step saves the case and moves on.
   const list = page.getByRole("list", { name: "Cases in this cycle" });
   // g then s opens Settings; the s must not also record Skip on the open case (once the page has re-rendered).
+  // The runner takes keys only once its list is there, and the mark is shown (and the leave guard set) a render after the key.
+  await expect(list.getByRole("button").first()).toContainText("current");
   await page.locator("body").press("p");
+  await expect(list.getByRole("button").first()).toContainText("unsaved");
   // Step 1 of 2 is marked but not saved yet, so leaving asks first (TB-051 AC23); this test leaves on purpose.
   page.once("dialog", (dialog) => void dialog.accept());
   await page.locator("body").press("g");
@@ -79,6 +82,9 @@ test("cases, requirements, a keyboard-driven manual cycle and an ingested run wi
   await page.locator("body").press("p");
   await page.locator("body").press("p");
   await expect(list.getByRole("button").first()).toContainText("pass");
+  // The second mark shows as a draft at once; F belongs to the next case only after L01 is saved and the runner has moved on.
+  await expect(list.getByRole("button").first()).not.toContainText("unsaved");
+  await expect(list.getByRole("button").nth(1)).toContainText("current");
   // TB-051: F on the last step waits in its Actual box; Esc leaves the box and saves the case.
   await page.locator("body").press("f");
   await page.keyboard.press("Escape");

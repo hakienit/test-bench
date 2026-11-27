@@ -117,14 +117,14 @@ test.describe("local mode", () => {
     await openRunner(page, "", seeded, "CH01");
     const id = await caseId(call, seeded.cycle, "CH01");
     await evidence(page, "CH01").locator('input[type="file"]').setInputFiles([file("spec.pdf", PDF, "application/pdf"), file("notes.txt", Buffer.from("tester notes"), "text/plain")]);
-    await expect(evidence(page, "CH01").getByText("spec.pdf")).toBeVisible();
-    await expect(evidence(page, "CH01").getByText("notes.txt")).toBeVisible();
+    await expect(evidence(page, "CH01").getByText("spec.pdf", { exact: true })).toBeVisible();
+    await expect(evidence(page, "CH01").getByText("notes.txt", { exact: true })).toBeVisible();
     // The two uploads run side by side, so their order in the list is not fixed.
     await expect.poll(async () => (await listOf(call, seeded.cycle, id)).map((item) => [item.kind, item.name, item.step]).sort(), { timeout: 10_000, message: "both files stored on step 1" }).toEqual([["file", "notes.txt", 1], ["file", "spec.pdf", 1]]);
 
     await evidence(page, "CH01").getByRole("radio", { name: "Whole case" }).check();
     await evidence(page, "CH01").locator('input[type="file"]').setInputFiles(file("whole.txt", Buffer.from("for the whole case"), "text/plain"));
-    await expect(evidence(page, "CH01").getByText("whole.txt")).toBeVisible();
+    await expect(evidence(page, "CH01").getByText("whole.txt", { exact: true })).toBeVisible();
     await expect.poll(async () => (await listOf(call, seeded.cycle, id)).map((item) => [item.name, item.step]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))), { timeout: 10_000, message: "the case-level file is stored with no step" }).toEqual([["notes.txt", 1], ["spec.pdf", 1], ["whole.txt", null]]);
     expect((await listOf(call, seeded.cycle, id)).at(-1)!.name, "and listed last").toBe("whole.txt");
   });

@@ -102,6 +102,7 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["DELETE", new RegExp(`^(plans|cycles)/${ID}$`), "manual.execute"],
   ["PATCH", new RegExp(`^plans/${ID}$`), "manual.execute"], // TB-075: plan fields
   ["POST", new RegExp(`^plans/${ID}/(baseline|revisions)$`), "manual.execute"], // TB-075: freeze a baseline, create a revision
+  ["POST", new RegExp(`^plans/${ID}/decision$`), "quarantine.manage"], // TB-075: the go/no-go record, like a gate override
   ["POST", new RegExp(`^cycles/${ID}/(results|close)$`), "manual.execute"],
   ["GET", new RegExp(`^cycles/${ID}/items/${ID}/artifacts$`), "view-internal"], // an item's evidence list (TB-051c), not the "view" item rule below
   ["GET", new RegExp(`^cycles/${ID}/items/${ID}$`), "view"],

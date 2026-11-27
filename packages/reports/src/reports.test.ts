@@ -3,9 +3,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { facts, findBrowser, htmlToPdf, REPORT_FORMATS, REPORT_KINDS, REPORT_STYLES, type ReportData, renderDocx, renderHtml, REPORT_HEAD, ReportError, reportSheets, workbook } from "./index.ts";
-import { SAMPLE_REPORT } from "./sample.ts";
+import { SAMPLE_PLAN, SAMPLE_REPORT } from "./sample.ts";
 
 const EMPTY: ReportData = {
   project: "Empty",
@@ -227,6 +228,7 @@ const FROZEN: GateChecks = [
 ];
 const gateData = (over: Partial<NonNullable<ReportData["gates"]>[number]> = {}): ReportData => ({
   ...SAMPLE_REPORT,
+  plan: undefined, // TB-075c: the sample now carries a plan; these tests are about the gate section alone
   gates: [
     { suite: "UI suite", runId: "RUN-20261120T100000Z-AB12CD34", ruleVersion: 7, decision: "overridden", checks: LIVE, override: { reason: GATE_REASON, byName: "Dana Lead", at: "2026-11-20T11:00:00Z", ruleVersion: 6, checks: FROZEN }, ...over },
     { suite: "API suite", runId: "RUN-20261120T100100Z-EF56AB78", ruleVersion: 7, decision: "passed", checks: FROZEN.map((check) => ({ ...check, met: true })), override: null },
@@ -298,8 +300,8 @@ test("TB-073 AC10: the Word report holds the same gate section, with the reason 
 });
 
 test("TB-073 AC10: without gates in the data (older callers, other kinds) no layout prints a gate section", async () => {
-  for (const style of REPORT_STYLES) assert.doesNotMatch(plain(renderHtml("gate", style, SAMPLE_REPORT)), /No gate was overridden|Checks overridden/, style);
-  assert.doesNotMatch(unzip(await renderDocx("gate", SAMPLE_REPORT), "word/document.xml"), /Release gate|No gate was overridden/);
+  for (const style of REPORT_STYLES) assert.doesNotMatch(plain(renderHtml("gate", style, { ...SAMPLE_REPORT, plan: undefined })), /No gate was overridden|Checks overridden/, style);
+  assert.doesNotMatch(unzip(await renderDocx("gate", { ...SAMPLE_REPORT, plan: undefined }), "word/document.xml"), /Release gate|No gate was overridden/);
 });
 
 test("TB-073 AC10: the PDF of a release readiness report with an override and a hostile reason prints", async (t) => {
@@ -368,4 +370,174 @@ test("TB-073: the release verdict follows the gate decision: an overridden or pa
   // A suite whose latest run has no gate row (not in the period) is not blocked by another run's gate.
   const other = { ...data("failed"), gates: [{ ...data("failed").gates![0]!, runId: "RUN-OTHER" }] };
   assert.equal(facts(other).blocking.length, 0);
+});
+
+// TB-075c AC65: with no plan chosen the release readiness report is byte for byte what TB-073 printed. The fixture is fixed (no
+// sample data, no clock) and the hashes were taken from the renderers before the plan section existed.
+const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+const NO_PLAN: ReportData = { ...EMPTY, plan: undefined, gates: gateData().gates, runs: [], generatedAt: "2026-11-27 09:00" };
+const NO_PLAN_HASH = {
+  "executive/html": "cf6dae58275a13ff42e761c892fbe6adcf1411d5a2dbc5bc1490e5fe98fc2583",
+  "formal/html": "0048f0c23b86aa5f64fd21a5dde7a90af48e882309205b44f49fab329c8f861b",
+  "analysis/html": "76ef7f17513e83794aac070b28cb787efd0829e4580299322591569f950da4e5",
+  "formal/print": "0048f0c23b86aa5f64fd21a5dde7a90af48e882309205b44f49fab329c8f861b",
+  docx: "298b0ed923a7f3b7198eb86e69bf09d6a7334e8489eef524d4b10738c351da99",
+};
+
+test("TB-075c AC65: the release readiness report without a plan is identical to the TB-073 report in every layout, print and Word", async () => {
+  const got: Record<string, string> = {};
+  for (const style of REPORT_STYLES) got[style + "/html"] = sha(renderHtml("gate", style, NO_PLAN));
+  got["formal/print"] = sha(renderHtml("gate", "formal", NO_PLAN, { print: true }));
+  got.docx = sha(unzip(await renderDocx("gate", NO_PLAN), "word/document.xml"));
+  assert.deepEqual(got, NO_PLAN_HASH);
+  // No plan section text leaks into a report without a plan, even with the key present and empty.
+  for (const style of REPORT_STYLES) assert.doesNotMatch(plain(renderHtml("gate", style, NO_PLAN)), /No decision recorded|Exit rule version|frozen/i, style);
+});
+
+// TB-075c AC62 to AC64 and AC67: the release readiness report for a chosen plan prints the plan, its baseline and, once decided, the
+// frozen record (not the live gate), in every layout and in Word. Texts a person wrote are escaped; an external account reads no name.
+const PLAN_REASON = 'Ship it <script>alert(1)</script> & "quoted" reason';
+const FROZEN_FAILED: GateChecks = [
+  { rule: "maxFailed", limit: 0, actual: 3, met: false },
+  { rule: "minPassRate", limit: null, actual: 85, met: true },
+  { rule: "maxFlaky", limit: null, actual: 0, met: true },
+  { rule: "requireEnvironment", limit: false, actual: "Staging", met: true },
+];
+type PlanData = NonNullable<ReportData["plan"]>;
+const planOf = (over: Partial<PlanData> = {}, decision: Partial<NonNullable<PlanData["decision"]>> | null = {}): PlanData => ({
+  name: "Spring release",
+  environment: "Staging",
+  startDate: "2026-12-01",
+  endDate: "2026-12-14",
+  ruleVersion: 2,
+  currentRuleVersion: 4,
+  baseline: { count: 3, items: [{ key: "KEY-ONE", version: 1 }, { key: "KEY-TWO", version: 4 }, { key: "KEY-THREE", version: 2 }] },
+  decision:
+    decision === null
+      ? null
+      : {
+          decision: "go",
+          at: "2026-12-10T09:30:00Z",
+          byName: "Pat Releaser",
+          reason: PLAN_REASON,
+          gatePassed: false,
+          evaluations: [{ suite: "FROZEN-SUITE", runId: "RUN-20261210T090000Z-AAAA1111", ruleVersion: 2, decision: "failed", checks: FROZEN_FAILED, override: null }],
+          noRun: ["NORUN-SUITE"],
+          cycles: [{ name: "FROZEN-CYCLE", status: "closed", counts: { passed: 7, failed: 2, blocked: 1, skipped: 0, untested: 5 } }],
+          ...decision,
+        },
+  ...over,
+});
+// The live gate says the opposite of the frozen one: the report must print the frozen record under the plan.
+const planReport = (plan?: ReportData["plan"]): ReportData => ({
+  ...EMPTY,
+  generatedAt: "2026-12-11 09:00",
+  gates: [{ suite: "LIVE-SUITE", runId: "RUN-20261211T080000Z-BBBB2222", ruleVersion: 4, decision: "passed", checks: FROZEN.map((check) => ({ ...check, met: true })), override: null }],
+  plan,
+});
+
+test("TB-075c AC62: a report for a frozen plan prints the plan name, environment, dates, exit rule version, the baseline's case count and a table of case key and frozen version, in every layout", () => {
+  for (const style of REPORT_STYLES) {
+    const text = plain(renderHtml("gate", style, planReport(planOf({}, null))));
+    for (const word of ["Spring release", "Staging", "2026-12-01", "2026-12-14", "v2", "KEY-ONE", "KEY-TWO", "KEY-THREE"]) assert.ok(text.includes(word), `${style}: ${word}`);
+    assert.match(text, /3 cases/, style + ": the baseline's case count");
+    assert.match(text, /KEY-TWO\s+v?4\b/, style + ": a key and its frozen version");
+    assert.match(text, /project at v4/, style + ": the project's current version when it differs");
+  }
+});
+
+test("TB-075c AC63: a report for a decided plan prints decision, time, person, reason, the frozen evaluations (not the live ones) and the frozen cycle totals, in every layout and in Word", async () => {
+  const data = planReport(planOf());
+  for (const style of REPORT_STYLES)
+    for (const print of [false, true]) {
+      const html = renderHtml("gate", style, data, { print });
+      const text = plain(html);
+      const where = `${style}/${print}`;
+      assert.match(text, /Go despite a failed gate/, where + ": a go on a failed gate never reads as passed");
+      for (const word of ["2026-12-10", "Pat Releaser", PLAN_REASON, "FROZEN-SUITE", "RUN-20261210T090000Z-AAAA1111", "Not met", "NORUN-SUITE", "FROZEN-CYCLE", "closed"]) assert.ok(text.includes(word), `${where}: ${word}`);
+      assert.ok(!html.includes("<script>alert(1)</script>"), where + ": the reason is escaped");
+      assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), where);
+      // The frozen cycle counts, in the order passed, failed, blocked, skipped, not run.
+      assert.match(text, /FROZEN-CYCLE\s+closed\s+7\s+2\s+1\s+0\s+5/, where);
+      // The live gate stays as it was (the date-range section), and the frozen record is a separate listing: both suites are there.
+      assert.ok(text.includes("LIVE-SUITE"), where + ": the live gate section is kept");
+    }
+  const xml = unzip(await renderDocx("gate", data), "word/document.xml");
+  assert.doesNotMatch(xml, /<script|<img/);
+  for (const word of ["Spring release", "KEY-TWO", "Pat Releaser", "FROZEN-SUITE", "FROZEN-CYCLE", "Go despite a failed gate", "&lt;script&gt;alert(1)&lt;/script&gt;"]) assert.ok(xml.includes(word), "docx: " + word);
+  // No-go, and a go on a passed gate, read as they are.
+  assert.match(plain(renderHtml("gate", "formal", planReport(planOf({}, { decision: "no-go" })))), /No-go/);
+  const clean = plain(renderHtml("gate", "formal", planReport(planOf({}, { gatePassed: true, noRun: [] }))));
+  assert.doesNotMatch(clean, /Go despite a failed gate/);
+  assert.match(clean, /\bGo\b/);
+});
+
+test("TB-075c AC64: a report for a plan without a decision prints 'No decision recorded' in every layout and in Word, and none of the decision's fields", async () => {
+  const data = planReport(planOf({}, null));
+  for (const style of REPORT_STYLES) {
+    const text = plain(renderHtml("gate", style, data));
+    assert.match(text, /No decision recorded/, style);
+    assert.doesNotMatch(text, /Go despite a failed gate|FROZEN-CYCLE|Pat Releaser/, style);
+  }
+  assert.match(unzip(await renderDocx("gate", data), "word/document.xml"), /No decision recorded/);
+  // A plan that is not frozen says so as well.
+  assert.match(plain(renderHtml("gate", "formal", planReport(planOf({ baseline: null }, null)))), /No decision recorded/);
+});
+
+test("TB-075c AC67: when the data carries no person name (external account), no layout and no Word file prints one; the reason and the frozen evaluations are still there", async () => {
+  const override = { reason: "Override reason kept for readers", byName: null, at: "2026-12-09T09:00:00Z", ruleVersion: 2, checks: FROZEN_FAILED };
+  const data = planReport(planOf({}, { byName: null, evaluations: [{ suite: "FROZEN-SUITE", runId: "RUN-20261210T090000Z-AAAA1111", ruleVersion: 2, decision: "overridden", checks: FROZEN_FAILED, override }] }));
+  for (const style of REPORT_STYLES) {
+    const text = plain(renderHtml("gate", style, data));
+    assert.ok(!text.includes("Pat Releaser") && !text.includes("Dana Lead"), style);
+    assert.ok(text.includes(PLAN_REASON) && text.includes("Override reason kept for readers") && text.includes("FROZEN-SUITE"), style);
+  }
+  const xml = unzip(await renderDocx("gate", data), "word/document.xml");
+  assert.ok(!xml.includes("Pat Releaser") && xml.includes("Override reason kept for readers"));
+});
+
+test("TB-075c AC62: the PDF of a release report for a decided plan with a hostile reason prints", async (t) => {
+  if (!(await findBrowser())) return t.skip("no Chromium-family browser on this computer");
+  const scratch = await mkdtemp(join(tmpdir(), "tb-reports-plan-"));
+  try {
+    const pdf = await htmlToPdf(renderHtml("gate", "formal", planReport(planOf()), { print: true }), scratch);
+    assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("TB-075c AC62: the plan section is a gate-report section only: other kinds with a plan in the data print none", () => {
+  for (const kind of ["summary", "run", "cycle"] as const) assert.doesNotMatch(plain(renderHtml(kind, "formal", { ...SAMPLE_REPORT, plan: planOf() })), /No decision recorded|Exit rule version|FROZEN-SUITE/, kind);
+});
+
+// TB-075c round 2: with a decision the report's hero shows what was recorded and calls the computed verdict a live recommendation;
+// without a decision or a plan the hero is as before (the no-plan goldens above prove the second).
+test("TB-075c: the hero shows the recorded decision (Go, No-go, Go despite a failed gate) and labels the computed verdict 'Live recommendation', in every layout and in Word; a plan without a decision leaves the hero unchanged", async () => {
+  for (const [decision, word] of [[{}, "Go despite a failed gate"], [{ decision: "no-go" as const }, "No-go"], [{ gatePassed: true }, "Go"]] as const) {
+    const data = planReport(planOf({}, decision));
+    for (const style of REPORT_STYLES) {
+      const text = plain(renderHtml("gate", style, data));
+      assert.ok(text.includes("Live recommendation"), `${style} ${word}: the computed verdict is labelled`);
+      assert.ok(text.indexOf(word) > -1 && text.indexOf(word) < text.indexOf("Release plan"), `${style} ${word}: the recorded decision is shown before the plan section`);
+    }
+    const xml = unzip(await renderDocx("gate", data), "word/document.xml");
+    assert.ok(xml.includes("Live recommendation") && xml.includes(word), "docx " + word);
+  }
+  const undecided = planReport(planOf({}, null));
+  for (const style of REPORT_STYLES) assert.doesNotMatch(plain(renderHtml("gate", style, undecided)), /Live recommendation/, style);
+  assert.doesNotMatch(unzip(await renderDocx("gate", undecided), "word/document.xml"), /Live recommendation/);
+  // The same fixture without any plan: no relabel.
+  for (const style of REPORT_STYLES) assert.doesNotMatch(plain(renderHtml("gate", style, planReport(undefined))), /Live recommendation/, style);
+});
+
+test("TB-075c: the Word cover carries 'Decision: …' with what was recorded; an undecided plan and no plan put none on the cover", async () => {
+  for (const [decision, word] of [[{}, "Decision: Go despite a failed gate"], [{ decision: "no-go" as const }, "Decision: No-go"], [{ gatePassed: true }, "Decision: Go"]] as const) {
+    const xml = unzip(await renderDocx("gate", planReport(planOf({}, decision))), "word/document.xml");
+    assert.ok(xml.includes(word), word);
+  }
+  for (const data of [planReport(planOf({}, null)), planReport(undefined)]) assert.doesNotMatch(unzip(await renderDocx("gate", data), "word/document.xml"), /Decision: /);
+  // The sample ships undecided; the decided one is exported on its own.
+  assert.equal(SAMPLE_REPORT.plan?.decision, null);
+  assert.ok(SAMPLE_PLAN.decision);
 });

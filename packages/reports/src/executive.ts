@@ -1,7 +1,7 @@
 // Executive brief: the decision first, then KPI tiles, charts and short lists. For managers and product owners.
 import { type Facts, runParts, VERDICT } from "./facts.ts";
-import { CATEGORY, COLOR, donut, duration, esc, legend, type Part, pctText, stacked, status, strip, sum, table, tag, trend, when } from "./html.ts";
-import { executorText, gateTables, gateText, KIND_TITLES, notExecuted, type ReportData, type ReportKind } from "./model.ts";
+import { CATEGORY, COLOR, donut, duration, esc, legend, type Part, pctText, planHtml, stacked, status, strip, sum, table, tag, trend, when } from "./html.ts";
+import { decisionText, decisionTone, executorText, gateTables, gateText, KIND_TITLES, notExecuted, type ReportData, type ReportKind } from "./model.ts";
 
 export const EXECUTIVE_CSS = `
 .sheet{padding:0;border-radius:14px;overflow:hidden}
@@ -34,7 +34,11 @@ export function executive(kind: ReportKind, d: ReportData, f: Facts) {
     const [tone, word, text] = VERDICT[f.verdict];
     // Only the release gate gives a recommendation; the summary states where testing stands.
     hero =
-      kind === "gate"
+      kind === "gate" && d.plan?.decision
+        ? // A recorded release decision leads; the date-range verdict is computed now, so it says so (TB-075).
+          `<div class="verdict">${d.release ? "Release " + esc(d.release) + " decision" : "Decision"} <b class="${decisionTone(d.plan.decision)}">${esc(decisionText(d.plan.decision))}</b> <span class="muted">${esc(when(d.plan.decision.at))}</span></div>` +
+          ` <div class="verdict">Live recommendation <b class="${tone}">${word}</b> <span class="muted">${esc(text)}</span></div>`
+        : kind === "gate"
         ? `<div class="verdict">${d.release ? "Release " + esc(d.release) : "Recommendation"} <b class="${tone}">${word}</b> <span class="muted">${esc(text)}</span></div>`
         : `<div class="verdict">Pass rate <b class="${f.blocking.length ? "bad" : "ok"}">${esc(pctText(f.passed, f.total))}</b> <span class="muted">${f.done.length} runs · ${f.blocking.length} suite${f.blocking.length === 1 ? "" : "s"} blocked</span></div>`;
     kpis =
@@ -62,6 +66,7 @@ export function executive(kind: ReportKind, d: ReportData, f: Facts) {
       const g = gateTables(d.gates);
       body += card("Release gate", table("", g.checksHead, g.checks, { empty: "No suite has a finished run in the period." }) + table("Overrides", g.overridesHead, g.overrides, { empty: "No gate was overridden." }));
     }
+    if (kind === "gate" && d.plan) body += card("Release plan", planHtml(d.plan));
     body += card(
       "Suites",
       list(

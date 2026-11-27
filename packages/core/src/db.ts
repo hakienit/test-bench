@@ -649,6 +649,26 @@ export const MIGRATIONS: readonly string[] = [
   CREATE TRIGGER plan_baselines_no_update BEFORE UPDATE ON plan_baselines BEGIN SELECT RAISE(ABORT, 'append-only'); END;
   CREATE TRIGGER plan_baseline_items_no_update BEFORE UPDATE ON plan_baseline_items BEGIN SELECT RAISE(ABORT, 'append-only'); END;
   `,
+  // Release decision (TB-075, ADR 0060): one go/no-go per plan with the gate evaluations and cycle totals of that moment
+  // (JSON); never updated. The plan's deletion is refused in code; the project's deletion removes it. The project's rule
+  // version then is kept next to the one used, so a plan pinned to a laxer version shows it.
+  `
+  CREATE TABLE plan_decisions (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    decision TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    rule_version INTEGER NOT NULL,
+    current_rule_version INTEGER NOT NULL,
+    environment_id TEXT NOT NULL,
+    environment_name TEXT NOT NULL,
+    evaluations TEXT NOT NULL,
+    cycles TEXT NOT NULL,
+    by_id TEXT,
+    by_name TEXT NOT NULL DEFAULT '',
+    at TEXT NOT NULL
+  );
+  CREATE TRIGGER plan_decisions_no_update BEFORE UPDATE ON plan_decisions BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

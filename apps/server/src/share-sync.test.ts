@@ -716,6 +716,8 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
       seeded["OLD-01"] = { id: one.id, version: 3 };
       seeded["OLD-02"] = { id: two.id, version: 1 };
       for (const sql of [
+        // TB-075c: the decision table of migration 27.
+        "DROP TABLE IF EXISTS plan_decisions",
         // TB-075: the baseline tables and the revision column of migration 26 (the items refer to the header, so they go first).
         "DROP TABLE IF EXISTS plan_baseline_items", "DROP TABLE IF EXISTS plan_baselines", "ALTER TABLE plans DROP COLUMN revision_of",
         // TB-075: the plan columns of migration 25.

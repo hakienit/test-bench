@@ -99,6 +99,9 @@ function ProjectCycles({ projectId }: { projectId: string }) {
   const environments = useResource(() => api.environments(projectId), projectId);
   const cases = useResource(() => testApi.cases(projectId), projectId);
   const [dialog, setDialog] = useState<"plan" | "cycle" | null>(null);
+  /** The plan chosen in New cycle; a decided plan takes no cycle, so the dialog says so before the server does. */
+  const [cyclePlan, setCyclePlan] = useState("none");
+  const planDecided = plans.data?.find((plan) => plan.id === cyclePlan)?.decision != null;
   const folders = [...new Set((cases.data ?? []).map((item) => item.folder).filter(Boolean))].sort();
   const tags = [...new Set((cases.data ?? []).flatMap((item) => item.tags))].sort();
   const open = (cycles.data ?? []).filter((cycle) => cycle.status === "open");
@@ -173,7 +176,7 @@ function ProjectCycles({ projectId }: { projectId: string }) {
                       {plan.startDate || plan.endDate ? `${plan.startDate ?? "…"} to ${plan.endDate ?? "…"}` : "—"}
                     </td>
                     <td className="border-b border-border px-2.5 py-2">{plan.baseline ? `${plan.baseline.caseCount} cases frozen` : "Not frozen"}</td>
-                    <td className="border-b border-border px-2.5 py-2">{plan.decision ? (plan.decision.decision === "go" ? "Go" : "No-go") : "No decision"}</td>
+                    <td className="border-b border-border px-2.5 py-2">{plan.decision ? (plan.decision.decision === "go" ? (plan.decision.gatePassed === false ? "Go despite a failed gate" : "Go") : "No-go") : "No decision"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -279,7 +282,8 @@ function ProjectCycles({ projectId }: { projectId: string }) {
         title="New cycle"
         submitLabel="Create cycle"
         isOpen={dialog === "cycle"}
-        onOpenChange={(open) => setDialog(open ? "cycle" : null)}
+        onOpenChange={(open) => (setDialog(open ? "cycle" : null), open || setCyclePlan("none"))}
+        submitDisabled={planDecided}
         onSubmit={async (values) => {
           const cycle = await testApi.createCycle(projectId, {
             name: values.name,
@@ -301,7 +305,13 @@ function ProjectCycles({ projectId }: { projectId: string }) {
             <TextField name="name" label="Name" placeholder="Sprint 12 regression" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
             <TextField name="tester" label="Tester" />
             <div className="grid grid-cols-2 gap-3">
-              <Select name="planId" label="Plan" items={[{ id: "none", label: "None" }, ...(plans.data ?? []).map((plan) => ({ id: plan.id, label: plan.name }))]} defaultSelectedKey="none" />
+              <Select
+                name="planId"
+                label="Plan"
+                items={[{ id: "none", label: "None" }, ...(plans.data ?? []).map((plan) => ({ id: plan.id, label: plan.decision ? `${plan.name} (decided)` : plan.name }))]}
+                selectedKey={cyclePlan}
+                onSelectionChange={(key) => setCyclePlan(String(key))}
+              />
               <Select
                 name="environmentId"
                 label="Environment"
@@ -317,6 +327,7 @@ function ProjectCycles({ projectId }: { projectId: string }) {
                 defaultSelectedKey="all"
               />
             </div>
+            {planDecided && <p className="text-xs font-semibold text-fg">{errorMessage(new ApiError(409, "plan-decided"))}</p>}
             <Checkbox name="includeDrafts" value="true" help={helpText("manual.includeDrafts")} helpSubject="Include drafts">
               Include drafts
             </Checkbox>

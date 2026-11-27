@@ -303,6 +303,13 @@ export const MESSAGES: Record<string, string> = {
   "freeze-too-many": "The saved scope holds more than 2,000 ready cases, the most one baseline can hold. Narrow the scope, save the plan, then freeze it.",
   "not-in-baseline": "This plan's baseline is frozen and does not hold one of these cases. Choose cases from the baseline, or create a revision of the plan.",
   "case-in-baseline": "This case is in a release baseline, so it cannot be deleted. Mark it deprecated instead.",
+  // Release decision (TB-075c).
+  "baseline-missing": "Freeze the baseline before you record a decision.",
+  // Client-made: the decision's `already-decided` and `environment-missing`, whose plain codes are the proposal queue's and the run's (plan.tsx).
+  "decision-already-decided": "A decision is already recorded for this plan. The plan is loaded; close this to read it.",
+  "decision-no-environment": "This plan has no environment, so there is no gate to judge. Create a revision, choose an environment, freeze it, then record the decision.",
+  "evaluation-changed": "The gate changed since you opened this. Review it again.",
+  "plan-decided": "This plan has a recorded decision, so it takes no new cycle and cannot be deleted. Create a revision for further work.",
   // Live view and headed runs (TB-052).
   "headed-not-available": "Showing the browser works only in the desktop or local app.",
 };

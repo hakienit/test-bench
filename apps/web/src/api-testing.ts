@@ -136,7 +136,57 @@ export interface Plan {
   editCount: number;
   revisionOf: { id: string; name: string } | null;
   baseline: null | { frozenAt: string; frozenByName: string | null; caseCount: number; skipped: number };
-  decision: null | { decision: "go" | "no-go"; reason: string; at: string; byName: string | null };
+  decision: null | Decision;
+}
+
+/** One suite's gate at the moment of a decision or reading (TB-075c). `override.byName` is null for an external account. */
+export interface Evaluation {
+  suiteId: string;
+  suite: string;
+  runId: string | null;
+  /** Of the evaluated run: how it was made ("ingest" is a CI upload, "legacy" an imported run), what it targeted and how many results it held. */
+  source?: "native" | "legacy" | "ingest";
+  target?: string;
+  total?: number;
+  ruleVersion: number;
+  checks: GateCheck[];
+  quarantined: string[];
+  decision: "passed" | "failed" | "overridden" | "no-run";
+  override: null | { reason: string; byName: string | null; at: string; evaluation: { ruleVersion: number; checks: GateCheck[]; quarantined: string[] } };
+}
+
+/** A cycle of the plan with its result counts at that moment. */
+export interface CycleSnapshot {
+  cycleId: string;
+  name: string;
+  status: "open" | "closed";
+  counts: Record<ItemStatus, number>;
+}
+
+/** The recorded go/no-go; never changes. `ruleVersion` is the exit criteria it was judged by, `currentRuleVersion` the project's version at decision time. */
+export interface Decision {
+  decision: "go" | "no-go";
+  reason: string;
+  at: string;
+  byName: string | null;
+  gatePassed: boolean;
+  ruleVersion: number;
+  currentRuleVersion: number;
+  environmentName: string;
+  evaluations: Evaluation[];
+  cycles: CycleSnapshot[];
+}
+
+/** The live gate per suite and the cycle counts a decision would freeze; `fingerprint` names what the person saw. */
+export interface Readiness {
+  ruleVersion: number;
+  currentRuleVersion: number;
+  environmentName: string | null;
+  startDate: string | null;
+  evaluations: Evaluation[];
+  cycles: CycleSnapshot[];
+  gatePassed: boolean;
+  fingerprint: string;
 }
 
 /** One case of a plan's baseline (TB-075b). `state` is "changed" once the case's current version is above the frozen one. */
@@ -380,6 +430,9 @@ export const testApi = {
   freeze: (planId: string) => request<Baseline>("POST", `/plans/${planId}/baseline`, {}),
   /** 201 with the new plan; refused with 400 too-many (field plans), 409 not-frozen. */
   revise: (planId: string) => request<Plan>("POST", `/plans/${planId}/revisions`, {}),
+  readiness: (planId: string) => request<Readiness>("GET", `/plans/${planId}/readiness`),
+  /** 201 with the plan; refused with 400 invalid (field decision, reason or fingerprint), 409 already-decided, baseline-missing, environment-missing or evaluation-changed. */
+  recordDecision: (planId: string, input: { decision: "go" | "no-go"; reason: string; fingerprint: string }) => request<Plan>("POST", `/plans/${planId}/decision`, input),
   cycles: (projectId: string) => request<Cycle[]>("GET", `/projects/${projectId}/cycles`),
   createCycle: (projectId: string, input: Input) => request<Cycle>("POST", `/projects/${projectId}/cycles`, input),
   cycle: (id: string) => request<Cycle & { items: CycleItem[]; trackerConfigured: boolean }>("GET", `/cycles/${id}`),

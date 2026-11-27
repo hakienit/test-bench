@@ -4,7 +4,7 @@ import { audit } from "./audit.ts";
 import { caseDefaults, type TestCase, listCases } from "./cases.ts";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
-import { planForCycle, planFrozen, planInProject } from "./plans.ts";
+import { planDecided, planForCycle, planFrozen, planInProject } from "./plans.ts";
 import { getEnvironment, getProject, NotFoundError } from "./projects.ts";
 import { ConflictError, InputError, multilineText, text } from "./validate.ts";
 
@@ -131,6 +131,8 @@ export function createCycle(
   getProject(db, projectId);
   const planId = typeof input.planId === "string" && input.planId ? input.planId : null;
   if (planId && !planInProject(db, projectId, planId)) throw new InputError("planId", "invalid");
+  // A decided release takes no new cycle; results still save in its open ones (TB-075).
+  if (planId && planDecided(db, planId)) throw new ConflictError("plan-decided");
   const plan = planId ? planForCycle(db, planId) : null;
   // Without one chosen, the cycle takes the plan's environment while it still exists (TB-075).
   const environmentId = typeof input.environmentId === "string" && input.environmentId ? input.environmentId : (plan?.environmentId ?? null);

@@ -47,6 +47,8 @@ import {
   gateView,
   overrideGate,
   planBaseline,
+  planReadiness,
+  recordDecision,
   revisePlan,
   saveGateRules,
   setQuarantine,
@@ -228,6 +230,9 @@ export const managementRoutes: Route[] = [
   // The body is ignored: a freeze takes the saved scope, a revision copies the plan.
   ["POST", new RegExp(`^/api/v1/plans/${ID}/baseline$`), (c, [id]) => freezePlan(c.db, id!, people(c)), 201],
   ["POST", new RegExp(`^/api/v1/plans/${ID}/revisions$`), (c, [id]) => revisePlan(c.db, id!, people(c)), 201],
+  // Release decision (ADR 0060): external accounts read no decider's or override author's name.
+  ["GET", new RegExp(`^/api/v1/plans/${ID}/readiness$`), (c, [id]) => planReadiness(c.db, id!, people(c))],
+  ["POST", new RegExp(`^/api/v1/plans/${ID}/decision$`), async (c, [id], r) => recordDecision(c.db, id!, await readJson(r), people(c)), 201],
   [
     "DELETE",
     new RegExp(`^/api/v1/plans/${ID}$`),

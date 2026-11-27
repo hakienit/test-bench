@@ -29,7 +29,9 @@ export function ReportsPage() {
   const finished = (runs.data?.items ?? []).filter((run) => run.status !== "running" && run.status !== "queued");
   const [runId, setRunId] = useState<string | null>(null);
   const [cycleId, setCycleId] = useState<string | null>(null);
-  const [open, setOpen] = useState<{ kind: ReportKind; path: string; subject: string } | null>(null);
+  const plans = useResource(() => (projectId ? testApi.plans(projectId) : Promise.resolve([])), "reports-plans:" + projectId);
+  const [planId, setPlanId] = useState("none");
+  const [open, setOpen] = useState<{ kind: ReportKind; path: string; subject: string; planId?: string } | null>(null);
   if (!projectId)
     return (
       <>
@@ -40,8 +42,9 @@ export function ReportsPage() {
   const project = projects?.find((item) => item.id === projectId)?.name ?? "";
   const run = finished.find((item) => item.id === runId) ?? finished[0];
   const cycle = cycles.data?.find((item) => item.id === cycleId) ?? cycles.data?.[0];
-  const exportButton = (kind: ReportKind, path: string, subject: string, title: string) => (
-    <Button variant="secondary" aria-label={"Export " + title} onPress={() => setOpen({ kind, path, subject })}>
+  const plan = plans.data?.find((item) => item.id === planId);
+  const exportButton = (kind: ReportKind, path: string, subject: string, title: string, forPlan?: string) => (
+    <Button variant="secondary" aria-label={"Export " + title} onPress={() => setOpen({ kind, path, subject, planId: forPlan })}>
       <Download aria-hidden="true" />
       Export…
     </Button>
@@ -69,7 +72,22 @@ export function ReportsPage() {
         </Panel>
         <Panel title="Release readiness report" aside="HTML · PDF · DOCX">
           <p className="-mt-1 text-xs text-fg-muted">A GO, CONDITIONAL or NO-GO recommendation from the exit criteria, residual risks and a sign-off table.</p>
-          <div>{exportButton("gate", `/projects/${projectId}/reports/gate`, project, "Release readiness report")}</div>
+          {plans.error && !plans.data ? (
+            <ErrorBlock onRetry={plans.reload}>{errorMessage(plans.error)}</ErrorBlock>
+          ) : (
+            plans.data &&
+            plans.data.length > 0 && (
+              <Select
+                label="Plan"
+                help={false}
+                description="Adds the plan's baseline and recorded decision to the report."
+                items={[{ id: "none", label: "No plan" }, ...plans.data.map((item) => ({ id: item.id, label: item.name }))]}
+                selectedKey={plan?.id ?? "none"}
+                onSelectionChange={(key) => setPlanId(String(key))}
+              />
+            )
+          )}
+          <div>{exportButton("gate", `/projects/${projectId}/reports/gate`, plan ? `${project} · ${plan.name}` : project, "Release readiness report", plan?.id)}</div>
         </Panel>
         <Panel title="Test run report" aside="HTML · PDF · XLSX · CSV · JSON">
           {runs.error ? (
@@ -156,7 +174,7 @@ export function ReportsPage() {
           </div>
         </Panel>
       </div>
-      {open && <ExportDialog key={open.path} kind={open.kind} path={open.path} subject={open.subject} isOpen onOpenChange={(value) => !value && setOpen(null)} />}
+      {open && <ExportDialog key={open.path + (open.planId ?? "")} kind={open.kind} path={open.path} subject={open.subject} planId={open.planId} isOpen onOpenChange={(value) => !value && setOpen(null)} />}
     </>
   );
 }

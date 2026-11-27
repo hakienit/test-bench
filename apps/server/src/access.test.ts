@@ -149,6 +149,9 @@ const EXPECTED: Record<string, string> = {
   "POST plans/:id/baseline": "manual.execute",
   "POST plans/:id/revisions": "manual.execute",
   "GET plans/:id/baseline": "view",
+  // TB-075c AC61: the release decision follows quarantine.manage, like a gate override; the readiness read stays `view`.
+  "POST plans/:id/decision": "quarantine.manage",
+  "GET plans/:id/readiness": "view",
 };
 
 // A need that every permission must meet is `{ all: [...] }`; a list stays any-of.
@@ -232,6 +235,19 @@ test("TB-075b AC61: the baseline and revision routes have their own rules; the b
   for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `plans/${id}/revisions`), "admin", method + " revisions");
   assert.equal(needOf("POST", `plans/${id}/baseline/extra`), "admin");
   assert.equal(needOf("POST", `cycles/${id}/baseline`), "admin", "the rules are for plans only");
+});
+
+test("TB-075c AC61: the decision route needs quarantine.manage and nothing weaker; the readiness read stays `view`; no method changes or removes a decision; other paths are not opened", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  assert.equal(needOf("POST", `plans/${id}/decision`), "quarantine.manage");
+  assert.equal(needOf("GET", `plans/${id}/readiness`), "view");
+  // A decision is never changed or removed: these fall to admin-only, so no role holds them.
+  // (A GET matches the generic plan read and has no handler: it answers 404.)
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `plans/${id}/decision`), "admin", method + " decision");
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `plans/${id}/readiness`), "admin", method + " readiness");
+  assert.equal(needOf("POST", `plans/${id}/decision/extra`), "admin");
+  assert.equal(needOf("POST", `cycles/${id}/decision`), "admin", "the rule is for plans only");
+  assert.notEqual(needOf("POST", `plans/${id}/decision`), "manual.execute", "a Member (manual.execute) does not decide");
 });
 
 test("TB-074 AC39: the starter-tests route has its own rule, open to every account (the handler answers 404 on hosted); other methods and paths fall to admin-only", () => {

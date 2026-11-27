@@ -53,6 +53,14 @@ export function gateRuleVersion(db: Db, projectId: string, version: number, opti
   return row ? toVersion(row, options) : null;
 }
 
+/**
+ * The rules of a pinned version (TB-075). A pin is checked against the project's versions when saved and versions are
+ * never deleted, so a missing one cannot happen; if it ever does, the built-in default applies (the plan read does the same).
+ */
+export function pinnedGateRules(db: Db, projectId: string, version: number): { version: number; rules: GateRules } {
+  return { version, rules: gateRuleVersion(db, projectId, version)?.rules ?? { ...DEFAULT_GATE_RULES } };
+}
+
 /** Saved versions, newest first, at most 100. */
 export function gateRuleHistory(db: Db, projectId: string, options: Options = {}): GateRuleVersion[] {
   getProject(db, projectId);
@@ -60,7 +68,7 @@ export function gateRuleHistory(db: Db, projectId: string, options: Options = {}
 }
 
 /** Text of `min` to `max` characters; every refusal answers `invalid`. */
-function boundedText(value: unknown, field: string, min: number, max: number): string {
+export function boundedText(value: unknown, field: string, min: number, max: number): string {
   let clean: string;
   try {
     clean = multilineText(value, field, max, min > 0);
@@ -126,15 +134,22 @@ export function saveGateRules(db: Db, projectId: string, input: Record<string, u
 
 const finished = (status: string) => status === "passed" || status === "failed";
 
+/** What one read of several runs shares (TB-075 readiness): the rules and the active quarantine, read once. */
+export interface GateContext {
+  rules?: { version: number; rules: GateRules };
+  /** Case keys under active quarantine. */
+  quarantined?: string[];
+}
+
 /**
- * The gate of a run now: the project's current rules, the quarantine active now, the run's failed case ids and one
- * aggregate of its results (no result rows loaded). Writes nothing. An unfinished (or errored, cancelled) run has one
- * check, `completed`, not met. `fingerprint` names the answer without its time, for an override's precondition.
+ * The gate of a run now: the project's current rules (or the given version), the quarantine active now, the run's failed case
+ * ids and one aggregate of its results (passed rows are not loaded). Writes nothing. An unfinished (or errored, cancelled)
+ * run has one check, `completed`, not met. `fingerprint` names the answer without its time, for an override's precondition.
  */
-export function evaluateGate(db: Db, runId: string) {
+export function evaluateGate(db: Db, runId: string, ruleVersion?: number, context: GateContext = {}) {
   const run = getRun(db, runId);
-  const { version, rules } = gateRules(db, run.projectId);
-  const quarantined = new Set(listQuarantine(db, run.projectId, true).map((item) => item.caseKey));
+  const { version, rules } = context.rules ?? (ruleVersion === undefined ? gateRules(db, run.projectId) : pinnedGateRules(db, run.projectId, ruleVersion));
+  const quarantined = new Set(context.quarantined ?? listQuarantine(db, run.projectId, true).map((item) => item.caseKey));
   const failed = (db.prepare("SELECT case_id FROM results WHERE run_id = ? AND status = 'failed'").all(runId) as Array<{ case_id: string }>).map((row) => row.case_id);
   const blocking = failed.filter((caseId) => !quarantined.has(caseId) && !quarantined.has(baseKey(caseId))).length;
   const quarantinedFailures = failed.length - blocking;
@@ -184,8 +199,8 @@ export interface GateOverride {
 export type GateView = GateEvaluation & { decision: "passed" | "failed" | "overridden"; override: GateOverride | null };
 
 /** The live gate plus the override, if any: an override never reads as passed, and a later live pass wins. */
-export function gateView(db: Db, runId: string, options: Options = {}): GateView {
-  const live = evaluateGate(db, runId);
+export function gateView(db: Db, runId: string, options: Options & { ruleVersion?: number; context?: GateContext } = {}): GateView {
+  const live = evaluateGate(db, runId, options.ruleVersion, options.context);
   const row = db.prepare("SELECT * FROM gate_overrides WHERE run_id = ?").get(runId) as Row | undefined;
   const override: GateOverride | null = row
     ? { reason: row.reason as string, byName: options.external ? null : (row.by_name as string) || null, at: row.at as string, evaluation: JSON.parse(row.evaluation as string) }

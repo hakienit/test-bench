@@ -161,6 +161,15 @@ or later; on Windows use Command Prompt, because PowerShell may block `npm`). Bo
 installed on the computer. Production environments are allowed: the tests only open pages, and starting them still
 asks for confirmation.
 
+A release is a **plan** (Manual QC → Plans): choose its cases (keys and folders), one environment, start and end
+day and the gate rule version that counts as its exit criteria. **Freeze baseline** records the case versions
+once; its cycles then test exactly those versions, and a later change to a case is shown as "Not the baseline
+version". With the baseline frozen, a person who may manage quarantine records the **go or no-go decision**: Test
+Bench shows the gate of each suite's newest full run in the plan's environment and the cycle totals, asks for a
+reason, and keeps what was shown. A go on a gate that did not pass reads "Go despite a failed gate". Neither the
+baseline nor the decision can be changed; for further work create a revision of the plan. The Release readiness
+report takes a plan and prints its decision first.
+
 To see a failing run on purpose, put `SAMPLE_FAIL=1` in the Variables of a suite that runs the sample project
 (`examples/sample-project`): its tests pass by default, and with that line two of them fail. See
 [its README](examples/sample-project/README.md).

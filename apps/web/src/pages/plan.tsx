@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Badge, Button, Checkbox, ErrorBlock, Loading, PageHeader, Panel, ScrollArea, Select, TextField } from "@test-bench/ui";
 import { api, ApiError, errorMessage } from "../api";
-import { type Baseline, type GateRules, type Plan, testApi } from "../api-testing";
+import { type Baseline, type CycleSnapshot, type Decision, type Evaluation, type GateCheck, type GateRules, type ItemStatus, type Plan, type Readiness, testApi } from "../api-testing";
 import { ConfirmDialog, FormDialog, formatTime, LoadState, list } from "../components";
 import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
@@ -51,6 +51,7 @@ export function PlanPage({ planId }: { planId: string }) {
   // The plan names its project; until it loads the chosen project's lists start early, and the same key keeps them when it is the same.
   const projectId = plan.data?.projectId ?? current;
   const edit = Boolean(projectId) && can(projectId, "manual.execute") && user?.kind !== "external";
+  const mayDecide = Boolean(projectId) && can(projectId, "quarantine.manage") && user?.kind !== "external";
   const environments = useResource(() => (edit && projectId ? api.environments(projectId) : Promise.resolve(undefined)), `${projectId}-environments-${edit}`);
   const cases = useResource(() => (edit && projectId ? testApi.cases(projectId) : Promise.resolve(undefined)), `${projectId}-cases-${edit}`);
   // The stored rows when frozen, else the preview a freeze would store; its count feeds the freeze dialog.
@@ -59,7 +60,7 @@ export function PlanPage({ planId }: { planId: string }) {
   /** The plan a save returned, shown until the next load. */
   const [saved, setSaved] = useState<Plan>();
   const [notice, setNotice] = useState("");
-  const [dialog, setDialog] = useState<"freeze" | "revise" | "cycle" | null>(null);
+  const [dialog, setDialog] = useState<"freeze" | "revise" | "cycle" | "decide" | null>(null);
   /** The Details form holds unsaved changes: a revision or cycle would navigate away and meet the leave guard after the record exists. */
   const [dirty, setDirty] = useState(false);
   /** A freeze was refused with already-frozen; its button stays off until the reload shows the baseline. */
@@ -79,10 +80,24 @@ export function PlanPage({ planId }: { planId: string }) {
     refocus.current = false;
     focusRegion();
   }, [frozen]);
+  // The same once decided: "Record decision" is gone, so the decision's own box takes the focus.
+  const decisionBox = useRef<HTMLDivElement>(null);
+  const focusDecision = () => {
+    const button = [...(decisionBox.current?.querySelectorAll<HTMLElement>("button") ?? [])].find((item) => item.textContent?.trim() === "Record decision");
+    (button ?? decisionBox.current)?.focus();
+  };
+  const refocusDecision = useRef(false);
+  const decided = shown?.decision != null;
+  useEffect(() => {
+    if (!refocusDecision.current || !decided) return;
+    refocusDecision.current = false;
+    setTimeout(focusDecision, 50);
+  }, [decided]);
   const closed = (open: boolean) => {
     if (!open) {
+      const was = dialog;
       setDialog(null);
-      setTimeout(() => document.activeElement === document.body && focusRegion(), 50);
+      setTimeout(() => document.activeElement === document.body && (was === "decide" ? focusDecision() : focusRegion()), 50);
     }
   };
   // A second press while the request runs shares its answer instead of sending another.
@@ -195,6 +210,17 @@ export function PlanPage({ planId }: { planId: string }) {
               </ScrollArea>
             </LoadState>
           </Panel>
+          <div ref={decisionBox} tabIndex={-1} role="group" aria-label="Release decision" className="rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-focus">
+            <DecisionPanel plan={shown} may={mayDecide} onRecord={() => setDialog("decide")} />
+          </div>
+          {dialog === "decide" && (
+            <DecisionDialog
+              planId={shown.id}
+              onOpenChange={closed}
+              onDecided={(next) => ((refocusDecision.current = true), setSaved(next), setNotice(`Decision recorded: ${next.decision?.decision === "go" ? (next.decision.gatePassed === false ? "Go despite a failed gate" : "Go") : "No-go"}`), reloadAll())}
+              onStale={plan.reload}
+            />
+          )}
           <ConfirmDialog
             title="Freeze baseline?"
             confirmLabel="Freeze baseline"
@@ -224,12 +250,13 @@ export function PlanPage({ planId }: { planId: string }) {
             submitLabel="Create cycle"
             isOpen={dialog === "cycle"}
             onOpenChange={closed}
-            submitDisabled={dirty}
+            submitDisabled={dirty || decided}
             onSubmit={async (values) => navigate("manual/" + (await testApi.createCycle(shown.projectId, { name: values.name, tester: values.tester, planId: shown.id })).id)}
           >
             {(errors) => (
               <>
                 <p>{frozen ? "The cycle holds the baseline's cases at their frozen versions." : "This plan has no frozen baseline, so the cycle takes every ready case of the project."}</p>
+                {decided && <p className="font-semibold text-fg">{errorMessage(new ApiError(409, "plan-decided"))}</p>}
                 {dirty && <p className="font-semibold text-fg">{SAVE_FIRST}</p>}
                 <TextField name="name" label="Name" help={false} placeholder="Sprint 12 regression" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
                 <TextField name="tester" label="Tester" help={false} />
@@ -376,6 +403,235 @@ function BaselinePanel({
   );
 }
 
+const GATE_TEXT: Record<Evaluation["decision"], string> = { passed: "Passed", failed: "Failed", overridden: "Overridden", "no-run": "No run" };
+const RULE_TEXT: Record<GateCheck["rule"], string> = {
+  completed: "Run finished",
+  maxFailed: "Blocking failures",
+  minPassRate: "Pass rate",
+  maxFlaky: "Flaky passes",
+  requireEnvironment: "Environment recorded",
+};
+const COUNT_COLUMNS: Array<[ItemStatus, string]> = [
+  ["passed", "Passed"],
+  ["failed", "Failed"],
+  ["blocked", "Blocked"],
+  ["skipped", "Skipped"],
+  ["untested", "Untested"],
+];
+
+/** The rules a decision was judged by; the second part shows only when the project has moved on, so a relaxed limit is visible. */
+const rulesNote = (ruleVersion: number, current: number | undefined) => `Exit criteria: rules v${ruleVersion}${current !== undefined && current !== ruleVersion ? ` (project is at v${current})` : ""}`;
+
+const unmet = (checks: GateCheck[]) => checks.filter((check) => !check.met).map((check) => `${RULE_TEXT[check.rule]}: ${check.actual ?? "none"}`);
+
+/** Where the evaluated run came from and how much it held, e.g. "native · all · 120 results" or "CI upload · 85 results". */
+function runText(item: Evaluation) {
+  if (item.decision === "no-run" || !item.runId) return "—";
+  const parts = [item.source === "ingest" ? "CI upload" : item.source === "legacy" ? "imported" : item.source === "native" ? "native" : "", item.source === "native" ? (item.target ?? "") : "",item.total === undefined ? "" : `${item.total} ${item.total === 1 ? "result" : "results"}`];
+  return parts.filter(Boolean).join(" · ") || "—";
+}
+
+/** Each suite's gate as words; a failed or overridden one names its unmet checks, an override its author and reason. */
+function GateTable({ label, evaluations }: { label: string; evaluations: Evaluation[] }) {
+  if (!evaluations.length) return <p className="text-xs text-fg-muted">This project has no suites, so there is no gate to read.</p>;
+  return (
+    <ScrollArea label={label}>
+      <table aria-label={label} className="w-full text-xs">
+        <thead>
+          <tr className="text-left text-fg-muted">
+            {["Suite", "Gate", "Run"].map((name) => (
+              <th key={name} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
+                {name}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {evaluations.map((item) => (
+            <tr key={item.suiteId}>
+              <td className="border-b border-border px-2.5 py-2 font-semibold [overflow-wrap:anywhere]">{item.suite}</td>
+              <td className="border-b border-border px-2.5 py-2 [overflow-wrap:anywhere]">
+                <span className="font-semibold">{GATE_TEXT[item.decision]}</span>
+                {item.decision !== "passed" && item.decision !== "no-run" && unmet(item.checks).length > 0 && <span className="block text-fg-muted">Not met: {unmet(item.checks).join("; ")}</span>}
+                {item.override && (
+                  <span className="block text-fg-muted">
+                    Overridden{item.override.byName ? ` by ${item.override.byName}` : ""}, {formatTime(item.override.at)}: <span className="whitespace-pre-wrap">{item.override.reason}</span>
+                  </span>
+                )}
+              </td>
+              <td className="border-b border-border px-2.5 py-2 text-fg-muted [overflow-wrap:anywhere]">{runText(item)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </ScrollArea>
+  );
+}
+
+function CycleTotals({ label, cycles }: { label: string; cycles: CycleSnapshot[] }) {
+  if (!cycles.length) return <p className="text-xs text-fg-muted">No cycles belong to this plan.</p>;
+  return (
+    <ScrollArea label={label}>
+      <table aria-label={label} className="w-full text-xs">
+        <thead>
+          <tr className="text-left text-fg-muted">
+            {[["Cycle", ""], ["Status", ""], ...COUNT_COLUMNS.map(([, name]) => [name, "text-right"])].map(([name, align]) => (
+              <th key={name} scope="col" className={`border-b border-border px-2.5 py-[7px] font-bold ${align}`}>
+                {name}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {cycles.map((cycle) => (
+            <tr key={cycle.cycleId}>
+              <td className="border-b border-border px-2.5 py-2 font-semibold [overflow-wrap:anywhere]">{cycle.name}</td>
+              <td className="border-b border-border px-2.5 py-2">{cycle.status === "closed" ? "Closed" : "Open"}</td>
+              {COUNT_COLUMNS.map(([status]) => (
+                <td key={status} className="border-b border-border px-2.5 py-2 text-right tabular-nums">
+                  {cycle.counts[status]}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </ScrollArea>
+  );
+}
+
+/** The recorded decision, or the button that records one (only on a frozen plan, for whoever may). */
+function DecisionPanel({ plan, may, onRecord }: { plan: Plan; may: boolean; onRecord: () => void }) {
+  const found: Decision | null = plan.decision;
+  return (
+    <Panel
+      title="Decision"
+      help={helpText("plan.decision")}
+      aside={
+        may &&
+        plan.baseline &&
+        !found && (
+          <Button variant="secondary" size="sm" onPress={onRecord}>
+            Record decision
+          </Button>
+        )
+      }
+    >
+      {!found ? (
+        <p className="text-xs text-fg-muted">No decision recorded.{!plan.baseline && " Freeze the baseline first; a decision is recorded on a frozen plan."}</p>
+      ) : (
+        <>
+          <dl className="grid grid-cols-[max-content_1fr] items-baseline gap-x-4 gap-y-1.5 text-xs">
+            <dt className="text-fg-muted">Outcome</dt>
+            <dd className="flex flex-wrap items-center gap-2">
+              <Badge tone={found.decision === "go" ? "success" : "danger"}>{found.decision === "go" ? "Go" : "No-go"}</Badge>
+              {found.decision === "go" && !found.gatePassed && <Badge tone="warning">Go despite a failed gate</Badge>}
+            </dd>
+            <dt className="text-fg-muted">Recorded</dt>
+            <dd>{formatTime(found.at)}</dd>
+            <dt className="text-fg-muted">By</dt>
+            <dd>{found.byName ?? "—"}</dd>
+            <dt className="text-fg-muted">Environment</dt>
+            <dd className="[overflow-wrap:anywhere]">{found.environmentName}</dd>
+            <dt className="text-fg-muted">Reason</dt>
+            <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">{found.reason}</dd>
+          </dl>
+          <p className="text-xs text-fg-muted">{rulesNote(found.ruleVersion, found.currentRuleVersion)}</p>
+          <h3 className="text-xs font-bold text-heading">Gate when decided</h3>
+          <GateTable label="Gate when decided" evaluations={found.evaluations} />
+          <h3 className="text-xs font-bold text-heading">Cycle totals when decided</h3>
+          <CycleTotals label="Cycle totals when decided" cycles={found.cycles} />
+        </>
+      )}
+    </Panel>
+  );
+}
+
+/** The decision's own 409s, whose plain codes are other screens' (the proposal queue's, the run's). */
+function decisionRefusal(error: unknown): unknown {
+  if (!(error instanceof ApiError) || error.status !== 409) return error;
+  const code = ({ "already-decided": "decision-already-decided", "environment-missing": "decision-no-environment" } as Record<string, string>)[error.message];
+  return code ? new ApiError(error.status, code) : error;
+}
+
+/** Loads the live gate when it opens (it is mounted only while open), so each opening reads afresh and sends what it showed. */
+function DecisionDialog({ planId, onOpenChange, onDecided, onStale }: { planId: string; onOpenChange: (open: boolean) => void; onDecided: (plan: Plan) => void; onStale: () => void }) {
+  const readiness = useResource(() => testApi.readiness(planId), planId + ":readiness");
+  const [choice, setChoice] = useState<"go" | "no-go">("no-go");
+  const [reason, setReason] = useState("");
+  const found: Readiness | undefined = readiness.data;
+  const length = reason.trim().length;
+  return (
+    <FormDialog
+      wide
+      title="Record decision"
+      submitLabel="Record"
+      isOpen
+      onOpenChange={onOpenChange}
+      submitDisabled={!found || length < 10 || length > 500}
+      onSubmit={async () => {
+        if (!found) return;
+        try {
+          onDecided(await testApi.recordDecision(planId, { decision: choice, reason: reason.trim(), fingerprint: found.fingerprint }));
+        } catch (error) {
+          // A changed gate shows its new state behind the message; a decision made first shows on the page.
+          if (error instanceof ApiError && error.message === "evaluation-changed") readiness.reload();
+          if (error instanceof ApiError && error.message === "already-decided") onStale();
+          throw decisionRefusal(error);
+        }
+      }}
+    >
+      {(errors) => (
+        <>
+          <p className="text-xs text-fg-muted">Your name, the time, your reason, the gate of each suite as it is now and the cycle counts below are kept with the plan. A decision cannot be changed or removed.</p>
+          {readiness.error && !found ? (
+            <ErrorBlock onRetry={readiness.reload} retryLabel="Try again">
+              {errorMessage(readiness.error)}
+            </ErrorBlock>
+          ) : !found ? (
+            <Loading label="Loading gate state" />
+          ) : (
+            <>
+              <p className="text-xs text-fg-muted">{rulesNote(found.ruleVersion, found.currentRuleVersion)}</p>
+              <p className="text-xs text-fg-muted">Environment: {found.environmentName ?? "none"}</p>
+              {found.environmentName === null && <p className="text-xs font-semibold text-fg">{errorMessage(new ApiError(409, "decision-no-environment"))}</p>}
+              <h3 className="text-xs font-bold text-heading">Gate per suite</h3>
+              <GateTable label="Gate per suite" evaluations={found.evaluations} />
+              <h3 className="text-xs font-bold text-heading">Cycle counts to be frozen</h3>
+              <CycleTotals label="Cycle counts to be frozen" cycles={found.cycles} />
+            </>
+          )}
+          <fieldset className="grid gap-1.5">
+            <legend className="text-xs font-semibold text-fg">Go or No-go</legend>
+            <div className="flex gap-3">
+              {(["go", "no-go"] as const).map((value) => (
+                <label key={value} className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus">
+                  <input type="radio" name="decision" value={value} checked={choice === value} onChange={() => setChoice(value)} className="accent-[var(--tb-accent)]" />
+                  {value === "go" ? "Go" : "No-go"}
+                </label>
+              ))}
+            </div>
+            {/* Room for the note is always there, so the reason field does not jump. */}
+            <p className="min-h-4 text-xs font-semibold text-fg">{choice === "go" && found && !found.gatePassed ? "Go despite a failed gate: the record says so." : ""}</p>
+          </fieldset>
+          <TextField
+            name="reason"
+            label="Reason"
+            help={helpText("plan.decision.reason")}
+            description="10 to 500 characters, plain text."
+            multiline
+            rows={4}
+            value={reason}
+            onChange={setReason}
+            isInvalid={!!errors.reason || length > 500}
+            errorMessage={errors.reason ?? "Write 10 to 500 characters."}
+          />
+        </>
+      )}
+    </FormDialog>
+  );
+}
+
 const formValues = (plan: Plan) => ({
   name: plan.name,
   description: plan.description,
@@ -389,7 +645,7 @@ const formValues = (plan: Plan) => ({
 
 function PlanForm({
   plan,
-  edit,
+  edit: mayEdit,
   environments,
   folders,
   onStart,
@@ -406,6 +662,9 @@ function PlanForm({
   onSaved: (plan: Plan) => void;
   onChanged: (message: string) => void;
 }) {
+  // A recorded decision ends every edit (the server answers 409 plan-decided).
+  const decided = plan.decision != null;
+  const edit = mayEdit && !decided;
   const initial = formValues(plan);
   const [values, setValues] = useState(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -473,7 +732,7 @@ function PlanForm({
       onSaved(next);
     } catch (error) {
       // Someone saved, or froze the baseline, first: say so and load their version.
-      if (error instanceof ApiError && error.status === 409 && (error.message === "plan-changed" || error.message === "baseline-frozen")) return onChanged(errorMessage(error));
+      if (error instanceof ApiError && error.status === 409 && (error.message === "plan-changed" || error.message === "baseline-frozen" || error.message === "plan-decided")) return onChanged(errorMessage(error));
       const { field, message } = failure(error);
       refuse({ [field]: message });
     } finally {
@@ -498,7 +757,8 @@ function PlanForm({
   return (
     <Panel title="Details" help={false}>
       <form ref={form} onSubmit={submit} noValidate autoComplete="off" className="grid max-w-2xl gap-4">
-        {frozen && <p className="text-xs text-fg-muted">The baseline is frozen, so the cases, folders, environment and exit criteria are locked. Name, description and dates can still change.</p>}
+        {decided && <p className="text-xs text-fg-muted">This plan has a recorded decision, so it can no longer be edited. Create a revision for further work.</p>}
+        {frozen && !decided && <p className="text-xs text-fg-muted">The baseline is frozen, so the cases, folders, environment and exit criteria are locked. Name, description and dates can still change.</p>}
         <TextField name="name" label="Name" help={false} value={values.name} onChange={set("name")} isReadOnly={!edit} isInvalid={!!errors.name} errorMessage={errors.name} />
         <TextField name="description" label="Description" help={false} multiline rows={3} value={values.description} onChange={set("description")} isReadOnly={!edit} isInvalid={!!errors.description} errorMessage={errors.description} />
         <TextField
@@ -598,7 +858,7 @@ function PlanForm({
             {dirty && <span className="text-xs text-fg-muted">Unsaved changes</span>}
           </div>
         )}
-        {!edit && <p className="text-xs text-fg-muted">You can read this plan but not change it.</p>}
+        {!mayEdit && <p className="text-xs text-fg-muted">You can read this plan but not change it.</p>}
       </form>
     </Panel>
   );

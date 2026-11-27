@@ -1,5 +1,5 @@
 // HTML building blocks shared by the three layouts. Every value goes through esc(); the output has no script.
-import type { FailureCategory } from "./model.ts";
+import { type FailureCategory, planTables, type ReportPlan } from "./model.ts";
 
 export const esc = (value: unknown) =>
   String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -135,6 +135,21 @@ const cell = (value: Cell) => (typeof value === "object" ? value.html : esc(valu
 export function table(caption: string, head: string[], rows: Cell[][], options: { empty?: string; numbered?: string; cls?: string } = {}) {
   if (!rows.length) return `<p class="muted">${esc(options.empty ?? "None.")}</p>`;
   return `<table class="${esc(options.cls ?? "")}">${caption ? `<caption>${options.numbered ? `<span class="num">${esc(options.numbered)}</span> ` : ""}${esc(caption)}</caption>` : ""}<thead><tr>${head.map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((value) => `<td>${cell(value)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+}
+
+/** The release plan section (TB-075): plan fields, baseline and, once decided, the frozen record. */
+export function planHtml(plan: ReportPlan) {
+  const p = planTables(plan, when);
+  return (
+    table("", ["Field", "Value"], p.fields) +
+    table("Baseline", p.baselineHead, p.baseline, { empty: "No baseline frozen." }) +
+    (p.gates
+      ? table("Runs counted at the decision", p.runsHead, p.runs, { empty: "The project had no suite." }) +
+        table("Gate at the decision", p.gates.checksHead, p.gates.checks, { empty: "No suite had a run in the plan's environment." }) +
+        table("Overrides at the decision", p.gates.overridesHead, p.gates.overrides, { empty: "No gate was overridden." }) +
+        table("Cycles at the decision", p.cyclesHead, p.cycles, { empty: "The plan had no cycle." })
+      : "")
+  );
 }
 
 export const BASE_CSS = `

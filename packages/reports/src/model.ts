@@ -193,6 +193,76 @@ export interface ReportData {
   cases: Array<{ key: string; title: string; module: string; priority: string; owner: string; type: string; last: string | null; steps: Array<{ action: string; expected: string }>; requirements: string[] }>;
   /** Release readiness report only (TB-073): the gate of each suite's latest finished run. */
   gates?: ReportGate[];
+  /** Release readiness report for a chosen plan only (TB-075); absent without one. */
+  plan?: ReportPlan;
+}
+
+type Counts = Record<"passed" | "failed" | "blocked" | "skipped" | "untested", number>;
+
+/** A release plan: its baseline and, once decided, the frozen record (never the live gate). Names are null for external accounts. */
+export interface ReportPlan {
+  name: string;
+  environment: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  /** The version the decision used, or before it the pinned (or current) one. */
+  ruleVersion: number;
+  /** The project's version at the decision, or now before it. */
+  currentRuleVersion: number;
+  baseline: { count: number; items: Array<{ key: string; version: number }> } | null;
+  decision: null | {
+    decision: "go" | "no-go";
+    at: string;
+    byName: string | null;
+    reason: string;
+    gatePassed: boolean;
+    /** The frozen evaluations of the suites that had a run. */
+    evaluations: ReportGate[];
+    /** Suites without a run in the plan's environment then. */
+    noRun: string[];
+    /** Per suite, the run that counted ("native" started here, "ingest" uploaded by CI); nulls when there was none. */
+    runs?: Array<{ suite: string; runId: string | null; source: string | null; target: string | null; total: number | null }>;
+    cycles: Array<{ name: string; status: string; counts: Counts }>;
+  };
+}
+
+/** "Go", "No-go", or "Go despite a failed gate": a go never reads as passed when the gate did not pass. */
+export const decisionText = (d: NonNullable<ReportPlan["decision"]>) => (d.decision === "no-go" ? "No-go" : d.gatePassed ? "Go" : "Go despite a failed gate");
+
+/** The recorded decision's tone, as the verdict tones: go passed "ok", go despite a failed gate "warn", no-go "bad". */
+export const decisionTone = (d: NonNullable<ReportPlan["decision"]>) => (d.decision === "no-go" ? "bad" : d.gatePassed ? "ok" : "warn");
+
+/** Rows of the release plan section every layout prints; `when` formats the decision time as the layout does. */
+export function planTables(plan: ReportPlan, when: (iso: string) => string) {
+  const d = plan.decision;
+  const version = `v${plan.ruleVersion}` + (plan.currentRuleVersion === plan.ruleVersion ? "" : ` (project at v${plan.currentRuleVersion})`);
+  return {
+    fields: [
+      ["Plan", plan.name],
+      ["Environment", plan.environment ?? "—"],
+      ["Start", plan.startDate ?? "—"],
+      ["End", plan.endDate ?? "—"],
+      ["Exit rule version", version],
+      ["Baseline", plan.baseline ? `${plan.baseline.count} case${plan.baseline.count === 1 ? "" : "s"} frozen` : "Not frozen"],
+      ["Decision", d ? decisionText(d) : "No decision recorded"],
+      ...(d
+        ? [
+            ["Decided", when(d.at)],
+            ["Decided by", d.byName ?? "—"],
+            ["Reason", d.reason],
+            ["Gate passed", d.gatePassed ? "Yes" : "No"],
+            ["Suites without a run", d.noRun.join(", ") || "None"],
+          ]
+        : []),
+    ] as Array<[string, string]>,
+    baselineHead: ["Case", "Frozen version"],
+    baseline: (plan.baseline?.items ?? []).map((item) => [item.key, `v${item.version}`]),
+    runsHead: ["Suite", "Run", "Source", "Target", "Results"],
+    runs: (d?.runs ?? []).map((r) => [r.suite, r.runId ?? "—", r.source === "ingest" ? "CI upload" : (r.source ?? "—"), r.target || "—", r.total ?? "—"]),
+    cyclesHead: ["Cycle", "Status", "Passed", "Failed", "Blocked", "Skipped", "Not run"],
+    cycles: (d?.cycles ?? []).map((c) => [c.name, c.status, c.counts.passed, c.counts.failed, c.counts.blocked, c.counts.skipped, c.counts.untested]),
+    gates: d ? gateTables(d.evaluations) : null,
+  };
 }
 
 const GATE_RULE: Record<string, string> = {

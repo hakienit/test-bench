@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { audit, currentActor } from "./audit.ts";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
-import { DEFAULT_GATE_RULES, type GateRules, gateRuleVersion, gateRules } from "./gate.ts";
+import { type GateCheck, type GateOverride, type GateRules, gateRules, pinnedGateRules } from "./gate.ts";
 import { getProject, NotFoundError } from "./projects.ts";
 import { CONTROL, ConflictError, InputError, multilineText, text } from "./validate.ts";
 
@@ -67,7 +67,71 @@ export interface Plan {
   editCount: number;
   revisionOf: { id: string; name: string } | null;
   baseline: { frozenAt: string; frozenByName: string | null; caseCount: number; skipped: number } | null;
-  decision: null;
+  decision: Decision | null;
+}
+
+/** One suite's gate as a release reads it: its newest counted run in the plan's environment, or "no-run". */
+export interface Evaluation {
+  suiteId: string;
+  suite: string;
+  /** The run that counted; null with source, target and total when the suite had none. */
+  runId: string | null;
+  /** "native" (started here), "ingest" (a CI upload) or "legacy". */
+  source: "native" | "legacy" | "ingest" | null;
+  target: string | null;
+  /** Results in the run; a run with none reads "no-run". */
+  total: number | null;
+  ruleVersion: number;
+  checks: GateCheck[];
+  quarantined: string[];
+  decision: "passed" | "failed" | "overridden" | "no-run";
+  /** `byName` is null for external accounts. */
+  override: GateOverride | null;
+}
+
+export interface CycleSnapshot {
+  cycleId: string;
+  name: string;
+  status: "open" | "closed";
+  counts: { untested: number; passed: number; failed: number; blocked: number; skipped: number };
+}
+
+/** The go/no-go record (ADR 0060): stored once and never changed; `gatePassed` is derived on read. */
+export interface Decision {
+  decision: "go" | "no-go";
+  reason: string;
+  at: string;
+  byName: string | null;
+  /** True only when every suite's evaluation is "passed": an override or a suite without a run is not a pass. */
+  gatePassed: boolean;
+  /** The rule version the evaluations used (the pinned one, or the project's current one then). */
+  ruleVersion: number;
+  /** The project's rule version when the decision was recorded, so a laxer pin shows. */
+  currentRuleVersion: number;
+  environmentName: string;
+  evaluations: Evaluation[];
+  cycles: CycleSnapshot[];
+}
+
+/** Every suite passed its gate; a project without suites reads true. */
+export const gatePassed = (evaluations: Pick<Evaluation, "decision">[]) => evaluations.every((item) => item.decision === "passed");
+
+function toDecision(row: Row, options: PlanReadOptions): Decision {
+  const evaluations = (JSON.parse(row.decision_evaluations as string) as Evaluation[]).map((item) =>
+    options.external && item.override ? { ...item, override: { ...item.override, byName: null } } : item,
+  );
+  return {
+    decision: row.decision as Decision["decision"],
+    reason: row.decision_reason as string,
+    at: row.decision_at as string,
+    byName: options.external ? null : (row.decision_by as string) || null,
+    gatePassed: gatePassed(evaluations),
+    ruleVersion: row.decision_rule_version as number,
+    currentRuleVersion: row.decision_current_rule_version as number,
+    environmentName: row.decision_environment_name as string,
+    evaluations,
+    cycles: JSON.parse(row.decision_cycles as string) as CycleSnapshot[],
+  };
 }
 
 type Row = Record<string, string | number | null>;
@@ -86,10 +150,12 @@ interface Fields {
 
 const EMPTY_SCOPE = (): PlanScope => ({ caseKeys: [], folders: [] });
 
-// The baseline header and the revised plan's name come with each row, not one read per plan.
+// The baseline header, the decision and the revised plan's name come with each row, not one read per plan.
 const PLAN_SELECT = `SELECT p.*, r.name AS revision_name, b.case_count AS baseline_count, b.skipped AS baseline_skipped, b.by_name AS baseline_by,
-         b.at AS baseline_at
-    FROM plans p LEFT JOIN plans r ON r.id = p.revision_of LEFT JOIN plan_baselines b ON b.plan_id = p.id`;
+         b.at AS baseline_at, d.decision, d.reason AS decision_reason, d.rule_version AS decision_rule_version,
+         d.current_rule_version AS decision_current_rule_version, d.environment_name AS decision_environment_name,
+         d.evaluations AS decision_evaluations, d.cycles AS decision_cycles, d.by_name AS decision_by, d.at AS decision_at
+    FROM plans p LEFT JOIN plans r ON r.id = p.revision_of LEFT JOIN plan_baselines b ON b.plan_id = p.id LEFT JOIN plan_decisions d ON d.plan_id = p.id`;
 
 function toPlans(db: Db, projectId: string, rows: Row[], options: PlanReadOptions = {}): Plan[] {
   // One read of the environments and of the rules for the whole list, not one per plan.
@@ -98,7 +164,7 @@ function toPlans(db: Db, projectId: string, rows: Row[], options: PlanReadOption
   const pinned = new Map<number, GateRules>();
   return rows.map((row) => {
     const version = row.exit_rule_version as number | null;
-    if (version !== null && !pinned.has(version)) pinned.set(version, gateRuleVersion(db, projectId, version)?.rules ?? { ...DEFAULT_GATE_RULES });
+    if (version !== null && !pinned.has(version)) pinned.set(version, pinnedGateRules(db, projectId, version).rules);
     const environmentId = row.environment_id as string | null;
     return {
       id: row.id as string,
@@ -127,11 +193,13 @@ function toPlans(db: Db, projectId: string, rows: Row[], options: PlanReadOption
               caseCount: row.baseline_count as number,
               skipped: row.baseline_skipped as number,
             },
-      decision: null,
+      decision: row.decision_at === null ? null : toDecision(row, options),
     };
   });
 }
 
+// shortcut: each plan carries its decision's full evaluations (at most 200 plans, one per suite each); upgrade to a summary
+// in the list and the evaluations on GET plans/:id when projects with many suites make the list heavy.
 export function listPlans(db: Db, projectId: string, options: PlanReadOptions = {}): Plan[] {
   getProject(db, projectId);
   return toPlans(db, projectId, db.prepare(PLAN_SELECT + " WHERE p.project_id = ? ORDER BY p.created_at DESC").all(projectId) as Row[], options);
@@ -251,6 +319,8 @@ export function updatePlan(db: Db, id: string, input: Record<string, unknown>): 
     const row = db.prepare("SELECT * FROM plans WHERE id = ?").get(id) as Row | undefined;
     if (!row) throw new NotFoundError("plan");
     const projectId = row.project_id as string;
+    // A decided release is a record: its start day chose the runs that counted, so no field changes any more.
+    if (planDecided(db, id)) throw new ConflictError("plan-decided");
     // A baseline locks what it was frozen from; the same value re-sent by a form is not a change.
     const locked =
       (input.scope !== undefined && JSON.stringify(parseScope(input.scope)) !== row.scope) ||
@@ -435,9 +505,16 @@ export function planForCycle(db: Db, planId: string): { environmentId: string | 
   return { environmentId: (row?.environment_id as string | null) ?? null, baseline };
 }
 
+/** True when the plan has a go/no-go record (ADR 0060). */
+export const planDecided = (db: Db, planId: string) => db.prepare("SELECT 1 FROM plan_decisions WHERE plan_id = ?").get(planId) !== undefined;
+
+/** A decided plan stays: its record is the release's evidence (409 plan-decided). Project deletion still removes it. */
 export function deletePlan(db: Db, id: string) {
-  const row = db.prepare("SELECT project_id, name FROM plans WHERE id = ?").get(id) as Row | undefined;
-  if (!row) throw new NotFoundError("plan");
-  db.prepare("DELETE FROM plans WHERE id = ?").run(id);
-  audit(db, "plan.delete", id, { projectId: row.project_id as string, name: row.name as string });
+  transaction(db, () => {
+    const row = db.prepare("SELECT project_id, name FROM plans WHERE id = ?").get(id) as Row | undefined;
+    if (!row) throw new NotFoundError("plan");
+    if (planDecided(db, id)) throw new ConflictError("plan-decided");
+    db.prepare("DELETE FROM plans WHERE id = ?").run(id);
+    audit(db, "plan.delete", id, { projectId: row.project_id as string, name: row.name as string });
+  });
 }

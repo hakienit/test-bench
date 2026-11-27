@@ -1,7 +1,7 @@
 // Engineering analysis: dense and diagnostic, for developers and QA engineers. Prints landscape.
 import { type Facts, runParts, VERDICT } from "./facts.ts";
-import { CATEGORY, COLOR, duration, esc, legend, type Part, pctText, raw, stacked, status, strip, sum, table, tag, trend, when, type Cell } from "./html.ts";
-import { executorText, gateTables, gateText, KIND_TITLES, notExecuted, type FailureCategory, type ReportData, type ReportKind } from "./model.ts";
+import { CATEGORY, COLOR, duration, esc, legend, type Part, pctText, planHtml, raw, stacked, status, strip, sum, table, tag, trend, when, type Cell } from "./html.ts";
+import { decisionText, decisionTone, executorText, gateTables, gateText, KIND_TITLES, notExecuted, type FailureCategory, type ReportData, type ReportKind } from "./model.ts";
 
 export const ANALYSIS_CSS = `
 body{background:#0d1520}
@@ -77,6 +77,10 @@ export function analysis(kind: ReportKind, d: ReportData, f: Facts) {
     const [tone, word] = VERDICT[f.verdict];
     // Only the release gate gives a recommendation; the summary states the pass rate.
     headline = `${esc(d.project)}${d.release ? " " + esc(d.release) : ""} · ${kind === "gate" ? status(tone === "ok" ? "passed" : tone === "bad" ? "failed" : "flaky", word) : esc(pctText(f.passed, f.total) + " passed")}`;
+    // A recorded release decision leads; the date-range verdict is computed now, so it says so (TB-075).
+    const decided = kind === "gate" ? d.plan?.decision : null;
+    if (decided)
+      headline = `${esc(d.project)}${d.release ? " " + esc(d.release) : ""} · Decision ${status(decisionTone(decided) === "ok" ? "passed" : decisionTone(decided) === "bad" ? "failed" : "flaky", decisionText(decided))} · Live recommendation ${status(tone === "ok" ? "passed" : tone === "bad" ? "failed" : "flaky", word)}`;
     side.push(`<dl><dt>Runs</dt><dd>${f.done.length}</dd><dt>Executions</dt><dd>${f.total.toLocaleString("en")}</dd><dt>Pass rate</dt><dd>${esc(pctText(f.passed, f.total))}</dd><dt>Failed runs</dt><dd>${f.done.filter((r) => r.failed).length}</dd><dt>Failing cases</dt><dd>${d.failures.length}</dd><dt>Flaky cases</dt><dd>${d.flaky.length}</dd><dt>Defects</dt><dd>${d.defects.length}</dd></dl>`);
     if (kind === "summary") side.push(`<div>${esc(f.reqLine)}</div>`);
     if (kind === "gate") side.push(`<h3>Exit criteria</h3>${f.criteria.map((c) => `<div style="display:flex;gap:6px;margin:4px 0"><b>${c.met === true ? "✓" : c.met === false ? "✗" : "–"}</b><span>${esc(c.name)}</span></div>`).join("")}`);
@@ -84,6 +88,7 @@ export function analysis(kind: ReportKind, d: ReportData, f: Facts) {
       const g = gateTables(d.gates);
       panels.push(panel("Release gate", d.gates[0] ? `rules v${d.gates[0].ruleVersion}` : "", table("", g.checksHead, g.checks, { empty: "No suite has a finished run in the period." }) + table("Overrides", g.overridesHead, g.overrides, { empty: "No gate was overridden." })));
     }
+    if (kind === "gate" && d.plan) panels.push(panel("Release plan", d.plan.decision ? decisionText(d.plan.decision) : "No decision recorded", planHtml(d.plan)));
     panels.push(panel("Pass rate per day", "", trend(f.daily, "Pass rate per day")));
     const most = Math.max(1, ...f.daily.map((x) => x.runs));
     panels.push(panel("Runs per day", "red: a run failed", `<div class="bars" role="img" aria-label="${esc("Runs per day: " + f.daily.map((x) => x.label + " " + x.runs).join(", "))}">${f.daily.map((x) => `<i class="${x.failedRuns ? "f" : ""}" style="height:${Math.max(4, (x.runs / most) * 100)}%" title="${esc(x.label + ": " + x.runs + " runs")}"></i>`).join("")}</div>`));

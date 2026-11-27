@@ -41,6 +41,7 @@ export function ExportDialog({
   isOpen,
   onOpenChange,
   range,
+  planId,
 }: {
   kind: ReportKind;
   /** API path without /api/v1 and query, e.g. /runs/RUN-…/report. */
@@ -51,6 +52,8 @@ export function ExportDialog({
   onOpenChange: (open: boolean) => void;
   /** Summary and gate cover a date range; it starts as this one or the last 7 days. */
   range?: { from: string; to: string };
+  /** The release readiness report adds this plan's baseline and decision (TB-075c). */
+  planId?: string;
 }) {
   const { hosted } = useMe();
   const formats = REPORT_FORMATS[kind];
@@ -87,6 +90,7 @@ export function ExportDialog({
     if (designed) params.set("style", style);
     if (document && release.trim()) params.set("release", release.trim());
     if (document && author.trim()) params.set("author", author.trim());
+    if (planId && kind === "gate") params.set("planId", planId);
     if (ranged) {
       // The range is local days; the server compares UTC instants, the end exclusive.
       params.set("from", new Date(from + "T00:00:00").toISOString());

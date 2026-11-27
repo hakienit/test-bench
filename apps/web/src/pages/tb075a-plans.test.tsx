@@ -164,8 +164,9 @@ describe("Manual QC: the Plans panel", () => {
       plans: () =>
         reply(200, [
           plan({ id: "PL1", name: "Release 2.4", environmentId: "E1", environmentName: "Staging", startDate: "2026-12-01", endDate: "2026-12-15" }),
-          plan({ id: "PL2", name: "Hotfix", environmentId: "E2", environmentName: "Old env", environmentDeleted: true, startDate: null, endDate: null, baseline: { frozenAt: "2026-11-02T00:00:00Z", frozenByName: null, caseCount: 7, skipped: 0 }, decision: { decision: "go", reason: "Looks fine to me", at: "2026-11-03T00:00:00Z", byName: null } }),
-          plan({ id: "PL3", name: "Patch", scope: { caseKeys: [], folders: [] }, startDate: null, endDate: null, exitRuleVersion: null, baseline: { frozenAt: "2026-11-02T00:00:00Z", frozenByName: null, caseCount: 1, skipped: 0 }, decision: { decision: "no-go", reason: "Too many failures", at: "2026-11-03T00:00:00Z", byName: null } }),
+          plan({ id: "PL2", name: "Hotfix", environmentId: "E2", environmentName: "Old env", environmentDeleted: true, startDate: null, endDate: null, baseline: { frozenAt: "2026-11-02T00:00:00Z", frozenByName: null, caseCount: 7, skipped: 0 }, decision: { decision: "go", reason: "Looks fine to me", at: "2026-11-03T00:00:00Z", byName: null, gatePassed: true } }),
+          plan({ id: "PL3", name: "Patch", scope: { caseKeys: [], folders: [] }, startDate: null, endDate: null, exitRuleVersion: null, baseline: { frozenAt: "2026-11-02T00:00:00Z", frozenByName: null, caseCount: 1, skipped: 0 }, decision: { decision: "no-go", reason: "Too many failures", at: "2026-11-03T00:00:00Z", byName: null, gatePassed: false } }),
+          plan({ id: "PL4", name: "Beta", baseline: { frozenAt: "2026-11-02T00:00:00Z", frozenByName: null, caseCount: 2, skipped: 0 }, decision: { decision: "go", reason: "Owner accepted the risk", at: "2026-11-03T00:00:00Z", byName: null, gatePassed: false } }),
         ]),
     });
     mountManual();
@@ -176,6 +177,7 @@ describe("Manual QC: the Plans panel", () => {
     expect(rows[1]).toEqual(["Hotfix", "Old env (deleted)", "—", "7 cases frozen", "Go"]);
     expect(rows[2]![1]).toBe("—");
     expect(rows[2]!.slice(3)).toEqual(["1 cases frozen", "No-go"]);
+    expect(rows[3]![4], "a go on a failed gate never reads as a plain Go").toBe("Go despite a failed gate");
     expect((within(table).getByRole("link", { name: "Hotfix" }) as HTMLAnchorElement).getAttribute("href")).toBe("#/plans/PL2");
   });
 

@@ -10,6 +10,7 @@ import {
   gateView,
   getCycle,
   getEnvironment,
+  getPlan,
   getProject,
   getRun,
   getSuite,
@@ -22,6 +23,8 @@ import {
   listJobs,
   listQuarantine,
   listRuns,
+  planBaseline,
+  planInProject,
   previousRun,
   projectDashboard,
   type Result,
@@ -29,7 +32,7 @@ import {
   type RunRecord,
   traceability,
 } from "@test-bench/core";
-import type { FailureCategory, HistoryMark, ReportData, ReportKind, ReportRun, RunDetail } from "@test-bench/reports";
+import type { FailureCategory, HistoryMark, ReportData, ReportKind, ReportPlan, ReportRun, RunDetail } from "@test-bench/reports";
 
 /** A run record as an account may read it: an external account has the environment name only and no version or commit. */
 type ShownRecord = Omit<Partial<RunRecord>, "environment"> & { environment?: Partial<NonNullable<RunRecord["environment"]>> | null };
@@ -39,6 +42,8 @@ export interface ReportRequest {
   kind: ReportKind;
   runId?: string;
   cycleId?: string;
+  /** Release readiness only (TB-075): a plan of this project, printed with its baseline and decision. */
+  planId?: string;
   /** UTC timestamps; the summary and gate cover runs created from `from` until before `to`. */
   from?: string;
   to?: string;
@@ -155,6 +160,49 @@ function runDetail(db: Db, runId: string, shownRecord: ReportRequest["shownRecor
           override: gate.override && { reason: gate.override.reason, byName: gate.override.byName, at: gate.override.at },
         }
       : null,
+  };
+}
+
+/** The plan's fields, baseline and frozen decision; the live sections stay as they are. Names are null for an external account. */
+function planSection(db: Db, projectId: string, planId: string, external?: boolean): ReportPlan {
+  // Another project's plan (or no plan) is refused, never read.
+  if (!planInProject(db, projectId, planId)) throw new InputError("planId", "invalid");
+  const plan = getPlan(db, planId, { external });
+  const decision = plan.decision;
+  return {
+    name: plan.name,
+    // Once decided, the environment as the record names it, not today's name.
+    environment: decision?.environmentName ?? plan.environmentName,
+    startDate: plan.startDate,
+    endDate: plan.endDate,
+    ruleVersion: decision?.ruleVersion ?? plan.exitCriteria.version,
+    currentRuleVersion: decision?.currentRuleVersion ?? plan.currentRuleVersion,
+    baseline: plan.baseline && { count: plan.baseline.caseCount, items: planBaseline(db, planId).items.map((item) => ({ key: item.key, version: item.frozenVersion })) },
+    decision: decision && {
+      decision: decision.decision,
+      at: decision.at,
+      byName: decision.byName,
+      reason: decision.reason,
+      gatePassed: decision.gatePassed,
+      evaluations: decision.evaluations.flatMap((item) =>
+        item.decision === "no-run"
+          ? []
+          : [
+              {
+                suite: item.suite,
+                // Every evaluation but "no-run" has a run.
+                runId: item.runId!,
+                ruleVersion: item.ruleVersion,
+                decision: item.decision,
+                checks: item.checks,
+                override: item.override && { reason: item.override.reason, byName: item.override.byName, at: item.override.at, ruleVersion: item.override.evaluation.ruleVersion, checks: item.override.evaluation.checks },
+              },
+            ],
+      ),
+      noRun: decision.evaluations.filter((item) => item.decision === "no-run").map((item) => item.suite),
+      runs: decision.evaluations.map((item) => ({ suite: item.suite, runId: item.runId, source: item.source, target: item.target, total: item.total })),
+      cycles: decision.cycles.map((cycle) => ({ name: cycle.name, status: cycle.status, counts: cycle.counts })),
+    },
   };
 }
 
@@ -331,6 +379,8 @@ export function buildReportData(db: Db, request: ReportRequest): ReportData {
         })
       : undefined;
 
+  const plan = request.kind === "gate" && request.planId !== undefined ? planSection(db, project.id, request.planId, request.external) : undefined;
+
   const run = request.runId ? runDetail(db, request.runId, request.shownRecord, request.shownResults, request.external) : null;
   if (run) {
     const previous = previousRun(db, getRun(db, run.id));
@@ -346,7 +396,8 @@ export function buildReportData(db: Db, request: ReportRequest): ReportData {
       project: project.name,
       release: request.release?.trim() || null,
       scope: project.description || null,
-      environment: run?.environment ?? cycle?.environment ?? (runEnvironments.join(", ") || null),
+      // A chosen plan names its environment (the recorded name once decided); otherwise what the runs and the cycle used.
+      environment: plan?.environment ?? run?.environment ?? cycle?.environment ?? (runEnvironments.join(", ") || null),
       from: day(run?.createdAt ?? cycle?.createdAt ?? from),
       to: day(new Date(Date.parse(to) - 1).toISOString()),
       author: request.author?.trim() || "Test Bench",
@@ -366,6 +417,7 @@ export function buildReportData(db: Db, request: ReportRequest): ReportData {
       cycle,
       cases,
       ...(gates && { gates }),
+      ...(plan && { plan }),
       ...extra,
     };
   }

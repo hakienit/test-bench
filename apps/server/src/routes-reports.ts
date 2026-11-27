@@ -70,6 +70,8 @@ async function exportReport(c: ApiContext, target: Target, params: URLSearchPara
     kind: target.kind,
     runId: target.runId,
     cycleId: target.cycleId,
+    // Release readiness only; checked against the route's project in buildReportData (400 invalid otherwise).
+    planId: target.kind === "gate" ? (params.get("planId") ?? undefined) : undefined,
     from: isoDate(params.get("from"), "from"),
     to: isoDate(params.get("to"), "to"),
     release,

@@ -153,7 +153,7 @@ column stays `local` and new tables do not add it ([ADR 0058](adr/0058-a-hosted-
 | ---- | ------ |
 | Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE) |
-| Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter; v26: `revision_of`), `plan_baselines` and `plan_baseline_items` (v26, append-only), `cycles`, `cycle_items`, `defects` |
+| Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter; v26: `revision_of`), `plan_baselines` and `plan_baseline_items` (v26, append-only), `plan_decisions` (v27, append-only), `cycles`, `cycle_items`, `defects` |
 | AI | `agent_jobs`, `agent_events`, `case_proposals` (v21) |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
 | System | `meta` (vault salt, wrapped data key, settings), `audit_log` (v23: `actor_kind`, `actor_id`, `actor_name`, `project_id`; triggers refuse UPDATE and DELETE with `audit-append-only`) |
@@ -446,6 +446,24 @@ baseline. `POST plans/:id/revisions` copies a frozen plan into a new unfrozen pl
 that points at the original. Audit rows `plan.update`, `plan.freeze`, `plan.revise` hold ids and counts only.
 External accounts read no author names.
 
+`GET plans/:id/readiness` evaluates, live, the plan's environment: for each suite of the project the newest finished
+full run (a native run only on the suite's full target; uploaded and legacy runs count; "rerun failed" runs never
+do) in that environment since the start day, at the pinned gate rule version (or the project's current one). A suite
+with no such run, or whose newest run holds no results, reads `no-run`. `gatePassed` is derived on read and true
+only when every suite's gate passed; an overridden or no-run suite is not a pass. The `fingerprint` hashes the rule
+version, environment and each suite's run and gate. `POST plans/:id/decision` (`quarantine.manage`; frozen plan,
+environment set) records one go or no-go with a 10 to 500 character reason, in one transaction: it recomputes the
+readiness, refuses a stale `fingerprint` (409 `evaluation-changed`) and stores the evaluations (run id, source,
+target, total, checks, any override), the pinned and the project's current rule version (so a relaxed exit
+criterion shows) and the cycle totals. Order of refusals: `already-decided`, `baseline-missing`,
+`environment-missing`, `evaluation-changed`. The record is never updated (trigger); a "go" on a gate that did not
+pass reads "Go despite a failed gate". After a decision the plan takes no new cycle, cannot be deleted and cannot
+be edited (409 `plan-decided`; work continues in a revision); results can still be saved in its open cycles.
+Quarantining afterwards changes the live gate, never the record. The release readiness report accepts `planId`
+(400 `invalid` when it is malformed, empty or of another project) and then leads with the recorded decision, labels
+the computed verdict "Live recommendation" and adds a "Release plan" section (baseline, frozen evaluations, runs
+counted, cycle totals); without `planId` it is unchanged.
+
 ### Case import
 
 The upload goes to a sandboxed Node worker (`--permission`, read access only to its own code, 5 s,
@@ -579,7 +597,7 @@ once for the instance by admins and used in every project.
 | `manual.execute` | Plans and cycles: create, edit a plan's scope, environment, days and exit criteria (`PATCH plans/:id`, optimistic `editCount`, 409 `plan-changed`), freeze a plan's baseline and create a revision, record results, close, delete |
 | `runs.start` | Start, cancel and rerun suite runs; retry a hosted repository's clone or install, update it now |
 | `defects.write` | Link and open defects |
-| `quarantine.manage` | Quarantine cases (affects the release gate) and override a failed gate |
+| `quarantine.manage` | Quarantine cases (affects the release gate), override a failed gate and record a plan's go/no-go decision |
 | `suites.manage` | Add, change and delete suites (their commands run with project secrets) |
 | `ai.use` | AI jobs: start, review, accept or reject proposals; accepting a proposal from a document job also needs `cases.write` |
 | `ai.deliver` | Verify, commit, push and open merge requests for AI code jobs |

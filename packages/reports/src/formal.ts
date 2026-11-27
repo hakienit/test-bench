@@ -2,7 +2,7 @@
 // numbered tables, approvals. Built as data first, so the HTML and the Word document say the same thing.
 import { type Facts, runParts, VERDICT } from "./facts.ts";
 import { CATEGORY, donut, duration, esc, legend, type Part, COLOR, pctText, status, statusWord, strip, sum, trend, when } from "./html.ts";
-import { cycleDeviations, executorText, gateTables, gateText, KIND_TITLES, notExecuted, type ReportData, type ReportKind } from "./model.ts";
+import { cycleDeviations, decisionText, executorText, gateTables, gateText, KIND_TITLES, notExecuted, planTables, type ReportData, type ReportKind } from "./model.ts";
 
 export type FormalCell = string | number | { status: string; word?: string } | { strip: string };
 export type Block =
@@ -72,7 +72,11 @@ export function formalDocument(kind: ReportKind, d: ReportData, f: Facts): Forma
       {
         p: `This report covers testing of ${d.project}${d.release ? " " + d.release : ""} from ${d.from} to ${d.to}${d.environment ? " on " + d.environment : ""}. ${f.done.length} automated runs executed ${f.total.toLocaleString("en")} test cases with a pass rate of ${pctText(f.passed, f.total)}.${d.manual ? ` Manual QC executed ${f.manualDone} of ${f.manualTotal} planned cases.` : ""}`,
       },
-      { callout: { title: `Recommendation: ${word}`, text: text + (f.failedCriteria.length ? " Not met: " + f.failedCriteria.map((c) => c.name.toLowerCase()).join("; ") + "." : "") } },
+      // A recorded release decision leads; the date-range verdict is computed now, so it says so (TB-075).
+      ...(d.plan?.decision
+        ? [{ callout: { title: `Decision: ${decisionText(d.plan.decision)}`, text: `Recorded ${when(d.plan.decision.at)} for ${d.plan.name}. See Release plan.` } } satisfies Block]
+        : []),
+      { callout: { title: `${d.plan?.decision ? "Live recommendation" : "Recommendation"}: ${word}`, text: text + (f.failedCriteria.length ? " Not met: " + f.failedCriteria.map((c) => c.name.toLowerCase()).join("; ") + "." : "") } },
     ]);
     sec("Scope and test items", [
       ...(d.scope ? [{ p: d.scope }] : []),
@@ -85,6 +89,22 @@ export function formalDocument(kind: ReportKind, d: ReportData, f: Facts): Forma
       sec("Release gate", [
         { table: { caption: "Gate of the latest run of each suite", head: g.checksHead, rows: g.checks, empty: "No suite has a finished run in the period." } },
         { table: { caption: "Overrides", head: g.overridesHead, rows: g.overrides, empty: "No gate was overridden." } },
+      ]);
+    }
+    if (d.plan) {
+      // The frozen record, never the live gate above (TB-075).
+      const p = planTables(d.plan, when);
+      sec("Release plan", [
+        { table: { caption: "Plan and decision", head: ["Field", "Value"], rows: p.fields } },
+        { table: { caption: "Baseline", head: p.baselineHead, rows: p.baseline, empty: "No baseline frozen." } },
+        ...(p.gates
+          ? ([
+              { table: { caption: "Runs counted at the decision", head: p.runsHead, rows: p.runs, empty: "The project had no suite." } },
+              { table: { caption: "Gate at the decision", head: p.gates.checksHead, rows: p.gates.checks, empty: "No suite had a run in the plan's environment." } },
+              { table: { caption: "Overrides at the decision", head: p.gates.overridesHead, rows: p.gates.overrides, empty: "No gate was overridden." } },
+              { table: { caption: "Cycles at the decision", head: p.cyclesHead, rows: p.cycles, empty: "The plan had no cycle." } },
+            ] satisfies Block[])
+          : []),
       ]);
     }
     sec("Test measures", [
@@ -220,7 +240,8 @@ export function formalDocument(kind: ReportKind, d: ReportData, f: Facts): Forma
     title: KIND_TITLES[kind],
     docId,
     project: d.project,
-    subtitle: `${d.release ? "Release " + d.release + " · " : ""}${d.from} – ${d.to}`,
+    // The recorded release decision is on the cover, ahead of the computed recommendation (TB-075).
+    subtitle: `${d.release ? "Release " + d.release + " · " : ""}${d.from} – ${d.to}${kind === "gate" && d.plan?.decision ? " · Decision: " + decisionText(d.plan.decision) : ""}`,
     control: [
       ["Document ID", docId],
       ["Version", "1.0 (generated)"],

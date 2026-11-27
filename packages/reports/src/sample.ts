@@ -1,5 +1,6 @@
 // Fictional sample data so every report section has content: tests and previews. Reports built from it say "SAMPLE DATA".
-import type { HistoryMark, ReportData, ReportRun } from "./model.ts";
+import type { GateCheck } from "@test-bench/core/gate-check";
+import type { HistoryMark, ReportData, ReportPlan, ReportRun } from "./model.ts";
 const day = (offset: number) => {
   const d = new Date(Date.UTC(2026, 9, 21));
   d.setUTCDate(d.getUTCDate() - offset);
@@ -240,5 +241,41 @@ const SAMPLE_CASES = [
   ...results.slice(0, 14).map((item) => ({ key: item.caseId, title: item.title, module: "Checkout", priority: item.caseId === "CHK-014" ? "high" : "medium", owner: "Tester A", type: "Automated", last: item.flaky ? "flaky" : item.status, steps: [{ action: "Covered by e2e/checkout/" + item.caseId.toLowerCase() + ".spec.ts", expected: "Spec assertions pass" }], requirements: ["REQ-4.2"] })),
 ];
 
-/** Fictional report data with every section filled; generatedAt is fixed so output is stable. */
-export const SAMPLE_REPORT = { ...SAMPLE, generatedAt: "2026-10-21 10:50", run: SAMPLE_RUN, cycle: SAMPLE_CYCLE, cases: SAMPLE_CASES } as unknown as ReportData;
+const check = (rule: GateCheck["rule"], limit: number | boolean | null, actual: number | string | null, met: boolean): GateCheck => ({ rule, limit, actual, met });
+const checkoutLast = runs.filter((run) => run.suite === "E2E · checkout").at(-1)!;
+/** A decided release plan (go despite a failed gate), for previews and tests of the decision section. */
+export const SAMPLE_PLAN: ReportPlan = {
+  name: "Release 2.4.0",
+  environment: "staging",
+  startDate: day(13),
+  endDate: day(0),
+  ruleVersion: 2,
+  currentRuleVersion: 3,
+  baseline: { count: SAMPLE_CYCLE.items.length, items: SAMPLE_CYCLE.items.map((item) => ({ key: item.key, version: 3 })) },
+  decision: {
+    decision: "go",
+    at: `${day(0)}T10:30:00Z`,
+    byName: "QC lead",
+    reason: "Checkout failures are known payment sandbox issues; the fix ships in 2.4.1.",
+    gatePassed: false,
+    evaluations: [
+      {
+        suite: "E2E · checkout",
+        runId: checkoutLast.id,
+        ruleVersion: 2,
+        decision: "overridden",
+        checks: [check("maxFailed", 0, 2, false), check("minPassRate", 95, 97.9, true)],
+        override: { reason: "Sandbox outage, tracked as SHOP-1190.", byName: "QC lead", at: `${day(0)}T10:20:00Z`, ruleVersion: 2, checks: [check("maxFailed", 0, 2, false), check("minPassRate", 95, 97.9, true)] },
+      },
+    ],
+    noRun: ["Performance"],
+    runs: [
+      { suite: "E2E · checkout", runId: checkoutLast.id, source: "native", target: "all", total: checkoutLast.total },
+      { suite: "Performance", runId: null, source: null, target: null, total: null },
+    ],
+    cycles: [{ name: SAMPLE_CYCLE.name, status: SAMPLE_CYCLE.status, counts: SAMPLE_CYCLE.counts }],
+  },
+};
+
+/** Fictional report data with every section filled (the plan undecided; SAMPLE_PLAN is decided); generatedAt is fixed so output is stable. */
+export const SAMPLE_REPORT = { ...SAMPLE, generatedAt: "2026-10-21 10:50", run: SAMPLE_RUN, cycle: SAMPLE_CYCLE, cases: SAMPLE_CASES, plan: { ...SAMPLE_PLAN, decision: null } } as unknown as ReportData;

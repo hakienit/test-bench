@@ -6,6 +6,9 @@ import test from "node:test";
 import {
   ConflictError,
   createEnvironment,
+  createPlan,
+  DEFAULT_GATE_RULES,
+  getPlan,
   createProject,
   createRun,
   evaluateGate,
@@ -222,6 +225,58 @@ test("override precondition: the fingerprint names the answer seen, without its 
     saveResults(db, other.id, [result("C01", "failed")]);
     updateRunStatus(db, other.id, "failed");
     assert.equal(overrideGate(db, other.id, { reason }).decision, "overridden");
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("TB-075c AC35: an evaluation at a pinned rule version uses that version's rules (0 is the defaults); without one it uses the current rules", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const run = createRun(db, { projectId: project.id, suiteId: null, label: "UI" });
+    updateRunStatus(db, run.id, "running");
+    saveResults(db, run.id, [...many("F", 2, "failed"), ...many("P", 18, "passed")]);
+    updateRunStatus(db, run.id, "failed");
+    saveGateRules(db, project.id, { baseVersion: 0, rules: rules({ maxFailed: 2 }) }); // v1 lets two failures pass
+    saveGateRules(db, project.id, { baseVersion: 1, rules: rules({ maxFailed: 0, minPassRate: 99 }) }); // v2 is strict
+    saveGateRules(db, project.id, { baseVersion: 2, rules: rules({ maxFailed: 5, maxFlaky: 3 }) }); // v3 is current and loose
+    const summary = (version?: number) => {
+      const gate = version === undefined ? evaluateGate(db, run.id) : evaluateGate(db, run.id, version);
+      return [gate.ruleVersion, gate.passed, gate.checks.map((item) => [item.rule, item.limit])];
+    };
+    assert.deepEqual(summary(), [3, true, [["maxFailed", 5], ["minPassRate", null], ["maxFlaky", 3], ["requireEnvironment", false]]], "no version: the current one");
+    assert.deepEqual(summary(2), [2, false, [["maxFailed", 0], ["minPassRate", 99], ["maxFlaky", null], ["requireEnvironment", false]]], "pinned v2");
+    assert.deepEqual(summary(1), [1, true, [["maxFailed", 2], ["minPassRate", null], ["maxFlaky", null], ["requireEnvironment", false]]], "pinned v1");
+    assert.deepEqual(summary(0), [0, false, [["maxFailed", 0], ["minPassRate", null], ["maxFlaky", null], ["requireEnvironment", false]]], "version 0 is the defaults");
+    // The fingerprint names the rules that were used: two versions, two fingerprints; the same version, the same one.
+    assert.notEqual(evaluateGate(db, run.id, 1).fingerprint, evaluateGate(db, run.id, 2).fingerprint);
+    assert.equal(evaluateGate(db, run.id, 2).fingerprint, evaluateGate(db, run.id, 2).fingerprint);
+    // The view passes the version on.
+    const strict = gateView(db, run.id, { ruleVersion: 2 });
+    assert.deepEqual([strict.ruleVersion, strict.decision, strict.override], [2, "failed", null]);
+    assert.equal(gateView(db, run.id, { ruleVersion: 1 }).decision, "passed");
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("TB-075c: a pinned rule version that is gone falls back to the built-in defaults in the gate and in the plan read, without throwing", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const run = createRun(db, { projectId: project.id, suiteId: null, label: "UI" });
+    updateRunStatus(db, run.id, "running");
+    saveResults(db, run.id, [...many("F", 2, "failed"), ...many("P", 18, "passed")]);
+    updateRunStatus(db, run.id, "failed");
+    saveGateRules(db, project.id, { baseVersion: 0, rules: rules({ maxFailed: 5 }) });
+    const plan = createPlan(db, project.id, { name: "Pinned", exitRuleVersion: 1 });
+    assert.deepEqual([evaluateGate(db, run.id, 1).passed, getPlan(db, plan.id).exitCriteria.rules.maxFailed], [true, 5]);
+    db.prepare("DELETE FROM gate_rules WHERE project_id = ? AND version = 1").run(project.id);
+    const gate = evaluateGate(db, run.id, 1);
+    assert.deepEqual([gate.ruleVersion, gate.passed, gate.checks[0]!.limit], [1, false, 0], "the gate uses the defaults");
+    assert.equal(gateView(db, run.id, { ruleVersion: 1 }).decision, "failed");
+    assert.deepEqual(getPlan(db, plan.id).exitCriteria.rules, DEFAULT_GATE_RULES, "the plan read uses the same defaults");
   } finally {
     db.close();
     await rm(base, { recursive: true, force: true });

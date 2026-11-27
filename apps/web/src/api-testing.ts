@@ -109,11 +109,45 @@ export interface RequirementRevision {
 
 export type ItemStatus = "untested" | "passed" | "failed" | "blocked" | "skipped";
 
+export interface PlanScope {
+  caseKeys: string[];
+  folders: string[];
+}
+
+/** TB-075. `baseline` and `decision` are null until slices 075b and 075c fill them. */
 export interface Plan {
   id: string;
+  projectId: string;
   name: string;
   description: string;
   createdAt: string;
+  scope: PlanScope;
+  environmentId: string | null;
+  /** The environment's current name; the saved name once it is deleted. */
+  environmentName: string | null;
+  environmentDeleted: boolean;
+  startDate: string | null;
+  endDate: string | null;
+  /** The pinned gate rule version; null follows the project's current one. */
+  exitRuleVersion: number | null;
+  exitCriteria: { version: number; rules: GateRules };
+  currentRuleVersion: number;
+  /** Sent back with every save; a changed count means someone else saved first (409 plan-changed). */
+  editCount: number;
+  revisionOf: { id: string; name: string } | null;
+  baseline: null | { frozenAt: string; frozenByName: string | null; caseCount: number; skipped: number };
+  decision: null | { decision: "go" | "no-go"; reason: string; at: string; byName: string | null };
+}
+
+/** The fields of a plan the server accepts; a field left out keeps its value on a save. */
+export interface PlanFields {
+  name: string;
+  description: string;
+  scope: PlanScope;
+  environmentId: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  exitRuleVersion: number | null;
 }
 
 export interface Cycle {
@@ -312,7 +346,9 @@ export const testApi = {
   deleteRequirement: (id: string) => request<void>("DELETE", `/requirements/${id}`),
   traceability: (projectId: string) => request<Traceability>("GET", `/projects/${projectId}/traceability`),
   plans: (projectId: string) => request<Plan[]>("GET", `/projects/${projectId}/plans`),
-  createPlan: (projectId: string, input: Input) => request<Plan>("POST", `/projects/${projectId}/plans`, input),
+  createPlan: (projectId: string, input: Pick<PlanFields, "name"> & Partial<PlanFields>) => request<Plan>("POST", `/projects/${projectId}/plans`, input),
+  plan: (id: string) => request<Plan>("GET", `/plans/${id}`),
+  updatePlan: (id: string, input: { editCount: number } & Partial<PlanFields>) => request<Plan>("PATCH", `/plans/${id}`, input),
   cycles: (projectId: string) => request<Cycle[]>("GET", `/projects/${projectId}/cycles`),
   createCycle: (projectId: string, input: Input) => request<Cycle>("POST", `/projects/${projectId}/cycles`, input),
   cycle: (id: string) => request<Cycle & { items: CycleItem[]; trackerConfigured: boolean }>("GET", `/cycles/${id}`),

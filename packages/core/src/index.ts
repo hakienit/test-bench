@@ -14,6 +14,7 @@ export * from "./case-review.ts";
 export * from "./documents.ts";
 export * from "./proposals.ts";
 export * from "./proposal-report.ts";
+export * from "./plans.ts";
 export * from "./cycles.ts";
 export * from "./quality.ts";
 export * from "./gate.ts";

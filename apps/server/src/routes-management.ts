@@ -20,6 +20,7 @@ import {
   getCase,
   getCycle,
   getCycleItem,
+  getPlan,
   getProject,
   getRequirement,
   getRun,
@@ -52,6 +53,7 @@ import {
   text,
   traceability,
   updateCase,
+  updatePlan,
 } from "@test-bench/core";
 import { instructionLike } from "@test-bench/agent";
 import { caseTemplate, EXPORT_FORMATS, type ExportFormat, importCases } from "@test-bench/cases";
@@ -213,6 +215,8 @@ export const managementRoutes: Route[] = [
   // Plans, cycles and manual execution
   ["GET", new RegExp(`^/api/v1/projects/${ID}/plans$`), (c, [id]) => listPlans(c.db, id!)],
   ["POST", new RegExp(`^/api/v1/projects/${ID}/plans$`), async (c, [id], r) => createPlan(c.db, id!, await readJson(r)), 201],
+  ["GET", new RegExp(`^/api/v1/plans/${ID}$`), (c, [id]) => getPlan(c.db, id!)],
+  ["PATCH", new RegExp(`^/api/v1/plans/${ID}$`), async (c, [id], r) => updatePlan(c.db, id!, await readJson(r))],
   [
     "DELETE",
     new RegExp(`^/api/v1/plans/${ID}$`),

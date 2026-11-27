@@ -140,6 +140,11 @@ const EXPECTED: Record<string, string> = {
   "PUT projects/:id/gate-rules": "settings.manage",
   "POST runs/RUN/gate/override": "quarantine.manage",
   "GET runs/RUN/gate": "view",
+  // TB-075 AC61: editing plan fields follows manual.execute, like creating and deleting a plan; reading one plan stays `view`.
+  "PATCH plans/:id": "manual.execute",
+  "GET plans/:id": "view",
+  "POST projects/:id/plans": "manual.execute",
+  "DELETE plans/:id": "manual.execute",
 };
 
 // A need that every permission must meet is `{ all: [...] }`; a list stays any-of.
@@ -197,6 +202,20 @@ test("TB-073 AC9: gate rules and the override have their own rules, ahead of the
   assert.equal(needOf("GET", `runs/${run}/gate/override`), "admin");
   assert.equal(needOf("PUT", `runs/${run}/gate/override`), "admin");
   assert.equal(needOf("DELETE", `runs/${run}/gate/override`), "admin");
+});
+
+test("TB-075 AC61: a PATCH of a plan needs manual.execute; the plan reads stay `view`; the other methods and paths are not opened by it", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  assert.equal(needOf("PATCH", `plans/${id}`), "manual.execute");
+  assert.equal(needOf("GET", `plans/${id}`), "view");
+  assert.equal(needOf("DELETE", `plans/${id}`), "manual.execute");
+  assert.equal(needOf("GET", `projects/${id}/plans`), "view");
+  assert.equal(needOf("POST", `projects/${id}/plans`), "manual.execute");
+  // Another method or a longer path falls to admin-only until its own rule exists.
+  assert.equal(needOf("PUT", `plans/${id}`), "admin");
+  assert.equal(needOf("PATCH", `projects/${id}/plans`), "admin");
+  assert.equal(needOf("PATCH", `plans/${id}/extra`), "admin");
+  assert.equal(needOf("PATCH", `cycles/${id}`), "admin", "the rule is for plans only");
 });
 
 test("TB-074 AC39: the starter-tests route has its own rule, open to every account (the handler answers 404 on hosted); other methods and paths fall to admin-only", () => {

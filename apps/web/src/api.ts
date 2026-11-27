@@ -288,6 +288,12 @@ export const MESSAGES: Record<string, string> = {
   "config-invalid": "The test configuration could not be loaded. Run the test tool in a terminal to see why.",
   // Starter tests (TB-074); the other codes of that action read in STARTER_MESSAGES.
   "sample-project": "The sample project holds demo data. Create your own project to add starter tests.",
+  // Plans (TB-075).
+  "plan-changed": "Someone else saved this plan. The latest version is loaded; check it, then make your change again.",
+  "unknown-case": "A case key does not exist in this project. Check the keys, then save again.",
+  // Client-made: the server's `too-many` on field `scope` or `plans` (the plain `too-many` is the cycle's, api-testing.ts).
+  "too-many-scope": "A plan holds at most 200 case keys and 50 folders.",
+  "too-many-plans": "A project holds at most 200 plans.",
   // Live view and headed runs (TB-052).
   "headed-not-available": "Showing the browser works only in the desktop or local app.",
 };

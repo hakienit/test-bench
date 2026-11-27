@@ -16,6 +16,7 @@ import { HistoryPage } from "./pages/history";
 import { ImportPage } from "./pages/import";
 import { ManualPage } from "./pages/manual";
 import { OverviewPage } from "./pages/overview";
+import { PlanPage } from "./pages/plan";
 import { ProjectPage } from "./pages/project";
 import { ProjectsPage } from "./pages/projects";
 import { ReportsPage } from "./pages/reports";
@@ -43,6 +44,8 @@ function PageContent({ location }: { location: Location }) {
       return id ? <RunPage runId={id} query={location.query} /> : <RunsPage />;
     case "manual":
       return <ManualPage cycleId={id} />;
+    case "plans":
+      return id ? <PlanPage key={id} planId={id} /> : <ManualPage />;
     case "cases":
       return <CasesPage location={location} />;
     case "import":
@@ -399,7 +402,7 @@ function MobileTabs({ location, onMore, ai }: { location: Location; onMore: () =
   const section = location.path[0] ?? "overview";
   const tabs = [
     { label: "Overview", to: href("overview"), icon: LayoutDashboard, on: section === "overview" },
-    { label: "Runs", to: href("runs"), icon: Radio, on: section === "runs" || section === "run" || section === "manual" },
+    { label: "Runs", to: href("runs"), icon: Radio, on: section === "runs" || section === "run" || section === "manual" || section === "plans" },
     { label: "Cases", to: href("cases"), icon: ListChecks, on: section === "cases" || section === "import" },
     ...(ai ? [{ label: "AI", to: href("ai/new"), icon: Sparkles, on: section === "ai" || section === "workbench" }] : []),
   ];

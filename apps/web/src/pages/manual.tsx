@@ -102,6 +102,7 @@ function ProjectCycles({ projectId }: { projectId: string }) {
   const folders = [...new Set((cases.data ?? []).map((item) => item.folder).filter(Boolean))].sort();
   const tags = [...new Set((cases.data ?? []).flatMap((item) => item.tags))].sort();
   const open = (cycles.data ?? []).filter((cycle) => cycle.status === "open");
+  const noPlans = !plans.error && !plans.loading && plans.data?.length === 0;
 
   return (
     <>
@@ -111,9 +112,12 @@ function ProjectCycles({ projectId }: { projectId: string }) {
         actions={
           can(projectId, "manual.execute") && (
             <>
-              <Button variant="secondary" onPress={() => setDialog("plan")}>
-                New plan
-              </Button>
+              {/* With no plans the panel offers the button; two of the same name would confuse a screen reader. */}
+              {!noPlans && (
+                <Button variant="secondary" onPress={() => setDialog("plan")}>
+                  New plan
+                </Button>
+              )}
               <Button onPress={() => setDialog("cycle")}>
                 <Plus aria-hidden="true" />
                 New cycle
@@ -122,6 +126,62 @@ function ProjectCycles({ projectId }: { projectId: string }) {
           )
         }
       />
+      <Panel padding="none" title="Plans" aside={plans.data ? `${plans.data.length} total` : undefined}>
+        {plans.error && !plans.data ? (
+          <ErrorBlock inset onRetry={plans.reload} retryLabel="Try again">
+            {errorMessage(plans.error)}
+          </ErrorBlock>
+        ) : plans.loading && !plans.data ? (
+          <Loading label="Loading plans" inset />
+        ) : !plans.data?.length ? (
+          <EmptyState
+            inset
+            action={
+              can(projectId, "manual.execute") && (
+                <Button variant="secondary" size="sm" onPress={() => setDialog("plan")}>
+                  New plan
+                </Button>
+              )
+            }
+          >
+            No plans yet. A plan ties cases, an environment and dates to one release.
+          </EmptyState>
+        ) : (
+          <ScrollArea label="Plans">
+            <table aria-label="Plans" className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-fg-muted">
+                  {["Plan", "Environment", "Dates", "Baseline", "Decision"].map((label) => (
+                    <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {plans.data.map((plan) => (
+                  <tr key={plan.id} className="hover:bg-surface-muted">
+                    <td className="border-b border-border px-2.5 py-2 font-semibold [overflow-wrap:anywhere]">
+                      <a href={href("plans/" + plan.id)} className="rounded outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
+                        {plan.name}
+                      </a>
+                    </td>
+                    <td className="border-b border-border px-2.5 py-2 text-fg-muted [overflow-wrap:anywhere]">
+                      {plan.environmentId ? `${plan.environmentName ?? "Environment"}${plan.environmentDeleted ? " (deleted)" : ""}` : "—"}
+                    </td>
+                    <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted tabular-nums">
+                      {plan.startDate || plan.endDate ? `${plan.startDate ?? "…"} to ${plan.endDate ?? "…"}` : "—"}
+                    </td>
+                    <td className="border-b border-border px-2.5 py-2">{plan.baseline ? `${plan.baseline.caseCount} cases frozen` : "Not frozen"}</td>
+                    <td className="border-b border-border px-2.5 py-2">{plan.decision ? (plan.decision.decision === "go" ? "Go" : "No-go") : "No decision"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </ScrollArea>
+        )}
+      </Panel>
+
       <Panel padding="none" title="Cycles" aside={cycles.data ? `${open.length} open · ${cycles.data.length} total` : undefined}>
         <LoadState
           loading={cycles.loading}
@@ -197,14 +257,20 @@ function ProjectCycles({ projectId }: { projectId: string }) {
         isOpen={dialog === "plan"}
         onOpenChange={(open) => setDialog(open ? "plan" : null)}
         onSubmit={async (values) => {
-          await testApi.createPlan(projectId, { name: values.name, description: values.description });
-          plans.reload();
+          try {
+            const plan = await testApi.createPlan(projectId, { name: values.name ?? "", description: values.description ?? "" });
+            navigate("plans/" + plan.id);
+          } catch (error) {
+            // The shared text of `too-many` is the cycle's.
+            if (error instanceof ApiError && error.message === "too-many" && error.field === "plans") throw new ApiError(error.status, "too-many-plans");
+            throw error;
+          }
         }}
       >
         {(errors) => (
           <>
             <TextField name="name" label="Name" placeholder="Release 2.4" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
-            <TextField name="description" label="Scope" multiline rows={3} />
+            <TextField name="description" label="Description" multiline rows={3} />
           </>
         )}
       </FormDialog>

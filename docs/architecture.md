@@ -153,7 +153,7 @@ column stays `local` and new tables do not add it ([ADR 0058](adr/0058-a-hosted-
 | ---- | ------ |
 | Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE) |
-| Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans`, `cycles`, `cycle_items`, `defects` |
+| Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter), `cycles`, `cycle_items`, `defects` |
 | AI | `agent_jobs`, `agent_events`, `case_proposals` (v21) |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
 | System | `meta` (vault salt, wrapped data key, settings), `audit_log` (v23: `actor_kind`, `actor_id`, `actor_name`, `project_id`; triggers refuse UPDATE and DELETE with `audit-append-only`) |
@@ -558,7 +558,7 @@ once for the instance by admins and used in every project.
 | Permission | Allows |
 | ---------- | ------ |
 | `cases.write` | Create, edit, delete and import cases and requirements |
-| `manual.execute` | Plans and cycles: create, record results, close, delete |
+| `manual.execute` | Plans and cycles: create, edit a plan's scope, environment, days and exit criteria (`PATCH plans/:id`, optimistic `editCount`, 409 `plan-changed`), record results, close, delete |
 | `runs.start` | Start, cancel and rerun suite runs; retry a hosted repository's clone or install, update it now |
 | `defects.write` | Link and open defects |
 | `quarantine.manage` | Quarantine cases (affects the release gate) and override a failed gate |

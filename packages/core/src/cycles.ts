@@ -4,19 +4,12 @@ import { audit } from "./audit.ts";
 import { caseDefaults, type TestCase, listCases } from "./cases.ts";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
+import { planInProject } from "./plans.ts";
 import { getEnvironment, getProject, NotFoundError } from "./projects.ts";
 import { ConflictError, InputError, multilineText, text } from "./validate.ts";
 
 export const ITEM_STATUSES = ["untested", "passed", "failed", "blocked", "skipped"] as const;
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
-
-export interface Plan {
-  id: string;
-  projectId: string;
-  name: string;
-  description: string;
-  createdAt: string;
-}
 
 export interface Cycle {
   id: string;
@@ -89,44 +82,6 @@ export interface Executor {
 
 type Row = Record<string, string | number | null>;
 
-export function listPlans(db: Db, projectId: string): Plan[] {
-  getProject(db, projectId);
-  return (db.prepare("SELECT * FROM plans WHERE project_id = ? ORDER BY created_at DESC").all(projectId) as Row[]).map((row) => ({
-    id: row.id as string,
-    projectId: row.project_id as string,
-    name: row.name as string,
-    description: row.description as string,
-    createdAt: row.created_at as string,
-  }));
-}
-
-export function createPlan(db: Db, projectId: string, input: Record<string, unknown>): Plan {
-  getProject(db, projectId);
-  const id = randomUUID();
-  const name = text(input.name, "name", 80);
-  try {
-    db.prepare("INSERT INTO plans (id, project_id, name, description, created_at) VALUES (?, ?, ?, ?, ?)").run(
-      id,
-      projectId,
-      name,
-      multilineText(input.description, "description", 1000, false),
-      new Date().toISOString(),
-    );
-  } catch (error) {
-    if (error instanceof Error && /UNIQUE constraint/.test(error.message)) throw new InputError("name", "taken");
-    throw error;
-  }
-  audit(db, "plan.create", id, { projectId, name });
-  return listPlans(db, projectId).find((plan) => plan.id === id)!;
-}
-
-export function deletePlan(db: Db, id: string) {
-  const row = db.prepare("SELECT project_id, name FROM plans WHERE id = ?").get(id) as Row | undefined;
-  if (!row) throw new NotFoundError("plan");
-  db.prepare("DELETE FROM plans WHERE id = ?").run(id);
-  audit(db, "plan.delete", id, { projectId: row.project_id as string, name: row.name as string });
-}
-
 function counts(db: Db, cycleId: string): Record<ItemStatus, number> {
   const result = Object.fromEntries(ITEM_STATUSES.map((status) => [status, 0])) as Record<ItemStatus, number>;
   for (const row of db.prepare("SELECT status, COUNT(*) AS n FROM cycle_items WHERE cycle_id = ? GROUP BY status").all(cycleId) as Array<{
@@ -171,7 +126,7 @@ export function createCycle(
 ): Cycle {
   getProject(db, projectId);
   const planId = typeof input.planId === "string" && input.planId ? input.planId : null;
-  if (planId && listPlans(db, projectId).every((plan) => plan.id !== planId)) throw new InputError("planId", "invalid");
+  if (planId && !planInProject(db, projectId, planId)) throw new InputError("planId", "invalid");
   const environmentId = typeof input.environmentId === "string" && input.environmentId ? input.environmentId : null;
   if (environmentId && getEnvironment(db, environmentId).projectId !== projectId) throw new InputError("environmentId", "invalid");
   if (input.includeDrafts !== undefined && typeof input.includeDrafts !== "boolean") throw new InputError("includeDrafts", "invalid");

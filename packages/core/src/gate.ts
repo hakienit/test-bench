@@ -46,6 +46,13 @@ export function gateRules(db: Db, projectId: string, options: Options = {}): Gat
   return row ? toVersion(row, options) : { version: 0, rules: { ...DEFAULT_GATE_RULES }, note: "", createdAt: null, createdByName: null };
 }
 
+/** One version by primary key (version 0 is the built-in default); null when the project never saved it. */
+export function gateRuleVersion(db: Db, projectId: string, version: number, options: Options = {}): GateRuleVersion | null {
+  if (version === 0) return { version: 0, rules: { ...DEFAULT_GATE_RULES }, note: "", createdAt: null, createdByName: null };
+  const row = db.prepare("SELECT * FROM gate_rules WHERE project_id = ? AND version = ?").get(projectId, version) as Row | undefined;
+  return row ? toVersion(row, options) : null;
+}
+
 /** Saved versions, newest first, at most 100. */
 export function gateRuleHistory(db: Db, projectId: string, options: Options = {}): GateRuleVersion[] {
   getProject(db, projectId);

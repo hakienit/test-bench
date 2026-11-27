@@ -614,6 +614,17 @@ export const MIGRATIONS: readonly string[] = [
   CREATE TRIGGER gate_rules_no_update BEFORE UPDATE ON gate_rules BEGIN SELECT RAISE(ABORT, 'append-only'); END;
   CREATE TRIGGER gate_overrides_no_update BEFORE UPDATE ON gate_overrides BEGIN SELECT RAISE(ABORT, 'append-only'); END;
   `,
+  // Releases (TB-075, ADR 0060): plan scope, environment (id and name kept, no foreign key), days, pinned gate rule
+  // version and an edit counter. Constant defaults, so no row is rewritten.
+  `
+  ALTER TABLE plans ADD COLUMN scope TEXT NOT NULL DEFAULT '{"caseKeys":[],"folders":[]}';
+  ALTER TABLE plans ADD COLUMN environment_id TEXT;
+  ALTER TABLE plans ADD COLUMN environment_name TEXT;
+  ALTER TABLE plans ADD COLUMN start_date TEXT;
+  ALTER TABLE plans ADD COLUMN end_date TEXT;
+  ALTER TABLE plans ADD COLUMN exit_rule_version INTEGER;
+  ALTER TABLE plans ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

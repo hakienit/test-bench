@@ -100,6 +100,7 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["GET", new RegExp(`^${P}/checks$`), "view-internal"],
   ["POST", new RegExp(`^${P}/(plans|cycles)$`), "manual.execute"],
   ["DELETE", new RegExp(`^(plans|cycles)/${ID}$`), "manual.execute"],
+  ["PATCH", new RegExp(`^plans/${ID}$`), "manual.execute"], // TB-075: plan fields; the freeze and revision rules come with 075b
   ["POST", new RegExp(`^cycles/${ID}/(results|close)$`), "manual.execute"],
   ["GET", new RegExp(`^cycles/${ID}/items/${ID}/artifacts$`), "view-internal"], // an item's evidence list (TB-051c), not the "view" item rule below
   ["GET", new RegExp(`^cycles/${ID}/items/${ID}$`), "view"],

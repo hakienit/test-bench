@@ -65,7 +65,7 @@ export function navGroups(summary: Summary | undefined, run?: OpenRun): NavGroup
       items: [
         { label: "Run suites", to: href("run"), icon: Play, current: at("run") },
         { label: "Live runs", to: href("runs"), icon: Radio, count: summary?.live || undefined, current: (l) => at("runs")(l) && !(run?.final && l.path[1]) },
-        { label: "Manual QC", to: href("manual"), icon: ClipboardCheck, count: summary?.manualLeft || undefined, current: at("manual") },
+        { label: "Manual QC", to: href("manual"), icon: ClipboardCheck, count: summary?.manualLeft || undefined, current: (l) => at("manual")(l) || at("plans")(l) },
       ],
     },
     {
@@ -133,6 +133,8 @@ export function crumbs(location: Location, run?: OpenRun): string[] {
       return run?.final ? ["Insights", "Run history", "Run " + runTag(id)] : ["Live runs", "Run " + runTag(id)];
     case "manual":
       return id ? ["Execute", "Manual QC", "Cycle"] : ["Execute", "Manual QC"];
+    case "plans":
+      return id ? ["Execute", "Manual QC", "Plan"] : ["Execute", "Manual QC"];
     case "cases":
       return viewName ? ["Library", "Test cases", viewName] : ["Library", "Test cases"];
     case "import":

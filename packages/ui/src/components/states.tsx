@@ -17,7 +17,7 @@ export function EmptyState({ children, action, inset }: { children: ReactNode; a
 }
 
 /** A failed region: icon, the server's message and, with `onRetry`, a Retry button. */
-export function ErrorBlock({ children, onRetry, inset }: { children: ReactNode; onRetry?: () => void; inset?: boolean }) {
+export function ErrorBlock({ children, onRetry, retryLabel = "Retry", inset }: { children: ReactNode; onRetry?: () => void; retryLabel?: string; inset?: boolean }) {
   return (
     <div
       role="alert"
@@ -30,7 +30,7 @@ export function ErrorBlock({ children, onRetry, inset }: { children: ReactNode; 
       <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">{children}</p>
       {onRetry && (
         <Button variant="secondary" size="sm" onPress={onRetry}>
-          Retry
+          {retryLabel}
         </Button>
       )}
     </div>

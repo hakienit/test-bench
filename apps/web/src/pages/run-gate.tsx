@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Check, X } from "lucide-react";
 import { Badge, type BadgeTone, Button, Cell, Column, ErrorBlock, Loading, Panel, Row, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
 import { ApiError, errorMessage } from "../api";
-import { type Gate, type GateCheck, testApi } from "../api-testing";
+import { type Gate, type GateCheck, type GateRules, testApi } from "../api-testing";
 import { FormDialog, formatTime } from "../components";
 import { helpText } from "../help-texts";
 import { useMe } from "../me-context";
@@ -20,17 +20,34 @@ const RULE: Record<GateCheck["rule"], string> = {
   minPassRate: "Pass rate",
   maxFlaky: "Flaky passes",
   requireEnvironment: "Environment recorded",
+  maxLcpMs: "LCP",
+  maxTbtMs: "TBT",
+  maxCls: "CLS",
+  minPerformanceScore: "Performance score",
 };
+
+/** Lighthouse budgets (TB-077b): LCP and TBT are in ms, CLS and the score have no unit. */
+export const isBudget = (rule: GateCheck["rule"]) => rule === "maxLcpMs" || rule === "maxTbtMs" || rule === "maxCls" || rule === "minPerformanceScore";
+const budgetValue = (rule: GateCheck["rule"], value: number | string) => (rule === "maxLcpMs" || rule === "maxTbtMs" ? `${value} ms` : String(value));
+
+/** The budgets that are on, as "LCP at most 2500 ms"; a budget key is absent when off. */
+export const budgetLines = (rules: GateRules) =>
+  (["maxLcpMs", "maxTbtMs", "maxCls", "minPerformanceScore"] as const).flatMap((rule) => {
+    const limit = rules[rule];
+    return limit === undefined || limit === null ? [] : [`${RULE[rule]} ${limitText({ rule, limit, actual: null, met: true })}`];
+  });
 
 function limitText({ rule, limit }: GateCheck) {
   if (rule === "completed") return "Finished";
   if (rule === "requireEnvironment") return limit ? "Required" : "Not required";
   if (limit === null) return "Not checked";
+  if (isBudget(rule)) return `${rule === "minPerformanceScore" ? "at least" : "at most"} ${budgetValue(rule, limit as number)}`;
   return rule === "minPassRate" ? `at least ${limit}%` : `at most ${limit}`;
 }
 
-function actualText({ rule, actual }: GateCheck) {
-  if (actual === null) return rule === "requireEnvironment" ? "None" : rule === "minPassRate" ? "No cases counted" : "—";
+export function actualText({ rule, actual }: GateCheck) {
+  if (actual === null) return isBudget(rule) ? "Not measured" : rule === "requireEnvironment" ? "None" : rule === "minPassRate" ? "No cases counted" : "—";
+  if (isBudget(rule)) return budgetValue(rule, actual);
   return rule === "minPassRate" ? `${actual}%` : String(actual);
 }
 

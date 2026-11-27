@@ -5,6 +5,7 @@ import { ApiError, errorMessage } from "../api";
 import { type GateRules, type GateRulesVersion, testApi } from "../api-testing";
 import { FormDialog, formatTime, LoadState } from "../components";
 import { helpText } from "../help-texts";
+import { budgetLines } from "./run-gate";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 
@@ -256,6 +257,7 @@ const ruleLine = (rules: GateRules) =>
     rules.minPassRate === null ? null : `pass rate at least ${rules.minPassRate}%`,
     rules.maxFlaky === null ? null : `at most ${rules.maxFlaky} flaky`,
     rules.requireEnvironment ? "environment required" : null,
+    ...budgetLines(rules),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -270,11 +272,21 @@ function readRules(values: Record<string, string>): GateRules {
     return /^\d{1,6}$/.test(value) && Number(value) <= 100000 ? Number(value) : fail(code, field);
   };
   const rate = (values.minPassRate ?? "").trim();
+  // A budget is left out of the body when empty (off); the server stores a key only when it is on.
+  const budget = (field: string, code: string, valid: (text: string) => boolean) => {
+    const text = (values[field] ?? "").trim();
+    return text === "" ? {} : valid(text) ? { [field]: Number(text) } : fail(code, field);
+  };
+  const whole = (max: number, min: number) => (text: string) => /^\d{1,6}$/.test(text) && Number(text) >= min && Number(text) <= max;
   return {
     maxFailed: count(values.maxFailed, "maxFailed", "gate-max-failed"),
     minPassRate: rate === "" ? null : /^\d{1,3}(\.\d)?$/.test(rate) && Number(rate) <= 100 ? Number(rate) : fail("gate-pass-rate", "minPassRate"),
     maxFlaky: (values.maxFlaky ?? "").trim() === "" ? null : count(values.maxFlaky, "maxFlaky", "gate-max-flaky"),
     requireEnvironment: values.requireEnvironment === "yes",
+    ...budget("maxLcpMs", "gate-max-lcp", whole(600000, 1)),
+    ...budget("maxTbtMs", "gate-max-tbt", whole(600000, 1)),
+    ...budget("maxCls", "gate-max-cls", (text) => /^(\d{1,2}(\.\d{1,3})?|\.\d{1,3})$/.test(text) && Number(text) <= 10),
+    ...budget("minPerformanceScore", "gate-min-score", whole(100, 0)),
   };
 }
 
@@ -303,6 +315,10 @@ function ReleaseGate({ projectId }: { projectId: string }) {
               <li>Lowest pass rate: {current.rules.minPassRate === null ? "not checked" : `${current.rules.minPassRate}%`}</li>
               <li>Flaky passes allowed: {current.rules.maxFlaky === null ? "not checked" : current.rules.maxFlaky}</li>
               <li>Environment must be recorded: {current.rules.requireEnvironment ? "yes" : "no"}</li>
+              <li>LCP at most: {current.rules.maxLcpMs === undefined ? "not checked" : `${current.rules.maxLcpMs} ms`}</li>
+              <li>TBT at most: {current.rules.maxTbtMs === undefined ? "not checked" : `${current.rules.maxTbtMs} ms`}</li>
+              <li>CLS at most: {current.rules.maxCls === undefined ? "not checked" : current.rules.maxCls}</li>
+              <li>Performance score at least: {current.rules.minPerformanceScore === undefined ? "not checked" : current.rules.minPerformanceScore}</li>
             </ul>
           </>
         )}
@@ -396,6 +412,50 @@ function ReleaseGate({ projectId }: { projectId: string }) {
                 defaultValue={base?.rules.maxFlaky?.toString() ?? ""}
                 isInvalid={!!errors.maxFlaky}
                 errorMessage={errors.maxFlaky}
+              />
+              <TextField
+                name="maxLcpMs"
+                label="LCP at most (ms)"
+                help={helpText("integrations.gate.maxLcpMs")}
+                inputMode="numeric"
+                placeholder="2500"
+                description="Leave empty to skip this check."
+                defaultValue={base?.rules.maxLcpMs?.toString() ?? ""}
+                isInvalid={!!errors.maxLcpMs}
+                errorMessage={errors.maxLcpMs}
+              />
+              <TextField
+                name="maxTbtMs"
+                label="TBT at most (ms)"
+                help={helpText("integrations.gate.maxTbtMs")}
+                inputMode="numeric"
+                placeholder="200"
+                description="Leave empty to skip this check."
+                defaultValue={base?.rules.maxTbtMs?.toString() ?? ""}
+                isInvalid={!!errors.maxTbtMs}
+                errorMessage={errors.maxTbtMs}
+              />
+              <TextField
+                name="maxCls"
+                label="CLS at most"
+                help={helpText("integrations.gate.maxCls")}
+                inputMode="decimal"
+                placeholder="0.1"
+                description="Leave empty to skip this check."
+                defaultValue={base?.rules.maxCls?.toString() ?? ""}
+                isInvalid={!!errors.maxCls}
+                errorMessage={errors.maxCls}
+              />
+              <TextField
+                name="minPerformanceScore"
+                label="Performance score at least"
+                help={helpText("integrations.gate.minPerformanceScore")}
+                inputMode="numeric"
+                placeholder="90"
+                description="Leave empty to skip this check."
+                defaultValue={base?.rules.minPerformanceScore?.toString() ?? ""}
+                isInvalid={!!errors.minPerformanceScore}
+                errorMessage={errors.minPerformanceScore}
               />
               <Checkbox name="requireEnvironment" value="yes" defaultSelected={base?.rules.requireEnvironment} help={helpText("integrations.gate.requireEnvironment")}>
                 Require a recorded environment

@@ -8,6 +8,7 @@ import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href, navigate, setLeaveGuard } from "../router";
+import { actualText, budgetLines, isBudget } from "./run-gate";
 
 const LEAVE = "You have unsaved changes to this plan. Leave anyway? They will be lost.";
 const END_BEFORE_START = "End date must not be before the start date";
@@ -23,6 +24,7 @@ const rulesText = (rules: GateRules) =>
     `lowest pass rate: ${rules.minPassRate === null ? "not checked" : rules.minPassRate + "%"}`,
     `flaky passes allowed: ${rules.maxFlaky === null ? "not checked" : rules.maxFlaky}`,
     `environment must be recorded: ${rules.requireEnvironment ? "yes" : "no"}`,
+    ...budgetLines(rules),
   ].join("; ");
 
 /** The server's `invalid` says only "Not valid."; the plan's fields can say what to fix. */
@@ -410,6 +412,10 @@ const RULE_TEXT: Record<GateCheck["rule"], string> = {
   minPassRate: "Pass rate",
   maxFlaky: "Flaky passes",
   requireEnvironment: "Environment recorded",
+  maxLcpMs: "LCP",
+  maxTbtMs: "TBT",
+  maxCls: "CLS",
+  minPerformanceScore: "Performance score",
 };
 const COUNT_COLUMNS: Array<[ItemStatus, string]> = [
   ["passed", "Passed"],
@@ -422,7 +428,7 @@ const COUNT_COLUMNS: Array<[ItemStatus, string]> = [
 /** The rules a decision was judged by; the second part shows only when the project has moved on, so a relaxed limit is visible. */
 const rulesNote = (ruleVersion: number, current: number | undefined) => `Exit criteria: rules v${ruleVersion}${current !== undefined && current !== ruleVersion ? ` (project is at v${current})` : ""}`;
 
-const unmet = (checks: GateCheck[]) => checks.filter((check) => !check.met).map((check) => `${RULE_TEXT[check.rule]}: ${check.actual ?? "none"}`);
+const unmet = (checks: GateCheck[]) => checks.filter((check) => !check.met).map((check) => `${RULE_TEXT[check.rule]}: ${isBudget(check.rule) ? actualText(check) : (check.actual ?? "none")}`);
 
 /** Where the evaluated run came from and how much it held, e.g. "native · all · 120 results" or "CI upload · 85 results". */
 function runText(item: Evaluation) {

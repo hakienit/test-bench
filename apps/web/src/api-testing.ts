@@ -309,10 +309,15 @@ export interface GateRules {
   minPassRate: number | null;
   maxFlaky: number | null;
   requireEnvironment: boolean;
+  /** Lighthouse budgets (TB-077b): a key is present only when the budget is on. */
+  maxLcpMs?: number;
+  maxTbtMs?: number;
+  maxCls?: number;
+  minPerformanceScore?: number;
 }
 
 export interface GateCheck {
-  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment";
+  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore";
   limit: number | boolean | null;
   actual: number | string | null;
   met: boolean;
@@ -560,6 +565,10 @@ Object.assign(MESSAGES, {
   "gate-max-failed": "Enter a whole number from 0 to 100,000.",
   "gate-pass-rate": "Leave empty, or enter a number from 0 to 100 with at most one decimal.",
   "gate-max-flaky": "Leave empty, or enter a whole number from 0 to 100,000.",
+  "gate-max-lcp": "Leave empty, or enter a whole number of milliseconds from 1 to 600,000.",
+  "gate-max-tbt": "Leave empty, or enter a whole number of milliseconds from 1 to 600,000.",
+  "gate-max-cls": "Leave empty, or enter a number from 0 to 10 with at most three decimals.",
+  "gate-min-score": "Leave empty, or enter a whole number from 0 to 100.",
   "gate-note-length": "Use at most 500 characters.",
   "tracker-not-configured": "Set up the issue tracker on the project's Integrations tab.",
   "tracker-unreachable": "The issue tracker could not be reached.",

@@ -164,7 +164,9 @@ asks for confirmation.
 A Lighthouse suite run also stores the numbers it measured (LCP, FCP, TBT, speed index, CLS and the four category
 scores, a median per URL when it ran several times). The run page shows them in a **Performance** panel with the
 last 20 runs of the same environment and marks a drop. Reports are read from the project's `.lighthouseci` folder
-only; an unreadable or oversized report gives no numbers, never a failed run.
+only; an unreadable or oversized report gives no numbers, never a failed run. The release gate rules (Integrations →
+Release gate) can also set performance budgets: highest LCP and TBT, highest CLS and lowest performance score
+across the run's URLs. A budget that is set fails a Lighthouse run that has no stored numbers.
 
 A release is a **plan** (Manual QC → Plans): choose its cases (keys and folders), one environment, start and end
 day and the gate rule version that counts as its exit criteria. **Freeze baseline** records the case versions

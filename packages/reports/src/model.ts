@@ -271,13 +271,18 @@ const GATE_RULE: Record<string, string> = {
   minPassRate: "Pass rate at least",
   maxFlaky: "Flaky cases at most",
   requireEnvironment: "Environment recorded",
+  maxLcpMs: "LCP at most (ms)",
+  maxTbtMs: "TBT at most (ms)",
+  maxCls: "CLS at most",
+  minPerformanceScore: "Performance score at least",
 };
-const percent = (rule: string, value: number) => (rule === "minPassRate" ? value + "%" : String(value));
+const BUDGET_RULES = new Set(["maxLcpMs", "maxTbtMs", "maxCls", "minPerformanceScore"]);
+const valueText = (rule: string, value: number) => (rule === "minPassRate" ? value + "%" : rule === "maxLcpMs" || rule === "maxTbtMs" ? value + " ms" : String(value));
 
-/** A gate check as text cells: rule, limit, actual, result. */
+/** A gate check as text cells: rule, limit, actual, result. A budget with no measurement reads "Not measured". */
 export function gateCheckText(check: GateCheck): [string, string, string, string] {
-  const limit = check.limit === null ? "off" : typeof check.limit === "boolean" ? (check.limit ? "yes" : "no") : percent(check.rule, check.limit);
-  const actual = check.actual === null ? "—" : typeof check.actual === "number" ? percent(check.rule, check.actual) : check.actual;
+  const limit = check.limit === null ? "off" : typeof check.limit === "boolean" ? (check.limit ? "yes" : "no") : valueText(check.rule, check.limit);
+  const actual = check.actual === null ? (BUDGET_RULES.has(check.rule) ? "Not measured" : "—") : typeof check.actual === "number" ? valueText(check.rule, check.actual) : check.actual;
   return [GATE_RULE[check.rule] ?? check.rule, limit, actual, check.met ? "Met" : "Not met"];
 }
 

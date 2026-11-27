@@ -288,6 +288,61 @@ test("TB-073 AC10: no override: the report says so; a failed gate reads Failed; 
   assert.match(plain(renderHtml("gate", "formal", { ...SAMPLE_REPORT, gates: [] })), /No suite has a finished run in the period/);
 });
 
+// TB-077b (ADR 0061) AC35a: the readiness report prints each budget check with its own label, the unit on the milliseconds and
+// "Not measured" for a budget with no value; the raw rule key never reaches a reader.
+const BUDGET_LABELS = ["LCP at most (ms)", "TBT at most (ms)", "CLS at most", "Performance score at least"];
+const BUDGET_KEYS = ["maxLcpMs", "maxTbtMs", "maxCls", "minPerformanceScore"];
+const BUDGET_CHECKS: GateChecks = [
+  ...FROZEN,
+  { rule: "maxLcpMs", limit: 2500, actual: 3100, met: false },
+  { rule: "maxTbtMs", limit: 200, actual: 150, met: true },
+  { rule: "maxCls", limit: 0.1, actual: 0.4, met: false },
+  { rule: "minPerformanceScore", limit: 80, actual: null, met: false },
+];
+const budgetData = () => gateData({ decision: "failed", checks: BUDGET_CHECKS, override: { reason: "Accepted after review by the owner", byName: null, at: "2026-11-20T11:00:00Z", ruleVersion: 7, checks: BUDGET_CHECKS } });
+
+test("TB-077b AC35a: every layout of the readiness report, printed or not, labels each budget check, prints ms and Not measured, and never shows a raw key", () => {
+  for (const style of REPORT_STYLES)
+    for (const print of [false, true]) {
+      const html = renderHtml("gate", style, budgetData(), { print });
+      const text = plain(html);
+      const where = `${style}/${print}`;
+      // Live checks and the checks the override saw: each label twice.
+      for (const label of BUDGET_LABELS) assert.ok(text.split(label).length - 1 >= 2, `${where}: ${label}`);
+      for (const key of BUDGET_KEYS) assert.ok(!html.includes(key), `${where}: no raw key ${key}`);
+      assert.ok(text.includes("2500 ms") && text.includes("3100 ms") && text.includes("200 ms") && text.includes("150 ms"), where + ": milliseconds with their unit");
+      assert.ok(text.includes("0.1") && text.includes("0.4"), where + ": CLS as a number");
+      assert.ok(text.includes("Not measured"), where + ": a null actual");
+      // The older rules print as before.
+      assert.ok(text.includes("Blocking failures at most") && text.includes("Pass rate at least"), where);
+    }
+});
+
+test("TB-077b AC35a: the Word report carries the budget labels, the units and Not measured, and no raw key", async () => {
+  const xml = unzip(await renderDocx("gate", budgetData()), "word/document.xml");
+  for (const label of BUDGET_LABELS) assert.ok(xml.includes(label), label);
+  for (const key of BUDGET_KEYS) assert.ok(!xml.includes(key), "no raw key " + key);
+  assert.ok(xml.includes("2500 ms") && xml.includes("Not measured"));
+});
+
+test("TB-077b AC35a: the older checks still print as before (a null pass rate stays a dash, a limit of null stays off)", () => {
+  const text = plain(renderHtml("gate", "formal", gateData(), { print: true }));
+  assert.ok(text.includes("off") && text.includes("90.5%"));
+  assert.ok(!text.includes("Not measured"), "only a budget with no value reads Not measured");
+});
+
+test("TB-077b AC35a: a PDF of the readiness report with budgets prints", async (t) => {
+  // PDF text streams are compressed, so the labels are proven in the print HTML above; this proves the page prints.
+  if (!(await findBrowser())) return t.skip("no Chromium-family browser on this computer");
+  const scratch = await mkdtemp(join(tmpdir(), "tb-reports-077b-"));
+  try {
+    const pdf = await htmlToPdf(renderHtml("gate", "formal", budgetData(), { print: true }), scratch);
+    assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
 test("TB-073 AC10: the Word report holds the same gate section, with the reason escaped as text", async () => {
   const xml = unzip(await renderDocx("gate", gateData()), "word/document.xml");
   assert.doesNotMatch(xml, /<script|<img/);

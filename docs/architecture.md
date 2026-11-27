@@ -430,6 +430,16 @@ environment yet.
 
 ### Release gate
 
+Performance budgets are four more optional rule keys, `maxLcpMs`, `maxTbtMs`, `maxCls` and `minPerformanceScore`
+([ADR 0061](adr/0061-lighthouse-metrics-are-stored-per-run-and-url-and-performance-budgets-are-optional-gate-rule-keys.md)):
+a key is present only when it is on (0 is a valid limit for the last two), a save without them stores the same JSON as
+before, and they need no migration. For a native Lighthouse run (its suite is of that kind, or the run has stored
+metrics) with a budget on, the gate appends one check per budget after the four standard ones: the worst URL decides
+(highest value, lowest score); a run with no stored metrics, or a URL without that metric, is "not met" with no actual
+value ("Not measured"), and a breaching value wins over a missing one. Runs of other tools, uploaded runs and runs of
+a deleted suite get no budget checks; without any budget key the checks, `passed` and the fingerprint are exactly
+what they were. Overrides and release decisions freeze the budget checks with the others.
+
 `GET runs/:id/gate` evaluates a finished run against the project's current rule version
 (`packages/core/src/gate.ts`, [ADR 0057](adr/0057-release-gate-rules-are-versioned-project-data-and-an-override-keeps-the-evaluation-it-overrode.md)).
 Rules are `{maxFailed, minPassRate, maxFlaky, requireEnvironment}`; with none saved (version 0) the answer is the

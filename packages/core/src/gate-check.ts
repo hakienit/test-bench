@@ -9,10 +9,19 @@ export interface GateRules {
   maxFlaky: number | null;
   /** The run must record an environment (ADR 0055). */
   requireEnvironment: boolean;
+  // Performance budgets (TB-077, ADR 0061): present only when on; they apply to Lighthouse runs.
+  /** Worst largest contentful paint over the run's URLs, ms. */
+  maxLcpMs?: number;
+  /** Worst total blocking time, ms. */
+  maxTbtMs?: number;
+  /** Worst cumulative layout shift, at most 3 decimals. */
+  maxCls?: number;
+  /** Lowest performance score, 0-100. */
+  minPerformanceScore?: number;
 }
 
 export interface GateCheck {
-  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment";
+  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore";
   limit: number | boolean | null;
   actual: number | string | null;
   met: boolean;

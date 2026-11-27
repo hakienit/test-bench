@@ -81,13 +81,20 @@ export function boundedText(value: unknown, field: string, min: number, max: num
 
 const KEYS = ["maxFailed", "minPassRate", "maxFlaky", "requireEnvironment"] as const;
 const count = (value: unknown) => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 100_000;
+/** Budget keys (TB-077) in stored order, each with its range; null or absent means off. */
+const BUDGETS = [
+  ["maxLcpMs", (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 600_000],
+  ["maxTbtMs", (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 600_000],
+  ["maxCls", (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 10 && Math.round(v * 1000) / 1000 === v],
+  ["minPerformanceScore", (v: unknown) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 100],
+] as const;
 
-/** Every key required, no other key: a later rule kind comes with code and a default, not with stored data. */
+/** The four keys required, the budget keys optional, no other key: a later rule kind comes with code and a default, not with stored data. */
 export function parseGateRules(value: unknown): GateRules {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new InputError("rules", "invalid");
   const input = value as Record<string, unknown>;
   // The field names the key only when it looks like one, so no arbitrary input comes back.
-  const unknown = Object.keys(input).find((key) => !(KEYS as readonly string[]).includes(key));
+  const unknown = Object.keys(input).find((key) => !(KEYS as readonly string[]).includes(key) && !BUDGETS.some(([name]) => name === key));
   if (unknown !== undefined) throw new InputError(/^[A-Za-z]{1,40}$/.test(unknown) ? `rules.${unknown}` : "rules", "invalid");
   const rate = input.minPassRate;
   const checks: Record<(typeof KEYS)[number], boolean> = {
@@ -98,7 +105,14 @@ export function parseGateRules(value: unknown): GateRules {
   };
   const bad = KEYS.find((key) => !(key in input) || !checks[key]);
   if (bad) throw new InputError(`rules.${bad}`, "invalid");
-  return { maxFailed: input.maxFailed as number, minPassRate: rate as number | null, maxFlaky: input.maxFlaky as number | null, requireEnvironment: input.requireEnvironment as boolean };
+  const rules: GateRules = { maxFailed: input.maxFailed as number, minPassRate: rate as number | null, maxFlaky: input.maxFlaky as number | null, requireEnvironment: input.requireEnvironment as boolean };
+  for (const [name, valid] of BUDGETS) {
+    const budget = input[name];
+    if (budget === undefined || budget === null) continue;
+    if (!valid(budget)) throw new InputError(`rules.${name}`, "invalid");
+    (rules as unknown as Record<string, number>)[name] = budget as number;
+  }
+  return rules;
 }
 
 /** Writes version n+1 when the current version is still `baseVersion`; another save in between answers 409. */
@@ -142,6 +156,38 @@ export interface GateContext {
 }
 
 /**
+ * Budget checks (TB-077, ADR 0061) of a finished Lighthouse run, after the four: the worst URL decides. No stored row, or a
+ * null value, is not met, unless another URL already breaches (then that value shows). Empty when no budget is on or the run
+ * is not a native run of a Lighthouse suite (or one with stored metric rows).
+ */
+function budgetChecks(db: Db, run: ReturnType<typeof getRun>, rules: GateRules): GateCheck[] {
+  const on = [rules.maxLcpMs, rules.maxTbtMs, rules.maxCls, rules.minPerformanceScore].some((limit) => limit !== undefined && limit !== null);
+  if (!on || run.source !== "native") return [];
+  const a = db
+    .prepare(
+      `SELECT COUNT(*) AS n, MAX(lcp_ms) AS lcp, COALESCE(SUM(lcp_ms IS NULL), 0) AS lcpNull, MAX(tbt_ms) AS tbt, COALESCE(SUM(tbt_ms IS NULL), 0) AS tbtNull,
+              MAX(cls) AS cls, COALESCE(SUM(cls IS NULL), 0) AS clsNull, MIN(performance) AS perf, COALESCE(SUM(performance IS NULL), 0) AS perfNull
+         FROM run_metrics WHERE run_id = ?`,
+    )
+    .get(run.id) as Record<"n" | "lcp" | "lcpNull" | "tbt" | "tbtNull" | "cls" | "clsNull" | "perf" | "perfNull", number | null>;
+  // A run that stored metric rows is a Lighthouse run even if its suite was later changed to another kind.
+  if (!a.n && (!run.suiteId || (db.prepare("SELECT kind FROM suites WHERE id = ?").get(run.suiteId) as { kind: string } | undefined)?.kind !== "lighthouse")) return [];
+  const check = (rule: GateCheck["rule"], limit: number | undefined, worst: number | null, nulls: number | null, low = false): GateCheck[] => {
+    if (limit === undefined || limit === null) return [];
+    if (!a.n) return [{ rule, limit, actual: null, met: false }];
+    if (worst !== null && (low ? worst < limit : worst > limit)) return [{ rule, limit, actual: worst, met: false }];
+    if (nulls || worst === null) return [{ rule, limit, actual: null, met: false }];
+    return [{ rule, limit, actual: worst, met: true }];
+  };
+  return [
+    ...check("maxLcpMs", rules.maxLcpMs, a.lcp, a.lcpNull),
+    ...check("maxTbtMs", rules.maxTbtMs, a.tbt, a.tbtNull),
+    ...check("maxCls", rules.maxCls, a.cls, a.clsNull),
+    ...check("minPerformanceScore", rules.minPerformanceScore, a.perf, a.perfNull, true),
+  ];
+}
+
+/**
  * The gate of a run now: the project's current rules (or the given version), the quarantine active now, the run's failed case
  * ids and one aggregate of its results (passed rows are not loaded). Writes nothing. An unfinished (or errored, cancelled)
  * run has one check, `completed`, not met. `fingerprint` names the answer without its time, for an override's precondition.
@@ -171,6 +217,7 @@ export function evaluateGate(db: Db, runId: string, ruleVersion?: number, contex
       { rule: "maxFlaky", limit: rules.maxFlaky, actual: flaky, met: rules.maxFlaky === null || flaky <= rules.maxFlaky },
       { rule: "requireEnvironment", limit: rules.requireEnvironment, actual: environment, met: !rules.requireEnvironment || environment !== null },
     ];
+    checks.push(...budgetChecks(db, run, rules));
   }
   const frozen = { ruleVersion: version, checks, quarantined: [...quarantined] };
   return {

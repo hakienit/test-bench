@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Download, GitBranch, KeyRound, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { Download, FilePlus2, GitBranch, KeyRound, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import {
   Badge,
   Button,
@@ -32,6 +32,7 @@ import { Integrations } from "./integrations";
 import { readLocation } from "../router";
 import { usePolling } from "../run-ui";
 import { CloneDialog, CloneStatus } from "./local-clone";
+import { StarterTestsDialog } from "./starter-tests";
 import { Members } from "./members";
 import { AddRepositoryDialog, ExternalRepositories, HostedRepositories } from "./repositories";
 import { OfflineBanner, SharePanel, useShareStatus } from "./share";
@@ -68,6 +69,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   const [dialog, setDialog] = useState<"environment" | "repository" | "clone" | "secret" | null>(null);
   const [secretTarget, setSecretTarget] = useState<SecretInfo | null>(null);
   const [environmentTarget, setEnvironmentTarget] = useState<Environment | null>(null);
+  const [starterTarget, setStarterTarget] = useState<Environment | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [delivery, setDelivery] = useState<Repository | null>(null);
   // Local: a clone or an update runs on the server; read it again every 2 s until it ends.
@@ -188,6 +190,12 @@ export function ProjectPage({ projectId }: { projectId: string }) {
                     <Cell>{env.production === undefined ? <span className="text-fg-muted">—</span> : env.production ? <Badge tone="warning">Production</Badge> : <span className="text-fg-muted">No</span>}</Cell>
                     <Cell>{env.manualBrowser ? <Badge tone="accent">Allowed</Badge> : <span className="text-fg-muted">{env.manualBrowser === undefined ? "—" : "No"}</span>}</Cell>
                     <Cell className="text-right whitespace-nowrap">
+                      {/* TB-074: starter tests exist on local instances only. */}
+                      {!hosted && (
+                        <Button variant="ghost" size="icon" aria-label={"Create starter tests for " + env.name} onPress={() => setStarterTarget(env)}>
+                          <FilePlus2 aria-hidden="true" />
+                        </Button>
+                      )}
                       {manage && (
                         <>
                           <Button
@@ -403,6 +411,16 @@ export function ProjectPage({ projectId }: { projectId: string }) {
           isOpen={dialog === "repository"}
           onOpenChange={(open) => setDialog(open ? "repository" : null)}
           onAdded={repositories.reload}
+        />
+      )}
+      {!hosted && starterTarget && (
+        <StarterTestsDialog
+          environment={starterTarget}
+          onClose={() => setStarterTarget(null)}
+          onCreated={() => {
+            environments.reload();
+            repositories.reload();
+          }}
         />
       )}
       {!hosted && dialog === "clone" && (

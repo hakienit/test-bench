@@ -152,6 +152,15 @@ on the Repositories tab and runs the suite on the code in the folder, with a war
 5. Results from other tools or CI: `test-bench ingest --project <name> --file <junit.xml|ctrf.json>`, or
    `POST /api/v1/ingest` with a project upload token (Integrations tab).
 
+No test code yet? On the **Environments** tab choose **Create starter tests** for an environment (local mode
+only; the link also sits on the Getting started checklist). Test Bench writes four files into a new or empty
+folder you pick: a smoke test (page loads, has a title, no console errors, a landmark, a screenshot) and a
+Lighthouse configuration for the environment's base URL, then adds a repository and the two suites. It installs
+nothing and does not contact your site: open a terminal in that folder and run `npm install` once (needs Node.js 22
+or later; on Windows use Command Prompt, because PowerShell may block `npm`). Both suites use the Google Chrome
+installed on the computer. Production environments are allowed: the tests only open pages, and starting them still
+asks for confirmation.
+
 To see a failing run on purpose, put `SAMPLE_FAIL=1` in the Variables of a suite that runs the sample project
 (`examples/sample-project`): its tests pass by default, and with that line two of them fail. See
 [its README](examples/sample-project/README.md).

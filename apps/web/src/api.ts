@@ -60,6 +60,16 @@ export interface GitSetup {
   folderPicker: boolean;
 }
 
+/** The 201 answer of `POST /environments/:id/starter-tests` (TB-074). */
+export interface StarterTests {
+  folder: string;
+  files: string[];
+  repository: { id: string; name: string; location: string };
+  suites: Array<{ id: string; name: string; kind: "playwright" | "lighthouse" }>;
+  installCommand: string;
+  production: boolean;
+}
+
 /** Hosted: whether the folder is a real directory on the VM, as the runner service sees it. */
 export type Presence = "on-vm" | "missing" | "unknown" | "not-runnable";
 export type GitState = "waiting" | "cloning" | "updating" | "up-to-date" | "adopted" | "failed";
@@ -187,6 +197,8 @@ export const api = {
   cloneRepository: (projectId: string, input: { name: string; url: string; parent: string; branch?: string }) =>
     request<Repository>("POST", `/projects/${projectId}/repositories/clone`, input),
   cancelClone: (id: string) => request<Repository>("POST", `/repositories/${id}/clone/cancel`),
+  /** Local only (TB-074): writes four files into a new or empty folder and records a repository and two suites. */
+  createStarterTests: (environmentId: string, folder: string) => request<StarterTests>("POST", `/environments/${environmentId}/starter-tests`, { folder }),
   repositoryStates: (projectId: string) => request<RepositoryState[]>("GET", `/projects/${projectId}/repository-states`),
   secrets: (id: string) => request<SecretInfo[]>("GET", `/projects/${id}/secrets`),
   setSecret: (id: string, input: Input) => request<SecretInfo>("PUT", `/projects/${id}/secrets`, input),
@@ -274,6 +286,8 @@ export const MESSAGES: Record<string, string> = {
   "environment-missing": "The environment was deleted before the run started.",
   "no-matching-tests": "No test matched the requested case keys.",
   "config-invalid": "The test configuration could not be loaded. Run the test tool in a terminal to see why.",
+  // Starter tests (TB-074); the other codes of that action read in STARTER_MESSAGES.
+  "sample-project": "The sample project holds demo data. Create your own project to add starter tests.",
   // Live view and headed runs (TB-052).
   "headed-not-available": "Showing the browser works only in the desktop or local app.",
 };
@@ -282,6 +296,29 @@ export const MESSAGES: Record<string, string> = {
 export const HOSTED_MESSAGES: Record<string, string> = {
   "repository-not-ready": "The repository's code is not on the VM yet. Check its state on the project's Repositories tab.",
 };
+
+/** Read first by `starterError`: the clone form's folder codes name a parent folder, the starter tests' folder is the one written. */
+export const STARTER_MESSAGES: Record<string, string> = {
+  required: "Enter the folder to put the files in.",
+  invalid: "This path holds a character Test Bench cannot use, or it is too long. Enter another folder.",
+  "not-absolute": "Enter the full path to the folder, starting from the drive or the root.",
+  "parent-not-found": "The folder above this one does not exist. Create it first, or enter another folder.",
+  "parent-not-folder": "A file sits where the folder above this one should be. Enter another folder.",
+  "parent-not-writable": "Test Bench cannot create a folder here. Enter another folder.",
+  "folder-in-use": "Another repository uses this folder, or a request for it is still running. Enter another folder.",
+  "folder-not-empty": "This folder is not empty, or other accounts can write to it. Choose a new or empty folder only you can write to.",
+  "inside-repository": "This folder is inside a repository, or holds one. Choose a folder outside any code.",
+  "name-taken": "This project already has starter tests for this environment. Rename or delete them first.",
+  "write-failed": "Test Bench could not write the files and changed nothing. Check the folder's permissions, then try again.",
+  "invalid-url": "The environment's base URL is not a full http or https address. Edit the environment, then try again.",
+  "credentials-in-url": "The environment's base URL holds a user name or password. Edit the environment to remove them, then try again.",
+  "not-found": "This environment no longer exists.",
+};
+
+/** The message of a refused starter-tests request. */
+export function starterError(error: unknown): string {
+  return (error instanceof ApiError && STARTER_MESSAGES[error.message]) || errorMessage(error);
+}
 
 export function errorMessage(error: unknown, hosted = false): string {
   if (error instanceof ApiError) return (hosted ? HOSTED_MESSAGES[error.message] : undefined) ?? MESSAGES[error.message] ?? "The request failed (" + error.message + ").";

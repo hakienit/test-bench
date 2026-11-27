@@ -45,6 +45,8 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["GET POST", /^browser$/, "user"],
   ["POST", new RegExp(`^${P}/repositories/clone$`), "user"],
   ["POST", new RegExp(`^repositories/${ID}/clone/cancel$`), "user"],
+  // TB-074: starter tests are local mode only; every account reaches the handler, which answers 404.
+  ["POST", new RegExp(`^environments/${ID}/starter-tests$`), "user"],
   ["DELETE", new RegExp(`^${P}$`), "admin"],
 
   // Project settings, secrets and integrations

@@ -24,4 +24,5 @@ export {
   type ResultStep,
   sanitizeEvent,
 } from "./results.ts";
+export { STARTER_INSTALL_COMMAND, STARTER_VERSIONS, starterFiles } from "./starter.ts";
 export { MAX_REPORT_BYTES, parseJunit, parseResultFile } from "./junit.ts";

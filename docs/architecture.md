@@ -367,6 +367,22 @@ status reply to the desktop shell counts this local git work and reports a runni
 the shell waits for a merge (up to its 5-minute limit plus 30 seconds) instead of killing it after 45 seconds (TB-044).
 An AI write job on a repository with local git work is refused `409 repository-busy`.
 
+### Starter tests (local mode)
+
+`POST environments/:id/starter-tests` (`user` rule, handler `localOnly`: hosted answers 404 for every account before
+the body is read) writes four generated files into a new or empty folder the person picks and then records them
+([ADR 0059](adr/0059-starter-tests-are-four-generated-files-written-once-into-a-new-empty-folder-and-test-bench-installs-nothing.md)).
+The generator is a pure function in `packages/runners/src/starter.ts` (`starterFiles(baseUrl)`): `package.json` with
+exact tool versions, `playwright.config.ts`, `tests/smoke.spec.ts` and `lighthouserc.js` (upload target `filesystem`,
+no assertions). The stored base URL is re-checked (`httpUrl`) and appears only as one `JSON.stringify` constant. The
+route runs no process and makes no request. Checks in a fixed order (first refusal wins): folder text, environment,
+sample project, URL, parent folder, data directory, folder in use, inside or holding a repository or below a `.git`,
+names taken, folder not empty; on Windows `\\` paths are refused before any file call. The folder is claimed in
+memory, created non-recursively, files are written exclusively (`wx`) and the identity of each folder is compared
+before every write and before any undo, so a swapped folder is never cleaned. One transaction adds the repository,
+the Smoke and Lighthouse suites for that environment and the audit row `starter-tests.create` (folder, no URL). A
+failure removes only what the request created. Test Bench never installs anything: the answer names `npm install`.
+
 ### CI ingest
 
 A project member with `integrations.manage` creates an upload token on the Integrations tab (stored as a

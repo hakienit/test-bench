@@ -37,6 +37,7 @@ export const GUIDE: Record<string, { en: string } & Partial<Record<string, strin
   "start.repository.text.hosted": {
     en: 'Connect GitLab on the project\'s "Repositories" tab: enter the repository\'s https address and a read-only token, and Test Bench copies the code to /data/repos/<folder> on the VM and installs its dependencies. A folder already prepared on the VM can be added with "Already on the VM"; see deploy/README.md, section Running suites on a hosted instance.',
   },
+  "start.repository.starter": { en: "No test code? Create starter tests" },
   "start.suite.title": { en: "Add a suite" },
   "start.suite.text": { en: 'A suite is one test command to run. Add one on "Run suites": its repository, test tool and command.' },
   "start.run.title": { en: "Run it once" },

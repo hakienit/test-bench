@@ -57,8 +57,8 @@ export const pickFolder = localOnly(async (c) => {
 });
 
 // Case-insensitive file systems (macOS, Windows by default): compare folders without case.
-const folded = (path: string) => (process.platform === "linux" ? path : path.toLowerCase());
-const within = (path: string, folder: string) => folded(path) === folded(folder) || folded(path).startsWith(folded(folder) + sep);
+export const folded = (path: string) => (process.platform === "linux" ? path : path.toLowerCase());
+export const within = (path: string, folder: string) => folded(path) === folded(folder) || folded(path).startsWith(folded(folder) + sep);
 
 /**
  * Outside Windows, a folder Test Bench may clone into must be the user's own and writable by nobody else: another
@@ -76,7 +76,7 @@ export async function absentOrEmpty(target: string): Promise<boolean> {
  * `<dev>:<inode>:<birthtime in ns>` of a real folder, or null: the identity cleanup checks before it touches anything.
  * An inode alone can be re-used by a new folder; the birthtime tells them apart. A file system that keeps none says 0.
  */
-async function folderIdentity(target: string): Promise<string | null> {
+export async function folderIdentity(target: string): Promise<string | null> {
   const found = await lstat(target, { bigint: true }).catch(() => null);
   return found?.isDirectory() ? `${found.dev}:${found.ino}:${found.birthtimeNs}` : null;
 }

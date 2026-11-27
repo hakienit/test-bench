@@ -63,6 +63,7 @@ export const HELP_TEXTS = {
   "project.delivery.prefix": "Every branch an AI job creates starts with this text. Match your team's branch naming rules.",
   "clone.url": "The SSH address from GitLab's Clone button. Your own SSH key signs in; Test Bench never asks for a password.",
   "clone.parent": "The folder that will hold the new clone. Test Bench creates a subfolder in it, named after the project.",
+  "starter.folder": "Where Test Bench writes the four files. Enter a folder that does not exist yet, or an empty one, outside any other code. Test Bench creates it and adds it as a repository.",
   "integrations.tracker": "Connects this project to GitLab or Jira so a failed case can open an issue in one step.",
   "integrations.ci": "Lets a CI pipeline send test results into this project, so they show in Run history next to runs started here.",
   "history.environment": "Shows only the runs made on one environment. A run compares with the previous run on the same environment, so Staging and Production results are never mixed.",

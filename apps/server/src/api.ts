@@ -69,6 +69,7 @@ import {
 import type { RunManager } from "./runs.ts";
 import { cancelClone, cloneRepository, gitSetup, pickFolder } from "./local-clone.ts";
 import { localOnly } from "./share.ts";
+import { createStarterTests } from "./starter-tests.ts";
 
 export interface ApiContext {
   db: Db;
@@ -366,6 +367,8 @@ export const routes: Route[] = [
   ["POST", /^\/api\/v1\/folder-picker$/, pickFolder],
   ["POST", new RegExp(`^/api/v1/projects/${ID}/repositories/clone$`), cloneRepository, 201],
   ["POST", new RegExp(`^/api/v1/repositories/${ID}/clone/cancel$`), cancelClone],
+  // Starter tests (TB-074, ADR 0059); a hosted instance answers 404.
+  ["POST", new RegExp(`^/api/v1/environments/${ID}/starter-tests$`), createStarterTests, 201],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/secrets$`), (c, [id]) => c.vault.list(id!)],
   [
     "PUT",

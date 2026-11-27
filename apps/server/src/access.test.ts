@@ -85,6 +85,8 @@ const EXPECTED: Record<string, string> = {
   "POST folder-picker": "user",
   "POST projects/:id/repositories/clone": "user",
   "POST repositories/:id/clone/cancel": "user",
+  // TB-074 AC39: starter tests are local mode only; every account reaches the handler, which answers 404 on a hosted instance.
+  "POST environments/:id/starter-tests": "user",
   // TB-059 AC22: evidence reads are for internal members; writes follow manual.execute and runs.start.
   "GET runs/RUN/artifacts": "view-internal",
   "DELETE runs/RUN/artifacts/:id": "runs.start",
@@ -195,4 +197,13 @@ test("TB-073 AC9: gate rules and the override have their own rules, ahead of the
   assert.equal(needOf("GET", `runs/${run}/gate/override`), "admin");
   assert.equal(needOf("PUT", `runs/${run}/gate/override`), "admin");
   assert.equal(needOf("DELETE", `runs/${run}/gate/override`), "admin");
+});
+
+test("TB-074 AC39: the starter-tests route has its own rule, open to every account (the handler answers 404 on hosted); other methods and paths fall to admin-only", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  assert.equal(needOf("POST", `environments/${id}/starter-tests`), "user");
+  // Without the rule the route would fall to the admin-only default; these show that default still applies around it.
+  assert.equal(needOf("GET", `environments/${id}/starter-tests`), "admin");
+  assert.equal(needOf("DELETE", `environments/${id}/starter-tests`), "admin");
+  assert.equal(needOf("POST", `environments/${id}/starter-tests/extra`), "admin");
 });

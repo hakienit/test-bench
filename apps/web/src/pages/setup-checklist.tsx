@@ -172,6 +172,12 @@ function StartPanel({ ctx, steps, suites, onRetrySuites, meId, onHide }: { ctx: 
                         {link.label}
                       </LinkButton>
                     )}
+                    {/* TB-074: local only; the starter tests need an environment to take the URL from. */}
+                    {step.id === "repository" && !ctx.hosted && pid && check.status === "todo" && checks.environment.status === "done" && (
+                      <LinkButton variant="ghost" size="sm" href={href("projects/" + pid, { tab: "environments" })}>
+                        {guide("start.repository.starter")}
+                      </LinkButton>
+                    )}
                     {step.id === "project" && showSample && <TrySampleButton size="sm" />}
                     {check.status === "error" && (
                       <Button variant="secondary" size="sm" onPress={check.retry}>

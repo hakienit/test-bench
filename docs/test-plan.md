@@ -244,7 +244,7 @@ dead end that loses no data, such as the AI message with no provider (TS-AI-02),
 
 Entry (testing of a candidate starts when all of these are true):
 
-- Every ticket of the candidate is `verifying` or `done` on the board, and each has its spec criteria covered by tests
+- Every ticket of the candidate is `verifying` or `done` in the tracker, and each has its spec criteria covered by tests
   (the coverage table of the QA report).
 - `pnpm check` is green on the candidate commit (coupling guard, licences, third-party notices, typecheck, tests,
   build).

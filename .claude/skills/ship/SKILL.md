@@ -14,7 +14,8 @@ ticket with status `done` and uncommitted work).
    scripts/coupling-guard.mjs`). Stop and report on any failure.
 2. Branch: never commit on the default branch for a merge request; use `<prefix>/<kebab-description>`
    (`feat|fix|refactor|perf|test|docs|chore`), which the pre-push hook enforces.
-3. Mark the tickets `done` with a dated log line (`private/board/`, never committed).
+3. Mark the tickets `done` in the tracker with a milestone note (`cd private/ci && node linear-sync.mjs --state <ID>
+   done --apply`, then `--comment <ID> "<commit hash, gate result>" --apply`); nothing about it is committed.
 4. Commit: Conventional Commits, subject under 72 characters, a body listing what changed per ticket ID.
    No AI attribution of any kind (the commit-msg hook rejects it). Check it first with
    `node scripts/check-commit-msg.mjs <message-file>`.

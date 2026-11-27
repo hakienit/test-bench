@@ -1,7 +1,7 @@
 export const meta = {
   name: 'bugfix',
   description: 'Fix a Test Bench bug: reproduce with a failing test, fix in the owning area, verify',
-  whenToUse: 'For a bug ticket in private/board/<ID>.md. Args: { ticket: "TB-013" }',
+  whenToUse: 'For a bug ticket (tracker issue TB-NNN; dossier in private/specs/<ID>*.md). Args: { ticket: "TB-013" }',
   phases: [
     { title: 'Reproduce', detail: 'qa-engineer writes a test that fails because of the bug' },
     { title: 'Fix', detail: 'the owning engineer makes it pass without weakening it' },
@@ -46,7 +46,7 @@ const FINDINGS = {
 
 phase('Reproduce')
 const repro = await agent(
-  `Bug ticket ${ID} (private/board/${ID}.md). Write the smallest automated test that fails because of this bug, run it to show it fails, ` +
+  `Bug ticket ${ID} (the EM's request text is below or in private/specs/${ID}*.md). Write the smallest automated test that fails because of this bug, run it to show it fails, ` +
     `and name the engineer who owns the code at fault (CLAUDE.md, Team).`,
   // Finding a root cause is the hard part of a bug: sonnet at its ceiling.
   { agentType: 'qa-engineer', effort: 'xhigh', schema: REPRO, label: 'reproduce' },

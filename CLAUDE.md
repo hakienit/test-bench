@@ -42,11 +42,15 @@ verifiers run at once.
 
 ## Ticket flow
 
-Tickets live in `private/board/<ID>.md` and specs in `private/specs/<ID>.md` (IDs `TB-001`, `TB-002`, …).
-`private/` is a link to a folder outside the repository, shared by every worktree and never committed;
-only the EM edits the board. Each ticket holds the request, status (`new`, `spec`, `approved`, `building`,
-`verifying`, `done`, `blocked`), links to the spec and ADRs, and a dated log of what each agent reported.
-Commits, ADRs and tracked docs may cite a ticket ID but never copy board or spec text.
+Tickets live in the PM's issue tracker (one issue per ticket, titled `TB-NNN <title>`; IDs `TB-001`, `TB-002`, …).
+The tracker holds the request, status (`new`, `spec`, `approved`, `building`, `verifying`, `done`, `blocked`),
+priority and the PM's comments; the EM reads and writes it with `private/ci/linear-sync.mjs` (`--pull` for new
+requests and cancellations, `--status` for the table, `--create`, `--state`, `--comment` for milestones such as a
+commit hash or a gate result). The working dossier of a ticket lives in `private/specs/`: `<ID>.md` (the spec),
+`<ID>-tasks.md` or `<ID>-plan.md` (the architect's split) and any friction log, report or retro, keyed by the same ID.
+`private/` is a link to a folder outside the repository, shared by every worktree and never committed; only the EM
+touches the tracker, and only `product-analyst` writes specs. Old board files are archived in `private/archive/`.
+Commits, ADRs and tracked docs may cite a ticket ID but never copy tracker or spec text.
 
 The PM gives goals and passes gates; the EM settles technical questions with the architect and brings the
 PM only product decisions. A goal goes through `/goal`: the EM splits it into tickets, the analysts write
@@ -96,5 +100,5 @@ No tables, file paths or commands unless the PM asks or needs them to decide.
 - LF line endings. On Windows, write files with the Edit/Write tools, not text-mode scripts.
 - Match the surrounding code: comment density, naming, long lines, no new dependency for a few lines.
 - Never commit, push, stash or rewrite history unless the EM asks; never touch `private/`, except
-  that every agent may read `private/board/` and `private/specs/` and `product-analyst` writes `private/specs/`.
+  that every agent may read `private/specs/` and `product-analyst` writes `private/specs/`.
 - Report outcomes faithfully: failing checks with their output, skipped steps as skipped.

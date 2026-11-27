@@ -7,7 +7,8 @@ description: >
 
 Purpose: a failing test that proves the bug, plus the owner who must fix it. Product code stays untouched.
 
-1. Read the ticket `private/board/<ID>.md`; restate the bug as given, when, expected, actual.
+1. Read the bug as the EM gave it (the ticket text in the tracker, plus any dossier in `private/specs/<ID>*.md`);
+   restate the bug as given, when, expected, actual.
 2. Choose the lowest level that shows it: `node --test` next to the code (`packages/*/src`, `apps/server/src`); `apps/server/src/server.test.ts` or `access.test.ts` for routes and rules; vitest in `apps/web/src` for UI (stub `fetch` like `app.test.tsx`); Playwright in `apps/web/e2e/` (`hosted.spec.ts` for hosted) only when nothing lower can show it.
 3. Assert the correct behaviour so the test fails on the bug, not on setup. Own data, no sleeps, wait on observable conditions. Name it after the bug: `TB-013: rerun keeps the failed-case filter`.
 4. Run only that test and read the failure: `node --test <file>`, `pnpm --filter @test-bench/web test`, `cd apps/web && pnpm exec playwright test e2e/<file>`. The failure must be the bug's symptom. If timing is involved, run it twice.

@@ -1,13 +1,13 @@
 # Handoff
 
 Where work stands, so it can continue on another computer. Update it when work changes hands; ticket details,
-specs and plans live in the private folder (board, specs, `*-plan.md`), not here.
+specs and plans live in the private folder (specs, `*-tasks.md`, `*-plan.md`; tickets are in the issue tracker), not here.
 
 ## Ticket numbers
 
 Two sessions numbered tickets independently. TB-037..TB-043 in the commit history of the clone, icon and desktop-e2e
-work (merged 2026-11-06) are not the board's TB-037..TB-043. On the private board, TB-037 is the AI code-job
-isolation rework (open) and the manual-QC program is TB-044 onward. Use the board's numbers from here on.
+work (merged 2026-11-06) are not the tracker's TB-037..TB-043. In the tracker, TB-037 is the AI code-job
+isolation rework (open) and the manual-QC program is TB-044 onward. Use the tracker's numbers from here on.
 
 ## State on main (2026-11-09)
 
@@ -62,7 +62,7 @@ The ADRs of these planned tickets are committed with this handoff (status accept
 ## Setting up the other computer
 
 1. Clone the repository and run `pnpm install`.
-2. Copy the private folder (board, specs, plans, samples, denylist) next to the checkout and link it: it is never
+2. Copy the private folder (specs, plans, samples, denylist, ci, archive) next to the checkout and link it: it is never
    committed. `ln -s ../test-bench-private private` from the checkout root (on Windows: `mklink /J private
    ..\test-bench-private`).
 3. On Windows 11, turn Smart App Control off if the desktop e2e must run.

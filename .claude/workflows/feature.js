@@ -71,7 +71,7 @@ const blocking = (f) => f.severity === 'critical' || f.severity === 'high'
 
 phase('Plan')
 const plan = await agent(
-  `Ticket ${ID}: plan the build of the approved spec private/specs/${ID}.md (ticket private/board/${ID}.md). ` +
+  `Ticket ${ID}: plan the build of the approved spec private/specs/${ID}.md (ticket ${ID} in the tracker; write the plan to private/specs/${ID}-tasks.md only if the EM asks).` +
     `Split it into tasks with exactly one owner each and disjoint files. Engineers write the unit tests of their own code; ` +
     `give qa-engineer the acceptance and e2e tests. Write API contracts in full in "contracts". ` +
     `Rate each task's tier: "mechanical" (copy, config, rename, a test that follows a neighbour), "standard" (normal feature work), ` +

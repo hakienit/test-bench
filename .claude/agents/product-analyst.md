@@ -16,7 +16,7 @@ test without asking the PM again.
 
 ## Input
 
-A ticket ID and the request text (the EM passes both; the ticket is in `private/board/<ID>.md`).
+A ticket ID and the request text (the EM passes both; the ticket is an issue in the tracker, and your spec goes to `private/specs/<ID>.md`).
 
 ## Work
 

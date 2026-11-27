@@ -716,6 +716,8 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
       seeded["OLD-01"] = { id: one.id, version: 3 };
       seeded["OLD-02"] = { id: two.id, version: 1 };
       for (const sql of [
+        // TB-075: the baseline tables and the revision column of migration 26 (the items refer to the header, so they go first).
+        "DROP TABLE IF EXISTS plan_baseline_items", "DROP TABLE IF EXISTS plan_baselines", "ALTER TABLE plans DROP COLUMN revision_of",
         // TB-075: the plan columns of migration 25.
         ...["scope", "environment_id", "environment_name", "start_date", "end_date", "exit_rule_version", "edit_count"].map((name) => `ALTER TABLE plans DROP COLUMN ${name}`),
         // TB-073: the gate rule and override tables of migration 24 (their triggers go with them).
@@ -1131,6 +1133,57 @@ test("AC22: a case a teammate deleted that has manual results here is kept and r
   assert.equal((await status(alice, a)).items[0]?.reason, "has-results", "still reported on the next sync");
   assert.equal((await byKey(alice, a, "RES-01")).id, mine.id);
   assert.equal((await caseFile(folder, "RES-01"))!.json.deleted, true, "the folder is not changed by keeping it");
+});
+
+/** Alice freezes a baseline of the given cases in her project (local mode, through the API). */
+async function freezeBaseline(i: Install, projectId: string, keys: string[]) {
+  const plan = ok(await i.api("POST", P(projectId) + "/plans", { name: "Release " + counter++, scope: { caseKeys: keys, folders: [] } }), 201);
+  ok(await i.api("POST", `/api/v1/plans/${plan.id}/baseline`, {}), 201);
+  return plan;
+}
+
+test("TB-075b AC24b: a case a teammate deleted that sits in a frozen baseline here is kept and reported as in-baseline; the baseline row stays", async () => {
+  const { a, b, folder } = await pair("ac24b", ["BASE-01", "BASE-02"]);
+  const mine = await byKey(alice, a, "BASE-01");
+  const plan = await freezeBaseline(alice, a, ["BASE-01"]);
+  ok(await bob.api("DELETE", `/api/v1/cases/${(await byKey(bob, b, "BASE-01")).id}`), 204);
+  ok(await bob.api("DELETE", `/api/v1/cases/${(await byKey(bob, b, "BASE-02")).id}`), 204);
+  const result = await sync(alice, a);
+  assert.equal(result.ok, true);
+  assert.deepEqual((await listCases(alice, a)).map((c) => c.key), ["BASE-01"], "the case outside the baseline is deleted, the one in it stays");
+  const items = (await status(alice, a)).items;
+  assert.deepEqual(items.map((i: any) => [i.key, i.caseId, i.state, i.reason, i.by]), [["BASE-01", mine.id, "kept", "in-baseline", "Bob"]]);
+  const baseline = ok(await alice.api("GET", `/api/v1/plans/${plan.id}/baseline`));
+  assert.deepEqual([baseline.frozen, baseline.count, baseline.items.map((item: any) => [item.key, item.frozenVersion])], [true, 1, [["BASE-01", 1]]], "the baseline is untouched");
+  assert.equal((await sync(alice, a)).ok, true);
+  assert.equal((await status(alice, a)).items[0]?.reason, "in-baseline", "still reported on the next sync");
+  assert.equal((await caseFile(folder, "BASE-01"))!.json.deleted, true, "the folder is not changed by keeping it");
+  // The baseline is named before a cycle: a case in both reports in-baseline.
+  const both = await mkCase(alice, a, "BASE-03");
+  const plan2 = await freezeBaseline(alice, a, ["BASE-03"]);
+  ok(await alice.api("POST", P(a) + "/cycles", { name: "Holds it", caseIds: [both.id], planId: plan2.id }), 201);
+  await sync(alice, a);
+  ok(await bob.api("POST", share(b) + "/sync", {}));
+  ok(await bob.api("DELETE", `/api/v1/cases/${(await byKey(bob, b, "BASE-03")).id}`), 204);
+  await sync(alice, a);
+  assert.deepEqual((await status(alice, a)).items.filter((i: any) => i.key === "BASE-03").map((i: any) => [i.state, i.reason]), [["kept", "in-baseline"]]);
+});
+
+test("TB-075b AC24b: take theirs on a case a teammate deleted and the tester edited is refused with case-in-baseline when a baseline holds it; the case stays", async () => {
+  const { a, b } = await pair("ac24bres");
+  const bobCase = await byKey(bob, b, "P-01");
+  ok(await bob.api("DELETE", `/api/v1/cases/${bobCase.id}`), 204);
+  const aliceCase = await byKey(alice, a, "P-01");
+  await freezeBaseline(alice, a, ["P-01"]);
+  ok(await alice.api("PATCH", `/api/v1/cases/${aliceCase.id}`, { title: "Edited by Alice" }));
+  const result = await sync(alice, a);
+  assert.equal(result.conflicts, 1);
+  const item = (await status(alice, a)).items[0];
+  assert.deepEqual([item.key, item.state, item.reason], ["P-01", "conflict", "deleted-remote"]);
+  const reply = await resolve(alice, a, { shareId: item.shareId, choice: "theirs" });
+  assert.deepEqual([reply.status, reply.body], [409, { error: "case-in-baseline" }]);
+  assert.equal((await byKey(alice, a, "P-01")).title, "Edited by Alice", "the case stays");
+  assert.equal((await status(alice, a)).items.length, 1, "the conflict is still open");
 });
 
 // ---------------------------------------------------------------- when sync runs

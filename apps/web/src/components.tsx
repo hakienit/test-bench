@@ -48,6 +48,7 @@ export function FormDialog({
   onOpenChange,
   onSubmit,
   wide,
+  submitDisabled,
   children,
 }: {
   title: string;
@@ -57,6 +58,8 @@ export function FormDialog({
   onSubmit: (values: Record<string, string>) => Promise<void>;
   /** A form with a table inside (the case's steps). */
   wide?: boolean;
+  /** The submit button cannot be pressed; the form says why. */
+  submitDisabled?: boolean;
   children: (errors: FieldErrors) => ReactNode;
 }) {
   const { errors, setErrors, busy, submit } = useFormSubmit(onSubmit, () => onOpenChange(false));
@@ -83,7 +86,7 @@ export function FormDialog({
           <Button variant="secondary" onPress={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="submit" form={formId} isDisabled={busy}>
+          <Button type="submit" form={formId} isDisabled={busy || submitDisabled}>
             {submitLabel}
           </Button>
         </>
@@ -108,6 +111,8 @@ export function ConfirmDialog({
   isOpen,
   onOpenChange,
   onConfirm,
+  confirmVariant = "danger",
+  isDisabled,
 }: {
   title: string;
   body: ReactNode;
@@ -115,6 +120,10 @@ export function ConfirmDialog({
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => Promise<void>;
+  /** `primary` for a step that is not destructive. */
+  confirmVariant?: "danger" | "primary";
+  /** The confirm button cannot be pressed; the body says why. */
+  isDisabled?: boolean;
 }) {
   const [failure, setFailure] = useState<string>();
   return (
@@ -138,7 +147,8 @@ export function ConfirmDialog({
             Cancel
           </Button>
           <Button
-            variant="danger"
+            variant={confirmVariant}
+            isDisabled={isDisabled}
             onPress={() =>
               onConfirm().then(
                 () => onOpenChange(false),

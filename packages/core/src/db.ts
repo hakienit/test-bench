@@ -625,6 +625,30 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE plans ADD COLUMN exit_rule_version INTEGER;
   ALTER TABLE plans ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0;
   `,
+  // Release baseline (TB-075, ADR 0060): one header per plan and one row per case with its key and version then; never
+  // updated. A case in a baseline cannot be deleted (no action key; the plan's deletion removes its rows). Revisions
+  // name the plan they revise (plain id, no foreign key).
+  `
+  ALTER TABLE plans ADD COLUMN revision_of TEXT;
+  CREATE TABLE plan_baselines (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    case_count INTEGER NOT NULL,
+    skipped INTEGER NOT NULL,
+    by_id TEXT,
+    by_name TEXT NOT NULL DEFAULT '',
+    at TEXT NOT NULL
+  );
+  CREATE TABLE plan_baseline_items (
+    plan_id TEXT NOT NULL REFERENCES plan_baselines(plan_id) ON DELETE CASCADE,
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    case_key TEXT NOT NULL,
+    case_version INTEGER NOT NULL,
+    PRIMARY KEY (plan_id, case_id)
+  );
+  CREATE INDEX plan_baseline_items_case ON plan_baseline_items (case_id);
+  CREATE TRIGGER plan_baselines_no_update BEFORE UPDATE ON plan_baselines BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  CREATE TRIGGER plan_baseline_items_no_update BEFORE UPDATE ON plan_baseline_items BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

@@ -70,7 +70,7 @@ export interface ShareItem {
   caseId: string | null;
   key: string;
   state: "pending" | "conflict" | "key-clash" | "kept";
-  reason: "changed-both" | "deleted-remote" | "has-results" | null;
+  reason: "changed-both" | "deleted-remote" | "has-results" | "in-baseline" | null;
   by: string | null;
   at: string | null;
 }
@@ -139,6 +139,28 @@ export interface Plan {
   decision: null | { decision: "go" | "no-go"; reason: string; at: string; byName: string | null };
 }
 
+/** One case of a plan's baseline (TB-075b). `state` is "changed" once the case's current version is above the frozen one. */
+export interface BaselineItem {
+  caseId: string;
+  /** The key at the freeze. */
+  key: string;
+  /** The title of the frozen version. */
+  title: string;
+  frozenVersion: number;
+  currentVersion: number;
+  state: "unchanged" | "changed";
+}
+
+/** Frozen: the stored rows. Not frozen: a preview of what a freeze would store now (`items` holds at most the first 2000). */
+export interface Baseline {
+  frozen: boolean;
+  frozenAt: string | null;
+  frozenByName: string | null;
+  count: number;
+  skipped: number;
+  items: BaselineItem[];
+}
+
 /** The fields of a plan the server accepts; a field left out keeps its value on a save. */
 export interface PlanFields {
   name: string;
@@ -178,6 +200,10 @@ export interface CycleItem {
   /** Hosted only: who the case is assigned to; null locally, when unassigned and for external accounts. */
   assignee: { username: string; name: string } | null;
   stepResults: StepResult[];
+  /** TB-075b: the version the plan's baseline holds for this case; null without a frozen plan or when the case is not in it. */
+  baselineVersion?: number | null;
+  /** True when the plan is frozen and this item is not at the baseline version (also for a case outside it). */
+  differsFromBaseline?: boolean;
   case: {
     key: string;
     title: string;
@@ -349,6 +375,11 @@ export const testApi = {
   createPlan: (projectId: string, input: Pick<PlanFields, "name"> & Partial<PlanFields>) => request<Plan>("POST", `/projects/${projectId}/plans`, input),
   plan: (id: string) => request<Plan>("GET", `/plans/${id}`),
   updatePlan: (id: string, input: { editCount: number } & Partial<PlanFields>) => request<Plan>("PATCH", `/plans/${id}`, input),
+  baseline: (planId: string) => request<Baseline>("GET", `/plans/${planId}/baseline`),
+  /** 201; refused with 400 no-cases or too-many (field scope), 409 already-frozen. */
+  freeze: (planId: string) => request<Baseline>("POST", `/plans/${planId}/baseline`, {}),
+  /** 201 with the new plan; refused with 400 too-many (field plans), 409 not-frozen. */
+  revise: (planId: string) => request<Plan>("POST", `/plans/${planId}/revisions`, {}),
   cycles: (projectId: string) => request<Cycle[]>("GET", `/projects/${projectId}/cycles`),
   createCycle: (projectId: string, input: Input) => request<Cycle>("POST", `/projects/${projectId}/cycles`, input),
   cycle: (id: string) => request<Cycle & { items: CycleItem[]; trackerConfigured: boolean }>("GET", `/cycles/${id}`),

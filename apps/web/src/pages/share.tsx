@@ -101,6 +101,7 @@ function describe(item: ShareItem) {
   if (item.state === "key-clash") return `Same key as another case here, from ${by(item)}. Give it a free key to keep both.`;
   if (item.reason === "deleted-remote") return `Deleted by ${by(item)}, changed by you.`;
   if (item.reason === "has-results") return `Deleted by ${by(item)}; it is in a cycle here, so it stays. Keep it, or mark it deprecated.`;
+  if (item.reason === "in-baseline") return `Deleted by ${by(item)}; it is in a release baseline here, so it stays.`;
   return `Changed here and by ${by(item)}${item.at ? " on " + formatTime(item.at) : ""}. Neither side was overwritten.`;
 }
 

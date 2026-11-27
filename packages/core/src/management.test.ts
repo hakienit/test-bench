@@ -11,6 +11,7 @@ import {
   createCase,
   createCycle,
   createIngestToken,
+  createPlan,
   createProject,
   createRequirement,
   createEnvironment,
@@ -18,6 +19,8 @@ import {
   createSuite,
   cycleItems,
   deleteCase,
+  deletePlan,
+  deleteProject,
   evaluateGate,
   failureSignature,
   gateView,
@@ -167,6 +170,42 @@ test("TB-049: a case any cycle holds cannot be deleted; results survive; free ca
     assert.equal(caseVersions(db, run!.id).length, 1, "versions are still there");
     deleteCase(db, free!.id);
     assert.throws(() => getCase(db, free!.id));
+  } finally {
+    db.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("TB-075b AC24a: a case a frozen baseline holds cannot be deleted (case-in-baseline, before case-in-cycle); the plan's deletion frees it; the project's deletion removes every row", async () => {
+  const { base, db, project } = await setup();
+  try {
+    const [held, heldAndRun, free] = ["B01", "B02", "B03"].map((key) => createCase(db, project.id, { key, title: key, steps: [step] }));
+    const plan = createPlan(db, project.id, { name: "Release" });
+    const baselineRows = (planId: string, ids: string[]) => {
+      db.prepare("INSERT INTO plan_baselines (plan_id, case_count, skipped, by_id, by_name, at) VALUES (?, ?, 0, NULL, '', ?)").run(planId, ids.length, new Date().toISOString());
+      for (const id of ids) db.prepare("INSERT INTO plan_baseline_items (plan_id, case_id, case_key, case_version) VALUES (?, ?, 'K', 1)").run(planId, id);
+    };
+    baselineRows(plan.id, [held!.id, heldAndRun!.id]);
+    createCycle(db, project.id, { name: "C1", caseIds: [heldAndRun!.id], planId: plan.id });
+    for (const item of [held!, heldAndRun!]) {
+      assert.throws(() => deleteCase(db, item.id), (e: unknown) => e instanceof ConflictError && e.message === "case-in-baseline", item.id);
+      assert.equal(getCase(db, item.id).id, item.id, "the case stays");
+    }
+    assert.equal(caseVersions(db, held!.id).length, 1, "versions are still there");
+    deleteCase(db, free!.id);
+    // The plan's deletion removes its baseline; the cycle of the plan goes with it, so the case is free.
+    deletePlan(db, plan.id);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM plan_baselines").get() as { n: number }).n, 0);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM plan_baseline_items").get() as { n: number }).n, 0);
+    deleteCase(db, held!.id);
+    deleteCase(db, heldAndRun!.id);
+    assert.throws(() => getCase(db, held!.id));
+    // A project with a frozen plan deletes: the plan, its baseline and its cases go in one statement.
+    const [again] = ["B04"].map((key) => createCase(db, project.id, { key, title: key, steps: [step] }));
+    const frozen = createPlan(db, project.id, { name: "Frozen release" });
+    baselineRows(frozen.id, [again!.id]);
+    deleteProject(db, project.id);
+    for (const name of ["plans", "cases", "plan_baselines", "plan_baseline_items"]) assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM ${name}`).get() as { n: number }).n, 0, name);
   } finally {
     db.close();
     await rm(base, { recursive: true, force: true });

@@ -32,17 +32,23 @@ const PRIORITIES = ["blocker", "critical", "high", "medium", "low"];
 export function AddCasesDialog({
   cycleId,
   projectId,
+  planId,
   inCycle,
   onOpenChange,
   onAdded,
 }: {
   cycleId: string;
   projectId: string;
+  /** The cycle's plan; a frozen one limits the list to its baseline (the server refuses the rest). */
+  planId?: string | null;
   inCycle: ReadonlySet<string>;
   onOpenChange: (open: boolean) => void;
   onAdded: () => void;
 }) {
   const cases = useResource(() => testApi.cases(projectId), projectId + ":add-cases");
+  // Started with the cases, not after them; a plan without a baseline answers frozen false and changes nothing.
+  const baseline = useResource(() => (planId ? testApi.baseline(planId) : Promise.resolve(undefined)), `${planId}:add-baseline`);
+  const inBaseline = baseline.data?.frozen ? new Set(baseline.data.items.map((item) => item.caseId)) : null;
   const [search, setSearch] = useState("");
   const [folder, setFolder] = useState("all");
   const [tag, setTag] = useState("all");
@@ -52,7 +58,10 @@ export function AddCasesDialog({
   const [result, setResult] = useState("");
   const [failure, setFailure] = useState<string>();
 
-  const all = (cases.data ?? []).filter((item) => item.status !== "deprecated" && !inCycle.has(item.id));
+  // A baseline case stays addable when it was deprecated after the freeze: the server adds it at its frozen version.
+  // Until the baseline answers (or when it failed) nothing is listed: the plain list would offer cases the server refuses.
+  const unknown = !!planId && !baseline.data;
+  const all = unknown ? [] : (cases.data ?? []).filter((item) => (inBaseline ? inBaseline.has(item.id) : item.status !== "deprecated") && !inCycle.has(item.id));
   const folders = [...new Set(all.map((item) => item.folder).filter(Boolean))].sort();
   const tags = [...new Set(all.flatMap((item) => item.tags))].sort();
   const words = search.trim().toLowerCase();
@@ -124,12 +133,19 @@ export function AddCasesDialog({
         </p>
         <div className="min-h-64">
           <LoadState
-            loading={cases.loading}
-            error={cases.error}
-            onRetry={cases.reload}
+            loading={cases.loading || unknown}
+            error={cases.error ?? baseline.error}
+            onRetry={() => (cases.reload(), baseline.reload())}
             empty={rows.length === 0}
-            emptyText={all.length ? "No case matches. Change the search or the filters." : "Every case of this project is already in the cycle, or none can be added."}
+            emptyText={
+              all.length
+                ? "No case matches. Change the search or the filters."
+                : inBaseline
+                  ? "Every case of the plan's frozen baseline is already in the cycle."
+                  : "Every case of this project is already in the cycle, or none can be added."
+            }
           >
+            {inBaseline && <p className="mb-2 text-xs text-fg-muted">This cycle's plan is frozen, so only the cases of its baseline are listed.</p>}
             <Checkbox
               help={false}
               isSelected={picked === shown.length}

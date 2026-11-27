@@ -294,6 +294,15 @@ export const MESSAGES: Record<string, string> = {
   // Client-made: the server's `too-many` on field `scope` or `plans` (the plain `too-many` is the cycle's, api-testing.ts).
   "too-many-scope": "A plan holds at most 200 case keys and 50 folders.",
   "too-many-plans": "A project holds at most 200 plans.",
+  // Baseline, revision and cycles of a frozen plan (TB-075b).
+  "already-frozen": "Someone froze this baseline first.",
+  "baseline-frozen": "This plan's baseline is frozen, so its cases, environment and exit criteria cannot change. Create a revision to change them.",
+  "not-frozen": "Only a frozen plan can be revised. Freeze its baseline first.",
+  // Client-made: the server's `no-cases` and `too-many` on field `scope` when a baseline is frozen (the plain codes are the cycle's).
+  "freeze-no-cases": "The saved scope holds no ready case. Add case keys or a folder with ready cases, save the plan, then freeze it.",
+  "freeze-too-many": "The saved scope holds more than 2,000 ready cases, the most one baseline can hold. Narrow the scope, save the plan, then freeze it.",
+  "not-in-baseline": "This plan's baseline is frozen and does not hold one of these cases. Choose cases from the baseline, or create a revision of the plan.",
+  "case-in-baseline": "This case is in a release baseline, so it cannot be deleted. Mark it deprecated instead.",
   // Live view and headed runs (TB-052).
   "headed-not-available": "Showing the browser works only in the desktop or local app.",
 };

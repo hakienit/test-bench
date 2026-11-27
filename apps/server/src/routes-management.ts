@@ -17,6 +17,7 @@ import {
   deleteIngestToken,
   deletePlan,
   deleteRequirement,
+  freezePlan,
   getCase,
   getCycle,
   getCycleItem,
@@ -45,6 +46,8 @@ import {
   gateRules,
   gateView,
   overrideGate,
+  planBaseline,
+  revisePlan,
   saveGateRules,
   setQuarantine,
   setTracker,
@@ -96,6 +99,9 @@ export function withoutPeople<T extends { executedBy: string | null; executedByN
 export function withoutTester<T extends { tester: string }>(c: ApiContext, cycle: T): Omit<T, "tester"> & { tester: string | null } {
   return c.user?.kind === "external" ? { ...cycle, tester: null } : cycle;
 }
+
+/** Read options of a plan: an external account gets no person's name. */
+const people = (c: ApiContext) => ({ external: c.user?.kind === "external" });
 
 function format(value: string | null): ExportFormat {
   if (!value || !(EXPORT_FORMATS as readonly string[]).includes(value)) throw new InputError("format", "invalid");
@@ -213,10 +219,15 @@ export const managementRoutes: Route[] = [
   ["GET", new RegExp(`^/api/v1/projects/${ID}/traceability$`), (c, [id]) => traceability(c.db, id!)],
 
   // Plans, cycles and manual execution
-  ["GET", new RegExp(`^/api/v1/projects/${ID}/plans$`), (c, [id]) => listPlans(c.db, id!)],
+  // External accounts read no freezer's name (TB-075).
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/plans$`), (c, [id]) => listPlans(c.db, id!, people(c))],
   ["POST", new RegExp(`^/api/v1/projects/${ID}/plans$`), async (c, [id], r) => createPlan(c.db, id!, await readJson(r)), 201],
-  ["GET", new RegExp(`^/api/v1/plans/${ID}$`), (c, [id]) => getPlan(c.db, id!)],
+  ["GET", new RegExp(`^/api/v1/plans/${ID}$`), (c, [id]) => getPlan(c.db, id!, people(c))],
   ["PATCH", new RegExp(`^/api/v1/plans/${ID}$`), async (c, [id], r) => updatePlan(c.db, id!, await readJson(r))],
+  ["GET", new RegExp(`^/api/v1/plans/${ID}/baseline$`), (c, [id]) => planBaseline(c.db, id!, people(c))],
+  // The body is ignored: a freeze takes the saved scope, a revision copies the plan.
+  ["POST", new RegExp(`^/api/v1/plans/${ID}/baseline$`), (c, [id]) => freezePlan(c.db, id!, people(c)), 201],
+  ["POST", new RegExp(`^/api/v1/plans/${ID}/revisions$`), (c, [id]) => revisePlan(c.db, id!, people(c)), 201],
   [
     "DELETE",
     new RegExp(`^/api/v1/plans/${ID}$`),

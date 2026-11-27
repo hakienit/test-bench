@@ -153,7 +153,7 @@ column stays `local` and new tables do not add it ([ADR 0058](adr/0058-a-hosted-
 | ---- | ------ |
 | Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE) |
-| Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter), `cycles`, `cycle_items`, `defects` |
+| Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter; v26: `revision_of`), `plan_baselines` and `plan_baseline_items` (v26, append-only), `cycles`, `cycle_items`, `defects` |
 | AI | `agent_jobs`, `agent_events`, `case_proposals` (v21) |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
 | System | `meta` (vault salt, wrapped data key, settings), `audit_log` (v23: `actor_kind`, `actor_id`, `actor_name`, `project_id`; triggers refuse UPDATE and DELETE with `audit-append-only`) |
@@ -428,6 +428,24 @@ acting account and never the reason or note. External accounts read no author na
 prints each suite's latest gate (rule version, checks, decision, any override); its verdict counts a suite as
 blocking only when its gate decision is `failed`. The run report prints the decision.
 
+### Releases: plan, baseline and revision
+
+A plan is the release record of one project ([ADR 0060](adr/0060-a-release-is-a-plan-whose-baseline-and-go-no-go-decision-are-append-only-records-that-freeze-their-evidence.md)):
+scope (case keys and folders), one environment (id and saved name, no foreign key, so deleting the environment never
+blocks), start and end day, a pinned gate rule version (null follows the project's current one) and an edit counter
+(`PATCH plans/:id` answers 409 `plan-changed` on a stale count). `packages/core/src/plans.ts` holds the plan code;
+`cycles.ts` imports it, never the reverse. `POST plans/:id/baseline` freezes the stored scope: the ready cases at
+their current version, up to 2,000, in one transaction; a primary key on `plan_id` makes a second or concurrent
+freeze answer 409 `already-frozen`. The baseline stores only case id, key and version (the content stays in
+`case_versions`) and is never updated (triggers refuse). After a freeze the scope, environment and exit criteria
+are locked (409 `baseline-frozen`; name, description and days stay editable). Cycles of a frozen plan take their
+cases from the baseline at the frozen version; a case outside it is refused (400 `not-in-baseline`) and each cycle
+item reads `baselineVersion` and `differsFromBaseline`. A case in a baseline cannot be deleted (409
+`case-in-baseline`; share sync keeps it with reason `in-baseline`); deleting the plan or the project removes the
+baseline. `POST plans/:id/revisions` copies a frozen plan into a new unfrozen plan named `<name> (revision n)`
+that points at the original. Audit rows `plan.update`, `plan.freeze`, `plan.revise` hold ids and counts only.
+External accounts read no author names.
+
 ### Case import
 
 The upload goes to a sandboxed Node worker (`--permission`, read access only to its own code, 5 s,
@@ -558,7 +576,7 @@ once for the instance by admins and used in every project.
 | Permission | Allows |
 | ---------- | ------ |
 | `cases.write` | Create, edit, delete and import cases and requirements |
-| `manual.execute` | Plans and cycles: create, edit a plan's scope, environment, days and exit criteria (`PATCH plans/:id`, optimistic `editCount`, 409 `plan-changed`), record results, close, delete |
+| `manual.execute` | Plans and cycles: create, edit a plan's scope, environment, days and exit criteria (`PATCH plans/:id`, optimistic `editCount`, 409 `plan-changed`), freeze a plan's baseline and create a revision, record results, close, delete |
 | `runs.start` | Start, cancel and rerun suite runs; retry a hosted repository's clone or install, update it now |
 | `defects.write` | Link and open defects |
 | `quarantine.manage` | Quarantine cases (affects the release gate) and override a failed gate |

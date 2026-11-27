@@ -413,8 +413,17 @@ export function caseInCycle(db: Db, id: string): boolean {
   return !!db.prepare("SELECT 1 FROM cycle_items WHERE case_id = ? LIMIT 1").get(id);
 }
 
-/** Removes a case no cycle holds; ConflictError case-in-cycle otherwise. The check sits inside the write transaction. */
+/** True when a release baseline holds the case: it records that version as the one tested (TB-075). */
+export function caseInBaseline(db: Db, id: string): boolean {
+  return !!db.prepare("SELECT 1 FROM plan_baseline_items WHERE case_id = ? LIMIT 1").get(id);
+}
+
+/**
+ * Removes a case no baseline and no cycle holds; ConflictError case-in-baseline or case-in-cycle otherwise. The checks sit
+ * inside the write transaction.
+ */
 export function deleteCaseRow(db: Db, id: string) {
+  if (caseInBaseline(db, id)) throw new ConflictError("case-in-baseline");
   if (caseInCycle(db, id)) throw new ConflictError("case-in-cycle");
   db.prepare("DELETE FROM cases WHERE id = ?").run(id);
 }

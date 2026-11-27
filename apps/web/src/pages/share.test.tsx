@@ -242,6 +242,16 @@ describe("items", () => {
     expect(await row.findByText("This name is already used.")).toBeTruthy();
   });
 
+  it("TB-075b AC24b: a case kept because a release baseline holds it says so, names who deleted it, and offers no choice", async () => {
+    const held: ShareStatus["items"][number] = { shareId: S4, caseId: "c6", key: "L06", state: "kept", reason: "in-baseline", by: "Eve", at: null };
+    stubServer({ [`GET /projects/${P}/share`]: status({ items: [held] }) });
+    renderPanel();
+    const row = await group("L06");
+    expect(flat(row.textContent)).toContain("Deleted by Eve; it is in a release baseline here, so it stays.");
+    expect(flat(row.textContent)).not.toContain("in a cycle");
+    expect(within(row).queryByRole("button")).toBeNull();
+  });
+
   it("a kept case offers no choice", async () => {
     stubServer({ [`GET /projects/${P}/share`]: status({ items: [items[3]!] }) });
     renderPanel();

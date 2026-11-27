@@ -967,6 +967,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                   <h2 className="text-base font-extrabold text-heading">{current.case.title}</h2>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {current.differsFromBaseline && <Badge tone="warning">Not the baseline version</Badge>}
                   {people && current.assignee && <Badge>Assigned to {current.assignee.name}</Badge>}
                   {!!evidenceCounts[current.caseId] && (
                     <Badge>
@@ -980,6 +981,13 @@ function CyclePage({ cycleId }: { cycleId: string }) {
                   )}
                 </div>
               </div>
+              {current.differsFromBaseline && (
+                <p className="text-xs text-fg-muted">
+                  {current.baselineVersion == null
+                    ? "This case is not in the plan's frozen baseline."
+                    : `This item is at version ${current.caseVersion}; the plan's frozen baseline holds version ${current.baselineVersion}.`}
+                </p>
+              )}
               {current.case.objective && (
                 <div className="text-xs">
                   <SectionLabel>Objective</SectionLabel>
@@ -1227,7 +1235,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
         onConfirm={() => testApi.closeCycle(cycleId).then(cycle.reload)}
       />
       {adding && data && (
-        <AddCasesDialog cycleId={cycleId} projectId={data.projectId} inCycle={new Set(items.map((item) => item.caseId))} onOpenChange={setAdding} onAdded={cycle.reload} />
+        <AddCasesDialog cycleId={cycleId} projectId={data.projectId} planId={data.planId} inCycle={new Set(items.map((item) => item.caseId))} onOpenChange={setAdding} onAdded={cycle.reload} />
       )}
       <ConfirmDialog
         title={`Remove ${removing?.case.key ?? "this case"} from the cycle?`}

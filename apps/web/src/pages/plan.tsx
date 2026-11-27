@@ -1,13 +1,13 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { Button, Checkbox, ErrorBlock, Loading, PageHeader, Panel, Select, TextField } from "@test-bench/ui";
+import { Badge, Button, Checkbox, ErrorBlock, Loading, PageHeader, Panel, ScrollArea, Select, TextField } from "@test-bench/ui";
 import { api, ApiError, errorMessage } from "../api";
-import { type GateRules, type Plan, testApi } from "../api-testing";
-import { formatTime, list } from "../components";
+import { type Baseline, type GateRules, type Plan, testApi } from "../api-testing";
+import { ConfirmDialog, FormDialog, formatTime, LoadState, list } from "../components";
 import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { useProject } from "../project-context";
-import { setLeaveGuard } from "../router";
+import { href, navigate, setLeaveGuard } from "../router";
 
 const LEAVE = "You have unsaved changes to this plan. Leave anyway? They will be lost.";
 const END_BEFORE_START = "End date must not be before the start date";
@@ -53,11 +53,62 @@ export function PlanPage({ planId }: { planId: string }) {
   const edit = Boolean(projectId) && can(projectId, "manual.execute") && user?.kind !== "external";
   const environments = useResource(() => (edit && projectId ? api.environments(projectId) : Promise.resolve(undefined)), `${projectId}-environments-${edit}`);
   const cases = useResource(() => (edit && projectId ? testApi.cases(projectId) : Promise.resolve(undefined)), `${projectId}-cases-${edit}`);
+  // The stored rows when frozen, else the preview a freeze would store; its count feeds the freeze dialog.
+  const baseline = useResource(() => testApi.baseline(planId), planId);
+  const cycles = useResource(() => (projectId ? testApi.cycles(projectId) : Promise.resolve(undefined)), `${projectId}-cycles`);
   /** The plan a save returned, shown until the next load. */
   const [saved, setSaved] = useState<Plan>();
   const [notice, setNotice] = useState("");
+  const [dialog, setDialog] = useState<"freeze" | "revise" | "cycle" | null>(null);
+  /** The Details form holds unsaved changes: a revision or cycle would navigate away and meet the leave guard after the record exists. */
+  const [dirty, setDirty] = useState(false);
+  /** A freeze was refused with already-frozen; its button stays off until the reload shows the baseline. */
+  const [raced, setRaced] = useState(false);
   useEffect(() => setSaved(undefined), [plan.data]);
   const shown = saved ?? plan.data;
+  const frozen = shown?.baseline != null;
+
+  // The Freeze button is gone once frozen, so the dialog cannot hand the focus back to it: the baseline's own button takes it.
+  const region = useRef<HTMLDivElement>(null);
+  const refocus = useRef(false);
+  // By name: the panel's help button comes first in the region.
+  const focusRegion = () =>
+    setTimeout(() => [...(region.current?.querySelectorAll<HTMLElement>("button") ?? [])].find((button) => button.textContent?.trim() === "Create revision")?.focus(), 50);
+  useEffect(() => {
+    if (!refocus.current || !frozen) return;
+    refocus.current = false;
+    focusRegion();
+  }, [frozen]);
+  const closed = (open: boolean) => {
+    if (!open) {
+      setDialog(null);
+      setTimeout(() => document.activeElement === document.body && focusRegion(), 50);
+    }
+  };
+  // A second press while the request runs shares its answer instead of sending another.
+  const inflight = useRef<Promise<void> | null>(null);
+  const once = (run: () => Promise<void>) => () => (inflight.current ??= run().finally(() => (inflight.current = null)));
+  const reloadAll = () => (plan.reload(), baseline.reload());
+
+  const freeze = once(async () => {
+    try {
+      const done = await testApi.freeze(planId);
+      refocus.current = true;
+      setNotice(`Baseline frozen: ${caseCount(done.count)}`);
+      reloadAll();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.message === "already-frozen") (setRaced(true), reloadAll());
+      throw refusal(error);
+    }
+  });
+  const revise = once(async () => {
+    try {
+      navigate("plans/" + (await testApi.revise(planId)).id);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.message === "not-frozen") plan.reload();
+      throw refusal(error);
+    }
+  });
 
   return (
     <>
@@ -79,11 +130,249 @@ export function PlanPage({ planId }: { planId: string }) {
           environments={(environments.data ?? []).map((env) => ({ id: env.id, label: env.name }))}
           folders={sorted((cases.data ?? []).map((item) => item.folder).filter(Boolean))}
           onStart={() => setNotice("")}
-          onSaved={(next) => (setSaved(next), setNotice("Plan saved"))}
-          onChanged={(message) => (setNotice(message), plan.reload())}
+          onDirty={setDirty}
+          onSaved={(next) => (setSaved(next), setNotice("Plan saved"), frozen || baseline.reload())}
+          onChanged={(message) => (setNotice(message), reloadAll())}
         />
       )}
+      {shown && (
+        <>
+          <div ref={region}>
+            <BaselinePanel plan={shown} baseline={baseline} edit={edit} onFreeze={() => setDialog("freeze")} onRevise={() => setDialog("revise")} />
+          </div>
+          <Panel
+            padding="none"
+            title="Cycles"
+            help={false}
+            aside={
+              edit && (
+                <Button variant="secondary" size="sm" onPress={() => setDialog("cycle")}>
+                  New cycle
+                </Button>
+              )
+            }
+          >
+            <LoadState
+              loading={cycles.loading}
+              error={cycles.error}
+              onRetry={cycles.reload}
+              inset
+              empty={!(cycles.data ?? []).some((cycle) => cycle.planId === shown.id)}
+              emptyText="No cycles for this plan yet."
+            >
+              <ScrollArea label="Cycles of this plan">
+                <table aria-label="Cycles of this plan" className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left text-fg-muted">
+                      {["Cycle", "Progress", "Status"].map((label) => (
+                        <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
+                          {label}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(cycles.data ?? [])
+                      .filter((cycle) => cycle.planId === shown.id)
+                      .map((cycle) => {
+                        const all = Object.values(cycle.counts).reduce((a, b) => a + b, 0);
+                        return (
+                          <tr key={cycle.id} className="hover:bg-surface-muted">
+                            <td className="border-b border-border px-2.5 py-2 font-semibold [overflow-wrap:anywhere]">
+                              <a href={href("manual/" + cycle.id)} className="rounded outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
+                                {cycle.name}
+                              </a>
+                            </td>
+                            <td className="border-b border-border px-2.5 py-2 whitespace-nowrap tabular-nums">
+                              {all - cycle.counts.untested}/{all} done
+                            </td>
+                            <td className="border-b border-border px-2.5 py-2">{cycle.status === "closed" ? "Closed" : "Open"}</td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </ScrollArea>
+            </LoadState>
+          </Panel>
+          <ConfirmDialog
+            title="Freeze baseline?"
+            confirmLabel="Freeze baseline"
+            isOpen={dialog === "freeze"}
+            onOpenChange={closed}
+            onConfirm={freeze}
+            isDisabled={frozen || raced || !baseline.data || baseline.data.frozen || baseline.data.count === 0 || baseline.data.count > 2000}
+            body={<FreezeBody baseline={baseline} />}
+          />
+          <ConfirmDialog
+            title="Create revision?"
+            confirmLabel="Create revision"
+            confirmVariant="primary"
+            isOpen={dialog === "revise"}
+            onOpenChange={closed}
+            onConfirm={revise}
+            isDisabled={dirty}
+            body={
+              <div className="grid gap-2">
+                <p>{shown.name} stays as it is. The revision is a new plan with the same cases, environment and exit criteria and no frozen baseline.</p>
+                {dirty && <p className="font-semibold text-fg">{SAVE_FIRST}</p>}
+              </div>
+            }
+          />
+          <FormDialog
+            title="New cycle"
+            submitLabel="Create cycle"
+            isOpen={dialog === "cycle"}
+            onOpenChange={closed}
+            submitDisabled={dirty}
+            onSubmit={async (values) => navigate("manual/" + (await testApi.createCycle(shown.projectId, { name: values.name, tester: values.tester, planId: shown.id })).id)}
+          >
+            {(errors) => (
+              <>
+                <p>{frozen ? "The cycle holds the baseline's cases at their frozen versions." : "This plan has no frozen baseline, so the cycle takes every ready case of the project."}</p>
+                {dirty && <p className="font-semibold text-fg">{SAVE_FIRST}</p>}
+                <TextField name="name" label="Name" help={false} placeholder="Sprint 12 regression" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />
+                <TextField name="tester" label="Tester" help={false} />
+              </>
+            )}
+          </FormDialog>
+        </>
+      )}
     </>
+  );
+}
+
+const SAVE_FIRST = "Save or discard your changes first.";
+
+const caseCount = (count: number) => (count === 1 ? "1 case" : `${count} cases`);
+
+/** Messages for the server's `no-cases` and `too-many` that name the scope or the plans, which the cycle's plain codes would misread. */
+function refusal(error: unknown): unknown {
+  if (!(error instanceof ApiError)) return error;
+  const code = ({ "no-cases:scope": "freeze-no-cases", "too-many:scope": "freeze-too-many", "too-many:plans": "too-many-plans" } as Record<string, string>)[`${error.message}:${error.field}`];
+  return code ? new ApiError(error.status, code) : error;
+}
+
+function FreezeBody({ baseline }: { baseline: { data?: Baseline; error?: unknown; loading: boolean } }) {
+  const found = baseline.data;
+  if (!found) return <p>{baseline.error ? errorMessage(baseline.error) : "Counting the cases…"}</p>;
+  return (
+    <div className="grid gap-2">
+      <p className="font-semibold text-fg">Freeze {caseCount(found.count)}? This cannot be undone.</p>
+      <p>The baseline stores the saved scope: each ready case with its key and its version now. Changes in the form that you have not saved are not included.</p>
+      {found.skipped > 0 && <p>{found.skipped} skipped: draft or deprecated cases, and keys that match no case.</p>}
+      {found.count === 0 && <p>{errorMessage(new ApiError(400, "freeze-no-cases"))}</p>}
+      {found.count > 2000 && <p>{errorMessage(new ApiError(400, "freeze-too-many"))}</p>}
+    </div>
+  );
+}
+
+const CAP = 100;
+
+/** The frozen cases with their versions, or what a freeze would store now. */
+function BaselinePanel({
+  plan,
+  baseline,
+  edit,
+  onFreeze,
+  onRevise,
+}: {
+  plan: Plan;
+  baseline: { data?: Baseline; error?: unknown; loading: boolean; reload: () => void };
+  edit: boolean;
+  onFreeze: () => void;
+  onRevise: () => void;
+}) {
+  const [all, setAll] = useState(false);
+  const frozen = plan.baseline;
+  const data = baseline.data;
+  const items = data?.frozen ? data.items : [];
+  const shown = all ? items : items.slice(0, CAP);
+  const by = frozen?.frozenByName ? ` by ${frozen.frozenByName}` : "";
+  return (
+    <Panel
+      padding="none"
+      title="Baseline"
+      help={helpText("plan.baseline")}
+      aside={
+        edit &&
+        (frozen ? (
+          <Button variant="secondary" size="sm" onPress={onRevise}>
+            Create revision
+          </Button>
+        ) : (
+          <Button variant="secondary" size="sm" onPress={onFreeze}>
+            Freeze baseline
+          </Button>
+        ))
+      }
+    >
+      <div className="flex flex-col gap-1 px-4 pb-3 text-xs text-fg-muted">
+        <p className="text-[13px] font-semibold text-heading">{frozen ? "Frozen" : "Not frozen"}</p>
+        {frozen && (
+          <p>
+            {caseCount(frozen.caseCount)} frozen {formatTime(frozen.frozenAt)}
+            {by}.{frozen.skipped > 0 && ` ${frozen.skipped} skipped: draft or deprecated cases, and keys that matched no case.`}
+          </p>
+        )}
+        {!frozen && data && !data.frozen && <p>{caseCount(data.count)} would be frozen from the saved scope.</p>}
+        {plan.revisionOf && (
+          <p>
+            Revision of{" "}
+            <a href={href("plans/" + plan.revisionOf.id)} className="rounded font-semibold text-accent-fg underline outline-none focus-visible:ring-2 focus-visible:ring-focus [overflow-wrap:anywhere]">
+              {plan.revisionOf.name}
+            </a>
+            .
+          </p>
+        )}
+      </div>
+      {baseline.error && !data ? (
+        <ErrorBlock inset onRetry={baseline.reload} retryLabel="Try again">
+          {errorMessage(baseline.error)}
+        </ErrorBlock>
+      ) : !data || (frozen && !data.frozen) ? (
+        <Loading label="Loading baseline" inset />
+      ) : frozen ? (
+        <>
+          <ScrollArea label="Baseline">
+            <table aria-label="Baseline" className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-fg-muted">
+                  {["Case", "Frozen version", "Current version", "State"].map((label, at) => (
+                    <th key={label} scope="col" className={`border-b border-border px-2.5 py-[7px] font-bold ${at === 1 || at === 2 ? "text-right" : ""}`}>
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((item) => (
+                  <tr key={item.caseId} className="hover:bg-surface-muted">
+                    <td className="border-b border-border px-2.5 py-2 [overflow-wrap:anywhere]">
+                      <span className="font-mono font-semibold">{item.key}</span>
+                      <span className="block text-fg-muted">{item.title}</span>
+                    </td>
+                    <td className="border-b border-border px-2.5 py-2 text-right tabular-nums">{item.frozenVersion}</td>
+                    <td className="border-b border-border px-2.5 py-2 text-right tabular-nums">{item.currentVersion}</td>
+                    <td className="border-b border-border px-2.5 py-2">{item.state === "changed" ? <Badge tone="warning">Changed after freeze</Badge> : "Unchanged"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </ScrollArea>
+          {items.length > CAP && !all && (
+            <div className="flex items-center gap-3 px-4 py-3 text-xs text-fg-muted">
+              <p>
+                Showing the first {CAP} of {items.length} cases.
+              </p>
+              <Button variant="secondary" size="sm" onPress={() => setAll(true)}>
+                Show all {items.length} cases
+              </Button>
+            </div>
+          )}
+        </>
+      ) : null}
+    </Panel>
   );
 }
 
@@ -104,6 +393,7 @@ function PlanForm({
   environments,
   folders,
   onStart,
+  onDirty,
   onSaved,
   onChanged,
 }: {
@@ -112,6 +402,7 @@ function PlanForm({
   environments: Array<{ id: string; label: string }>;
   folders: string[];
   onStart: () => void;
+  onDirty: (dirty: boolean) => void;
   onSaved: (plan: Plan) => void;
   onChanged: (message: string) => void;
 }) {
@@ -121,9 +412,18 @@ function PlanForm({
   const [busy, setBusy] = useState(false);
   const form = useRef<HTMLFormElement>(null);
   const set = (field: keyof typeof initial) => (value: string) => setValues((all) => ({ ...all, [field]: value }));
+  // A frozen baseline locks the cases, environment and exit criteria: the stored values show, and are sent back unchanged (the server accepts the same value).
+  const frozen = plan.baseline !== null;
+  const lock = !edit || frozen;
+  const shown = frozen ? { ...values, caseKeys: initial.caseKeys, folders: initial.folders, environmentId: initial.environmentId, exit: initial.exit } : values;
   const dirty =
-    JSON.stringify({ ...values, caseKeys: sorted(list(values.caseKeys)), folders: sorted(values.folders) }) !==
+    JSON.stringify({ ...shown, caseKeys: sorted(list(shown.caseKeys)), folders: sorted(shown.folders) }) !==
     JSON.stringify({ ...initial, caseKeys: sorted(list(initial.caseKeys)), folders: sorted(initial.folders) });
+
+  useEffect(() => {
+    onDirty(dirty);
+    return () => onDirty(false);
+  }, [dirty]);
 
   // Closing the tab or following a link away asks first, but only while the form holds unsaved changes.
   useEffect(() => {
@@ -162,17 +462,18 @@ function PlanForm({
         editCount: plan.editCount,
         name: values.name.trim(),
         description: values.description,
-        scope: { caseKeys: sorted(list(values.caseKeys)), folders: sorted(values.folders) },
-        environmentId: values.environmentId === "none" ? null : values.environmentId,
+        scope: { caseKeys: sorted(list(shown.caseKeys)), folders: sorted(shown.folders) },
+        environmentId: shown.environmentId === "none" ? null : shown.environmentId,
         startDate: start || null,
         endDate: end || null,
-        exitRuleVersion: values.exit === "current" ? null : Number(values.exit),
+        exitRuleVersion: shown.exit === "current" ? null : Number(shown.exit),
       });
       // What the server stored is the new baseline, so the form is not dirty and its guard goes with the effect's cleanup.
       setValues(formValues(next));
       onSaved(next);
     } catch (error) {
-      if (error instanceof ApiError && error.status === 409 && error.message === "plan-changed") return onChanged(errorMessage(error));
+      // Someone saved, or froze the baseline, first: say so and load their version.
+      if (error instanceof ApiError && error.status === 409 && (error.message === "plan-changed" || error.message === "baseline-frozen")) return onChanged(errorMessage(error));
       const { field, message } = failure(error);
       refuse({ [field]: message });
     } finally {
@@ -197,6 +498,7 @@ function PlanForm({
   return (
     <Panel title="Details" help={false}>
       <form ref={form} onSubmit={submit} noValidate autoComplete="off" className="grid max-w-2xl gap-4">
+        {frozen && <p className="text-xs text-fg-muted">The baseline is frozen, so the cases, folders, environment and exit criteria are locked. Name, description and dates can still change.</p>}
         <TextField name="name" label="Name" help={false} value={values.name} onChange={set("name")} isReadOnly={!edit} isInvalid={!!errors.name} errorMessage={errors.name} />
         <TextField name="description" label="Description" help={false} multiline rows={3} value={values.description} onChange={set("description")} isReadOnly={!edit} isInvalid={!!errors.description} errorMessage={errors.description} />
         <TextField
@@ -208,9 +510,9 @@ function PlanForm({
           spellCheck="false"
           placeholder="TC-001"
           description="One key per line, or separated by commas."
-          value={values.caseKeys}
+          value={shown.caseKeys}
           onChange={set("caseKeys")}
-          isReadOnly={!edit}
+          isReadOnly={lock}
           isInvalid={!!errors.caseKeys}
           errorMessage={errors.caseKeys}
         />
@@ -219,7 +521,7 @@ function PlanForm({
           {known.length ? (
             <div className="grid max-h-40 gap-1 overflow-auto">
               {known.map((folder) => (
-                <Checkbox key={folder} help={false} isDisabled={!edit} isSelected={values.folders.includes(folder)} onChange={(on) => toggle(folder, on)}>
+                <Checkbox key={folder} help={false} isDisabled={lock} isSelected={shown.folders.includes(folder)} onChange={(on) => toggle(folder, on)}>
                   {folder}
                 </Checkbox>
               ))}
@@ -233,9 +535,9 @@ function PlanForm({
           label="Environment"
           help={false}
           items={envItems}
-          selectedKey={values.environmentId}
+          selectedKey={shown.environmentId}
           onSelectionChange={(key) => set("environmentId")(String(key))}
-          isDisabled={!edit}
+          isDisabled={lock}
           isInvalid={!!errors.environmentId}
           errorMessage={errors.environmentId}
         />
@@ -274,9 +576,9 @@ function PlanForm({
           label="Exit criteria"
           help={helpText("plan.exitCriteria")}
           items={exitItems}
-          selectedKey={values.exit}
+          selectedKey={shown.exit}
           onSelectionChange={(key) => set("exit")(String(key))}
-          isDisabled={!edit}
+          isDisabled={lock}
           isInvalid={!!errors.exitRuleVersion}
           errorMessage={errors.exitRuleVersion}
           description={`${plan.exitRuleVersion === null ? "Follows the project's current rules" : "Pinned to v" + plan.exitCriteria.version}. Project is at v${plan.currentRuleVersion}. ${rulesText(plan.exitCriteria.rules)}.`}

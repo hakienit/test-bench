@@ -4,7 +4,7 @@ import { audit } from "./audit.ts";
 import { caseDefaults, type TestCase, listCases } from "./cases.ts";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
-import { planInProject } from "./plans.ts";
+import { planForCycle, planFrozen, planInProject } from "./plans.ts";
 import { getEnvironment, getProject, NotFoundError } from "./projects.ts";
 import { ConflictError, InputError, multilineText, text } from "./validate.ts";
 
@@ -33,6 +33,10 @@ export interface CycleItem {
   caseId: string;
   seq: number;
   caseVersion: number;
+  /** The version the cycle's frozen plan holds; null without a frozen plan or when the case is not in its baseline (TB-075). */
+  baselineVersion: number | null;
+  /** True when the cycle's plan is frozen and the pinned version is not the baseline's (also for a case outside it). */
+  differsFromBaseline: boolean;
   status: ItemStatus;
   note: string;
   defectKey: string | null;
@@ -127,11 +131,18 @@ export function createCycle(
   getProject(db, projectId);
   const planId = typeof input.planId === "string" && input.planId ? input.planId : null;
   if (planId && !planInProject(db, projectId, planId)) throw new InputError("planId", "invalid");
-  const environmentId = typeof input.environmentId === "string" && input.environmentId ? input.environmentId : null;
+  const plan = planId ? planForCycle(db, planId) : null;
+  // Without one chosen, the cycle takes the plan's environment while it still exists (TB-075).
+  const environmentId = typeof input.environmentId === "string" && input.environmentId ? input.environmentId : (plan?.environmentId ?? null);
   if (environmentId && getEnvironment(db, environmentId).projectId !== projectId) throw new InputError("environmentId", "invalid");
   if (input.includeDrafts !== undefined && typeof input.includeDrafts !== "boolean") throw new InputError("includeDrafts", "invalid");
-  // Drafts only on request, deprecated never (ADR 0033).
-  const all = listCases(db, projectId, input.filter ?? {}).filter((item) => item.status !== "deprecated" && (input.includeDrafts || item.status !== "draft"));
+  const baseline = plan?.baseline;
+  if (baseline && Array.isArray(input.caseIds) && input.caseIds.some((caseId) => !baseline.has(caseId as string))) throw new InputError("caseIds", "not-in-baseline");
+  // A frozen plan runs its baseline at the frozen versions, which were ready, so today's status does not apply.
+  // Otherwise drafts only on request, deprecated never (ADR 0033).
+  const all = listCases(db, projectId, input.filter ?? {}).filter((item) =>
+    baseline ? baseline.has(item.id) : item.status !== "deprecated" && (input.includeDrafts || item.status !== "draft"),
+  );
   const chosen = Array.isArray(input.caseIds) ? all.filter((item) => (input.caseIds as unknown[]).includes(item.id)) : all;
   if (!chosen.length) throw new InputError("caseIds", "no-cases");
   if (chosen.length > 2000) throw new InputError("caseIds", "too-many");
@@ -148,7 +159,7 @@ export function createCycle(
       new Date().toISOString(),
     );
     const insert = db.prepare("INSERT INTO cycle_items (cycle_id, case_id, seq, case_version) VALUES (?, ?, ?, ?)");
-    chosen.forEach((item, seq) => insert.run(id, item.id, seq, item.version));
+    chosen.forEach((item, seq) => insert.run(id, item.id, seq, baseline?.get(item.id) ?? item.version));
   });
   audit(db, "cycle.create", id, { projectId, name, cases: chosen.length });
   return getCycle(db, id);
@@ -205,15 +216,17 @@ function historySummaries(db: Db, cycleId: string, caseIds: string[]): Map<strin
 
 /** The cycle's items in order; with `caseId`, that item only (empty when it is not in the cycle). */
 export function cycleItems(db: Db, cycleId: string, caseId?: string): CycleItem[] {
-  getCycle(db, cycleId);
+  const { planId } = getCycle(db, cycleId);
+  const frozen = planId !== null && planFrozen(db, planId);
   const rows = db
     .prepare(
-      `SELECT i.*, v.data, u.username AS assignee_username, u.name AS assignee_name FROM cycle_items i
+      `SELECT i.*, v.data, u.username AS assignee_username, u.name AS assignee_name, b.case_version AS baseline_version FROM cycle_items i
          JOIN case_versions v ON v.case_id = i.case_id AND v.version = i.case_version
          LEFT JOIN users u ON u.id = i.assignee_id
+         LEFT JOIN plan_baseline_items b ON b.plan_id = ? AND b.case_id = i.case_id
         WHERE i.cycle_id = ?${caseId === undefined ? "" : " AND i.case_id = ?"} ORDER BY i.seq`,
     )
-    .all(...(caseId === undefined ? [cycleId] : [cycleId, caseId])) as Row[];
+    .all(...(caseId === undefined ? [planId, cycleId] : [planId, cycleId, caseId])) as Row[];
   return rows.map((row) => {
     const data = JSON.parse(row.data as string);
     const { objective, testData, postconditions, steps } = caseDefaults(data);
@@ -222,6 +235,8 @@ export function cycleItems(db: Db, cycleId: string, caseId?: string): CycleItem[
       caseId: id,
       seq: row.seq as number,
       caseVersion: row.case_version as number,
+      baselineVersion: frozen ? (row.baseline_version as number | null) : null,
+      differsFromBaseline: frozen && row.baseline_version !== row.case_version,
       ...result,
       assignee: row.assignee_username ? { username: row.assignee_username as string, name: (row.assignee_name as string) || (row.assignee_username as string) } : null,
       case: {
@@ -366,15 +381,18 @@ export function addCycleItems(db: Db, cycleId: string, caseIds: unknown): { adde
       (db.prepare("SELECT id, project_id, status, version FROM cases WHERE id IN (SELECT value FROM json_each(?))").all(json) as Row[]).map((row) => [row.id as string, row]),
     );
     if (ids.some((id) => found.get(id)?.project_id !== cycle.projectId)) throw new InputError("caseIds", "invalid");
+    // A frozen plan's cycle takes baseline cases only, at their frozen versions, deprecated since or not (TB-075).
+    const baseline = cycle.planId ? planForCycle(db, cycle.planId).baseline : null;
+    if (baseline && ids.some((id) => !baseline.has(id))) throw new InputError("caseIds", "not-in-baseline");
     const present = new Set(
       (db.prepare("SELECT case_id FROM cycle_items WHERE cycle_id = ? AND case_id IN (SELECT value FROM json_each(?))").all(cycleId, json) as Row[]).map((row) => row.case_id as string),
     );
     const fresh = ids.filter((id) => !present.has(id));
-    if (fresh.some((id) => found.get(id)!.status === "deprecated")) throw new InputError("caseIds", "case-deprecated");
+    if (!baseline && fresh.some((id) => found.get(id)!.status === "deprecated")) throw new InputError("caseIds", "case-deprecated");
     const last = db.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(seq), -1) AS last FROM cycle_items WHERE cycle_id = ?").get(cycleId) as { n: number; last: number };
     if (last.n + fresh.length > 2000) throw new InputError("caseIds", "too-many");
     const insert = db.prepare("INSERT INTO cycle_items (cycle_id, case_id, seq, case_version) VALUES (?, ?, ?, ?)");
-    fresh.forEach((id, index) => insert.run(cycleId, id, last.last + 1 + index, found.get(id)!.version as number));
+    fresh.forEach((id, index) => insert.run(cycleId, id, last.last + 1 + index, baseline?.get(id) ?? (found.get(id)!.version as number)));
     audit(db, "cycle.items-add", cycleId, { projectId: cycle.projectId, added: fresh.length, skipped: ids.length - fresh.length });
     return { added: fresh.length, skipped: ids.length - fresh.length };
   });

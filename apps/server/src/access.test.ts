@@ -145,6 +145,10 @@ const EXPECTED: Record<string, string> = {
   "GET plans/:id": "view",
   "POST projects/:id/plans": "manual.execute",
   "DELETE plans/:id": "manual.execute",
+  // TB-075b AC61: freezing a baseline and creating a revision follow manual.execute; the baseline read stays `view` (external accounts read it, the handler nulls the name).
+  "POST plans/:id/baseline": "manual.execute",
+  "POST plans/:id/revisions": "manual.execute",
+  "GET plans/:id/baseline": "view",
 };
 
 // A need that every permission must meet is `{ all: [...] }`; a list stays any-of.
@@ -216,6 +220,18 @@ test("TB-075 AC61: a PATCH of a plan needs manual.execute; the plan reads stay `
   assert.equal(needOf("PATCH", `projects/${id}/plans`), "admin");
   assert.equal(needOf("PATCH", `plans/${id}/extra`), "admin");
   assert.equal(needOf("PATCH", `cycles/${id}`), "admin", "the rule is for plans only");
+});
+
+test("TB-075b AC61: the baseline and revision routes have their own rules; the baseline read stays `view`; other methods and paths are not opened", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  assert.equal(needOf("POST", `plans/${id}/baseline`), "manual.execute");
+  assert.equal(needOf("POST", `plans/${id}/revisions`), "manual.execute");
+  assert.equal(needOf("GET", `plans/${id}/baseline`), "view");
+  // No way to change or remove a baseline: these fall to admin-only, so no role holds them.
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `plans/${id}/baseline`), "admin", method + " baseline");
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `plans/${id}/revisions`), "admin", method + " revisions");
+  assert.equal(needOf("POST", `plans/${id}/baseline/extra`), "admin");
+  assert.equal(needOf("POST", `cycles/${id}/baseline`), "admin", "the rules are for plans only");
 });
 
 test("TB-074 AC39: the starter-tests route has its own rule, open to every account (the handler answers 404 on hosted); other methods and paths fall to admin-only", () => {

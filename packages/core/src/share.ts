@@ -4,7 +4,7 @@ import { lstat, mkdir, open, opendir, realpath, rename, rm, stat, writeFile } fr
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { audit } from "./audit.ts";
-import { type AutomationLink, CASE_KEY, caseFields, caseInCycle, deleteCaseRow, getCase, linkRequirements, requirementFields, type TestCase } from "./cases.ts";
+import { type AutomationLink, CASE_KEY, caseFields, caseInBaseline, caseInCycle, deleteCaseRow, getCase, linkRequirements, requirementFields, type TestCase } from "./cases.ts";
 import { type Db, getMeta, setMeta, transaction } from "./db.ts";
 import { createProject, getProject, NotFoundError, type Project } from "./projects.ts";
 import { deleteRequirementRow } from "./proposals.ts";
@@ -29,7 +29,7 @@ export interface ShareItem {
   caseId: string | null;
   key: string;
   state: "pending" | "conflict" | "key-clash" | "kept";
-  reason: "changed-both" | "deleted-remote" | "has-results" | null;
+  reason: "changed-both" | "deleted-remote" | "has-results" | "in-baseline" | null;
   by: string | null;
   at: string | null;
 }
@@ -776,6 +776,8 @@ async function syncOneCase(db: Db, projectId: string, folder: string, shareId: s
     if (remote.deleted) {
       const detail = { by: remote.by, at: remote.at };
       if (base !== mine) return setState(db, projectId, "case", shareId, base, "conflict", { reason: "deleted-remote", ...detail });
+      // A release baseline records the case as tested (TB-075).
+      if (caseInBaseline(db, local.id)) return setState(db, projectId, "case", shareId, base, "kept", { reason: "in-baseline", ...detail });
       // Any cycle row counts, run or not: deleting the case would cascade its cycle results away (TB-049). The reason code stays has-results.
       if (caseInCycle(db, local.id)) return setState(db, projectId, "case", shareId, base, "kept", { reason: "has-results", ...detail });
       deleteLocal(db, projectId, local, shareId, remote.by);

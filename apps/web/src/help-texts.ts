@@ -98,6 +98,7 @@ export const HELP_TEXTS = {
   "manual.markRemaining": "Gives this case and every untested case below it one result, for example Skipped or Blocked. Cases that already have a result are not changed.",
   "manual.removeCase": "Takes this case out of this cycle only; it stays in the project. Only a case with no result, history or evidence can be removed.",
   "plan.scope": "The cases this plan covers: list case keys, tick whole folders, or both. A key that is not a case of this project is refused.",
+  "plan.baseline": "Freezing stores the key and version of every ready case in the saved scope. It cannot be undone; the table shows which cases changed after the freeze. To change it, create a revision.",
   "plan.exitCriteria": "The release gate rules this plan is judged by. Pin a version to keep its limits fixed, or follow the project's current rules.",
   "cases.agentBrief": "Copies a plain-text summary of the cases shown, to paste into a chat with an AI assistant or a message to a colleague.",
   "manual.assign": "Pick a project member who may run manual tests. Their name shows on each case you assign, and they can filter the list to their own cases.",

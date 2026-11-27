@@ -1,7 +1,7 @@
 // Plans (TB-075, ADR 0060): a release is a plan with scope, environment, days and a pinned gate rule version. Imports run
 // one way: cycles.ts imports this module, never the reverse.
 import { randomUUID } from "node:crypto";
-import { audit } from "./audit.ts";
+import { audit, currentActor } from "./audit.ts";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
 import { DEFAULT_GATE_RULES, type GateRules, gateRuleVersion, gateRules } from "./gate.ts";
@@ -11,6 +11,34 @@ import { CONTROL, ConflictError, InputError, multilineText, text } from "./valid
 export const MAX_PLANS = 200;
 const MAX_KEYS = 200;
 const MAX_FOLDERS = 50;
+/** The cycle limit: a baseline holds at most as many cases as one cycle can run. */
+const MAX_BASELINE = 2000;
+
+/** An external account reads no person's name (ADR 0060). */
+export interface PlanReadOptions {
+  external?: boolean;
+}
+
+export interface BaselineItem {
+  caseId: string;
+  /** The key at the freeze. */
+  key: string;
+  /** The frozen version's title. */
+  title: string;
+  frozenVersion: number;
+  currentVersion: number;
+  state: "unchanged" | "changed";
+}
+
+/** Not frozen: a preview of what a freeze would store now (`count` may exceed the 2000 items listed). */
+export interface Baseline {
+  frozen: boolean;
+  frozenAt: string | null;
+  frozenByName: string | null;
+  count: number;
+  skipped: number;
+  items: BaselineItem[];
+}
 
 export interface PlanScope {
   caseKeys: string[];
@@ -58,7 +86,12 @@ interface Fields {
 
 const EMPTY_SCOPE = (): PlanScope => ({ caseKeys: [], folders: [] });
 
-function toPlans(db: Db, projectId: string, rows: Row[]): Plan[] {
+// The baseline header and the revised plan's name come with each row, not one read per plan.
+const PLAN_SELECT = `SELECT p.*, r.name AS revision_name, b.case_count AS baseline_count, b.skipped AS baseline_skipped, b.by_name AS baseline_by,
+         b.at AS baseline_at
+    FROM plans p LEFT JOIN plans r ON r.id = p.revision_of LEFT JOIN plan_baselines b ON b.plan_id = p.id`;
+
+function toPlans(db: Db, projectId: string, rows: Row[], options: PlanReadOptions = {}): Plan[] {
   // One read of the environments and of the rules for the whole list, not one per plan.
   const environments = new Map((db.prepare("SELECT id, name FROM environments WHERE project_id = ?").all(projectId) as Array<{ id: string; name: string }>).map((row) => [row.id, row.name]));
   const current = gateRules(db, projectId);
@@ -83,22 +116,31 @@ function toPlans(db: Db, projectId: string, rows: Row[]): Plan[] {
       exitCriteria: version === null ? { version: current.version, rules: current.rules } : { version, rules: pinned.get(version)! },
       currentRuleVersion: current.version,
       editCount: row.edit_count as number,
-      revisionOf: null,
-      baseline: null,
+      // Null once the original is deleted.
+      revisionOf: row.revision_name === null ? null : { id: row.revision_of as string, name: row.revision_name as string },
+      baseline:
+        row.baseline_at === null
+          ? null
+          : {
+              frozenAt: row.baseline_at as string,
+              frozenByName: options.external ? null : (row.baseline_by as string) || null,
+              caseCount: row.baseline_count as number,
+              skipped: row.baseline_skipped as number,
+            },
       decision: null,
     };
   });
 }
 
-export function listPlans(db: Db, projectId: string): Plan[] {
+export function listPlans(db: Db, projectId: string, options: PlanReadOptions = {}): Plan[] {
   getProject(db, projectId);
-  return toPlans(db, projectId, db.prepare("SELECT * FROM plans WHERE project_id = ? ORDER BY created_at DESC").all(projectId) as Row[]);
+  return toPlans(db, projectId, db.prepare(PLAN_SELECT + " WHERE p.project_id = ? ORDER BY p.created_at DESC").all(projectId) as Row[], options);
 }
 
-export function getPlan(db: Db, id: string): Plan {
-  const row = db.prepare("SELECT * FROM plans WHERE id = ?").get(id) as Row | undefined;
+export function getPlan(db: Db, id: string, options: PlanReadOptions = {}): Plan {
+  const row = db.prepare(PLAN_SELECT + " WHERE p.id = ?").get(id) as Row | undefined;
   if (!row) throw new NotFoundError("plan");
-  return toPlans(db, row.project_id as string, [row])[0]!;
+  return toPlans(db, row.project_id as string, [row], options)[0]!;
 }
 
 /** True when the plan exists and belongs to the project. */
@@ -209,6 +251,12 @@ export function updatePlan(db: Db, id: string, input: Record<string, unknown>): 
     const row = db.prepare("SELECT * FROM plans WHERE id = ?").get(id) as Row | undefined;
     if (!row) throw new NotFoundError("plan");
     const projectId = row.project_id as string;
+    // A baseline locks what it was frozen from; the same value re-sent by a form is not a change.
+    const locked =
+      (input.scope !== undefined && JSON.stringify(parseScope(input.scope)) !== row.scope) ||
+      (input.environmentId !== undefined && input.environmentId !== row.environment_id) ||
+      (input.exitRuleVersion !== undefined && input.exitRuleVersion !== row.exit_rule_version);
+    if (locked && planFrozen(db, id)) throw new ConflictError("baseline-frozen");
     const fields = resolveFields(db, projectId, input, {
       name: row.name as string,
       description: row.description as string,
@@ -233,6 +281,158 @@ export function updatePlan(db: Db, id: string, input: Record<string, unknown>): 
     audit(db, "plan.update", id, { projectId });
   });
   return getPlan(db, id);
+}
+
+/** True when the plan has a baseline (ADR 0060: frozen is the header row, not a flag). */
+export const planFrozen = (db: Db, planId: string) => db.prepare("SELECT 1 FROM plan_baselines WHERE plan_id = ?").get(planId) !== undefined;
+
+const planRow = (db: Db, id: string) => {
+  const row = db.prepare("SELECT project_id, name, scope FROM plans WHERE id = ?").get(id) as Row | undefined;
+  if (!row) throw new NotFoundError("plan");
+  return row;
+};
+
+type Resolved = { id: string; key: string; title: string; version: number };
+
+/**
+ * The project's cases a freeze would store now: those named by a stored key (their current key) or in a stored folder, once
+ * each, ready only. `skipped` counts each stored key that names no case (deleted or re-keyed) and each matched case not ready.
+ */
+function resolveScope(db: Db, projectId: string, scope: PlanScope): { items: Resolved[]; skipped: number } {
+  const rows = db
+    .prepare(
+      `SELECT id, key, title, status, version FROM cases
+        WHERE project_id = ? AND (key IN (SELECT value FROM json_each(?)) OR folder IN (SELECT value FROM json_each(?))) ORDER BY key`,
+    )
+    .all(projectId, JSON.stringify(scope.caseKeys), JSON.stringify(scope.folders)) as Row[];
+  const keys = new Set(rows.map((row) => row.key));
+  const items = rows.filter((row) => row.status === "ready").map((row) => ({ id: row.id as string, key: row.key as string, title: row.title as string, version: row.version as number }));
+  return { items, skipped: scope.caseKeys.filter((key) => !keys.has(key)).length + rows.length - items.length };
+}
+
+/** The stored baseline with each case's current version, or, before the freeze, a preview from the saved scope. */
+export function planBaseline(db: Db, planId: string, options: PlanReadOptions = {}): Baseline {
+  const plan = planRow(db, planId);
+  const header = db.prepare("SELECT case_count, skipped, by_name, at FROM plan_baselines WHERE plan_id = ?").get(planId) as Row | undefined;
+  if (!header) {
+    const { items, skipped } = resolveScope(db, plan.project_id as string, JSON.parse(plan.scope as string) as PlanScope);
+    return {
+      frozen: false,
+      frozenAt: null,
+      frozenByName: null,
+      count: items.length,
+      skipped,
+      items: items.slice(0, MAX_BASELINE).map((item) => ({ caseId: item.id, key: item.key, title: item.title, frozenVersion: item.version, currentVersion: item.version, state: "unchanged" })),
+    };
+  }
+  const items = (
+    db
+      .prepare(
+        `SELECT i.case_id, i.case_key, i.case_version, c.version AS current_version, json_extract(v.data, '$.title') AS title FROM plan_baseline_items i
+           JOIN cases c ON c.id = i.case_id
+           LEFT JOIN case_versions v ON v.case_id = i.case_id AND v.version = i.case_version
+          WHERE i.plan_id = ? ORDER BY i.case_key`,
+      )
+      .all(planId) as Row[]
+  ).map(
+    (row): BaselineItem => ({
+      caseId: row.case_id as string,
+      key: row.case_key as string,
+      title: (row.title as string | null) ?? "",
+      frozenVersion: row.case_version as number,
+      currentVersion: row.current_version as number,
+      state: (row.current_version as number) > (row.case_version as number) ? "changed" : "unchanged",
+    }),
+  );
+  return {
+    frozen: true,
+    frozenAt: header.at as string,
+    frozenByName: options.external ? null : (header.by_name as string) || null,
+    count: header.case_count as number,
+    skipped: header.skipped as number,
+    items,
+  };
+}
+
+/** Stores the ready cases of the saved scope at their current versions, once per plan and never changed (ADR 0060). */
+export function freezePlan(db: Db, planId: string, options: PlanReadOptions = {}): Baseline {
+  return transaction(db, () => {
+    const plan = planRow(db, planId);
+    if (planFrozen(db, planId)) throw new ConflictError("already-frozen");
+    const projectId = plan.project_id as string;
+    const { items, skipped } = resolveScope(db, projectId, JSON.parse(plan.scope as string) as PlanScope);
+    if (!items.length) throw new InputError("scope", "no-cases");
+    if (items.length > MAX_BASELINE) throw new InputError("scope", "too-many");
+    const actor = currentActor();
+    try {
+      db.prepare("INSERT INTO plan_baselines (plan_id, case_count, skipped, by_id, by_name, at) VALUES (?, ?, ?, ?, ?, ?)").run(
+        planId,
+        items.length,
+        skipped,
+        actor.id,
+        actor.name,
+        new Date().toISOString(),
+      );
+    } catch (error) {
+      // Another freeze got there first (the primary key on plan_id).
+      if (error instanceof Error && /UNIQUE constraint/.test(error.message)) throw new ConflictError("already-frozen");
+      throw error;
+    }
+    const insert = db.prepare("INSERT INTO plan_baseline_items (plan_id, case_id, case_key, case_version) VALUES (?, ?, ?, ?)");
+    for (const item of items) insert.run(planId, item.id, item.key, item.version);
+    // IDs and the count only: no name or free text.
+    audit(db, "plan.freeze", planId, { projectId, planId, cases: items.length });
+    return planBaseline(db, planId, options);
+  });
+}
+
+/**
+ * A new plan from a frozen one: same scope, environment (saved id and name) and exit criteria, not frozen, named
+ * `<name> (revision n)` with the smallest free n. The original is not changed.
+ */
+export function revisePlan(db: Db, planId: string, options: PlanReadOptions = {}): Plan {
+  const id = randomUUID();
+  transaction(db, () => {
+    const source = planRow(db, planId);
+    if (!planFrozen(db, planId)) throw new ConflictError("not-frozen");
+    const projectId = source.project_id as string;
+    const names = new Set((db.prepare("SELECT name FROM plans WHERE project_id = ?").all(projectId) as Row[]).map((row) => row.name));
+    if (names.size >= MAX_PLANS) throw new InputError("plans", "too-many");
+    const base = (source.name as string).replace(/ \(revision \d+\)$/, "");
+    // Bounded: fewer than MAX_PLANS names exist, so one of the first MAX_PLANS numbers is free.
+    let name = "";
+    for (let n = 1; !name || names.has(name); n++) {
+      const suffix = ` (revision ${n})`;
+      // Whole code points only (no broken surrogate pair), within the 80 UTF-16 units `text` checks, then no trailing space.
+      let head = "";
+      for (const char of base) {
+        if (head.length + char.length > 80 - suffix.length) break;
+        head += char;
+      }
+      name = head.trimEnd() + suffix;
+    }
+    try {
+      db.prepare(
+        `INSERT INTO plans (id, project_id, name, description, created_at, scope, environment_id, environment_name, exit_rule_version, revision_of)
+         SELECT ?, project_id, ?, '', ?, scope, environment_id, environment_name, exit_rule_version, id FROM plans WHERE id = ?`,
+      ).run(id, name, new Date().toISOString(), planId);
+    } catch (error) {
+      uniqueName(error);
+    }
+    audit(db, "plan.revise", id, { projectId, planId: id, revisionOf: planId });
+  });
+  return getPlan(db, id, options);
+}
+
+/** What a new cycle of the plan takes: its environment while it exists and, once frozen, the baseline's case versions. */
+export function planForCycle(db: Db, planId: string): { environmentId: string | null; baseline: Map<string, number> | null } {
+  const row = db
+    .prepare("SELECT e.id AS environment_id, b.plan_id AS frozen FROM plans p LEFT JOIN environments e ON e.id = p.environment_id LEFT JOIN plan_baselines b ON b.plan_id = p.id WHERE p.id = ?")
+    .get(planId) as Row | undefined;
+  const baseline = row?.frozen
+    ? new Map((db.prepare("SELECT case_id, case_version FROM plan_baseline_items WHERE plan_id = ?").all(planId) as Row[]).map((item) => [item.case_id as string, item.case_version as number]))
+    : null;
+  return { environmentId: (row?.environment_id as string | null) ?? null, baseline };
 }
 
 export function deletePlan(db: Db, id: string) {

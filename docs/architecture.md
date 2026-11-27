@@ -133,7 +133,7 @@ Administrators). The server refuses to start if it is a link or readable by othe
 | `instance.lock` | Held exclusively by the running local server; a second server on the directory refuses to start ([ADR 0017](adr/0017-a-local-server-locks-its-data-directory.md)) |
 | `backups/` | `bench.db.v<N>-<timestamp>.bak`, taken automatically before pending migrations |
 | `artifacts/<runId>/` | Reports, traces and screenshots a run left behind |
-| `worktrees/<jobId>/` | Git worktrees of AI code jobs |
+| `worktrees/<jobId>/` | Git worktrees of AI code jobs; `worktrees/<id8>-verify-<8 hex>/` a verification run's fresh checkout of the reviewed tree (removed on reject, commit, rework and start-up); `worktrees/.tb-checkout-*`, `.tb-diff-*` short-lived index scratch |
 | `tmp/<runId>/`, `tmp/<jobId>/` | Scratch files of a run or a repository job (owner-only secret files), removed afterwards |
 
 Hosted default: `/data/test-bench` in the container, bind-mounted from `/srv/test-bench/data` on the VM.
@@ -541,7 +541,15 @@ resolved for any reason but a missing file (a loop, no access), and for a link n
 (a file name that is not valid UTF-8 also fails the job, safely, as tampered)
 ([ADR 0062](adr/0062-ai-code-jobs-verify-a-fresh-checkout-of-the-reviewed-tree-and-contain-agent-processes-in-a-windows-job-object.md)).
 The hard-link check runs after the changes are staged, so bytes of a file outside the worktree can sit unreferenced
-in the object store; they are never committed or pushed. The verification run executes the reviewed files: the worktree is rewritten from the reviewed tree first. Diffs are shown with `--text`, so an
+in the object store; they are never committed or pushed. The verification run executes the reviewed files: `verify` checks out the reviewed tree T (the newest `tree` in the job's
+`diff-ready` or `hunks-rejected` event) into a fresh folder `worktrees/<id8>-verify-<8 hex>` at a path the agent never
+wrote, reading only git objects (a scratch index, the shared git directory, no `replace` refs); links in T that the agent
+added or changed are refused when absolute, UNC, drive-relative or leaving the folder, and a T that adds a `filter`,
+`working-tree-encoding`, `ident` or a `.lfsconfig` the base did not have is refused. A job with no recorded T answers
+`no-reviewed-tree`. The diff page and the hunks are read from git objects (`base..T`) against the base commit recorded
+in the `worktree-created` event, and the job's commit is T on that base (the agent's own commits are ignored). The
+verify folder is removed on reject, commit, request-changes, revert, a tampered failure and at start-up, never while its
+run is queued or running; AI runs record the test commit as `unknown`. Diffs are shown with `--text`, so an
 agent's `.gitattributes` cannot hide code from review. Commit records exactly the tree that the verification
 run checked; files written later, including by the run itself, are not committed. Details: README, "AI
 workbench".

@@ -6,7 +6,7 @@ import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { createWorktree, linkModules, removeWorktree, revertHunks, worktreeDiff } from "./index.ts";
+import { createWorktree, removeWorktree, revertHunks, worktreeDiff } from "./index.ts";
 
 const win = process.platform === "win32";
 const tampered = /worktree-tampered/;
@@ -230,7 +230,7 @@ function assertNotStored(repo: string, secret: string, what: string) {
 }
 
 for (const [rule, ignore] of [["node_modules/", "node_modules/\n"], ["/node_modules", "/node_modules\n"], ["no ignore rule", ""]] as const) {
-  test(`AC34 (hidden path): a hard link at pkg/node_modules is refused by diff, revertHunks and linkModules and never stored (${rule})`, async () => {
+  test(`AC34 (hidden path): a hard link at pkg/node_modules is refused by diff and revertHunks and never stored (${rule})`, async () => {
     const { repo, path, outside, done } = await fixture("hidden-" + (ignore.replace(/\W/g, "") || "none"), ignore);
     try {
       const secret = join(outside, "secret.txt");
@@ -242,7 +242,6 @@ for (const [rule, ignore] of [["node_modules/", "node_modules/\n"], ["/node_modu
       await assert.rejects(worktreeDiff(repo, path, "main"), tampered, "diff");
       await assert.rejects(worktreeDiff(repo, path, "main", true), tampered, "staged diff");
       await assert.rejects(revertHunks(repo, path, "main", [{ file: "tests/old.test.mjs", hunk: 0 }], join(base, "tmp", "hidden.patch")), tampered, "revertHunks");
-      await assert.rejects(linkModules(repo, path), tampered, "linkModules");
       assertNotStored(repo, secret, rule);
       assert.equal(await readFile(join(path, "tests", "old.test.mjs"), "utf8"), "export const old = 2;\n", "revertHunks changed nothing");
     } finally {
@@ -258,7 +257,6 @@ test("AC34 (hidden path): a regular file named pkg/node_modules is a staged path
     await writeFile(join(path, "pkg", "node_modules"), "not a folder\n");
     await assert.rejects(worktreeDiff(repo, path, "main"), tampered);
     await assert.rejects(worktreeDiff(repo, path, "main", true), tampered);
-    await assert.rejects(linkModules(repo, path), tampered);
   } finally {
     await done();
   }
@@ -299,8 +297,6 @@ for (const kind of ["new", "modified"] as const) {
       assertNotStored(repo, secret, "worktreeDiff staged");
       await assert.rejects(revertHunks(repo, path, "main", [{ file, hunk: 0 }], join(base, "tmp", `preadd-${kind}.patch`)), tampered);
       assertNotStored(repo, secret, "revertHunks");
-      await assert.rejects(linkModules(repo, path), tampered);
-      assertNotStored(repo, secret, "linkModules");
     } finally {
       await done();
     }

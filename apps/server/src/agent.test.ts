@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@test-bench/agent";
@@ -192,7 +192,10 @@ test("a write job works in its worktree and moves on only through verify, commit
 
   await assert.rejects(agent.commit(job.id, "test: add AI01"), (e: unknown) => e instanceof InputError && e.code === "verify-first");
   const run = await agent.verify(job.id);
-  assert.equal(run.worktree, done.worktree);
+  // TB-037b: the run executes a fresh checkout of the reviewed tree, a sibling of the worktree.
+  assert.notEqual(run.worktree, done.worktree);
+  assert.match(basename(run.worktree!), new RegExp("^" + done.id.slice(0, 8) + "-verify-[0-9a-f]{8}$"));
+  assert.equal(dirname(run.worktree!), dirname(done.worktree!));
   await runs.whenIdle();
   assert.equal(getRun(db, run.id).status, "passed");
   assert.ok(getRun(db, run.id).total >= 5);
@@ -214,10 +217,12 @@ test("a write job works in its worktree and moves on only through verify, commit
     ).run(repositoryId, `http://127.0.0.1:${(server.address() as { port: number }).port}`);
     await assert.rejects(agent.push(job.id), (e: unknown) => e instanceof InputError && e.code === "wrong-state");
     await assert.rejects(agent.commit(job.id, "test: automate AI01\n\nCo-Authored-By: Claude <noreply@anthropic.com>"), (e: unknown) => e instanceof InputError && e.code === "commit-message-policy");
-    // Files the verification run wrote, and a change after it, were never reviewed or verified.
+    // Files the verification run wrote (in its own folder), and a change after it, were never reviewed or verified.
+    await writeFile(join(run.worktree!, ".env"), "TOKEN=secret\n");
     await writeFile(join(done.worktree!, ".env"), "TOKEN=secret\n");
     await writeFile(join(done.worktree!, "tests", "ai.test.mjs"), "changed after the run\n");
     const committed = await agent.commit(job.id, "test: automate AI01");
+    assert.equal(await stat(run.worktree!).then(() => true, () => false), false, "the verify folder is gone after the commit");
     assert.match(committed.commitSha!, /^[0-9a-f]{40}$/);
     const show = (...args: string[]) => execFileSync("git", args, { cwd: join(base, "repo"), encoding: "utf8" });
     assert.deepEqual(show("diff-tree", "--no-commit-id", "--name-only", "-r", committed.commitSha!).trim().split("\n"), ["tests/ai.test.mjs"]);
@@ -279,10 +284,10 @@ test("a reviewer rejects one hunk and asks for changes; the agent works on in th
   await assert.rejects(agent.reject(job.id), (e: unknown) => e instanceof InputError && e.code === "verify-running");
   await runs.whenIdle();
   assert.equal(getRun(db, run.id).status, "passed");
-  // Output a secret-bearing run could leave behind, and a tracked file it changed.
-  await mkdir(join(done.worktree!, "test-results"), { recursive: true });
-  await writeFile(join(done.worktree!, "test-results", "storage-state.json"), "{\"token\":\"secret\"}");
-  await writeFile(join(done.worktree!, "package.json"), "{}");
+  // Output a secret-bearing run could leave behind, and a tracked file it changed: in the run's own folder (TB-037b).
+  await mkdir(join(run.worktree!, "test-results"), { recursive: true });
+  await writeFile(join(run.worktree!, "test-results", "storage-state.json"), "{\"token\":\"secret\"}");
+  await writeFile(join(run.worktree!, "package.json"), "{}");
 
   // The same gates as a new job; an empty note is refused before anything changes.
   await assert.rejects(agent.requestChanges(job.id, "", [{ file: "tests/ai.test.mjs", hunk: 0 }]), (e: unknown) => e instanceof InputError && e.code === "required");
@@ -297,6 +302,7 @@ test("a reviewer rejects one hunk and asks for changes; the agent works on in th
   const again = await agent.requestChanges(job.id, "Also add a fixed test.");
   assert.equal(again.status, "running");
   assert.equal(again.verifyRunId, null, "a run of the old change no longer counts");
+  assert.equal(await stat(run.worktree!).then(() => true, () => false), false, "its folder, which holds the run's output, is gone before the agent starts");
   await assert.rejects(agent.requestChanges(job.id, "Twice"), (e: unknown) => e instanceof InputError && e.code === "wrong-state");
   const reviewed = await settled(job.id);
   assert.equal(reviewed.status, "review");
@@ -317,14 +323,15 @@ test("a reviewer rejects one hunk and asks for changes; the agent works on in th
   assert.equal(kept.status, "review");
   assert.ok(kept.errorCode);
   assert.deepEqual((await agent.diff(job.id)).files.map((file) => file.path).sort(), ["tests/ai.test.mjs", "tests/extra.test.mjs", "tests/fixed.test.mjs"]);
-  await agent.verify(job.id);
+  const second = await agent.verify(job.id);
   await runs.whenIdle();
   // Rejecting a hunk after a run: the run's output and its edit to a tracked file stay out of the change.
-  await mkdir(join(done.worktree!, "test-results"), { recursive: true });
-  await writeFile(join(done.worktree!, "test-results", "storage-state.json"), "{\"token\":\"secret\"}");
-  await writeFile(join(done.worktree!, "package.json"), "{}");
+  await mkdir(join(second.worktree!, "test-results"), { recursive: true });
+  await writeFile(join(second.worktree!, "test-results", "storage-state.json"), "{\"token\":\"secret\"}");
+  await writeFile(join(second.worktree!, "package.json"), "{}");
   const trimmed = await agent.revertHunks(job.id, [{ file: "tests/fixed.test.mjs", hunk: 0 }]);
   assert.deepEqual(trimmed.files.map((file) => file.path).sort(), ["tests/ai.test.mjs", "tests/extra.test.mjs"]);
+  assert.equal(await stat(second.worktree!).then(() => true, () => false), false, "the run's folder is gone after the revert");
   assert.equal(await stat(join(done.worktree!, "test-results")).then(() => true, () => false), false);
   assert.notEqual(await readFile(join(done.worktree!, "package.json"), "utf8"), "{}");
   await agent.reject(job.id);
@@ -337,18 +344,20 @@ test("a job whose worktree .git pointer was changed fails; a base branch git wou
     (e: unknown) => e instanceof InputError && e.field === "baseBranch" && e.code === "invalid",
   );
   const job = await settled((await agent.start(projectId, { scenario: "automate-cases", title: "Tampered", suiteId, caseIds: [aiCase!.id] })).id);
-  // An edit after the review (a process the agent left behind) is never verified.
+  // TB-037b: an edit after the review (a process the agent left behind) is not refused; verify runs T, which does not hold it.
   const reviewed = await readFile(join(job.worktree!, "tests", "ai.test.mjs"), "utf8");
   await writeFile(join(job.worktree!, "tests", "ai.test.mjs"), reviewed + "// added after the review\n");
-  await assert.rejects(agent.verify(job.id), (e: unknown) => e instanceof InputError && e.code === "changed-since-review");
-  await writeFile(join(job.worktree!, "tests", "ai.test.mjs"), reviewed);
   const first = await agent.verify(job.id);
+  // autocrlf may write CRLF in the checkout; the late edit is what must be missing.
+  assert.equal((await readFile(join(first.worktree!, "tests", "ai.test.mjs"), "utf8")).replace(/\r\n/g, "\n"), reviewed, "verify runs T, not the edited file");
   await runs.whenIdle();
-  // Verifying again: what the first run left behind goes, the reviewed change stays.
-  await writeFile(join(job.worktree!, "run-output.json"), "{}");
+  await writeFile(join(job.worktree!, "tests", "ai.test.mjs"), reviewed);
+  // Verifying again: the first run's folder, with what it left behind, is replaced; the reviewed change stays.
+  await writeFile(join(first.worktree!, "run-output.json"), "{}");
   const run = await agent.verify(job.id);
   assert.notEqual(run.id, first.id);
-  assert.equal(await stat(join(job.worktree!, "run-output.json")).then(() => true, () => false), false);
+  assert.equal(await stat(first.worktree!).then(() => true, () => false), false);
+  assert.equal(await stat(join(run.worktree!, "run-output.json")).then(() => true, () => false), false);
   await runs.whenIdle();
   assert.equal(getRun(db, run.id).status, "passed");
   // A run verified before trees were recorded is verified again.
@@ -360,7 +369,8 @@ test("a job whose worktree .git pointer was changed fails; a base branch git wou
 
   await rm(join(job.worktree!, ".git"));
   await writeFile(join(job.worktree!, ".git"), "gitdir: evil\n");
-  await assert.rejects(agent.diff(job.id), (e: unknown) => e instanceof InputError && e.code === "worktree-tampered");
+  // The diff of the reviewed tree reads git objects only (TB-037b), so a call that opens the worktree is what finds the tampering.
+  await assert.rejects(agent.revertHunks(job.id, [{ file: "tests/ai.test.mjs", hunk: 0 }]), (e: unknown) => e instanceof InputError && e.code === "worktree-tampered");
   const failed = getJob(db, job.id);
   assert.deepEqual([failed.status, failed.errorCode, failed.verifyRunId], ["failed", "worktree-tampered", null]);
   await agent.reject(job.id);
@@ -487,7 +497,9 @@ test("TB-052 ADR 0034: verify on a production environment is refused 409 before 
   const job = await settled((await agent.start(projectId, { scenario: "automate-cases", title: "Prod guard", suiteId, caseIds: [aiCase!.id] })).id);
   await agent.verify(job.id);
   await runs.whenIdle();
-  // What the earlier run left behind: keepStagedOnly would remove it, so it shows the worktree was not touched.
+  // The earlier run's folder: a refused verify makes no new one and does not replace it.
+  const folders = async () => (await readdir(join(base, "data", "worktrees"))).sort();
+  const existing = await folders();
   await writeFile(join(job.worktree!, "run-output.json"), "{}");
   const environment = createEnvironment(db, projectId, { name: "Prod guard", baseUrl: "https://shop.example.test", production: true });
   db.prepare("UPDATE suites SET environment_id = ? WHERE id = ?").run(environment.id, suiteId);
@@ -496,6 +508,7 @@ test("TB-052 ADR 0034: verify on a production environment is refused 409 before 
   try {
     await assert.rejects(agent.verify(job.id), (e: unknown) => e instanceof HttpError && e.status === 409 && e.message === "production-blocked-for-ai");
     assert.equal(count(), before);
+    assert.deepEqual(await folders(), existing, "no folder was made and the earlier one stays");
     assert.ok(await stat(join(job.worktree!, "run-output.json")).then(() => true, () => false), "the worktree is untouched");
   } finally {
     db.prepare("UPDATE suites SET environment_id = NULL WHERE id = ?").run(suiteId);

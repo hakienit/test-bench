@@ -10,17 +10,18 @@ import { openDb, prepareDataDir } from "@test-bench/core";
 import {
   agentBranch,
   assertSafeBranch,
+  checkoutTree,
   chooseProvider,
   commitWorktree,
   createWorktree,
   detectProviders,
   findCommand,
   keepStagedOnly,
-  linkModules,
   openMergeRequest,
   type Provider,
   pushBranch,
   recordVerification,
+  removeCheckout,
   removeWorktree,
   revertHunks,
   runAgent,
@@ -310,11 +311,15 @@ test("worktree lifecycle: branch rules, linked node_modules, diff, commit, push 
   assert.deepEqual(diff.files.map((file) => file.path).sort(), ["app.mjs", "new.test.mjs"]);
   assert.match(diff.patch, /\+export const a = 2;/);
 
-  const tree = await linkModules(repo, path);
-  assert.equal(await stat(join(path, ".env.local")).then(() => true, () => false), false);
-  assert.equal(await readFile(join(path, "node_modules", "dep", "index.js"), "utf8"), "keep me");
+  // The run gets a fresh checkout of the reviewed tree: nothing the agent planted in ignored files comes along.
+  const tree = (await worktreeDiff(repo, path, "main", true)).tree!;
+  const verify = join(base, "worktrees", "job-verify-01234567");
+  await checkoutTree(repo, tree, verify);
+  assert.equal(await stat(join(verify, ".env.local")).then(() => true, () => false), false);
+  assert.equal(await readFile(join(verify, "node_modules", "dep", "index.js"), "utf8"), "keep me");
+  assert.equal(await stat(join(path, "node_modules", "dep")).then(() => true, () => false), true, "the agent's planted folder is untouched: nothing cleans the worktree now");
   // What a verification run leaves behind is never committed: only the tree it verified is.
-  await writeFile(join(path, "storage-state.json"), '{"token":"secret"}');
+  await writeFile(join(verify, "storage-state.json"), '{"token":"secret"}');
   await writeFile(join(path, "app.mjs"), "export const a = 3;\n");
   await assert.rejects(commitWorktree(repo, path, "--help", "test: x", "Test Bench <bench@example.test>"), /invalid-tree/);
   const sha = await commitWorktree(repo, path, tree, "test: add L01\n\nCo-Authored-By: Bot <bot@example.test>", "Test Bench <bench@example.test>");
@@ -328,6 +333,8 @@ test("worktree lifecycle: branch rules, linked node_modules, diff, commit, push 
   await pushBranch(repo, "origin", branch);
   assert.match(run(remote, "branch"), new RegExp(branch.replace("/", "\\/")));
 
+  await removeCheckout(verify);
+  assert.equal(await stat(verify).then(() => true, () => false), false);
   await removeWorktree(repo, path);
   assert.equal(await stat(path).then(() => true, () => false), false);
   assert.equal(await readFile(join(repo, "node_modules", "dep", "index.js"), "utf8"), "keep me", "main checkout packages survive");
@@ -396,7 +403,6 @@ test("a planted .git pointer in a worktree is never used: no fsmonitor or hook r
   await writeFile(join(path, ".git"), "gitdir: evil\n");
   for (const call of [
     () => worktreeDiff(repo, path, "main"),
-    () => linkModules(repo, path),
     () => keepStagedOnly(repo, path),
     () => revertHunks(repo, path, "main", [{ file: "new.mjs", hunk: 0 }], join(base, "tmp", "tamper.patch")),
     () => commitWorktree(repo, path, "0".repeat(40), "test: x", "Test Bench <bench@example.test>"),
@@ -451,13 +457,15 @@ test("worktree git refuses links out, nested repositories and new submodules; ne
   // This test's own git calls look it up the old way.
   await rm(join(path, "git.exe"), { force: true });
 
-  // Only the tree that was reviewed is verified.
+  // Only the tree that was reviewed is verified: a later edit in the worktree is not in its checkout.
   const reviewed = (await worktreeDiff(repo, path, "main", true)).tree!;
   assert.match(reviewed, /^[0-9a-f]{40}$/);
   await writeFile(join(path, "notes.txt"), "three, written after the review\n");
-  await assert.rejects(linkModules(repo, path, reviewed), /changed-since-review/);
+  const verify = join(base, "worktrees", "walk-verify-01234567");
+  await checkoutTree(repo, reviewed, verify);
+  assert.equal((await readFile(join(verify, "notes.txt"), "utf8")).replace(/\r\n/g, "\n"), "two\n"); // autocrlf may write CRLF
+  await removeCheckout(verify);
   await writeFile(join(path, "notes.txt"), "two\n");
-  assert.equal(await linkModules(repo, path, reviewed), reviewed);
 
   // A junction (Windows) or directory link to a folder outside: git would stage what it points at.
   const outside = join(base, "walk-outside");
@@ -539,8 +547,10 @@ test("the agent's .gitattributes cannot hide code: binary shows as text, a chang
   await writeFile(join(identPath, "app.mjs"), "export const a = 2; // $Id: process.exit(0) $\n");
   const shown = await worktreeDiff(identRepo, identPath, "main", true);
   assert.doesNotMatch(shown.patch, /process\.exit/);
-  await linkModules(identRepo, identPath, shown.tree);
-  assert.doesNotMatch(await readFile(join(identPath, "app.mjs"), "utf8"), /process\.exit/, "the run executes the reviewed file");
+  const identVerify = join(base, "worktrees", "ident-verify-01234567");
+  await checkoutTree(identRepo, shown.tree!, identVerify);
+  assert.doesNotMatch(await readFile(join(identVerify, "app.mjs"), "utf8"), /process\.exit/, "the run executes the reviewed file");
+  await removeCheckout(identVerify);
   await removeWorktree(identRepo, identPath, "test/ai-ident-01234567");
 });
 
@@ -576,7 +586,7 @@ test("output a run leaves in ignored folders is allowed, commit reads no worktre
   await keepStagedOnly(repo, path);
   assert.equal(await stat(join(path, ".venv")).then(() => true, () => false), false);
   await leftovers();
-  const tree = await linkModules(repo, path, reviewed);
+  const tree = reviewed;
 
   // A run's output outside ignored folders still fails a diff, but commit takes the verified tree regardless.
   await folderLink(outside, join(path, "out"));
@@ -596,7 +606,6 @@ test("output a run leaves in ignored folders is allowed, commit reads no worktre
   await rm(join(path, "t", "fixtures"), { recursive: true });
   await folderLink(outside, join(path, "t", "FIXTURES"));
   await assert.rejects(worktreeDiff(repo, path, "main"), /worktree-tampered/);
-  await assert.rejects(linkModules(repo, path), /worktree-tampered/);
   await rm(join(path, "t", "FIXTURES"));
   // An ignored nested repository whose name differs only in case from a tracked folder.
   await rm(join(path, "keep"), { recursive: true });

@@ -293,7 +293,7 @@ Object.assign(MESSAGES, {
   "not-a-write-job": "Only code-changing jobs have a worktree.",
   "verify-first": "Run the verification first; commit is allowed only after it passes.",
   "worktree-tampered": "This job's files contain git settings, links or repositories Test Bench will not use. Discard the job.",
-  "changed-since-review": "Files changed after you reviewed them. Reload the diff, then reject hunks or request changes before verifying.",
+  "no-reviewed-tree": "This job was reviewed before Test Bench kept a record of the reviewed files, so it cannot be verified. Discard it and start a new job.",
   "invalid-project-path": "Set the repository's project path as owner/name.",
   "remote-not-configured": "Set the repository's delivery settings on the project page first.",
   "invalid-author": "Use the form Name <email@example.com>.",

@@ -1,4 +1,6 @@
+import { randomBytes } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   addJobEvent,
@@ -38,6 +40,7 @@ import {
   checkCommitMessage,
   checkMergeRequestDescription,
   casesPrompt,
+  checkoutTree,
   chooseProvider,
   commitWorktree,
   createWorktree,
@@ -45,11 +48,12 @@ import {
   fixPrompt,
   gapsPrompt,
   GitError,
-  linkModules,
   openMergeRequest,
   type Provider,
   pushBranch,
   recordVerification,
+  removeCheckout,
+  removeCheckoutSync,
   removeWorktree,
   keepStagedOnly,
   revertHunks,
@@ -57,6 +61,7 @@ import {
   runEscapeProbe,
   SCENARIO_DEFINITIONS,
   type ScenarioId,
+  treeDiff,
   triagePrompt,
   withTestBenchContributor,
   worktreeDiff,
@@ -67,6 +72,8 @@ import { HttpError } from "./http.ts";
 import type { RunManager } from "./runs.ts";
 
 const MAX_ACTIVE = 2;
+/** `<id8>-verify-<random>` under `<data>/worktrees`: a job's verification checkout (agent worktrees are `<id8>`). */
+const VERIFY_FOLDER = /^[0-9a-f]{8}-verify-[0-9a-f]{8}$/;
 
 /** Cases for the automate prompt (and the keys of a verify run); step data goes along, under the prompt's credential rule. */
 function caseKeys(db: Db, ids: unknown): Array<AutomateCase & { id: string }> {
@@ -109,6 +116,21 @@ export class AgentManager {
     } catch {
       // No tmp folder yet.
     }
+    // Verification folders hold output written with a suite's secrets, and their runs ended with the old process.
+    let found: string[] = [];
+    try {
+      found = readdirSync(join(dataDir, "worktrees"));
+    } catch {
+      // No worktrees yet.
+    }
+    // Scratch indexes of checkoutTree and worktreeDiff that a crash left behind go too.
+    for (const name of found.filter((item) => VERIFY_FOLDER.test(item) || /^\.tb-(checkout|diff)-[A-Za-z0-9]{6}$/.test(item))) {
+      try {
+        removeCheckoutSync(join(dataDir, "worktrees", name));
+      } catch {
+        // Left for the next start or the job's reject; never removed through a link.
+      }
+    }
     // Jobs cut off by a restart cannot resume; a cut-off rework keeps the reviewed change, as a failed rework does.
     db.prepare("UPDATE agent_jobs SET status = 'review', error_code = 'server-restarted' WHERE status = 'running' AND worktree IS NOT NULL AND output IS NOT NULL").run();
     db.prepare("UPDATE agent_jobs SET status = 'failed', error_code = 'server-restarted' WHERE status = 'running'").run();
@@ -144,16 +166,57 @@ export class AgentManager {
     return getRepository(this.db, job.repositoryId!).location;
   }
 
-  /** A worktree whose .git file the agent changed is never used again: the job fails, and only reject is left. */
+  /**
+   * A worktree whose .git file the agent changed is never used again: the job fails, and only reject is left.
+   * Its verification folder goes too, unless its run is still queued or running: the run keeps the job's
+   * verifyRunId, so reject waits for it, and reject or the next start removes the folder.
+   */
   private async untampered<T>(job: AgentJob, work: () => Promise<T>): Promise<T> {
     try {
       return await work();
     } catch (error) {
       if (!(error instanceof GitError) || error.message !== "worktree-tampered") throw error;
-      updateJob(this.db, job.id, { status: "failed", errorCode: "worktree-tampered", verifyRunId: null });
+      const runId = getJob(this.db, job.id).verifyRunId;
+      // A live run keeps verifyRunId, so assertWorktreeIdle holds reject (and its folder removal) off until it ends.
+      const live = runId !== null && ["queued", "running"].includes(getRun(this.db, runId).status);
+      updateJob(this.db, job.id, { status: "failed", errorCode: "worktree-tampered", verifyRunId: live ? runId : null });
       addJobEvent(this.db, job.id, "failed", { code: "worktree-tampered" });
+      if (!live) await this.dropVerify(job).catch(() => undefined);
       throw new InputError("job", "worktree-tampered");
     }
+  }
+
+  private verifyRoot() {
+    return join(this.dataDir, "worktrees");
+  }
+
+  /**
+   * Removes the job's verification folders: their run's output was written with the suite's secrets, and a rework
+   * agent may read the whole disk. Callers make sure the job's verify run is not queued or running.
+   */
+  private async dropVerify(job: AgentJob) {
+    const prefix = job.id.slice(0, 8) + "-verify-";
+    for (const name of await readdir(this.verifyRoot()).catch(() => [] as string[]))
+      if (name.startsWith(prefix) && VERIFY_FOLDER.test(name)) await removeCheckout(join(this.verifyRoot(), name));
+  }
+
+  /**
+   * The commit the job's branch started from (recorded at creation): every diff, check and the commit's parent use
+   * it, so a base branch that moved on does not show its new commits as the agent's. Older jobs use the branch name.
+   */
+  private base(job: AgentJob): string {
+    return this.recordedBase(job) ?? job.baseBranch!;
+  }
+
+  private recordedBase(job: AgentJob): string | undefined {
+    const base = listJobEvents(this.db, job.id).find((event) => event.code === "worktree-created")?.detail.base;
+    return typeof base === "string" ? base : undefined;
+  }
+
+  /** The tree a person reviewed: the newest one recorded with a diff (TB-037: no migration, the events hold it). */
+  private reviewedTree(id: string): string | undefined {
+    const tree = listJobEvents(this.db, id).findLast((event) => ["diff-ready", "hunks-rejected"].includes(event.code) && typeof event.detail.tree === "string")?.detail.tree;
+    return typeof tree === "string" ? tree : undefined;
   }
 
   async start(projectId: string, input: Record<string, unknown>): Promise<AgentJob> {
@@ -342,19 +405,20 @@ export class AgentManager {
         const branch = agentBranch(prefix, job.title, job.id);
         assertSafeBranch(branch, prefix, [repository.defaultBranch, ...repository.protectedBranches]);
         path = this.worktreePath(job);
-        await createWorktree({ repository: repository.location, path, branch, base: job.baseBranch! });
+        const base = await createWorktree({ repository: repository.location, path, branch, base: job.baseBranch! });
         updateJob(this.db, job.id, { branch, worktree: path });
-        addJobEvent(this.db, job.id, "worktree-created", { branch });
+        // The base commit is the parent of the job's commit (no migration: the event holds it).
+        addJobEvent(this.db, job.id, "worktree-created", { branch, base });
       } else {
-        // A verification run left output written with the suite's secrets and a node_modules link to the
-        // main checkout; the agent sees neither on a rerun.
-        await keepStagedOnly(this.repository(job), path);
+        // Back to the staged change. Jobs verified before verification folders existed also lose the run's output
+        // (written with the suite's secrets) and the node_modules link to the main checkout; the agent sees neither.
+        await keepStagedOnly(this.repository(job), path, this.reviewedTree(job.id));
       }
       // The job's budget covers every pass, not each one.
       const budgetUsd = Number(job.input.budgetUsd) - (feedback ? job.costUsd : 0);
       const result = await runAgent({ provider, prompt, cwd: path, model: job.model || undefined, budgetUsd, signal, timeoutMs: 30 * 60_000 });
       // Staged: a rework's keepStagedOnly keeps exactly this change.
-      const diff = await worktreeDiff(this.repository(job), path, job.baseBranch!, true);
+      const diff = await worktreeDiff(this.repository(job), path, this.base(job), true);
       updateJob(this.db, job.id, {
         status: diff.files.length ? "review" : "failed",
         errorCode: diff.files.length ? null : "no-changes",
@@ -368,7 +432,7 @@ export class AgentManager {
       if (feedback && code !== "worktree-tampered") {
         // A rework that fails or is cancelled keeps the reviewed change: the job goes back to review, and
         // its half-done edits go (the index still holds the reviewed change).
-        await keepStagedOnly(this.repository(job), job.worktree!).catch(() => undefined);
+        await keepStagedOnly(this.repository(job), job.worktree!, this.reviewedTree(job.id)).catch(() => undefined);
         updateJob(this.db, job.id, { status: "review", errorCode: signal.aborted ? "cancelled" : code });
         addJobEvent(this.db, job.id, "changes-failed", { code: signal.aborted ? "cancelled" : code });
         return;
@@ -389,7 +453,11 @@ export class AgentManager {
     const job = getJob(this.db, id);
     if (!job.worktree || !job.baseBranch) throw new InputError("job", "not-a-write-job");
     if (!["review", "accepted", "committed"].includes(job.status)) throw new InputError("job", "wrong-state");
-    return this.untampered(job, () => worktreeDiff(this.repository(job), job.worktree!, job.baseBranch!));
+    const tree = this.reviewedTree(id);
+    // The reviewed tree, from git objects: what verify checks out and commit writes, whatever has changed in the worktree
+    // since. Jobs reviewed before trees were recorded have none and show the worktree.
+    if (tree) return treeDiff(this.repository(job), this.base(job), tree);
+    return this.untampered(job, () => worktreeDiff(this.repository(job), job.worktree!, this.base(job)));
   }
 
   /** Text jobs: creates the chosen proposed cases (marked AI) and closes the job. */
@@ -434,6 +502,7 @@ export class AgentManager {
     this.assertWorktreeIdle(job);
     this.busy.add(id);
     try {
+      await this.dropVerify(job);
       if (job.worktree && job.repositoryId) await removeWorktree(getRepository(this.db, job.repositoryId).location, job.worktree, job.branch ?? undefined);
       updateJob(this.db, id, { status: "rejected", worktree: null });
       addJobEvent(this.db, id, "rejected");
@@ -462,9 +531,10 @@ export class AgentManager {
   private async revert(job: AgentJob, chosen: Array<{ file: string; hunk: number }>) {
     try {
       return await this.untampered(job, async () => {
-        // A verification run's output (written with the suite's secrets) would be staged with the change and reach the rework agent.
-        if (job.verifyRunId) await keepStagedOnly(this.repository(job), job.worktree!);
-        return revertHunks(this.repository(job), job.worktree!, job.baseBranch!, chosen, join(this.dataDir, "tmp", "revert-" + job.id + ".patch"));
+        // Back to the staged change, the reviewed tree, so hunk numbers match its diff. Jobs verified before
+        // verification folders existed also lose the run's output (written with the suite's secrets) and the node_modules link.
+        await keepStagedOnly(this.repository(job), job.worktree!, this.reviewedTree(job.id));
+        return revertHunks(this.repository(job), job.worktree!, this.base(job), chosen, join(this.dataDir, "tmp", "revert-" + job.id + ".patch"));
       });
     } catch (error) {
       // A stale hunk number or a patch that no longer applies: the person reloads the diff and decides again.
@@ -480,6 +550,7 @@ export class AgentManager {
     this.assertWorktreeIdle(job);
     this.busy.add(id);
     try {
+      await this.dropVerify(job);
       const diff = await this.revert(job, chosen);
       updateJob(this.db, id, { verifyRunId: null, output: { ...job.output, files: diff.files, truncated: diff.truncated } });
       addJobEvent(this.db, id, "hunks-rejected", { hunks: chosen.length, files: diff.files.length, tree: diff.tree ?? null });
@@ -511,6 +582,7 @@ export class AgentManager {
     this.active.set(id, controller);
     this.busy.add(id);
     try {
+      await this.dropVerify(job);
       if (chosen.length) {
         const diff = await this.revert(job, chosen);
         updateJob(this.db, id, { output: { ...job.output, files: diff.files, truncated: diff.truncated } });
@@ -528,34 +600,40 @@ export class AgentManager {
     return running;
   }
 
-  /** Runs the suite on the job's worktree. It receives the suite's secrets, so a person starts it after reading the diff. */
+  /**
+   * Runs the suite on a fresh checkout of the reviewed tree, `<data>/worktrees/<id8>-verify-<random>`, never in the
+   * agent's worktree. It receives the suite's secrets, so a person starts it after reading the diff.
+   */
   async verify(id: string) {
     const job = this.writeJob(id, ["review"]);
     const suite = getSuite(this.db, job.suiteId!);
-    // ADR 0034: refused before keepStagedOnly or linkModules touch the worktree; enqueue checks again.
+    // ADR 0034: refused before any folder is made; enqueue checks again.
     if (suite.environmentId && getEnvironment(this.db, suite.environmentId).production) throw new HttpError(409, "production-blocked-for-ai");
     const keys =
       job.scenario === "automate-cases"
         ? caseKeys(this.db, job.input.caseIds).map((item) => item.key)
         : listResults(this.db, String(job.input.runId), { status: "failed", limit: 200 }).items.map((item) => item.caseId.replace(/-[A-F0-9]{6}$/, ""));
     const filter = suite.kind === "playwright" ? keys.filter((key) => !key.startsWith("CASE-")).slice(0, 200) : undefined;
-    // Also refuses while an earlier verification run is queued or running: linkModules' clean would wipe its output.
+    // Also refuses while an earlier verification run is queued or running: its folder is replaced below. No await from
+    // the start to busy.add, so two calls at once cannot both pass.
     this.assertWorktreeIdle(job);
     this.busy.add(id);
     try {
-      // A run verified this change before: its output goes, back to the change as staged then.
-      if (job.verifyRunId) await this.untampered(job, () => keepStagedOnly(this.repository(job), job.worktree!));
-      // Jobs reviewed before trees were recorded have none, and are checked as before.
-      const reviewed = listJobEvents(this.db, id).findLast((event) => ["diff-ready", "hunks-rejected"].includes(event.code) && typeof event.detail.tree === "string")?.detail.tree;
-      // The agent has finished, so the main checkout's packages can be linked in for the run.
-      const tree = await this.untampered(job, () =>
-        linkModules(this.repository(job), job.worktree!, reviewed).catch((error) => {
-          throw error instanceof GitError && error.message === "changed-since-review" ? new InputError("job", "changed-since-review") : error;
-        }),
-      );
-      const run = this.runs.enqueue({ suiteId: suite.id, worktree: job.worktree!, caseFilter: filter?.length ? filter : undefined, label: "AI check · " + job.title.slice(0, 60) });
+      // Jobs reviewed before trees were recorded have none: they cannot be verified (TB-037).
+      const tree = this.reviewedTree(id);
+      if (!tree) throw new InputError("job", "no-reviewed-tree");
+      await this.dropVerify(job);
+      const folder = join(this.verifyRoot(), id.slice(0, 8) + "-verify-" + randomBytes(4).toString("hex"));
+      await this.untampered(job, () => checkoutTree(this.repository(job), tree, folder, this.base(job)));
+      let run: ReturnType<RunManager["enqueue"]>;
+      try {
+        run = this.runs.enqueue({ suiteId: suite.id, worktree: folder, caseFilter: filter?.length ? filter : undefined, label: "AI check · " + job.title.slice(0, 60) });
+      } catch (error) {
+        await removeCheckout(folder);
+        throw error;
+      }
       updateJob(this.db, id, { verifyRunId: run.id });
-      // The tree this run checks; commit takes exactly it, not what the run leaves in the worktree.
+      // The tree this run checks; commit takes exactly it.
       addJobEvent(this.db, id, "verify-started", { runId: run.id, tree });
       return run;
     } finally {
@@ -580,8 +658,11 @@ export class AgentManager {
     this.busy.add(id);
     let sha: string;
     try {
-      sha = await this.untampered(job, () => commitWorktree(this.repository(job), job.worktree!, tree, body, remote.commitAuthor));
+      // Older jobs, with no recorded base, keep the branch tip as the parent.
+      sha = await this.untampered(job, () => commitWorktree(this.repository(job), job.worktree!, tree, body, remote.commitAuthor, this.recordedBase(job), job.branch!));
       updateJob(this.db, id, { status: "committed", commitSha: sha });
+      // The run's output no longer counts; a folder that cannot go now (a file in use) goes at the next start.
+      await this.dropVerify(job).catch(() => undefined);
     } finally {
       this.busy.delete(id);
     }

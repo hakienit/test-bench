@@ -542,7 +542,8 @@ export class RunManager {
       const cwd = resolve(root, suite.workingDir);
       const rel = relative(root, cwd);
       if (rel.startsWith("..") || isAbsolute(rel)) throw new Refusal("working-dir-outside-repository");
-      record.testCommit = await testCommitOf({ db: this.db, confined: Boolean(socket), repositoryId: repository.id, root, runCode: runCode(this.db, runId), signal: controller.signal });
+      // An AI verification folder is a plain checkout: git there would walk up to whatever repository holds the data directory.
+      record.testCommit = run.worktree ? "unknown" : await testCommitOf({ db: this.db, confined: Boolean(socket), repositoryId: repository.id, root, runCode: runCode(this.db, runId), signal: controller.signal });
       keep();
 
       // The checked-in script must still be what the suite was set up for.

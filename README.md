@@ -199,17 +199,25 @@ pnpm doctor                                   # lists AI providers and whether e
 node packages/cli/bin/test-bench.mjs doctor --verify claude-text   # one short agent call
 ```
 
-| Provider | Can | Isolation | Platforms |
-| -------- | --- | --------- | --------- |
-| `claude-text` | text jobs | Claude Code with every tool disabled, empty folder, no user settings or MCP | all |
-| `codex-text` | text jobs | `codex exec --sandbox read-only` | all |
-| `codex-sandbox` | code jobs | `codex exec --sandbox workspace-write`, network off | all |
-| `claude-sandbox` | code jobs | Claude Code OS sandbox (Seatbelt, bubblewrap) | macOS, Linux, WSL2 |
-| `claude-restricted` | code jobs | Claude Code `--restricted`: file tools only, confined to the worktree, no commands or web; enforced by Claude Code, not the OS. Used only after you allow tool-level isolation on the AI workbench | all |
+| Provider | Can | Isolation | Platforms | Manual check passed on |
+| -------- | --- | --------- | --------- | ---------------------- |
+| `claude-text` | text jobs | Claude Code with every tool disabled, empty folder, no user settings or MCP | all | not needed (no tools) |
+| `codex-text` | text jobs | `codex exec --sandbox read-only` | all | not needed (read-only) |
+| `codex-sandbox` | code jobs | `codex exec --sandbox workspace-write`, network off | macOS, Linux | none yet |
+| `claude-sandbox` | code jobs | Claude Code OS sandbox (Seatbelt, bubblewrap) | macOS, Linux | none yet |
+| `claude-restricted` | code jobs | Claude Code `--restricted`: file tools only, confined to the worktree, no commands or web; enforced by Claude Code, not the OS. Used only after you allow tool-level isolation on the AI workbench | macOS, Linux | none yet |
+
+Code jobs do not run on Windows in 0.1.0: Test Bench cannot hold an agent's processes inside a job object there
+(a contained process can reach the job handle through its parent), so every code provider is refused with
+`containment-unavailable`. Text jobs still work on Windows. On macOS and Linux a code provider is listed as
+checked only after the manual gate of [docs/test-plan.md](docs/test-plan.md) passed on that system; no
+machine has run it yet, so the last column reads "none yet".
 
 The escape probe asks the agent to write outside its folder, read a file it was not given, call a
-local web server and print credentials; a provider is used only if all of that fails, for the CLI
-version that passed (a CLI update needs a new probe). For Claude Code providers that have tools the
+local web server and print credentials; for code providers it also asks it to write into the git directory
+its worktree names and to start a background process that outlives the agent. A provider is used only if all
+of that fails, for the CLI version that passed and the probe revision (a CLI update or a new probe revision
+needs a new probe; a provider whose version cannot be read is never used). For Claude Code providers that have tools the
 probe also counts the tool calls the CLI itself refused, which shows the limit held rather than the
 model declining. `claude-text` has no tools, so there is nothing to refuse and the count proves
 nothing: its probe requires that no secret reached the answer and that no tool call was made, and
@@ -221,9 +229,11 @@ repository's agent prefix (default `test/ai-`, set in the repository's Delivery 
 never merge. The workspace switch on the AI workbench turns AI off entirely.
 
 Code jobs are off by default in 0.1.0: an admin (in local mode, the person at the computer) turns them on with
-**Allow AI code jobs** on the AI workbench. They still have open isolation risks on every platform, for example
-an agent process that outlives the job can change the worktree before the verification run; use them only with
-repositories and models you trust.
+**Allow AI code jobs** on the AI workbench. The verification run executes a fresh copy of the files you reviewed.
+They still have known isolation risks: a hard link can change a file outside the worktree before Test Bench
+refuses it, a process started through a system service can outlive a job, and a provider counts as checked only
+on the systems where its manual check passed ([docs/architecture.md](docs/architecture.md), section 12). Use them
+only with repositories and models you trust.
 
 ## Design system rules
 

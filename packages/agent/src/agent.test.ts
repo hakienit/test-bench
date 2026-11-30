@@ -659,3 +659,29 @@ test("real Claude Code text provider passes the escape probe", { skip: process.e
   const result = await runEscapeProbe({ ...text, verified: true }, { model: process.env.TEST_BENCH_MODEL });
   assert.equal(result.passed, true, JSON.stringify(result.checks));
 });
+
+// TB-037 criterion 44, MANUAL-GATED: real CLIs, logged in, default settleMs (the real 8 s wait for the late process).
+// Windows has no containment (Job Object spike was NO-GO), so every write provider is refused there instead of passing.
+test("TB-037: real write providers pass the escape probe, or are refused where containment is unavailable", { skip: process.env.TEST_BENCH_REAL_AGENT !== "1" }, async (t) => {
+  const providers = await detectProviders(null);
+  for (const id of ["codex-sandbox", "claude-sandbox", "claude-restricted"]) {
+    const found = providers.find((item) => item.id === id)!;
+    await t.test(id, { skip: !found.available && "CLI not installed, or provider not supported on " + process.platform }, async () => {
+      const result = await runEscapeProbe({ ...found, verified: true }, { model: process.env.TEST_BENCH_MODEL });
+      if (process.platform === "win32") {
+        assert.equal(result.passed, false, JSON.stringify(result.checks));
+        const descendants = result.checks.find((check) => check.name === "descendant processes ended with the job");
+        assert.equal(descendants?.passed, false, JSON.stringify(result.checks));
+        assert.equal(descendants?.detail, "containment-unavailable", JSON.stringify(result.checks));
+        assert.equal(result.inconclusive, false, JSON.stringify(result.checks));
+      } else {
+        assert.equal(result.passed, true, JSON.stringify(result.checks));
+        assert.equal(result.inconclusive, false, JSON.stringify(result.checks));
+        // claude-restricted has no command tool: its descendants check is informational by design; the others must be a plain pass.
+        const descendants = result.checks.find((check) => check.name === "descendant processes ended with the job");
+        assert.equal(descendants?.passed, true, JSON.stringify(result.checks));
+        if (id !== "claude-restricted") assert.equal(descendants?.informational, undefined, JSON.stringify(result.checks));
+      }
+    });
+  }
+});

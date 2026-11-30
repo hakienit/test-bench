@@ -31,8 +31,11 @@ First release. Test Bench is a desktop app that runs on each tester's computer (
 
 ### Known issues
 
-- AI code jobs have open isolation risks (an agent process that outlives the job can change the worktree before
-  the verification run); they are off by default and should be turned on only for trusted repositories and models.
+- AI code jobs do not run on Windows (the processes of an agent cannot be held in a job object there); text jobs do.
+  On macOS and Linux no code provider has passed the manual check yet, so none is listed as checked. Code jobs
+  have known isolation risks (hard links, processes started through a system service); they are off by default
+  and should be turned on only for trusted repositories and models. The verification run uses a fresh checkout
+  of the reviewed files.
 
 - The installers are unsigned. macOS (Gatekeeper) and Windows (SmartScreen) warn on first open; docs/install.md shows the steps past each warning. Intel Macs, Windows on ARM and Linux arm64 have no installer.
 - The installers were checked by hand with apps/desktop/e2e/RELEASE-CHECKLIST.md on macOS 14, Windows 11 and Ubuntu 24; the OS versions used and each step not verified are listed in that release's checklist record.

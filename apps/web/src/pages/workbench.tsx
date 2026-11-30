@@ -45,7 +45,7 @@ export const JOB_STATUS: Record<JobStatus, [BadgeTone, string]> = {
 type VerifyResult = Awaited<ReturnType<typeof agentApi.verify>>;
 
 const CODE_JOBS_WARNING =
-  "Code jobs let an AI change files in a worktree and run your suite on them. They have known isolation risks that are not fixed in this version; turn them on only for repositories and models you trust.";
+  "Code jobs let an AI change files in a worktree and run your suite on a fresh copy of the files you reviewed. They still have known isolation risks: a process started through a system service can outlive the job, a hard link can change a file outside the worktree before Test Bench refuses it, and a provider counts as checked only on the systems where its manual check passed. Turn them on only for repositories and models you trust.";
 
 /** `#/ai/new`, `#/ai/drafts`, `#/ai/generate` and `#/ai/jobs/:id` (older `#workbench/:id` links too). */
 export function WorkbenchPage({ view, jobId }: { view?: string; jobId?: string }) {

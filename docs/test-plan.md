@@ -299,6 +299,14 @@ says so and is expected to fail until the fix.
 - **Real services.** Real GitLab or Jira, a real Claude beyond one run, redaction reaching a real model (it cannot be
   observed; only counts and a length change are evidence), the real OS sandbox of code jobs and the hosted Docker
   stack including live frames are not proven by any automated test.
+- **Manual gate for AI code providers (TB-037, criteria 42 to 44).** For each installed write provider
+  (`codex-sandbox`, `claude-sandbox`, `claude-restricted`) on each system: run `doctor --verify <provider>`
+  (criterion 42: the probe passes, including the git directory and descendant steps), start a code job on a
+  scratch repository and confirm the descendant ends with the job and the diff and verify run work (43), and run
+  the gated real-provider test with `TEST_BENCH_REAL_AGENT=1` (44). Record OS and version, CLI version, provider,
+  date, who, and each check's result in the ticket log; the README column "Manual check passed on" is filled from
+  that log. Windows: every write provider must be refused with `containment-unavailable` (recorded as such).
+  macOS and Linux: not verified, there is no machine yet.
 - **Other operating systems and browsers.** Packaged installs, keystores, signing warnings, the Linux sandbox and
   two installs sharing a git folder are manual. Automated browser tests use Chromium only; Firefox and WebKit are not
   proven.

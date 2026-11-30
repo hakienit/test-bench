@@ -6,6 +6,7 @@ import {
   Button,
   Dialog,
   EmptyState,
+  ErrorBlock,
   HelpTip,
   HistoryStrip,
   LinkButton,
@@ -35,6 +36,7 @@ import { ago, runTag } from "../run-ui";
 import { environmentName, needsConfirmation, ProductionConfirm } from "../production-confirm";
 import { AutomatedSummary, StepStatus, storedSteps, useCaseAutomated } from "./case-automated";
 import { CaseEvidenceTab } from "./case-evidence";
+import { FlakyTrend } from "./case-flaky";
 import { CaseDialog, Requirements, TraceabilityView } from "./case-forms";
 import { CaseReview } from "./case-review";
 import { OfflineBanner, useShareStatus } from "./share";
@@ -135,6 +137,8 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
   const { can } = useMe();
   const catalog = useResource(() => dashboardApi.catalog(projectId), projectId);
   const cases = useResource(() => testApi.cases(projectId), projectId + "-cases");
+  // The ranking is fetched in the Flaky view only (TB-083a).
+  const rates = useResource(() => (view === "flaky" ? dashboardApi.flakyRates(projectId) : Promise.resolve({ items: [] })), projectId + "-flaky-rates-" + (view === "flaky"));
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(SHOWN);
   const [editing, setEditing] = useState<TestCase | "new" | null>(null);
@@ -166,13 +170,26 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
         entry.title.toLowerCase().includes(q) ||
         byKey.get(entry.key)?.steps.some((step) => (step.action + " " + step.expected).toLowerCase().includes(q))),
   );
+  // Flaky view: ranked cases first in ranking order, the rest by key; the catalog's order while loading or after an error.
+  const showRates = view === "flaky";
+  const ranking = new Map((rates.data?.items ?? []).map((item, index) => [item.caseKey, { ...item, index }] as const));
+  const ordered =
+    showRates && !rates.loading && !rates.error
+      ? [...filtered].sort((a, b) => (ranking.get(a.key)?.index ?? Infinity) - (ranking.get(b.key)?.index ?? Infinity) || a.key.localeCompare(b.key))
+      : filtered;
+  const rateCell = (key: string) => {
+    if (rates.loading) return "…";
+    if (rates.error) return "—";
+    const rate = ranking.get(key);
+    return rate ? `${Math.round(rate.rate * 100)}% (${rate.flaky} of ${rate.results})` : "None";
+  };
   useEffect(() => setShown(SHOWN), [view, folder, type, execution, q]);
   const entry = open ? all.find((item) => item.key === open) : undefined;
 
   const copyBrief = () =>
     void navigator.clipboard
       ?.writeText(
-        [`Test cases (${filtered.length})${view ? " · " + VIEWS[view]?.label : ""}${folder ? " · " + folder : ""}`, ...filtered.slice(0, SHOWN).map((item) => `${item.key} [${lastResult(item)[1]}] ${item.title}`)].join("\n"),
+        [`Test cases (${filtered.length})${view ? " · " + VIEWS[view]?.label : ""}${folder ? " · " + folder : ""}`, ...ordered.slice(0, SHOWN).map((item) => `${item.key} [${lastResult(item)[1]}] ${item.title}`)].join("\n"),
       )
       .then(() => setNotice(`Copied a brief of ${Math.min(filtered.length, SHOWN)} cases.`));
 
@@ -326,6 +343,11 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
                 )
               }
             >
+              {showRates && Boolean(rates.error) && !rates.loading && (
+                <ErrorBlock inset onRetry={rates.reload}>
+                  Flaky rates could not be loaded.
+                </ErrorBlock>
+              )}
               <ScrollArea label="Test cases">
                 <table aria-label="Test cases" className="w-full text-xs" onKeyDown={onRowKey}>
                   <thead>
@@ -335,10 +357,18 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
                           {label}
                         </th>
                       ))}
+                      {showRates && (
+                        <th scope="col" className="border-b border-border px-2.5 py-[7px] font-bold whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1">
+                            Flaky rate, 30 days
+                            <HelpTip subject="Flaky rate, 30 days">{helpText("cases.flakyRate")}</HelpTip>
+                          </span>
+                        </th>
+                      )}
                     </tr>
                   </thead>
                   <tbody ref={table}>
-                    {filtered.slice(0, shown).map((item) => {
+                    {ordered.slice(0, shown).map((item) => {
                       const [tone, word] = lastResult(item);
                       return (
                         <tr
@@ -367,6 +397,7 @@ function Catalog({ projectId, location }: { projectId: string; location: Locatio
                             <HistoryStrip label={`Last ${item.history.length} runs, oldest first`} items={strip(item)} />
                           </td>
                           <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">{item.owner || "—"}</td>
+                          {showRates && <td className="border-b border-border px-2.5 py-2 whitespace-nowrap tabular-nums">{rateCell(item.key)}</td>}
                         </tr>
                       );
                     })}
@@ -642,6 +673,7 @@ function CaseDrawer({
             ) : (
               <p className="text-fg-muted">Never run by a suite.</p>
             )}
+            <FlakyTrend key={entry.key} projectId={projectId} caseKey={entry.key} />
             {message && (
               <p role={message.ok ? "status" : "alert"} className={message.ok ? "text-success-fg" : "text-danger-fg"}>
                 {message.text}{" "}

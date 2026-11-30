@@ -712,11 +712,27 @@ export interface Live {
   queued: Run[];
 }
 
+/** One case's flaky results over the last 30 days (TB-083a): flaky = passed only after a retry. */
+export interface FlakyRate {
+  caseKey: string;
+  flaky: number;
+  results: number;
+  rate: number;
+}
+export interface FlakyTrend {
+  from: string;
+  to: string;
+  points: Array<{ day: string; flaky: number; results: number; rate: number }>;
+}
+
 export const dashboardApi = {
   summary: (projectId: string) => request<Summary>("GET", `/projects/${projectId}/summary`),
   dashboard: (projectId: string) => request<Dashboard>("GET", `/projects/${projectId}/dashboard`),
   catalog: (projectId: string, filters: { view?: string; search?: string; folder?: string } = {}) =>
     request<CatalogEntry[]>("GET", `/projects/${projectId}/catalog` + params(filters)),
   search: (projectId: string, q: string) => request<SearchResults>("GET", `/projects/${projectId}/search` + params({ q })),
+  flakyRates: (projectId: string) => request<{ items: FlakyRate[] }>("GET", `/projects/${projectId}/flaky-rates`),
+  flakyTrend: (projectId: string, caseKey: string, environmentId?: string) =>
+    request<FlakyTrend>("GET", `/projects/${projectId}/flaky-trend` + params({ caseKey, environmentId })),
   live: () => request<Live>("GET", "/live"),
 };

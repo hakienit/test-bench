@@ -618,8 +618,41 @@ written into the run record in the same transaction as the run ([ADR 0055](adr/0
 (deleting an environment first snapshots it onto runs that have none). `previousRun`, `compareRun` and the
 "ever failed" check only compare runs with the same key, and a run without an environment compares only with
 such runs. `GET /runs?environmentId=<uuid>|none` filters the history. The CLI takes `--environment`,
-`--app-version` and `--commit`. Flaky-case counts, the overview and the report suite history are not keyed by
-environment yet.
+`--app-version` and `--commit`. The flaky rate reads below take `environmentId` as the run list does; the other
+flaky-case counts (the History "Flaky cases" panel, the Cases catalog), the overview and the report suite history are
+not keyed by environment yet.
+
+### Flaky rate
+
+A case's flaky rate (TB-083a) is read from the stored results when asked; there is no stored table and no migration.
+A result is flaky when it passed after a retry (`status = 'passed' AND flaky = 1`); the rate is the flaky results
+divided by the passed and failed results of runs that finished `passed` or `failed`. Skipped results and runs that are
+queued, running, cancelled or errored are left out, and flips between runs are not counted. JUnit uploads never count as
+flaky, as they carry no retry flag. A case is its catalog key (the `case_id` with a trailing `-` and six upper-case hex
+digits folded away, as the catalog does), counted on the server in `packages/core/src/dashboard.ts`.
+
+- `GET /api/v1/projects/:id/flaky-rates?days=7|30&environmentId=<uuid>|none` answers `{ items: [{ caseKey, flaky,
+  results, rate }] }`: only the cases with at least one flaky result in the window, highest rate first (compared
+  exactly, ties by case key), not capped.
+- `GET /api/v1/projects/:id/flaky-trend?caseKey=<1-500 characters>&days=7|30&environmentId=<uuid>|none` answers
+  `{ from, to, points: [{ day, flaky, results, rate }] }`: one point per server-local calendar day that has a counted
+  result, oldest first, and no point (not 0%) for a day without one; `from` and `to` are the local days of the window
+  start and of now. The case key is only a bound parameter in a range over the indexed `case_id`.
+- `days` is exactly `7` or `30` (default `30`), a rolling window over the run's `created_at`. The environment is the
+  run's environment key of ADR 0055: absent means all runs, `none` the runs without one, a UUID the runs with that key
+  (a deleted environment's id included). Anything else is `400 invalid {days | environmentId | caseKey}`.
+- Both routes fall under the generic `view` rule of `apps/server/src/access.ts`: every member reads them, external
+  accounts included, a non-member gets 404, and a request without a session gets 401 `login-required` on hosted. The
+  answers hold case keys and counts only (no title, person, environment name or run id). Local mode answers the same
+  shapes without the checks.
+
+On the Cases page the Flaky view (only that view requests the ranking) lists the ranked cases first in ranking order,
+then the other cases of the view by key, with a column "Flaky rate, 30 days" such as "25% (1 of 4)" or "None"; a case
+listed for flips alone shows "None". A failed ranking request leaves the catalog order, "—" in the cells and a Retry
+line. The case drawer's Details tab shows "Flaky rate, last 30 days" for every case: an environment choice (all,
+each environment, none), a bar chart with one slot per day, and the same numbers as a table (day, flaky, results,
+rate); with no flaky result in the window it says "No flaky results in the last 30 days" instead. The web always asks
+for 30 days.
 
 ### Release gate
 

@@ -31,7 +31,9 @@ The hosted team instance (`deploy/`) is not part of 0.1.0.
   and Lighthouse CI with Test Bench reporters (live progress plus a CTRF report), injects secrets as
   variables or owner-only files, redacts them from everything stored, and ends the whole process tree on
   timeout or cancel. The server queues runs, reruns failed Playwright cases, lists screenshots, finds
-  flaky cases; the web app adds Overview, Runs, run detail and History.
+  flaky cases and ranks them by flaky rate (the share of a case's finished results in the last 7 or 30 days that
+  passed only after a retry; the Flaky view of Cases and each case's detail show it, per day with a chart); the
+  web app adds Overview, Runs, run detail and History.
 - M4: test management. Versioned case repository with requirements and a traceability matrix
   (requirement, case, latest automated and manual result, defects); automatic case checks with a
   score and verdict on each case's Review tab; case import and export in JSON,

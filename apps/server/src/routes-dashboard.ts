@@ -1,8 +1,15 @@
-import { catalog, getProject, InputError, getRun, isFlaky, neverRun, projectDashboard, projectSummary, type Run, scheduleSignals, search } from "@test-bench/core";
+import { catalog, flakyRates, flakyTrend, getProject, InputError, getRun, isFlaky, neverRun, projectDashboard, projectSummary, type Run, scheduleSignals, search } from "@test-bench/core";
 import { visibleProjects } from "./access.ts";
-import { query, type Route, shownRun } from "./api.ts";
+import { environmentParam, query, type Route, shownRun } from "./api.ts";
 
 const ID = "([0-9a-f-]{36})";
+
+/** The flaky reads' window: exactly 7 or 30 days (default 30). */
+function flakyDays(q: URLSearchParams): 7 | 30 {
+  const days = q.get("days") ?? "30";
+  if (days !== "7" && days !== "30") throw new InputError("days", "invalid");
+  return days === "7" ? 7 : 30;
+}
 
 export const dashboardRoutes: Route[] = [
   ["GET", new RegExp(`^/api/v1/projects/${ID}/summary$`), (c, [id]) => projectSummary(c.db, id!)],
@@ -35,6 +42,26 @@ export const dashboardRoutes: Route[] = [
           (!folder || entry.folder === folder || entry.suite === folder) &&
           (!text || entry.key.toLowerCase().includes(text) || entry.title.toLowerCase().includes(text)),
       );
+    },
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/flaky-rates$`),
+    (c, [id], r) => {
+      const q = query(r);
+      const days = flakyDays(q);
+      return { items: flakyRates(c.db, id!, { days, environmentId: environmentParam(q) }) };
+    },
+  ],
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/flaky-trend$`),
+    (c, [id], r) => {
+      const q = query(r);
+      const caseKey = q.get("caseKey") ?? "";
+      if (!caseKey || caseKey.length > 500) throw new InputError("caseKey", "invalid");
+      const days = flakyDays(q);
+      return flakyTrend(c.db, id!, caseKey, { days, environmentId: environmentParam(q) });
     },
   ],
   [

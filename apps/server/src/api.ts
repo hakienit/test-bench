@@ -167,6 +167,13 @@ export function number(value: string | null): number | undefined {
   return value === null || !/^\d{1,6}$/.test(value) ? undefined : Number(value);
 }
 
+/** `environmentId`: absent is undefined (any), "none" is null (runs without one), a uuid-shaped value (a deleted environment's included) is itself. */
+export function environmentParam(q: URLSearchParams): string | null | undefined {
+  const environment = q.get("environmentId");
+  if (environment !== null && environment !== "none" && !/^[0-9a-f-]{36}$/.test(environment)) throw new InputError("environmentId", "invalid");
+  return environment === null ? undefined : environment === "none" ? null : environment;
+}
+
 /** A `YYYY-MM-DD` date or a UTC timestamp, as an ISO string; empty means none, anything else is refused. */
 export function isoDate(value: string | null, field: string): string | undefined {
   if (value === null || value === "") return undefined;
@@ -431,11 +438,9 @@ export const routes: Route[] = [
       const q = query(r);
       const visible = visibleProjects(c);
       // A uuid (a deleted environment's included) or "none"; the project filter above still bounds what it can reach.
-      const environment = q.get("environmentId");
-      if (environment !== null && environment !== "none" && !/^[0-9a-f-]{36}$/.test(environment)) throw new InputError("environmentId", "invalid");
       const page = listRuns(c.db, {
         projectIds: visible ? [...visible] : undefined,
-        environmentId: environment === null ? undefined : environment === "none" ? null : environment,
+        environmentId: environmentParam(q),
         projectId: q.get("projectId") ?? undefined,
         suiteId: q.get("suiteId") ?? undefined,
         status: q.get("status") ?? undefined,

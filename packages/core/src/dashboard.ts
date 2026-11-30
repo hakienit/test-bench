@@ -1,5 +1,6 @@
 import type { Db } from "./db.ts";
 import { getProject } from "./projects.ts";
+import { environmentKeySql } from "./runs.ts";
 
 export type CaseOutcome = "passed" | "failed" | "flaky" | "skipped";
 
@@ -112,6 +113,79 @@ export function catalog(db: Db, projectId: string): CatalogEntry[] {
   }
   for (const key of automated.keys()) if (!entries.has(key)) entries.set(key, build(key, {}));
   return [...entries.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
+export interface FlakyRate { caseKey: string; flaky: number; results: number; rate: number }
+export interface FlakyPoint { day: string; flaky: number; results: number; rate: number }
+/** days: 7 or 30. environmentId: undefined = all runs, null = runs without one, a string = that key (as listRuns). */
+export interface FlakyFilter { days: 7 | 30; environmentId?: string | null }
+
+/** Window start and the environment clause shared by both flaky reads; only finished runs and results count. */
+function flakyWindow(filter: FlakyFilter) {
+  const clause =
+    filter.environmentId === null ? ` AND ${environmentKeySql("u.")} IS NULL` : filter.environmentId ? ` AND ${environmentKeySql("u.")} = ?` : "";
+  return {
+    since: new Date(Date.now() - filter.days * 86_400_000),
+    clause,
+    values: typeof filter.environmentId === "string" && filter.environmentId ? [filter.environmentId] : [],
+  };
+}
+
+/** The server's local calendar day, as the reports bucket days. */
+const localDay = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+/** Cases with flaky results in the window, highest rate first (flaky / finished results), ties by case key. */
+export function flakyRates(db: Db, projectId: string, filter: FlakyFilter): FlakyRate[] {
+  getProject(db, projectId);
+  const { since, clause, values } = flakyWindow(filter);
+  const rows = db
+    .prepare(
+      `SELECT r.case_id, SUM(r.status = 'passed' AND r.flaky = 1) AS flaky, COUNT(*) AS results FROM runs u JOIN results r ON r.run_id = u.id
+        WHERE u.project_id = ? AND u.created_at >= ? AND u.status IN ('passed', 'failed') AND r.status IN ('passed', 'failed')${clause}
+        GROUP BY r.case_id`,
+    )
+    .all(projectId, since.toISOString(), ...values) as Array<{ case_id: string; flaky: number; results: number }>;
+  const folded = new Map<string, { flaky: number; results: number }>();
+  for (const row of rows) {
+    const key = baseKey(row.case_id);
+    const sum = folded.get(key) ?? { flaky: 0, results: 0 };
+    sum.flaky += row.flaky;
+    sum.results += row.results;
+    folded.set(key, sum);
+  }
+  return [...folded]
+    .filter(([, sum]) => sum.flaky > 0)
+    .map(([caseKey, sum]) => ({ caseKey, flaky: sum.flaky, results: sum.results, rate: sum.flaky / sum.results }))
+    .sort((a, b) => b.flaky * a.results - a.flaky * b.results || a.caseKey.localeCompare(b.caseKey));
+}
+
+/** One case's flaky rate per server-local day, oldest first; a day without a finished result has no point. */
+export function flakyTrend(db: Db, projectId: string, caseKey: string, filter: FlakyFilter): { from: string; to: string; points: FlakyPoint[] } {
+  getProject(db, projectId);
+  const { since, clause, values } = flakyWindow(filter);
+  // Every id equal to the key or starting with key + "-" sorts in this range: no pattern is built from user text.
+  const rows = db
+    .prepare(
+      `SELECT r.case_id, (r.status = 'passed' AND r.flaky = 1) AS flaky, u.created_at FROM results r CROSS JOIN runs u ON u.id = r.run_id
+        WHERE r.case_id >= ? AND r.case_id < ? AND length(r.case_id) IN (?, ?) AND u.project_id = ? AND u.created_at >= ? AND u.status IN ('passed', 'failed')
+          AND r.status IN ('passed', 'failed')${clause}`,
+    )
+    // length: the key itself or key + "-XXXXXX" (baseKey's 7 characters), so a short key does not read every "TC-*" id.
+    .all(caseKey, caseKey + ".", [...caseKey].length, [...caseKey].length + 7, projectId, since.toISOString(), ...values) as Array<{ case_id: string; flaky: number; created_at: string }>;
+  const days = new Map<string, { flaky: number; results: number }>();
+  for (const row of rows) {
+    if (baseKey(row.case_id) !== caseKey) continue;
+    const day = localDay(new Date(row.created_at));
+    const sum = days.get(day) ?? { flaky: 0, results: 0 };
+    sum.flaky += row.flaky;
+    sum.results++;
+    days.set(day, sum);
+  }
+  const points = [...days]
+    .map(([day, sum]) => ({ day, flaky: sum.flaky, results: sum.results, rate: sum.flaky / sum.results }))
+    .sort((a, b) => a.day.localeCompare(b.day));
+  return { from: localDay(since), to: localDay(new Date()), points };
 }
 
 export const isFlaky = (entry: CatalogEntry) => entry.flips >= 2 || entry.history.slice(0, 10).some((item) => item.status === "flaky");

@@ -193,6 +193,9 @@ const EXPECTED: Record<string, string> = {
   "GET runs/RUN/results/1/bundle": "view-internal",
   // TB-059c (ADR 0064): accepting a visual baseline answers evidence bytes and records a decision, so it needs suites.manage.
   "POST runs/RUN/baselines": "suites.manage",
+  // TB-083a AC20-22: the flaky rate reads are for every member, external accounts included; the generic project-read rule answers them.
+  "GET projects/:id/flaky-rates": "view",
+  "GET projects/:id/flaky-trend": "view",
 };
 
 // A need that every permission must meet is `{ all: [...] }`; a list stays any-of.

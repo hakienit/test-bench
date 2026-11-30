@@ -116,6 +116,8 @@ export const HELP_TEXTS = {
   "plan.exitCriteria": "The release gate rules this plan is judged by. Pin a version to keep its limits fixed, or follow the project's current rules.",
   "plan.decision": "The release go or no-go for this plan, recorded once on a frozen plan with the gate of each suite and the cycle counts of that moment. It cannot be changed; a revision starts again.",
   "plan.decision.reason": "Why you decide this way, in your own words. It stays with the decision and prints in the release readiness report. Do not paste secrets.",
+  "cases.flakyRate": "Share of finished results that passed only after a retry. The list shows one rate for 30 days, the case detail one per day. Flips between runs are not counted, so a case can show None. Days follow the server's clock.",
+  "cases.flakyEnvironment": "Counts only the results of runs made on one environment, so Staging and Production are never mixed. All environments counts every run.",
   "cases.agentBrief": "Copies a plain-text summary of the cases shown, to paste into a chat with an AI assistant or a message to a colleague.",
   "manual.assign": "Pick a project member who may run manual tests. Their name shows on each case you assign, and they can filter the list to their own cases.",
   "case.review": "Automatic checks of how well this case is written. They read the case and never change it. A flag is a hint to look again; it lowers the score like an unmet check, and a person decides.",

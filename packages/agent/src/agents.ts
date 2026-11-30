@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { safeEnvironment } from "@test-bench/core";
+import { contained, containmentAvailable, safeEnvironment } from "@test-bench/core";
 import type { Capability, Provider } from "./providers.ts";
 
 export interface AgentRequest {
@@ -119,10 +119,16 @@ export async function runAgent(request: AgentRequest): Promise<AgentResult> {
     const cwd = capability === "write" ? request.cwd : join(scratch, "empty");
     if (!cwd) throw new AgentError("worktree-required");
     if (capability === "text") await mkdir(cwd);
-    const env = { ...safeEnvironment(process.env), TEST_BENCH_AGENT_CAPABILITY: capability };
     if (request.signal.aborted) throw new AgentError("agent-cancelled");
+    // A write agent's leftover process could edit the worktree or run on: never start one that cannot be contained.
+    // Script agents exist only behind --insecure-agent-scripts (tests and demos, no isolation promised), so they are exempt.
+    const contain = capability === "write" && request.provider.agent !== "script";
+    if (contain && !(await containmentAvailable())) throw new AgentError("containment-unavailable");
+    const argv = [...command, ...agentArgs(request, files, capability)];
+    const run = contain ? contained(argv) : { argv, env: {} };
+    const env = { ...safeEnvironment(process.env), TEST_BENCH_AGENT_CAPABILITY: capability, ...run.env };
     const stdout = await new Promise<string>((resolve, reject) => {
-      const child = spawn(command[0]!, [...command.slice(1), ...agentArgs(request, files, capability)], {
+      const child = spawn(run.argv[0]!, run.argv.slice(1), {
         cwd,
         env,
         shell: false,
@@ -167,7 +173,11 @@ export async function runAgent(request: AgentRequest): Promise<AgentResult> {
       child.once("close", (code) => {
         finish(code);
         // A background process the agent left (same process group) could edit the worktree after review.
-        // shortcut: Windows has no group to reach once the agent exited; a Job Object would, if Node offered one.
+        // shortcut: on Windows write agents are refused (containment-unavailable), except script agents, and nothing
+        // reaches a text or script agent's leftover process once it exited. A PowerShell Job Object helper ends ordinary descendants, but a process that
+        // reaches the job through a parent's handle escapes it, and so does one started through WMI or Task Scheduler.
+        // Revisit with a signed native helper. POSIX: a process in its own session escapes the group; the probe refuses
+        // such providers.
         killTree(child);
       });
       child.stdin.end(request.prompt);

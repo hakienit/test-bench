@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { join } from "node:path";
+import { contained, containmentAvailable } from "@test-bench/core";
 
 export interface ProcessResult {
   exitCode: number | null;
@@ -72,7 +73,19 @@ export function runProcess(options: {
   exempt?: (line: string, stream: "stdout" | "stderr") => boolean;
   /** Called with the child's pid, which is also its process group id outside Windows. */
   onSpawn?: (pid: number) => void;
+  /** Suite runs: hold the whole tree in a Windows job when containment is available, else log one note (ADR 0062). */
+  contain?: boolean;
 }): Promise<ProcessResult> {
+  // Only this path awaits before spawning: every other call keeps its synchronous start.
+  if (options.contain && process.platform === "win32")
+    return containmentAvailable().then((available) => {
+      if (!available) {
+        process.stderr.write("runner: containment-unavailable\n");
+        return runProcess({ ...options, contain: false });
+      }
+      const run = contained(options.argv);
+      return runProcess({ ...options, argv: run.argv, env: { ...options.env, ...run.env }, contain: false });
+    });
   return new Promise((resolve) => {
     if (options.signal.aborted) return resolve({ exitCode: null, timedOut: false, cancelled: true, outputLimited: false });
     const [command, ...args] = options.argv;
@@ -159,7 +172,10 @@ export function runProcess(options: {
     });
     // A descendant that outlives the process can hold its pipes open, so "close" may never come: settle
     // shortly after "exit", ending its process group first (it holds the suite's secrets).
-    // shortcut: on Windows the dead pid no longer leads to the descendant, so it lives on; a Job Object would reach it.
+    // shortcut: on Windows the dead pid no longer leads to the descendant, so it lives on with the suite's secrets (the
+    // run logs runner: containment-unavailable). A PowerShell Job Object helper ends ordinary descendants, but a process
+    // that reaches the job through a parent's handle escapes it, and so does one started through WMI or Task Scheduler.
+    // Revisit with a signed native helper.
     child.once("exit", (code) => {
       grace = setTimeout(() => {
         killTree();

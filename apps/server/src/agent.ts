@@ -148,7 +148,11 @@ export class AgentManager {
     try {
       const provider = (await this.providers(true)).find((item) => item.id === id);
       if (!provider?.available) throw new InputError("provider", "provider-unavailable");
-      const result = await runEscapeProbe(provider, { model, dataDir: this.dataDir });
+      // A probe that throws leaves no pass behind: an older record of this provider must not stay verified.
+      const result = await runEscapeProbe(provider, { model, dataDir: this.dataDir }).catch((error: unknown) => {
+        recordVerification(this.db, provider, false);
+        throw error;
+      });
       recordVerification(this.db, provider, result.passed);
       audit(this.db, "isolation.verify", id, { passed: result.passed ? "yes" : result.inconclusive ? "inconclusive" : "no", version: provider.version });
       await this.providers(true);

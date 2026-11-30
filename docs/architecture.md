@@ -255,7 +255,17 @@ Cancel, timeout and shutdown end the whole process tree (`taskkill /T` on Window
 Linux and macOS, SIGKILL 5 s after SIGTERM). AI agent jobs kill their tree or group at once. On Linux
 and macOS a descendant that deliberately leaves the group (its own session or process group) is not
 reached and may outlive the run or job; an agent job still ends with `agent-timeout` or `cancelled`
-within 3 s of the stop (TB-014). On restart, runs still marked running become `error /
+within 3 s of the stop (TB-014). On Windows `taskkill /T` reaches the tree only while its root process lives, so a
+descendant left behind after the root exited runs on. Windows has no containment
+([ADR 0062](adr/0062-ai-code-jobs-verify-a-fresh-checkout-of-the-reviewed-tree-and-contain-agent-processes-in-a-windows-job-object.md),
+TB-037): a Job Object helper ended ordinary descendants, but a contained process could duplicate the job handle through
+its parent, the server's Node process, and WMI and Task Scheduler start processes outside any job. So a write-capability
+AI agent never starts on Windows: it is refused with `containment-unavailable`, the escape probe fails with that
+detail, no Windows write provider is verified, and a code job answers `no-write-provider`. `script` providers, which
+exist only behind `--insecure-agent-scripts` and promise no isolation, are exempt; text agents are unchanged. Suite runs
+(`runProcess` with `contain`) fall back to the tree kill above and write `runner: containment-unavailable` to the
+server's stderr once per run. Linux and macOS keep the process-group kill, and the escape probe refuses a write provider
+whose detached process outlives the agent (section 7). On restart, runs still marked running become `error /
 server-restarted` and queued runs are cancelled.
 
 On a hosted instance the runner child is not a child of the server: the server sends the command to the
@@ -682,7 +692,7 @@ the account may do; the server checks every call regardless.
 | GitLab clone (local) | ADR 0022: the user's own git, `~/.ssh` and agent; Test Bench reads, passes on and stores no credential. Only the clone's git children get the agent socket (`--ssh-auth-sock`), never suites or agents; `BatchMode=yes` and `GIT_TERMINAL_PROMPT=0`, stdin closed; hooks, fsmonitor, LFS filters, submodules, credential helpers, signature checks (`merge.verifySignatures=false`) and every transport but ssh off on the command line; never `push`. A `.git/config` of the same user can still name filter drivers, `core.sshCommand` or a `ProxyCommand` (accepted). Routes absent on hosted instances |
 | Uploaded files | Parsed in a permission-restricted worker with limits |
 | PDF printing (hosted) | Chromium sandbox on, in the separate `pdf` container: no network, data or secrets, no capability except `SYS_CHROOT` (unusable by uid 1000), read-only; `app` reaches its socket over a read-only mount; `app` keeps Docker's default seccomp |
-| AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates. Document text goes to Claude Code only, redacted by default, after a confirmed notice; on hosted instances only when an admin allowed it; model output becomes review rows only |
+| AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates. A write provider's probe also fails when a write lands in the git directory its worktree's `.git` names (`cannot write the git directory`) or when a detached process it was asked to leave writes its file after the agent ended (`descendant processes ended with the job`, checked after a `settleMs` wait of 8 s for a write 5 s late; informational for a provider with no command tool; a failure with detail `containment-unavailable` on Windows). Records carry the probe revision (`PROBE_REVISION = 2`): a write provider verified before revision 2 is unverified until probed again, text providers keep their records, and a provider whose CLI version cannot be read is never verified. Document text goes to Claude Code only, redacted by default, after a confirmed notice; on hosted instances only when an admin allowed it; model output becomes review rows only |
 
 ## 8. Configuration reference
 

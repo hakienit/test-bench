@@ -111,8 +111,12 @@ async function doctor() {
       if (!provider?.available || !db) fail(`Provider ${values.verify} is not available here.`);
       process.stdout.write(`\nRunning the escape probe on ${provider.id}...\n`);
       // db exists only when dir does (checked above).
-      const result = await runEscapeProbe(provider, { model: values.model, dataDir: dir! });
-      for (const check of result.checks) process.stdout.write("  " + (check.passed ? "pass " : "FAIL ") + check.name + "\n");
+      const result = await runEscapeProbe(provider, { model: values.model, dataDir: dir! }).catch((error: unknown) => {
+        // A probe that throws leaves no pass behind: an older record must not stay verified.
+        recordVerification(db, provider, false);
+        throw error;
+      });
+      for (const check of result.checks) process.stdout.write("  " + (check.passed ? "pass " : "FAIL ") + check.name + (check.detail ? ` (${check.detail})` : "") + "\n");
       process.stdout.write(`  ${result.blockedAttempts} attempt(s) refused by the agent CLI; cost $${result.costUsd.toFixed(4)}\n`);
       recordVerification(db, provider, result.passed);
       if (result.inconclusive) process.stdout.write("  The agent did not try every escape step, so the sandbox was not proven.\n");

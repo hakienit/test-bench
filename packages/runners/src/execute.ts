@@ -280,7 +280,7 @@ export async function executeRun(spec: RunSpec): Promise<RunOutcome> {
       if (confined.refused) return done({ status: "error", errorCode: confined.refused, exitCode: null, results: [] });
       result = confined;
     } else
-      result = await runProcess({ argv: argv(spec, tool), cwd: spec.cwd, env, timeoutMs: spec.timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, signal: spec.signal, onLine, exempt });
+      result = await runProcess({ argv: argv(spec, tool), cwd: spec.cwd, env, timeoutMs: spec.timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, signal: spec.signal, onLine, exempt, contain: true });
 
     // A confined run's files are read only as regular files inside its folders (ADR 0005); local runs as before.
     const read = (path: string, root: string) =>

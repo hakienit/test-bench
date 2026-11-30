@@ -17,7 +17,7 @@ import {
   Switch,
   TextField,
 } from "@test-bench/ui";
-import { ApiError, errorMessage, runsApi } from "../api";
+import { ApiError, errorMessage, MESSAGES, runsApi } from "../api";
 import { agentApi, CODE_JOBS_OFF, type JobStatus, type Scenario, SCENARIOS } from "../api-agent";
 import { testApi } from "../api-testing";
 import { ConfirmDialog, list, LoadState, NoProject } from "../components";
@@ -459,6 +459,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
                         {result.checks.map((check) => (
                           <li key={check.name}>
                             {check.name}: {check.informational ? (check.passed ? "Shown only" : "Failed (shown only)") : check.passed ? "Passed" : "Failed"}
+                            {check.detail && ` — ${Object.hasOwn(MESSAGES, check.detail) ? MESSAGES[check.detail] : check.detail}`}
                           </li>
                         ))}
                         <li>Cost: {result.costUsd.toFixed(4)} USD</li>

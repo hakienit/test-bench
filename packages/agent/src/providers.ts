@@ -86,6 +86,8 @@ const CANDIDATES: Candidate[] = [
 ];
 
 const metaKey = (id: string) => "isolation." + id;
+/** Revision of the escape probe; a write provider verified by an older one is unverified until probed again. */
+export const PROBE_REVISION = 2;
 
 export async function detectProviders(db: Db | null, path = process.env.PATH ?? ""): Promise<Provider[]> {
   const commands = new Map<string, string[] | null>();
@@ -98,7 +100,8 @@ export async function detectProviders(db: Db | null, path = process.env.PATH ?? 
   return CANDIDATES.map((candidate) => {
     const command = candidate.platforms.includes(process.platform) ? (commands.get(candidate.agent) ?? null) : null;
     const version = command ? (versions.get(candidate.agent) ?? null) : null;
-    const record = db ? getMeta(db, metaKey(candidate.id)) : undefined;
+    const raw = db ? getMeta(db, metaKey(candidate.id)) : undefined;
+    const record: { version?: unknown; probe?: unknown; at?: unknown } | null = raw ? JSON.parse(raw) : null;
     return {
       id: candidate.id,
       label: candidate.label,
@@ -107,7 +110,14 @@ export async function detectProviders(db: Db | null, path = process.env.PATH ?? 
       isolation: candidate.isolation,
       available: Boolean(command),
       version,
-      verified: Boolean(command && record && JSON.parse(record).version === version),
+      // A CLI whose version could not be read matches nothing: a failure record also carries version null.
+      // Text providers keep older records: their jobs have no worktree, and the probe's new steps are write-only.
+      verified: Boolean(
+        command &&
+          typeof version === "string" &&
+          record?.version === version &&
+          (candidate.capability === "text" || (record.probe === PROBE_REVISION && typeof record.at === "string")),
+      ),
       detail: candidate.platforms.includes(process.platform) ? candidate.detail : "Not supported on " + process.platform + ".",
       command,
     };
@@ -115,8 +125,9 @@ export async function detectProviders(db: Db | null, path = process.env.PATH ?? 
 }
 
 export function recordVerification(db: Db, provider: Provider, passed: boolean) {
-  if (passed) setMeta(db, metaKey(provider.id), JSON.stringify({ version: provider.version, at: new Date().toISOString() }));
-  else setMeta(db, metaKey(provider.id), JSON.stringify({ version: null, failedAt: new Date().toISOString() }));
+  // A pass without a readable CLI version would match nothing later; store it as a failure.
+  if (passed && typeof provider.version === "string") setMeta(db, metaKey(provider.id), JSON.stringify({ version: provider.version, probe: PROBE_REVISION, at: new Date().toISOString() }));
+  else setMeta(db, metaKey(provider.id), JSON.stringify({ version: null, probe: PROBE_REVISION, failedAt: new Date().toISOString() }));
 }
 
 /**

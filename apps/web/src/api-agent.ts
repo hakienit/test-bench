@@ -221,7 +221,7 @@ export interface Remote {
 export const agentApi = {
   providers: () => request<Provider[]>("GET", "/agent/providers"),
   verify: (id: string, model?: string) =>
-    request<{ passed: boolean; inconclusive?: boolean; checks: Array<{ name: string; passed: boolean; informational?: boolean }>; costUsd: number }>("POST", `/agent/providers/${id}/verify`, { model }),
+    request<{ passed: boolean; inconclusive?: boolean; checks: Array<{ name: string; passed: boolean; informational?: boolean; detail?: string }>; costUsd: number }>("POST", `/agent/providers/${id}/verify`, { model }),
   settings: () => request<AgentSettings>("GET", "/agent/settings"),
   setSettings: (input: Partial<AgentSettings>) => request<AgentSettings>("PUT", "/agent/settings", input),
   jobs: (projectId: string) => request<Job[]>("GET", `/projects/${projectId}/jobs`),
@@ -317,4 +317,6 @@ Object.assign(MESSAGES, {
   "no-such-hunk": "That hunk is no longer in the change; reload the diff.",
   "revert-failed": "The hunk could not be taken out cleanly; reload the diff and try again.",
   "verify-running": "The verification run is still using the worktree. Wait until it finishes.",
+  "containment-unavailable":
+    "Test Bench cannot yet hold an agent's processes inside a job object on Windows, so code jobs are refused on this computer. Text jobs still work.",
 });

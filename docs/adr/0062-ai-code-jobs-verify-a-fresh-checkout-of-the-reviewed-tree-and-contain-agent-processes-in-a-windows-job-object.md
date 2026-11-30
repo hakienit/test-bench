@@ -81,6 +81,31 @@ is added. The Windows statements below are to be confirmed by the spike that sta
   verify folders, and they hold output written with suite secrets. Delete `<data>/worktrees/*-verify-*` by hand after a
   rollback.
 
+## Amendment (2026-11-28, TB-037): Windows containment is not available
+The spike that starts TB-037c ended NO-GO. The Windows fallback of Decision 3 is therefore the permanent behaviour, for a
+reason Decision 3 did not name: the helper does hold detached children, but the job handle is reachable.
+- **Evidence.** A PowerShell helper with a kill-on-close, no-breakaway Job Object ended every descendant tried, on
+  normal exit and on a hard kill, and refused breakaway. Arguments (empty ones included), stdin, stdout, stderr and exit
+  codes passed through exactly, and a warm start took about 0.4 s. But the target, which holds no job handle itself, can
+  open its parent Node process with default access rights, duplicate that process's handle to the helper, and through it
+  the job handle. It can then allow breakaway, or keep the job alive after the helper is killed. Restricting access to
+  the helper alone closes one hop only. WMI and Task Scheduler escape the job, as expected.
+- **Decision.** No helper ships. `containmentAvailable()` returns false on Windows without starting anything, and
+  `contained()` returns its argv unchanged.
+  - Windows write agents are refused with `containment-unavailable`. The probe step "descendant processes ended with the
+    job" fails with that detail, so no Windows write provider is verified, and a code job start answers
+    `no-write-provider`.
+  - Suite runs keep the tree kill and log `runner: containment-unavailable` once per run.
+  - Text agents, POSIX and the rest of this ADR are unchanged.
+- **Script agents.** `script` providers exist only behind `--insecure-agent-scripts` (tests and demos, no isolation
+  promised). They are exempt from the refusal.
+- **No longer true above.** There is no helper and no one-time check. Windows agents and suite runs start no later than
+  before. Every Windows machine is affected, not only those that block Add-Type. A Windows suite run's descendant still
+  outlives a root process that has exited, as before TB-037.
+- **What would reopen it**, as a new ADR after the same spike, the handle path above included. Both options are untested:
+  - a signed native helper that runs under another user, so the target cannot open the process holding the job;
+  - a job with a restrictive security descriptor, a reduced-access handle and an explicit terminate on normal exit.
+
 ## Alternatives
 - libuv's own job object: per the libuv source it holds only direct, non-detached children with silent breakaway,
   one job per server (to confirm in the spike). At best it covers the server's own death.

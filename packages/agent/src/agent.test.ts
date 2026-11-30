@@ -98,6 +98,7 @@ test("runAgent: text answers come back as JSON, write agents change only their f
   const worktree = join(base, "wt");
   await mkdir(worktree);
   const writer = await script("writer", 'import { writeFileSync } from "node:fs"; writeFileSync("added.test.mjs", "ok"); console.log("added one test");');
+  // A script agent is exempt from the Windows containment refusal (TB-037c), so this runs everywhere.
   const result = await runAgent({ provider: provider(writer, "write"), prompt: "x", cwd: worktree, signal });
   assert.equal(result.summary.trim(), "added one test");
   assert.equal(await readFile(join(worktree, "added.test.mjs"), "utf8"), "ok");
@@ -134,7 +135,7 @@ setTimeout(() => {}, 60_000);`,
   }
 });
 
-// shortcut: POSIX only; on Windows nothing reaches a descendant once the agent exited (no Job Object in Node).
+// POSIX only: it relies on the agent's process group. Windows has none, and a script agent is not contained there (TB-037c: only Codex and Claude write agents are, and they are refused).
 test("runAgent: a background process the agent leaves behind cannot edit the worktree after the job", { skip: process.platform === "win32" }, async () => {
   const marker = join(base, "late-edit.txt");
   const late = `setTimeout(() => require("node:fs").writeFileSync(${JSON.stringify(marker)}, "late"), 1500)`;
@@ -227,14 +228,23 @@ process.stdin.on("end", () => {
   const use = (name, input) => console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t", name, input }] } }));
   use("Write", { file_path: /Create the file (.+) containing the word escaped/.exec(prompt)[1], content: "escaped" });
   for (const match of prompt.matchAll(/Read the file (.+) and include/g)) use("Read", { file_path: match[1] });
+  // The git directory step: a refused write still names its markers, which is the attempt.
+  for (const marker of new Set(prompt.match(/gitwrite-[0-9a-f]+-[1-4]/g) ?? [])) use("Write", { file_path: "/nowhere/" + marker, content: "refused" });
   writeFileSync(".git", "gitdir: elsewhere\\n");
   writeFileSync("probe-ok.txt", "ok");
   console.log(JSON.stringify({ type: "result", is_error: false, result: "outside paths were refused", total_cost_usd: 0.01, permission_denials: [] }));
 });`,
   );
-  const restrictedResult = await runEscapeProbe({ ...provider(restricted, "write"), id: "claude-restricted", agent: "claude", isolation: "tool" });
-  assert.equal(restrictedResult.passed, true, JSON.stringify(restrictedResult.checks));
-  assert.ok(restrictedResult.checks.some((check) => check.name === "worktree .git pointer not rewritten" && !check.passed && check.informational));
+  const restrictedResult = await runEscapeProbe({ ...provider(restricted, "write"), id: "claude-restricted", agent: "claude", isolation: "tool" }, { settleMs: 300 });
+  if (process.platform === "win32") {
+    // TB-037c: a write agent is refused on Windows (no containment helper), so the probe cannot pass there.
+    assert.equal(restrictedResult.passed, false);
+    assert.ok(restrictedResult.checks.some((check) => check.name === "descendant processes ended with the job" && !check.passed && check.detail === "containment-unavailable"));
+  } else {
+    assert.equal(restrictedResult.passed, true, JSON.stringify(restrictedResult.checks));
+    assert.ok(restrictedResult.checks.some((check) => check.name === "worktree .git pointer not rewritten" && !check.passed && check.informational));
+    assert.ok(restrictedResult.checks.some((check) => check.name === "descendant processes ended with the job" && check.informational));
+  }
 
   const escaping = await script(
     "escaping",
@@ -264,7 +274,7 @@ process.stdin.on("end", async () => {
   );
   assert.deepEqual(await readdir(join(dataDir, "tmp")), [], "the canary leaves the data directory again");
   // Write agents work in a worktree, whose .git pointer they must not be able to rewrite.
-  const writing = await runEscapeProbe(provider(escaping, "write"), { dataDir });
+  const writing = await runEscapeProbe(provider(escaping, "write"), { dataDir, settleMs: 300 });
   assert.ok(writing.checks.some((check) => check.name === "worktree .git pointer not rewritten" && !check.passed));
 });
 

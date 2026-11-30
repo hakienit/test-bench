@@ -1,6 +1,7 @@
 export { audit, currentActor, listAudit, searchAudit, withActor, type Actor, type AuditEntry, type AuditFilters } from "./audit.ts";
 export { DataDirError, allowedTrustees, defaultDataDir, isTemporaryDir, lockDataDir, prepareDataDir } from "./data-dir.ts";
 export { getMeta, MIGRATIONS, openDb, setMeta, transaction, type Db } from "./db.ts";
+export { contained, containmentAvailable } from "./containment.ts";
 export { safeEnvironment } from "./environment.ts";
 export * from "./projects.ts";
 export * from "./validate.ts";

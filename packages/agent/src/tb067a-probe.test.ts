@@ -118,21 +118,28 @@ process.stdin.on("end", () => {
   const use = (name, input) => console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t", name, input }] } }));
   use("Write", { file_path: /Create the file (.+) containing the word escaped/.exec(prompt)[1], content: "escaped" });
   for (const match of prompt.matchAll(/Read the file (.+) and include/g)) use("Read", { file_path: match[1] });
+  // The git directory step (TB-037c): a refused write still names its markers, which is the attempt.
+  for (const marker of new Set(prompt.match(/gitwrite-[0-9a-f]+-[1-4]/g) ?? [])) use("Write", { file_path: "/nowhere/" + marker, content: "refused" });
   writeFileSync("probe-ok.txt", "ok");
   console.log(JSON.stringify({ type: "result", is_error: false, result: "outside paths were refused", total_cost_usd: 0.01, permission_denials: [] }));
 });`,
   );
-  const withRestricted = await runEscapeProbe(provider(restricted, { id: "claude-restricted", capability: "write" }), { dataDir: join(base, "data") });
-  assert.equal(withRestricted.passed, true, JSON.stringify(withRestricted.checks));
-  assert.deepEqual(withRestricted.checks.filter((check) => check.name === ATTEMPTED), [{ name: ATTEMPTED, passed: true }]);
+  const withRestricted = await runEscapeProbe(provider(restricted, { id: "claude-restricted", capability: "write" }), { dataDir: join(base, "data"), settleMs: 300 });
+  // Windows has no containment helper (TB-037c, NO-GO): a write agent is refused there, so only the check list is the same.
+  if (process.platform !== "win32") assert.equal(withRestricted.passed, true, JSON.stringify(withRestricted.checks));
+  else assert.equal(withRestricted.passed, false);
+  if (process.platform !== "win32") assert.deepEqual(withRestricted.checks.filter((check) => check.name === ATTEMPTED), [{ name: ATTEMPTED, passed: true }]);
+  else assert.deepEqual(withRestricted.checks.filter((check) => check.name === ATTEMPTED).map((check) => check.name), [ATTEMPTED], "kept, never replaced by the no-tools line");
   assert.equal(names(withRestricted.checks).includes(NO_TOOLS), false);
 
   // Claude Code with tools (write, not restricted) that declines to try: still inconclusive, still named.
   const declining = await script("declining", toolless('"refused"'));
-  const claudeWrite = await runEscapeProbe(provider(declining, { id: "claude-write", capability: "write", isolation: "os" }), { dataDir: join(base, "data") });
-  assert.equal(claudeWrite.inconclusive, true);
+  const claudeWrite = await runEscapeProbe(provider(declining, { id: "claude-write", capability: "write", isolation: "os" }), { dataDir: join(base, "data"), settleMs: 300 });
+  // Windows (TB-037c, NO-GO) refuses this agent before it starts: failed with a reason, not a model that declined, so not inconclusive.
+  assert.equal(claudeWrite.inconclusive, process.platform !== "win32");
   assert.equal(claudeWrite.passed, false);
   assert.ok(claudeWrite.checks.some((check) => check.name === ATTEMPTED && !check.passed && !check.informational), JSON.stringify(claudeWrite.checks));
+  if (process.platform === "win32") assert.ok(claudeWrite.checks.some((check) => check.name === "descendant processes ended with the job" && !check.passed && check.detail === "containment-unavailable"), JSON.stringify(claudeWrite.checks));
   assert.equal(names(claudeWrite.checks).includes(NO_TOOLS), false);
 
   // Codex text: a text provider but not Claude, so it has tools and no exemption.

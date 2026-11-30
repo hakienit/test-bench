@@ -22,7 +22,7 @@ export {
   unlinkModules,
   worktreeDiff,
 } from "./git.ts";
-export { type AgentName, type Capability, chooseProvider, detectProviders, type Provider, recordVerification } from "./providers.ts";
+export { type AgentName, type Capability, chooseProvider, detectProviders, PROBE_REVISION, type Provider, recordVerification } from "./providers.ts";
 export * from "./scenarios.ts";
 export * from "./commit-policy.ts";
 export { credentialLike, instructionLike, quoteFound, REDACTION_KINDS, type RedactionKind, redactor, secretLike } from "./text-guard.ts";

@@ -365,7 +365,7 @@ missing folder. A failed update keeps the last good commit: runs start on it and
 | Sign-in says the name or password is wrong for a valid account | The account may be disabled or past its end date (external), which look the same on purpose; check Settings → Users |
 | `Account locked` | Five wrong passwords; wait 15 minutes or reset the password |
 | A user sees `forbidden` or does not see a project | Their role in that project lacks the permission, or they are no member; external accounts only view |
-| CI ingest (`/api/v1/ingest` or `/api/v1/ingest/load`) gets `401` | The upload token is wrong or was deleted; ingest needs no account. A request without a well-formed `tbi_` + 32 character token (`[A-Za-z0-9_-]`) gets the app's `403` `{"error":"same-origin-required"}` instead: that is the app, fix the token, do not touch any proxy rule. Behind Cloudflare Access an Access login page, a redirect or an Access `403` HTML page (not that JSON) means the path has no bypass rule; test with a well-formed dummy token, expect `401` `token-invalid` (section 8 step 5 of the Mac setup) |
+| CI ingest (`/api/v1/ingest` or `/api/v1/ingest/load`) gets `401` | The upload token is missing, wrong or was deleted; ingest needs no account. A request with no `Authorization` header, or with a token that is not `tbi_` + 32 characters (`[A-Za-z0-9_-]`), gets the same `401` from the app: fix the token in the CI job, do not touch any proxy rule. A `403` `{"error":"same-origin-required"}` is different: the app refused a foreign `Origin` header (CI clients send none), not a token problem. Behind Cloudflare Access an Access login page, a redirect or an Access `403` HTML page (not that JSON) means the path has no bypass rule; test with no token or a well-formed dummy token, expect `401` `token-invalid` (section 8 step 5 of the Mac setup) |
 | Smoke job ends with `SMOKE FAILED: <check>` | `healthz`: the app or Caddy is down; read `deploy.sh` output and `logs app`. `page` or `asset`: the web build is missing from the image or the proxy does not serve it. `auth`: the sign-in gate is open (`/api/v1/projects` answered without a login), treat as an incident. Lines above it show `<check> <status or error code>` per attempt |
 | Deploy job ends with `DEPLOY_IMAGE is missing or invalid` | The job has no digest from `build-image` of its pipeline: an expired artifact (90 days), a failed `build-image` or a wrong `ACR_LOGIN_SERVER`. A pipeline from before ADR 0004 never shows this: a retry runs its stored job, which deploys by tag. Nothing was deployed. Retry `build-image`, run a newer pipeline, or roll back on the VM by digest (section 2) |
 | Deploy job ends with `DEPLOY CHECK FAILED: <reason>` | The last line of the script's stdout section was not exactly `DEPLOY OK <DEPLOY_IMAGE>`. Read the job log above it: a `DEPLOY FAILED` line (row above), an empty output (`az` failed: login, VM name, VM stopped) or a changed `az vm run-command` output format (no `[stdout]` section). The deploy may have half run; check `ps` on the VM |
@@ -883,8 +883,9 @@ done
 ```
 
 Each must answer the app's `401` with `{"error":"token-invalid"}`: the bypass works and the token is unknown.
-Without a well-formed `tbi_` token the app itself answers `403` `{"error":"same-origin-required"}`; that JSON
-body is the app, not Access, and is no reason to widen a bypass. An Access login page, a redirect or an Access
+With no `Authorization` header the app answers the same `401` `token-invalid`, so a probe without a token checks
+the same thing. A `403` `{"error":"same-origin-required"}` JSON body means the app refused a foreign `Origin` (curl
+sends none); it is the app, not Access, and is no reason to widen a bypass. An Access login page, a redirect or an Access
 `403` page (HTML, not that JSON) means the path has no bypass rule yet. Also
 `curl -s -o /dev/null -w '%{http_code}\n' "https://$host/api/v1/projects"` must still not answer `200`. Not verified.
 

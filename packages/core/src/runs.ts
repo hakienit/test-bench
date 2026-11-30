@@ -290,6 +290,71 @@ export function saveResults(db: Db, id: string, results: NewResult[]) {
   });
 }
 
+/**
+ * Merges a later CI shard upload into a keyed run in place (TB-083, ADR 0067); the caller holds the transaction. A result
+ * is the same case when case id, title and file match, without the positional CTRF fallback id (it moves with the shard's
+ * order). The k-th incoming result of a case replaces the k-th stored one at its `seq`; extra ones are appended; nothing is
+ * deleted. The later result is flaky when it says so, or when it passed and the earlier one failed or was flaky; such a row
+ * keeps the earlier failure's error code and message unless the later result brings its own, so triage still sees why it
+ * failed. A replaced row keeps its stored case id. Run counts move by the change of each written row.
+ *
+ * Cost follows the upload, not the run: only stored rows with an incoming title are read (index results_run_title).
+ */
+export function mergeResults(db: Db, runId: string, results: NewResult[]) {
+  const positional = /^CASE-\d{12}$/;
+  const identity = (caseId: string, title: string, file: string | null) => JSON.stringify([positional.test(caseId) ? "" : caseId, title, file ?? ""]);
+  type Stored = { seq: number; case_id: string; title: string; file: string | null; status: string; flaky: number; error_code: string | null; message: string | null };
+  const candidates = (
+    db
+      .prepare("SELECT seq, case_id, title, file, status, flaky, error_code, message FROM results WHERE run_id = ? AND title IN (SELECT value FROM json_each(?))")
+      .all(runId, JSON.stringify([...new Set(results.map((item) => item.title))])) as Stored[]
+  ).sort((a, b) => a.seq - b.seq);
+  const stored = new Map<string, Stored[]>();
+  for (const row of candidates) {
+    const key = identity(row.case_id, row.title, row.file);
+    const list = stored.get(key);
+    if (list) list.push(row);
+    else stored.set(key, [row]);
+  }
+  let next = ((db.prepare("SELECT MAX(seq) AS m FROM results WHERE run_id = ?").get(runId) as { m: number | null }).m ?? -1) + 1;
+  const update = db.prepare(
+    "UPDATE results SET case_id = ?, title = ?, file = ?, status = ?, duration_ms = ?, retries = ?, flaky = ?, error_code = ?, message = ?, case_key = ?, case_version = ?, steps = ? WHERE run_id = ? AND seq = ?",
+  );
+  const insert = db.prepare(
+    "INSERT INTO results (case_id, title, file, status, duration_ms, retries, flaky, error_code, message, case_key, case_version, steps, run_id, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  const delta = { total: 0, passed: 0, failed: 0, skipped: 0, flaky: 0 };
+  const count = (status: string, flaky: number, sign: 1 | -1) => {
+    delta[status as "passed" | "failed" | "skipped"] += sign;
+    delta.flaky += flaky * sign;
+  };
+  for (const item of results) {
+    const old = stored.get(identity(item.caseId, item.title, item.file))?.shift();
+    const turned = item.status === "passed" && (old?.status === "failed" || old?.flaky === 1);
+    const flaky = item.flaky || turned ? 1 : 0;
+    const seq = old ? old.seq : next++;
+    // A positional CTRF id is the shard's index, so an appended one would repeat an id of the run: it takes its own seq
+    // instead (free: positional ids of the run are at most their seq). A real id, or a JUnit hash above every seq, stays.
+    const caseId = old ? old.case_id : positional.test(item.caseId) && Number(item.caseId.slice(5)) < seq ? "CASE-" + String(seq).padStart(12, "0") : item.caseId;
+    (old ? update : insert).run(
+      caseId, item.title, item.file, item.status, item.durationMs, item.retries, flaky,
+      turned ? (item.errorCode ?? old!.error_code) : item.errorCode, turned ? (item.message ?? old!.message) : item.message,
+      item.caseKey ?? null, item.caseVersion ?? null, item.steps ? JSON.stringify(item.steps) : null, runId, seq,
+    );
+    if (old) count(old.status, old.flaky, -1);
+    else delta.total++;
+    count(item.status, flaky, 1);
+  }
+  db.prepare("UPDATE runs SET total = total + ?, passed = passed + ?, failed = failed + ?, skipped = skipped + ?, flaky = flaky + ? WHERE id = ?").run(
+    delta.total, delta.passed, delta.failed, delta.skipped, delta.flaky, runId,
+  );
+}
+
+/** The number of uploads merged into a keyed run (ADR 0067); null for a run uploaded without a run key, or not uploaded. */
+export function runUploads(db: Db, runId: string): number | null {
+  return (db.prepare("SELECT uploads FROM run_keys WHERE run_id = ?").get(runId) as { uploads: number } | undefined)?.uploads ?? null;
+}
+
 export function listResults(
   db: Db,
   id: string,

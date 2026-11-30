@@ -422,6 +422,8 @@ export interface Run {
   progress?: { completed: number; total: number | null; currentCaseId: string | null; passed: number; failed: number; flaky: number } | null;
   queuePosition?: number;
   code?: RunCode;
+  /** TB-083c: how many CI uploads made this run; null when it has no run key (older servers leave it out). */
+  uploads?: number | null;
 }
 
 export interface LiveStep {

@@ -109,8 +109,10 @@ flowchart TB
    `Sec-Fetch-Site` must be same-origin. This blocks DNS rebinding and cross-site requests.
 2. `GET /healthz`: answers `{"status":"ok"}` after one database query. No sign-in.
 3. `POST /api/v1/ingest` and `POST /api/v1/ingest/load` with `Authorization: Bearer tbi_…`: CI upload of
-   results or of a load-test summary, checked against hashed project tokens. Only these two paths with a well-formed
-   bearer skip the `Origin` check.
+   results or of a load-test summary, checked against hashed project tokens. These are the only POSTs that may come without an
+   `Origin` header; a present `Origin` must still be the instance's own (`403 same-origin-required`), and the `Host`
+   check applies as everywhere. A POST to either path without a bearer, or with a malformed one, reaches the handler
+   and answers `401 token-invalid` before anything is read or written (TB-083c).
 4. Sign-in. Local mode: the per-start session cookie. Hosted mode: `POST /api/v1/auth/login` opens a
    session; every other `/api` call needs it (`401 login-required` otherwise), and an account with a
    temporary password may only change it (`403 password-change-required`).
@@ -145,7 +147,7 @@ directories of repositories connected to GitLab, ADR 0007; never edited by hand)
 
 ### Schema
 
-The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 34 steps). Each step runs
+The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 35 steps). Each step runs
 under `BEGIN IMMEDIATE` and is skipped if another process already applied it. `projects`, `users` and
 `roles` carry a `workspace_id` (default `local`); every other table hangs off a project, so a later
 multi-workspace mode can partition data from there. A hosted instance serves one customer organisation, so the
@@ -154,7 +156,7 @@ column stays `local` and new tables do not add it ([ADR 0058](adr/0058-a-hosted-
 | Area | Tables |
 | ---- | ------ |
 | Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
-| Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE), `load_scenarios` (v33: one row per scenario of an imported load-test summary), `schedules` and `schedule_occurrences` (v34, local mode) |
+| Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE), `load_scenarios` (v33: one row per scenario of an imported load-test summary), `schedules` and `schedule_occurrences` (v34, local mode), `run_keys` (v35: one row per CI run key of a project) |
 | Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter; v26: `revision_of`), `plan_baselines` and `plan_baseline_items` (v26, append-only), `plan_decisions` (v27, append-only), `run_metrics` (v28: one row per Lighthouse run and URL), `cycles`, `cycle_items`, `defects`, `flows`, `flow_requirements` and `case_flow_links` (v30) |
 | Evidence | `artifacts` (v14: one row per file a run, a capture or a tester left, its path relative to the data directory; `runs.evidence` marks a run's files registered; v29: `sha256`; v32: `baseline_path`, `accepted_at`, `accepted_by`), `artifact_defects` (v29) |
 | AI | `agent_jobs`, `agent_events`, `case_proposals` (v21) |
@@ -221,7 +223,8 @@ changes.
 Migration 31 (TB-046, [ADR 0023](adr/0023-notifications-are-rows-written-by-core-at-each-end-in-local-mode.md))
 creates `notifications`, written in local mode only: one row per end of a run, a clone or update, an AI job, a
 shared-folder sync or the nights one scheduler check missed (TB-078b), with its kind, project (deleted with it), object type and id, the text, `created_at` and
-`read_at`, and no recipient (the computer is the user). A unique `event_key` makes a repeated end a no-op, and
+`read_at`, and no recipient (the computer is the user). A unique `event_key` makes a repeated end a no-op (a run
+merged from CI shards keys each notice by its upload count, see "Notifications (local mode)"), and
 `AUTOINCREMENT` ids never come back after a delete. Right after each insert, rows older than 30 days are deleted and
 then only the newest 200 kept. The muted kinds are the meta key `notifications.muted`; a muted kind stores nothing. No
 existing row changes.
@@ -256,6 +259,14 @@ never written. The index on `due_at` serves the window read and the prune. Two t
 when an environment's `production` goes from 1 to 0 or its `base_url` or `allowed_origins` change. Their `WHEN`
 clauses keep a save that rewrites the same values from voiding. A later step that rebuilds `suites` or
 `environments` must recreate both triggers. No existing row changes.
+
+Migration 35 (TB-083c, [ADR 0067](adr/0067-uploads-with-one-run-key-merge-into-one-ingested-run-of-the-tokens-project-and-a-judged-run-takes-no-more.md))
+creates `run_keys`, written in local and hosted mode alike by an upload that names `runKey` (see "CI ingest"): primary
+key (`project_id`, `run_key`), `run_id` (unique, so one key per run and an index for the reads by run), `created_at`
+(the first upload, which opens the 24-hour window) and `uploads` (the count so far). The project's and the run's
+deletion remove the row; a run deleted while its key is open frees the key, and the next upload with it opens a new
+run. Runs made before the step, native runs and runs uploaded without a key have no row, so they never take a merge.
+No existing row changes.
 
 Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
 latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run
@@ -445,7 +456,8 @@ numbers `requests`, `errorRate`, `avgMs`, `p95Ms`, `p99Ms`, `requestsPerSecond`,
   `POST /api/v1/ingest/load?runId=<run id>` with `Authorization: Bearer tbi_…`. The token decides the project and is
   the audit actor; the run id must be the token's project's: a missing, malformed, unknown or other project's run id,
   and a run deleted while the body streams in, all answer the identical `400 unknown {runId}`, so another project's
-  run ids are never confirmed. A well-formed but unknown token is `401 token-invalid`. The token answer is
+  run ids are never confirmed. A missing, malformed or unknown token is `401 token-invalid` (a missing one answered
+  `403 same-origin-required` before TB-083c). The token answer is
   `{id, scenarios, thresholds, breached}` for this run only; the page route answers the panel. Both answer 201.
 - Order. The run must exist, be `passed` or `failed` (`409 run-not-finished`) and never have had a summary (`409
   already-imported`), before the body is read. The body is `application/octet-stream` (`415 binary-required`) of at
@@ -622,13 +634,72 @@ such runs. `GET /runs?environmentId=<uuid>|none` filters the history. The CLI ta
 flaky-case counts (the History "Flaky cases" panel, the Cases catalog), the overview and the report suite history are
 not keyed by environment yet.
 
+Sharded CI, one run per run key (TB-083c, [ADR 0067](adr/0067-uploads-with-one-run-key-merge-into-one-ingested-run-of-the-tokens-project-and-a-judged-run-takes-no-more.md)).
+An upload that adds `runKey=<text>` (CLI: `--run-key <text>`) writes into one run together with every other upload of
+the same project that names the same key within 24 hours of the first. The key is 1 to 80 characters after trimming,
+with no control or Unicode format character, and case-sensitive; a present but empty or otherwise refused key is
+`400 invalid {runKey}`, checked with the other query values before the body is read. The key is looked up in the
+token's project only, so the same key in another project opens another run, and no read returns the key or finds runs
+by it. The first upload opens the run as an unkeyed upload does and writes its `run_keys` row (section 4, migration
+35). With a key the `201` answer adds `runKey` (the trimmed key) and `uploads` (the count after this upload), and its
+`total` and `failed` are the merged run's. Without a key nothing changes: one new run per upload, no row, no extra
+fields.
+
+Refusals of a later upload, all `409` with nothing stored, checked before the body is read and again inside the write,
+in this order, after the token (`401`) and the existing `400` checks:
+
+1. `run-key-judged`: the run has a gate override, or a recorded go/no-go decision of the project names it in one of
+   its evaluations. A judged run is frozen evidence; a run judged while shards are still arriving stays partial.
+2. `run-key-closed`: more than 24 hours since the first upload. A key is never reusable in its project after that.
+3. `run-key-full`: the run already took 100 uploads.
+4. `run-key-conflict {field}`, fields in the order `suiteId`, `environment`, `appVersion`, `commit`: the upload names
+   a value that differs from the run's, a value the run does not have included (an environment is compared by the
+   run's environment key). A later upload that names none of them is fine; one that names a value must match the
+   first upload's.
+5. Inside the write only: stored plus incoming results over 100,000 is `run-key-full`. Incoming results are counted
+   before replacements, so a run near the limit refuses even a re-sent shard.
+
+A body that does not parse is `400 report-invalid` and leaves the run as it was.
+
+The lookup, the refusals, the merge, the status, the notice and the audit row share one `BEGIN IMMEDIATE` transaction
+in core (`ingestResults` through `transaction(db, work, true)`), with nothing awaited inside. The write lock is taken
+before the key is read, so two concurrent uploads of a new key make one run, whether both reach the server or one
+comes from the CLI, which writes the same database file from another process; the CLI waits up to its 5 s busy timeout
+for the server's lock and then fails with nothing stored. The merge rules (`mergeResults`, `packages/core/src/runs.ts`):
+
+- Same case: case id, title and file all equal. The positional CTRF fallback id (`CASE-` and 12 digits, given to a
+  CTRF result without `extra.caseId`) is left out of the comparison, because it moves with a shard's order; a retry
+  shard that holds only the failed tests pairs them by title and file.
+- The k-th result of a case in the upload replaces the k-th stored result of that case in place, at its `seq`;
+  results beyond the stored ones are appended after the run's highest `seq`. Nothing is deleted, so artifacts and
+  evidence bundles keyed by run and `seq` stay valid, and a re-sent report leaves the same rows.
+- A replaced row keeps its stored case id. An appended row whose positional id is already taken in the run gets
+  `CASE-<seq>`, so case ids stay unique within the run.
+- The later result is flaky when it says so, or when it passed and the stored one failed or was flaky. A pass that
+  replaces a failure keeps that failure's error code and message on the row, as the evidence of the earlier failure.
+  A later failure is `failed` and not flaky, and a later skipped result replaces a stored failure.
+- To pair results, the merge reads only the stored rows that can pair with the upload's results, not every row of the
+  run.
+- The run's counts (total, passed, failed, skipped, flaky) are recounted from the stored rows; the status is `failed`
+  when any stored result failed, else `passed`, and `finished_at` moves to this upload. The first upload's label,
+  creation and start time, duration and run record stay; a later label is ignored.
+
+Each upload writes one audit row on the run, with the token as actor for an HTTP upload: the first `run.ingest`
+(`projectId`, `results`, and `uploads: 1` only when a key was sent), every later one `run.merge` (`projectId`,
+`results` of this upload, `uploads` after it). Neither the key nor the token appears in an audit row or a notice.
+`GET /api/v1/runs/:id` carries `uploads` (null for a run without a key); the run page shows "Merged from N uploads"
+from two uploads on. Run lists and history show a merged run once, and the gate, comparison and flaky rate read it as
+one run. A merged run can read `passed` before its last shard arrives. Choose a key nobody can predict before the
+pipeline starts, such as the CI pipeline id plus the commit hash (section 7).
+
 ### Flaky rate
 
 A case's flaky rate (TB-083a) is read from the stored results when asked; there is no stored table and no migration.
 A result is flaky when it passed after a retry (`status = 'passed' AND flaky = 1`); the rate is the flaky results
 divided by the passed and failed results of runs that finished `passed` or `failed`. Skipped results and runs that are
-queued, running, cancelled or errored are left out, and flips between runs are not counted. JUnit uploads never count as
-flaky, as they carry no retry flag. A case is its catalog key (the `case_id` with a trailing `-` and six upper-case hex
+queued, running, cancelled or errored are left out, and flips between runs are not counted. A JUnit upload on its own
+never counts as flaky, as it carries no retry flag; a later shard with the same run key can make a stored failure
+flaky (a pass after a failure, see "CI ingest"). A case is its catalog key (the `case_id` with a trailing `-` and six upper-case hex
 digits folded away, as the catalog does), counted on the server in `packages/core/src/dashboard.ts`.
 
 - `GET /api/v1/projects/:id/flaky-rates?days=7|30&environmentId=<uuid>|none` answers `{ items: [{ caseKey, flaky,
@@ -806,7 +877,10 @@ write: `updateRunStatus` (`run.passed`, `run.failed`, `run.error`; a cancelled r
 `updateRepositoryClone` (`repository.cloned`, `repository.failed` for a failed clone or update; never one cut off by a
 restart, and not again when the text equals that repository's newest notice), `updateJob` (`ai.review`
 `<title> finished`, unless a cancelled rework; `ai.failed`) and the end of a shared-folder sync that left more conflicts than
-it found (`share.conflict`). The two restart recoveries in the server (running runs, active AI jobs) notify their
+it found (`share.conflict`). A run's `event_key` is `run:<id>`, except for a run with a CI run key (TB-083c, ADR 0067):
+its key is `run:<id>:<uploads>`, the upload count after the upload that ended it. The first upload always notifies;
+a later shard's merge notifies only when it changes the run's status, so fail, pass, fail gives three
+notices, an upload that leaves the status as it was gives none, and a refused upload gives none. The two restart recoveries in the server (running runs, active AI jobs) notify their
 rows too. The ninth and last kind, `schedule.missed` (TB-078b), is written by `notifyScheduleMissed` after each
 scheduler check, once per suite, for the nights that check recorded as missed for any reason (not only
 `app-not-running`; a date another check already claimed is not counted): "<suite>: 1 scheduled run missed" or
@@ -1098,6 +1172,7 @@ the account may do; the server checks every call regardless.
 | GitLab tokens (hosted) | ADR 0007: sent only to hosts in `--git-hosts`; decrypted only for a fetch and handed over in the job's 0600 `run.env`; only the network git calls of the fetch container get it, as a host-scoped header; that container mounts no checkout and runs no project code. `/data/git/<folder>` is never mounted into run, install or browser containers, and only read-only into the checkout container, so a `.git` a run plants is never read. Output is redacted before it is stored |
 | GitLab clone (local) | ADR 0022: the user's own git, `~/.ssh` and agent; Test Bench reads, passes on and stores no credential. Only the clone's git children get the agent socket (`--ssh-auth-sock`), never suites or agents; `BatchMode=yes` and `GIT_TERMINAL_PROMPT=0`, stdin closed; hooks, fsmonitor, LFS filters, submodules, credential helpers, signature checks (`merge.verifySignatures=false`) and every transport but ssh off on the command line; never `push`. A `.git/config` of the same user can still name filter drivers, `core.sshCommand` or a `ProxyCommand` (accepted). Routes absent on hosted instances |
 | Uploaded files | Parsed in a permission-restricted worker with limits |
+| CI uploads and run keys | Upload tokens are stored as hashes; the token alone decides the project and is the audit actor. `POST /api/v1/ingest` and `/api/v1/ingest/load` without a bearer, or with a malformed one, answer `401 token-invalid` before any read or write; a present foreign `Origin` is still `403` (section 3, "Server request pipeline"). A run key (TB-083c, [ADR 0067](adr/0067-uploads-with-one-run-key-merge-into-one-ingested-run-of-the-tokens-project-and-a-judged-run-takes-no-more.md)) is a bound query parameter, looked up only in the token's project, never returned by a read and never written into a notice or an audit row; a key used in another project is a new run, so nothing tells whether it exists elsewhere. Per run at most 100 uploads and 100,000 results within 24 hours; the per-upload parser limits are unchanged and there is no rate limit, as for unkeyed uploads. A merge holds the write lock for its length; it reads only the stored rows that can pair with the upload, not every row of the run. Residual, accepted: any token of the project can write into an open key of that project, open a key first, fill it or fix its environment, so the key must be one nobody can predict (the CI pipeline id plus the commit hash), and the audit names each upload. Two different tests with the same title and file in a report without test ids pair as one case, so a failure can be replaced by another test's pass; the run's flaky count and the earlier failure's message kept on the row show it, and sharded CI should set the gate's `maxFlaky`. A later skipped result replaces a stored failure. A gate override or a go/no-go decision taken while shards are still arriving freezes a partial run, and later shards get `409 run-key-judged`. A token could already mark a result flaky through CTRF; a fail-then-pass upload does the same |
 | Evidence | TB-059, [ADR 0026](adr/0026-evidence-is-one-artifact-record-per-file-run-files-stay-where-the-run-wrote-them.md): files a run wrote stay in `artifacts/<runId>/` and are read only through the contained open above, with a size cap per kind; Test Bench's own files sit under `evidence/`, named by artifact id. Hosted: evidence lists, files and bundles are for internal members only. A case's evidence across runs and cycles and the project's Evidence gallery (filters: kind, failed, environment, days, review) leave out rows of queued and running runs; a run's own list answers empty and its bundles `404` until the run has also left its slot. Each row records the SHA-256 of its stored bytes when it is registered, after the caps and the redaction ([ADR 0063](adr/0063-every-artifact-records-the-sha-256-of-its-stored-bytes-when-it-is-registered.md)); rows made before migration 29, the rows an older run gets when its files are first listed, and a file that could not be read whole keep null, never filled in later. The hash shows that a file still matches its registration; it is not tamper evidence against someone who can write the data directory (TB-097). A defect holds at most 20 artifacts of its own project (`defects.write`; `too-many-attachments` over 20, `invalid` for an artifact id of another project or none, and a refusal attaches nothing); the links and their `defect.attach` audit row (defect key, count and artifact ids, only when something was added) share one transaction |
 | Evidence bundle | `GET runs/:id/results/:seq/bundle` ([ADR 0041](adr/0041-evidence-bundles-and-baseline-downloads-are-stored-zips-streamed-by-the-server.md)), one result of a finished run: a ZIP with stored entries, streamed with no length and one file chunk in memory at a time. It holds `summary.json` (run, result, each artifact's metadata with `sha256` and its entry name, and what was left out), `error.txt`, then the result's files of every attempt. Every file is opened through the contained open before the first byte; one refused is left out as `missing`. The files, not `summary.json` and `error.txt`, are capped at 200 MiB: above it videos are left out first, then traces, screenshots, visual diffs and the other kinds, the largest first within each, each listed as `size`. Entry names are `attempt-<n>/` (`run/` when the attempt is unknown), the stem of the cleaned name with every character but ASCII letters, digits, space and `_.()-` turned into `-`, and an extension taken from the stored type (`.bin` for an unknown one), never the name the run chose; a name already taken, compared without letter case, gets `-2`, `-3`. The writer refuses an empty name, a `..` or empty segment, a backslash or a control character. A file that changed size or fails to read after the start cuts the response, so the client never gets a shorter archive that looks whole. The `artifact.bundle` audit row (project, result, case key, file count and bytes, never content) is written before the first byte. The test commit is withheld from those who do not see the run's commit (section 6). There is no limit on concurrent bundles |
 | Visual baselines | TB-059c, [ADR 0064](adr/0064-accepting-a-visual-baseline-records-the-decision-on-the-artifact-and-downloads-a-zip-test-bench-writes-into-no-repository.md): the baseline path comes from the run's reporter, so it is untrusted: it is only joined as a string, never resolved on disk, and checked by `checkBaselinePath` at registration and again at accept; `zipStream` checks every entry name too, so an entry cannot be absolute, leave the repository root, name `.git` or fail to unpack on Windows. Accept opens only the stored actual image through the contained open (capped as a visual diff) and opens, stats and writes nothing in a repository or working copy. Runs that verify an AI job record no path, so AI-run output is never offered as a baseline. The mark, the stale check and the `artifact.baseline` audit row (actor from the request, path and SHA-256 kept, so the row stands alone after the artifact is deleted) share one transaction |

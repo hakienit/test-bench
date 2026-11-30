@@ -163,7 +163,14 @@ on the Repositories tab and runs the suite on the code in the folder, with a war
    `test-bench secrets import --project <name> --environment <env> --env-file <path> --file-keys <KEYS>`.
 4. History from the old single-project dashboard: `test-bench import-legacy --state <state.json> --project <name>`.
 5. Results from other tools or CI: `test-bench ingest --project <name> --file <junit.xml|ctrf.json>`, or
-   `POST /api/v1/ingest` with a project upload token (Integrations tab).
+   `POST /api/v1/ingest` with a project upload token (Integrations tab). Sharded CI: add
+   `--run-key <value>` (or `&runKey=<value>` on the URL) to every shard; uploads with the same key within 24
+   hours (at most 100 uploads and 100,000 results) merge into one run, and a test that failed in one upload and
+   passed in a later one counts as flaky. Use a value nobody can guess before the pipeline starts (your CI's
+   pipeline id plus the commit hash): any upload token of the project can write into an open key. Two different
+   tests with the same title and file are treated as one case, so a failure can be replaced by the other test's
+   pass; set the gate rule for flaky results (Integrations → Release gate) on sharded pipelines. A run that
+   already has a gate override or a release decision takes no more uploads.
 
 No test code yet? On the **Environments** tab choose **Create starter tests** for an environment (local mode
 only; the link also sits on the Getting started checklist). Test Bench writes four files into a new or empty

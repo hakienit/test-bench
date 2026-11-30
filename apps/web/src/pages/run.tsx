@@ -368,6 +368,7 @@ function Header({
               environment ?? null,
               run.target && run.target !== "default" ? run.target : null,
               run.rerunOf ? "rerun of " + runTag(run.rerunOf) : null,
+              run.uploads && run.uploads >= 2 ? `Merged from ${run.uploads} uploads` : null,
               run.options?.workers ? run.options.workers + " worker" + (run.options.workers === 1 ? "" : "s") : null,
               run.options?.retries !== undefined ? "retries " + run.options.retries : null,
             ]

@@ -513,16 +513,15 @@ test("AC16: hosted, an unknown, foreign, missing or malformed run id gives one i
   assert.equal(stored(hosted.db), before, "nothing stored");
 });
 
-test("AC16: hosted, a session asking for the token path without a bearer reaches no import handler: 401 with no session, and no summary is stored for a Lead or the admin", async () => {
+test("AC16: hosted, a session asking for the token path without a bearer imports nothing: 401 token-invalid with no session, for a Lead and for the admin (TB-083c: the path is always a token upload)", async () => {
   const project = await newHostedProject();
   const mode: Mode = { name: "hosted", inst: hosted, cookie: cookies.lena, project };
   const run = makeRun(mode);
   const none = await hosted.call("POST", `/ingest/load?runId=${run}`, { body: TWO() });
-  assert.deepEqual([none.status, none.json?.error], [401, "login-required"]);
-  // Today's answer for a POST path that no route serves: 404, for a Lead and for the admin.
-  for (const [who, status, error] of [["lena", 404, "not-found"], ["admin", 404, "not-found"]] as const) {
+  assert.deepEqual([none.status, none.json?.error], [401, "token-invalid"]);
+  for (const who of ["lena", "admin"] as const) {
     const reply = await hosted.call("POST", `/ingest/load?runId=${run}`, { cookie: cookies[who], body: TWO() });
-    assert.deepEqual([reply.status, reply.json?.error], [status, error], who);
+    assert.deepEqual([reply.status, reply.json?.error], [401, "token-invalid"], who);
   }
   assert.equal(stored(hosted.db, run), 0);
 });

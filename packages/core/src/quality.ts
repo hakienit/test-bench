@@ -3,8 +3,9 @@ import { audit } from "./audit.ts";
 import { type Db, transaction } from "./db.ts";
 import { evaluateGate } from "./gate.ts";
 import { getProject, listEnvironments, NotFoundError } from "./projects.ts";
-import { allResults, createRun, environmentKey, environmentKeySql, getRun, type NewResult, type Result, type Run, type RunRecord, saveResults, updateRunStatus } from "./runs.ts";
-import { httpUrl, InputError, multilineText, secretName, text } from "./validate.ts";
+import { notifyRun } from "./notifications.ts";
+import { allResults, createRun, environmentKey, environmentKeySql, getRun, mergeResults, type NewResult, type Result, type Run, type RunRecord, saveResults, updateRunStatus } from "./runs.ts";
+import { ConflictError, httpUrl, InputError, multilineText, secretName, text } from "./validate.ts";
 
 type Row = Record<string, string | number | null>;
 
@@ -341,12 +342,19 @@ export interface IngestMeta {
   appVersion?: string | null;
   /** The test code's commit: 40 or 64 hex characters. */
   commit?: string | null;
+  /** CI shard merge (ADR 0067): uploads of the project with the same key within 24 hours write one run; 1-80 printable characters. */
+  runKey?: string | null;
 }
+
+/** A keyed run takes uploads for 24 hours after its first, at most 100 of them and 100,000 results (ADR 0067). */
+export const RUN_KEY_LIMITS = { hours: 24, uploads: 100, results: 100_000 } as const;
 
 /**
  * Checks what an ingest names, before any body is read or anything stored: label, app version, commit, environment
  * (resolved inside `projectId` only, so another project's name answers `unknown` like a missing one), suite. The
- * record exists only when one of the three optional values is given.
+ * record exists only when one of the three optional values is given. A run key that names a run of this project (and only
+ * this project) gives `merge`, once the run passed the refusals of ADR 0067 (ConflictError run-key-judged, run-key-closed,
+ * run-key-full, run-key-conflict with the field), in that order.
  */
 export function ingestMeta(db: Db, projectId: string, input: IngestMeta) {
   const label = text(input.label, "label", 80);
@@ -368,7 +376,35 @@ export function ingestMeta(db: Db, projectId: string, input: IngestMeta) {
     environment || appVersion || sha
       ? { environment, appVersion: appVersion ? { version: appVersion, commit: null } : null, testCommit: sha ? { sha, dirty: null } : null, notFound: [] }
       : null;
-  return { label, suiteId: input.suiteId || null, environmentId: environment?.id ?? null, record };
+  const runKey = given(input.runKey) ? printable(input.runKey, "runKey", 80) : null;
+  let merge: { runId: string; uploads: number; total: number } | null = null;
+  const keyed =
+    runKey === null
+      ? undefined
+      : (db
+          .prepare("SELECT k.run_id, k.created_at, k.uploads, r.total, r.suite_id, r.environment_id, r.record FROM run_keys k JOIN runs r ON r.id = k.run_id WHERE k.project_id = ? AND k.run_key = ?")
+          .get(projectId, runKey) as Row | undefined);
+  if (keyed) {
+    const runId = keyed.run_id as string;
+    const judged =
+      db.prepare("SELECT 1 FROM gate_overrides WHERE run_id = ?").get(runId) ||
+      db
+        .prepare("SELECT 1 FROM plan_decisions d JOIN plans p ON p.id = d.plan_id, json_each(d.evaluations) e WHERE p.project_id = ? AND json_extract(e.value, '$.runId') = ? LIMIT 1")
+        .get(projectId, runId);
+    if (judged) throw new ConflictError("run-key-judged");
+    if (Date.now() > Date.parse(keyed.created_at as string) + RUN_KEY_LIMITS.hours * 3_600_000) throw new ConflictError("run-key-closed");
+    if ((keyed.uploads as number) >= RUN_KEY_LIMITS.uploads) throw new ConflictError("run-key-full");
+    // A value the upload names must be the run's; one the run lacks counts as different, so every shard sends the same.
+    const old = keyed.record ? (JSON.parse(keyed.record as string) as RunRecord) : null;
+    const oldVersion = typeof old?.appVersion === "object" && old.appVersion ? old.appVersion.version : null;
+    const oldCommit = typeof old?.testCommit === "object" && old.testCommit ? old.testCommit.sha : null;
+    if (input.suiteId && input.suiteId !== keyed.suite_id) throw new ConflictError("run-key-conflict", "suiteId");
+    if (environment && environment.id !== environmentKey({ environmentId: keyed.environment_id as string | null, record: old })) throw new ConflictError("run-key-conflict", "environment");
+    if (appVersion && appVersion !== oldVersion) throw new ConflictError("run-key-conflict", "appVersion");
+    if (sha && sha !== oldCommit) throw new ConflictError("run-key-conflict", "commit");
+    merge = { runId, uploads: keyed.uploads as number, total: keyed.total as number };
+  }
+  return { label, suiteId: input.suiteId || null, environmentId: environment?.id ?? null, record, runKey, merge };
 }
 
 /** 1 to `max` printable characters, trimmed; control and Unicode format characters (bidi overrides, zero-width) and any other refusal answer `invalid`. */
@@ -383,16 +419,41 @@ function printable(value: unknown, field: string, max: number): string {
   return clean;
 }
 
-/** Stores results produced elsewhere (CI, another tool) as a finished run; all or nothing. */
-export function ingestResults(db: Db, projectId: string, input: IngestMeta & { results: NewResult[]; durationMs?: number }): Run {
+/**
+ * Stores results produced elsewhere (CI, another tool) as a finished run; all or nothing. With a run key (ADR 0067) the
+ * first upload of the key in the project opens the run and later ones merge into it; the write lock is taken before the
+ * key is read (BEGIN IMMEDIATE), so concurrent uploads of a new key, from this process or the CLI, make one run.
+ */
+export function ingestResults(db: Db, projectId: string, input: IngestMeta & { results: NewResult[]; durationMs?: number }): Run & { runKey: string | null; uploads: number | null } {
   getProject(db, projectId);
-  return transaction(db, () => {
-    const { label, suiteId, environmentId, record } = ingestMeta(db, projectId, input);
-    const run = createRun(db, { projectId, suiteId, label, environmentId, record, status: "running", source: "ingest" });
-    saveResults(db, run.id, input.results);
-    updateRunStatus(db, run.id, input.results.some((item) => item.status === "failed") ? "failed" : "passed");
-    db.prepare("UPDATE runs SET started_at = created_at, duration_ms = ? WHERE id = ?").run(Math.max(0, Math.round(input.durationMs ?? 0)), run.id);
-    audit(db, "run.ingest", run.id, { projectId, results: input.results.length });
-    return getRun(db, run.id);
-  });
+  return transaction(
+    db,
+    () => {
+      const { label, suiteId, environmentId, record, runKey, merge } = ingestMeta(db, projectId, input);
+      if (merge) {
+        // Counted before replacements, so a run near the limit refuses even a re-sent shard.
+        if (merge.total + input.results.length > RUN_KEY_LIMITS.results) throw new ConflictError("run-key-full");
+        mergeResults(db, merge.runId, input.results);
+        db.prepare("UPDATE run_keys SET uploads = uploads + 1 WHERE project_id = ? AND run_key = ?").run(projectId, runKey);
+        // Not updateRunStatus: the first upload's start and duration stay; only the end time moves.
+        const { failed, status: before } = db.prepare("SELECT failed, status FROM runs WHERE id = ?").get(merge.runId) as { failed: number; status: string };
+        const status = failed ? "failed" : "passed";
+        db.prepare("UPDATE runs SET status = ?, finished_at = ? WHERE id = ?").run(status, new Date().toISOString(), merge.runId);
+        audit(db, "run.merge", merge.runId, { projectId, results: input.results.length, uploads: merge.uploads + 1 });
+        // One notice per change of status (key run:<id>:<uploads>), so failed, passed, failed tells all three.
+        if (status !== before) notifyRun(db, merge.runId);
+        return { ...getRun(db, merge.runId), runKey, uploads: merge.uploads + 1 };
+      }
+      const run = createRun(db, { projectId, suiteId, label, environmentId, record, status: "running", source: "ingest" });
+      // Before the status write, so the run's notice already uses the keyed event key.
+      if (runKey !== null)
+        db.prepare("INSERT INTO run_keys (project_id, run_key, run_id, created_at, uploads) VALUES (?, ?, ?, ?, 1)").run(projectId, runKey, run.id, new Date().toISOString());
+      saveResults(db, run.id, input.results);
+      updateRunStatus(db, run.id, input.results.some((item) => item.status === "failed") ? "failed" : "passed");
+      db.prepare("UPDATE runs SET started_at = created_at, duration_ms = ? WHERE id = ?").run(Math.max(0, Math.round(input.durationMs ?? 0)), run.id);
+      audit(db, "run.ingest", run.id, runKey === null ? { projectId, results: input.results.length } : { projectId, results: input.results.length, uploads: 1 });
+      return { ...getRun(db, run.id), runKey, uploads: runKey === null ? null : 1 };
+    },
+    true,
+  );
 }

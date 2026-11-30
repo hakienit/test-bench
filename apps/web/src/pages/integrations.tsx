@@ -34,6 +34,12 @@ export function Integrations({ projectId }: { projectId: string }) {
     </p>
   );
 
+  const runKeyHint = (
+    <p className="text-sm text-fg-muted">
+      Sharded CI: add <span className="font-mono">&amp;runKey=&lt;unique value&gt;</span> on every shard, a value nobody can predict before the pipeline starts, such as your CI's pipeline id plus the commit hash; uploads with the same key within 24 hours merge into one run.
+    </p>
+  );
+
   return (
     <div className="flex flex-col gap-4">
       {failure && (
@@ -86,6 +92,7 @@ export function Integrations({ projectId }: { projectId: string }) {
               <span className="font-mono">label</span> names the run (default "CI upload"); add <span className="font-mono">&amp;suiteId=&lt;suite id&gt;</span> to file it under a suite. Both are optional.
             </p>
             {environmentHint}
+            {runKeyHint}
             <p className="text-sm text-fg-muted">Use one token per pipeline. Revoke a token to stop its uploads. A token uploads into this project only.</p>
           </>
         ) : (
@@ -93,6 +100,7 @@ export function Integrations({ projectId }: { projectId: string }) {
             <p className="text-sm text-fg-muted">A pipeline on this computer can send JUnit XML or CTRF JSON results with a project token:</p>
             {command}
             {environmentHint}
+            {runKeyHint}
           </>
         )}
         {newToken && (

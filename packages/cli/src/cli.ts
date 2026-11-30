@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   DataDirError,
+  ConflictError,
   type Db,
   defaultDataDir,
   importLegacyState,
@@ -195,7 +196,14 @@ async function importSecrets() {
 }
 
 const INGEST_USAGE =
-  "Usage: test-bench ingest --project <name> --file <ctrf.json|junit.xml> [--label <text>] [--suite <name>] [--environment <name>] [--app-version <text>] [--commit <sha>]";
+  "Usage: test-bench ingest --project <name> --file <ctrf.json|junit.xml> [--run-key <text>] [--label <text>] [--suite <name>] [--environment <name>] [--app-version <text>] [--commit <sha>]";
+
+// A run key refusal: names the field or the reason, never a value (TB-083c).
+const RUN_KEY_REFUSALS: Record<string, string> = {
+  "run-key-closed": "the run with this run key is closed (first upload over 24 hours ago)",
+  "run-key-full": "the run with this run key is full (100 uploads or 100,000 results)",
+  "run-key-judged": "the run with this run key has a gate override or a release decision",
+};
 
 async function ingest() {
   const { values } = parseArgs({
@@ -203,6 +211,7 @@ async function ingest() {
     options: {
       project: { type: "string" },
       file: { type: "string" },
+      "run-key": { type: "string" },
       label: { type: "string" },
       suite: { type: "string" },
       environment: { type: "string" },
@@ -226,11 +235,17 @@ async function ingest() {
       environment: values.environment,
       appVersion: values["app-version"],
       commit: values.commit,
+      runKey: values["run-key"],
       results: parsed.results,
     });
   } catch (error) {
     // Names the field, never the value; nothing was stored.
     if (error instanceof InputError) fail(`Refused: ${error.field} is ${error.code}.`);
+    if (error instanceof ConflictError) {
+      if (error.message === "run-key-conflict") fail(`Refused: ${error.field} differs from the run with this run key.`);
+      const reason = RUN_KEY_REFUSALS[error.message];
+      if (reason) fail(`Refused: ${reason}.`);
+    }
     throw error;
   }
   db.close();
@@ -262,10 +277,11 @@ ${START_USAGE}  doctor [--verify <provider>] [--model <model>]
         Store values from a .env file in the vault; file keys point to files whose content is stored.
   import-legacy --state <state.json> --project <name>
         Import run history from the single-project dashboard.
-  ingest --project <name> --file <ctrf.json|junit.xml> [--label <text>] [--suite <name>] [--environment <name>]
-         [--app-version <text>] [--commit <sha>]
+  ingest --project <name> --file <ctrf.json|junit.xml> [--run-key <text>] [--label <text>] [--suite <name>]
+         [--environment <name>] [--app-version <text>] [--commit <sha>]
         Store results produced elsewhere (CI, other tools) as a run; --environment names one of the project's
-        environments (exact name) so runs compare within it.
+        environments (exact name) so runs compare within it; uploads with the same run key within 24 hours
+        merge into one run.
   mcp
         Serve read-only Test Bench data to AI agents over stdio (Model Context Protocol).
 `;

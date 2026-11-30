@@ -11,8 +11,14 @@ export class InputError extends Error {
   }
 }
 
-/** The request is fine but the data's state refuses it (HTTP 409); `message` is the code that goes back. */
-export class ConflictError extends Error {}
+/** The request is fine but the data's state refuses it (HTTP 409); `message` is the code that goes back, `field` the input it names, if any. */
+export class ConflictError extends Error {
+  readonly field?: string;
+  constructor(message?: string, field?: string) {
+    super(message);
+    this.field = field;
+  }
+}
 
 /** C0/C1 control characters, which break logs and exports. */
 export const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;

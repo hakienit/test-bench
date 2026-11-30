@@ -19,6 +19,7 @@ import {
   type Run,
   runCodes,
   type RunRecord,
+  runUploads,
   updateSuite,
   createProject,
   type Db,
@@ -469,6 +470,8 @@ export const routes: Route[] = [
         ...withCode(c, [run])[0]!,
         // TB-077: the run page shows the Performance panel for "lighthouse" only.
         suiteKind: suiteKind(c.db, run),
+        // TB-083c: how many uploads a keyed CI run merged; null for a run without a run key. The key is never returned.
+        uploads: runUploads(c.db, id!),
         progress: c.runs.progress(id!),
         queuePosition: c.runs.queued().indexOf(id!),
         // Step titles are the tests' raw tool calls: internal only, as the frame (ADR 0045).

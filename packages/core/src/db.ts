@@ -825,6 +825,21 @@ export const MIGRATIONS: readonly string[] = [
     UPDATE schedules SET confirmed_environment_id = NULL WHERE confirmed_environment_id = NEW.id;
   END;
   `,
+  // CI shard merge (TB-083, ADR 0067): one row per run key of a project, written by an upload that names `runKey`; the run
+  // it maps to, the first upload's time (the 24-hour window) and the upload count. The run's or the project's deletion
+  // removes the row; runs made before this step have none, so they never take a merge. No existing row changes. The index
+  // lets a merge read only the stored results that share a title with the upload.
+  `
+  CREATE TABLE run_keys (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    run_key TEXT NOT NULL,
+    run_id TEXT NOT NULL UNIQUE REFERENCES runs(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    uploads INTEGER NOT NULL,
+    PRIMARY KEY (project_id, run_key)
+  );
+  CREATE INDEX results_run_title ON results (run_id, title);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */
@@ -874,10 +889,11 @@ export function holdLock(path: string): Db {
   return db;
 }
 
-export function transaction<T>(db: Db, work: () => T): T {
+/** `immediate` takes the write lock before `work` reads anything (BEGIN IMMEDIATE): a read-then-write that another writer must not interleave. */
+export function transaction<T>(db: Db, work: () => T, immediate = false): T {
   // Nested work joins the outer transaction, which commits or rolls back all of it.
   if (db.isTransaction) return work();
-  db.exec("BEGIN");
+  db.exec(immediate ? "BEGIN IMMEDIATE" : "BEGIN");
   try {
     const result = work();
     db.exec("COMMIT");

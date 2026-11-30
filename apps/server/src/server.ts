@@ -68,7 +68,8 @@ export function createBenchServer(options: BenchServerOptions): { server: Server
       const url = new URL(request.url ?? "/", origin);
       const bearer = /^Bearer (tbi_[A-Za-z0-9_-]{32})$/.exec(request.headers.authorization ?? "")?.[1];
       // Exactly two token paths: results (TB-071) and a load summary (TB-082); no other path skips the Origin check.
-      const upload = request.method === "POST" && (url.pathname === "/api/v1/ingest" || url.pathname === "/api/v1/ingest/load") && bearer !== undefined;
+      // A missing or malformed token reaches the handler too and answers 401 token-invalid (TB-083c); a foreign Origin is still refused.
+      const upload = request.method === "POST" && (url.pathname === "/api/v1/ingest" || url.pathname === "/api/v1/ingest/load");
       if (!guard(request, response, HOST, options.port, upload, options.publicOrigin)) return;
       // Container health checks: no session, no data beyond "the database answers".
       if (request.method === "GET" && url.pathname === "/healthz") {
@@ -77,10 +78,10 @@ export function createBenchServer(options: BenchServerOptions): { server: Server
       }
       if (upload) {
         try {
-          await (url.pathname === "/api/v1/ingest" ? handleIngest : handleLoadIngest)(options, request, response, url, bearer!);
+          await (url.pathname === "/api/v1/ingest" ? handleIngest : handleLoadIngest)(options, request, response, url, bearer ?? "");
         } catch (failure) {
           if (failure instanceof InputError) return error(response, 400, failure.code, failure.field);
-          if (failure instanceof ConflictError) return error(response, 409, failure.message);
+          if (failure instanceof ConflictError) return error(response, 409, failure.message, failure.field);
           if (failure instanceof HttpError) return error(response, failure.status, failure.message);
           throw failure;
         }

@@ -53,3 +53,32 @@ is frozen evidence. TB-046 notifies once per run (`run:<id>`), and TB-083a count
 - Merge reports in CI before one upload: no server change, but every team scripts it and shards on separate runners
   must share files.
 - Bind the key to the token that opened it: limits a second token, but shards often use one token and the CLI has none.
+
+## Amendment (2026-12-01, TB-083c)
+As built. The key table, the key rules, the transaction, the refusals and their order, the recount, the status rule
+and the audit stand as decided above. The step is migration 35 (`packages/core/src/db.ts`). These points change or
+add to the Decision:
+- Case ids. A replaced row keeps the case id it was stored with; the later result does not overwrite it. An appended
+  row whose positional CTRF id is already taken in the run gets `CASE-<seq>`. Case ids therefore stay unique within a
+  merged run.
+- Kept evidence. When a later pass replaces a stored failure (the row turns flaky), the row keeps the failure's error
+  code and message.
+- Notifications replace the `run:<id>:<status>` bullet. A keyed run's event key is `run:<id>:<uploads>`, the upload
+  count after the upload that ended it. The first upload always notifies; a later one notifies only when it changes
+  the run's status. Fail, pass, fail therefore gives three notices, an unchanged status none, a refused upload none.
+  The cap of one `run.passed` and one `run.failed` per run is gone: each status change is one notice. Unkeyed runs keep
+  `run:<id>`.
+- Cost. The merge reads only the stored rows that can pair with the upload's results, and appends after the run's
+  highest `seq`, instead of reading every row of the run to pair results.
+- Missing token. A POST to `/api/v1/ingest` or `/api/v1/ingest/load` without a bearer, or with a malformed one, now
+  reaches the handler and answers `401 token-invalid`, not `403 same-origin-required`. A present foreign `Origin` is
+  still refused with 403. Neither path reaches a session route or the access policy.
+- Residual risks, accepted (`docs/architecture.md`, section 7, "CI uploads and run keys"):
+  - Any token of the project can write into an open key of that project. The key must be one nobody can predict, such
+    as the CI pipeline id plus the commit hash.
+  - Two different tests with the same title and file in a report without test ids pair as one case, so a failure can
+    be replaced by another test's pass. The run's flaky count and the kept failure message show it; sharded CI should
+    set the gate's `maxFlaky`.
+  - A later skipped result replaces a stored failure, so the run can turn `passed`.
+  - A gate override or a go/no-go decision taken while shards are still arriving freezes a partial run; later shards
+    get `409 run-key-judged` and need a new key.

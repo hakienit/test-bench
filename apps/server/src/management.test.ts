@@ -210,7 +210,7 @@ test("CI ingest needs a project token; browsers from other origins stay blocked"
   assert.deepEqual([run.format, run.total, run.failed], ["junit", 2, 1]);
   assert.equal((await upload({ Authorization: "Bearer tbi_" + "x".repeat(32) })).status, 401);
   assert.equal((await upload({ Authorization: "Bearer " + ingest }, "http://evil.test")).status, 403);
-  assert.equal((await upload({})).status, 403);
+  assert.equal((await upload({})).status, 401, "no token: token-invalid, not an origin refusal (TB-083c)");
   const saved = (await json("GET", `/api/v1/runs/${run.id}`)).body;
   assert.equal(saved.source, "ingest");
   assert.equal(saved.label, "Pipeline 123");

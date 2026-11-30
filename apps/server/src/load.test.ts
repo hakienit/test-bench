@@ -133,10 +133,10 @@ test("token path: conflicts answer 409 (not 500), before the body is read; anoth
   assert.deepEqual([foreign.status, foreign.body], [403, { error: "same-origin-required" }]);
 });
 
-test("a session request to the token path without a bearer reaches no handler", async () => {
+test("a session request to the token path without a bearer is 401 token-invalid and imports nothing", async () => {
   const p = await project("Session");
   const reply = await call("POST", `/ingest/load?runId=${p.run}`, { binary: summary([{ name: "x" }]) });
-  assert.equal(reply.status, 404);
+  assert.deepEqual([reply.status, reply.body], [401, { error: "token-invalid" }]);
   assert.equal((await call("GET", `/runs/${p.run}/load`)).body.scenarios.length, 0);
 });
 

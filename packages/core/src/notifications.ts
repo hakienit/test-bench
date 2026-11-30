@@ -96,9 +96,9 @@ function store(db: Db, options: Options, kind: NotificationKind, projectId: stri
 /** A run that ended passed, failed or error; reads the run, so call it after its results and status are written. */
 export function notifyRun(db: Db, runId: string): void {
   attempt(db, (options) => {
-    const run = db.prepare("SELECT project_id, label, status, failed, error_code FROM runs WHERE id = ?").get(runId) as
-      | { project_id: string; label: string; status: string; failed: number; error_code: string | null }
-      | undefined;
+    const run = db
+      .prepare("SELECT project_id, label, status, failed, error_code, (SELECT uploads FROM run_keys WHERE run_id = runs.id) AS uploads FROM runs WHERE id = ?")
+      .get(runId) as { project_id: string; label: string; status: string; failed: number; error_code: string | null; uploads: number | null } | undefined;
     if (!run) return;
     const code = codeText(run.error_code);
     const [kind, body] =
@@ -106,7 +106,8 @@ export function notifyRun(db: Db, runId: string): void {
       : run.status === "failed" ? (["run.failed", run.label + ": " + run.failed + " failed"] as const)
       : run.status === "error" ? (["run.error", code ? run.label + " stopped: " + code : run.label + " stopped with an error"] as const)
       : [null, ""];
-    if (kind) store(db, options, kind, run.project_id, "run", runId, "run:" + runId, body);
+    // A run merged from CI shards (ADR 0067) ends once per upload; the merge calls this only when the status changed.
+    if (kind) store(db, options, kind, run.project_id, "run", runId, "run:" + runId + (run.uploads === null ? "" : ":" + run.uploads), body);
   });
 }
 

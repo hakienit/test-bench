@@ -210,28 +210,41 @@ function unzip(buffer: Buffer): Promise<Array<{ name: string; data: Buffer }>> {
 
 const audits = (id: string) => listAudit(db, 500).filter((entry) => entry.action === "artifact.baseline" && entry.target === id);
 
-test("setBaselines looks each attempt's rows up once: 20,000 attempts of 20 baselines over 2,000 rows stay well under a second", () => {
+/** Rows (a pair per result) and results of `count` results with `attempts` attempts of 20 baselines each, for the lookup tests. */
+function lookupFixture(count: number, attempts: number) {
   const run = createRun(db, { projectId, suiteId, label: "Visual" });
-  const rows: Parameters<typeof setBaselines>[3] = Array.from({ length: 2000 }, (_, n) => ({
+  const rows: Parameters<typeof setBaselines>[3] = Array.from({ length: count * 2 }, (_, n) => ({
     projectId,
     source: "run",
     runId: run.id,
     kind: "visual-diff",
-    resultSeq: n % 1000,
+    resultSeq: n % count,
     attempt: 1,
-    group: `a-chromium-${n % 1000}/home`,
-    variant: n < 1000 ? "actual" : "diff",
+    group: `a-chromium-${n % count}/home`,
+    variant: n < count ? "actual" : "diff",
     name: "home.png",
     type: "image/png",
     size: 1,
     path: "x",
   }));
   const baselines = Array.from({ length: 20 }, () => ({ name: "home-expected.png", path: SNAPSHOT }));
-  const results = Array.from({ length: 1000 }, () => ({
+  const results = Array.from({ length: count }, () => ({
     caseId: "V01",
     title: "home",
-    attempts: Array.from({ length: 20 }, (_, at) => ({ attempt: at + 1, status: "failed", attachments: [], baselines })),
+    attempts: Array.from({ length: attempts }, (_, at) => ({ attempt: at + 1, status: "failed", attachments: [], baselines })),
   }));
+  return { run, rows, results };
+}
+
+test("setBaselines gives every group of an attempt its path, however many attempts and baselines there are (the behaviour twin of the PERF test below)", () => {
+  const { run, rows, results } = lookupFixture(50, 4);
+  setBaselines(db, run, results, rows);
+  assert.ok(rows.every((row) => row.baselinePath === STORED), "every group of attempt 1 gets its path");
+});
+
+// Alone: about 200 ms of CPU for 20,000 attempts of 20 baselines over 2,000 rows; a scan of the rows per attempt is far above a second.
+test("PERF: setBaselines looks each attempt's rows up once: 20,000 attempts of 20 baselines over 2,000 rows stay well under a second", () => {
+  const { run, rows, results } = lookupFixture(1000, 20);
   // CPU time of this process (one test file per process, its tests in turn), so other test files do not count.
   const before = process.cpuUsage();
   setBaselines(db, run, results, rows);

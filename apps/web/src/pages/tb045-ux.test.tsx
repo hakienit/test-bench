@@ -295,7 +295,9 @@ describe("C5: header and row actions follow the permission (hosted); local shows
                 ? comparison
                 : path.includes("/results")
                   ? { items: [RESULT], total: 1 }
-                  : undefined;
+                  : path.endsWith("/load")
+                    ? { scenarios: [] }
+                    : undefined;
     const results = () => <RunPage runId={FAILED.id} query={new URLSearchParams("tab=results")} />;
     const errors = () => <RunPage runId={FAILED.id} query={new URLSearchParams("tab=errors")} />;
     const open = async () => {
@@ -317,15 +319,15 @@ describe("C5: header and row actions follow the permission (hosted); local shows
     it("C5: the result row menu offers only what defects.write and quarantine.manage allow", async () => {
       stub(["defects.write", "quarantine.manage"], route(FAILED));
       mount(results());
-      expect(await open()).toEqual(["Open a defect", "Quarantine this case"]);
+      expect(await open()).toEqual(["Create defect", "Quarantine"]);
       cleanup();
       stub(["defects.write"], route(FAILED));
       mount(results());
-      expect(await open()).toEqual(["Open a defect"]);
+      expect(await open()).toEqual(["Create defect"]);
       cleanup();
       stub(["quarantine.manage"], route(FAILED));
       mount(results());
-      expect(await open()).toEqual(["Quarantine this case"]);
+      expect(await open()).toEqual(["Quarantine"]);
     });
 
     it("C5: with neither permission the failed row has no actions menu at all", async () => {
@@ -338,21 +340,21 @@ describe("C5: header and row actions follow the permission (hosted); local shows
     it("C5: local mode: the row menu has both actions", async () => {
       stub(null, route(FAILED));
       mount(results());
-      expect(await open()).toEqual(["Open a defect", "Quarantine this case"]);
+      expect(await open()).toEqual(["Create defect", "Quarantine"]);
     });
 
-    it("C5: Errors tab: Create issue from group needs defects.write, Rerun failed and the Ctrl+Enter note need runs.start", async () => {
+    it("C5: Errors tab: Create defect for group needs defects.write, Rerun failed and the Ctrl+Enter note need runs.start", async () => {
       stub(["runs.start"], route(FAILED));
       mount(errors());
       await screen.findByRole("region", { name: "Error group" });
-      expect(screen.queryByRole("button", { name: "Create issue from group" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Create defect for group" })).toBeNull();
       expect(screen.getAllByRole("button", { name: /Rerun failed/ }).length).toBeGreaterThan(0);
       expect(screen.getByText("Ctrl+Enter reruns the failures")).toBeTruthy();
       cleanup();
       stub(["defects.write"], route(FAILED));
       mount(errors());
       await screen.findByRole("region", { name: "Error group" });
-      expect(screen.getByRole("button", { name: "Create issue from group" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Create defect for group" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: /Rerun failed/ })).toBeNull();
       expect(screen.queryByText("Ctrl+Enter reruns the failures")).toBeNull();
     });

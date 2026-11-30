@@ -1,5 +1,5 @@
-import { useContext, useEffect, useRef, useState } from "react";
-import { Bug, Check, CircleDot, Download, Loader, MoreHorizontal, RotateCcw, ShieldOff } from "lucide-react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
+import { Bug, Check, CircleDot, Download, Loader, MoreHorizontal, RotateCcw, Sparkles } from "lucide-react";
 import {
   Badge,
   type BadgeTone,
@@ -8,6 +8,7 @@ import {
   EmptyState,
   ErrorBlock,
   HistoryStrip,
+  LinkButton,
   Loading,
   Menu,
   MenuItem,
@@ -24,17 +25,19 @@ import {
   type Outcome,
 } from "@test-bench/ui";
 import { api, errorMessage, HOSTED_RUN_ERRORS, type Result, RUN_ERRORS, type Run, type RunArtifact, type RunEvent, runsApi } from "../api";
+import { agentApi } from "../api-agent";
 import { type Gate, testApi } from "../api-testing";
-import { FormDialog } from "../components";
 import { ExportDialog } from "../export-dialog";
 import { RunStatusContext } from "../shell/nav";
 import { shortcutsOn } from "../shell/shortcuts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { environmentName, needsConfirmation, ProductionConfirm } from "../production-confirm";
+import { CaseActions, caseKey, CaseMarks, type CaseTarget, DefectDialog, type DefectSource, QuarantineDialog, useCaseMarks } from "./case-actions";
 import { Evidence, openTrace, VisualDiffs } from "./run-evidence";
 import { GatePanel, gateBadge } from "./run-gate";
 import { LivePanel } from "./run-live";
+import { LoadPanel } from "./run-load";
 import { PerformancePanel } from "./run-performance";
 import { RunRecordPanel, StepList } from "./run-record";
 import { href, navigate } from "../router";
@@ -47,6 +50,8 @@ type View = (typeof VIEWS)[number];
 
 const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+
+const caseTarget = (item: Result): CaseTarget => ({ caseId: item.caseId, title: item.title, message: item.message });
 
 /** Draft 1 frames (c) live and (d) finished: one page per run, a live view while it runs. */
 export function RunPage({ runId, query }: { runId: string; query?: URLSearchParams }) {
@@ -89,8 +94,10 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
   const view: View = chosen === "evidence" && !evidenceOn ? "overview" : chosen;
   const [follow, setFollow] = useState(true);
   const [failure, setFailure] = useState<string>();
-  const [defect, setDefect] = useState<{ caseId: string; title: string; message: string | null } | null>(null);
-  const [quarantine, setQuarantine] = useState<string | null>(null);
+  const [defect, setDefect] = useState<DefectSource | null>(null);
+  const [quarantine, setQuarantine] = useState<{ caseId: string; flaky: boolean } | null>(null);
+  // Linked defects and quarantine per row; external accounts get no row action, so their page reads neither.
+  const marks = useCaseMarks(data?.projectId ?? "", runId, !!data && !live && data.failed + data.flaky > 0 && !(hosted && user?.kind === "external"));
   // The gate of a passed or failed run (a rule such as requireEnvironment can fail a passed one); read again after a quarantine or an override.
   const gated = data?.status === "passed" || data?.status === "failed";
   const gateState = useResource(() => (gated ? testApi.gate(runId) : Promise.resolve(null)), runId + (gated ? "-gate" : "-none"));
@@ -163,7 +170,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
   const counts = liveCounts(data);
   return (
     <>
-      <Header run={data} counts={counts} gate={gate} onCancelError={setFailure} onRerun={rerun} />
+      <Header run={data} counts={counts} gate={gate} onFailure={setFailure} onRerun={rerun} />
       {failure && (
         <ErrorBlock>{failure}</ErrorBlock>
       )}
@@ -230,6 +237,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
 
       {gated && (gate || gateState.loading || !!gateState.error) && <GatePanel runId={runId} projectId={data.projectId} gate={gate} loading={gateState.loading} error={gateState.error} reload={gateState.reload} />}
       {!live && data.suiteKind === "lighthouse" && <PerformancePanel runId={runId} />}
+      {!live && <LoadPanel key={runId} runId={runId} projectId={data.projectId} status={data.status} onImported={gateState.reload} />}
 
       {view === "overview" &&
         (live ? (
@@ -244,7 +252,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
           </div>
         ) : (
           <div className="grid min-h-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
-            <Results run={data} filter={filter} compact onDefect={setDefect} onQuarantine={setQuarantine} />
+            <Results run={data} filter={filter} compact marks={marks} onDefect={setDefect} onQuarantine={setQuarantine} />
             <div className="flex flex-col gap-3">
               <RunRecordPanel record={data.record} />
               <Layers run={data} events={events.data ?? []} />
@@ -256,15 +264,23 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
         (live ? (
           <LiveCases events={events.data ?? []} filter={filter} queued={counts.queued} />
         ) : (
-          <Results run={data} filter={filter} onDefect={setDefect} onQuarantine={setQuarantine} />
+          <Results run={data} filter={filter} marks={marks} onDefect={setDefect} onQuarantine={setQuarantine} />
         ))}
-      {view === "errors" && <Errors run={data} live={live} focusCase={query?.get("case") ?? null} onRerun={rerun} onDefect={setDefect} />}
+      {view === "errors" && <Errors run={data} live={live} focusCase={query?.get("case") ?? null} marks={marks} onRerun={rerun} onDefect={setDefect} onQuarantine={setQuarantine} />}
       {view === "log" && <Log events={events.data ?? []} follow={follow} onFollow={setFollow} />}
       {view === "evidence" && <Evidence key={runId} runId={runId} status={data.status} />}
 
       <ProductionConfirm environment={confirming} title="Rerun on production?" confirmLabel="Rerun failed" onConfirm={rerunConfirmed} onClose={() => setConfirming(null)} />
-      <DefectDialog projectId={data.projectId} runId={runId} item={defect} onClose={() => setDefect(null)} />
-      <QuarantineDialog projectId={data.projectId} caseId={quarantine} onClose={() => setQuarantine(null)} onSaved={gateState.reload} />
+      <DefectDialog projectId={data.projectId} runId={runId} source={defect} linked={defect ? marks.defectsOf(defect.target.caseId) : []} onClose={() => setDefect(null)} onSaved={marks.reload} />
+      <QuarantineDialog
+        projectId={data.projectId}
+        target={quarantine}
+        onClose={() => setQuarantine(null)}
+        onSaved={() => {
+          marks.reload();
+          gateState.reload();
+        }}
+      />
     </>
   );
 }
@@ -296,18 +312,19 @@ function Header({
   run,
   counts,
   gate,
-  onCancelError,
+  onFailure,
   onRerun,
 }: {
   run: Run;
   counts: ReturnType<typeof liveCounts>;
   gate: Gate | null;
-  onCancelError: (message: string) => void;
+  onFailure: (message: string) => void;
   onRerun: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const mayRun = useMe().can(run.projectId, "runs.start");
+  const { can } = useMe();
+  const mayRun = can(run.projectId, "runs.start");
   const environments = useResource(() => api.environments(run.projectId), run.projectId);
   const environment = environments.data?.find((env) => env.id === run.environmentId)?.name;
   const live = run.status === "running" || run.status === "queued";
@@ -382,7 +399,7 @@ function Header({
         !mayRun ? null : confirming ? (
           <span className="flex items-center gap-2 text-xs">
             Cancel run?
-            <Button variant="danger" size="sm" onPress={() => void runsApi.cancel(run.id).catch((error) => onCancelError(errorMessage(error))).finally(() => setConfirming(false))}>
+            <Button variant="danger" size="sm" onPress={() => void runsApi.cancel(run.id).catch((error) => onFailure(errorMessage(error))).finally(() => setConfirming(false))}>
               Yes, cancel
             </Button>
             <Button variant="secondary" size="sm" autoFocus onPress={() => setConfirming(false)}>
@@ -395,7 +412,7 @@ function Header({
           </Button>
         )
       ) : (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-start gap-2">
           <MenuTrigger>
             <Button variant="secondary">
               <MoreHorizontal aria-hidden="true" />
@@ -421,9 +438,74 @@ function Header({
               Rerun failed ({run.failed})
             </Button>
           )}
+          {/* No suite or source check: an imported CI run is triaged too. */}
+          {run.failed > 0 && can(run.projectId, "ai.use") && <TriageButton run={run} onFailure={onFailure} />}
         </div>
       )}
       {exporting && <ExportDialog kind="run" path={`/runs/${run.id}/report`} subject={`${run.label} ${runTag(run.id)}`} isOpen onOpenChange={setExporting} />}
+    </div>
+  );
+}
+
+/** Reads the AI switch first, so a run page reads providers and jobs only where AI is on. */
+function TriageButton({ run, onFailure }: { run: Run; onFailure: (message: string) => void }) {
+  const settings = useResource(agentApi.settings, "agent-settings");
+  return settings.data?.enabled ? <TriageStart run={run} onFailure={onFailure} /> : null;
+}
+
+/** "Triage with AI", or "Open AI triage" while a triage of this run runs or waits for review. */
+function TriageStart({ run, onFailure }: { run: Run; onFailure: (message: string) => void }) {
+  const { hosted } = useMe();
+  const providers = useResource(agentApi.providers, "agent-providers");
+  // shortcut: only the project's newest 50 jobs are seen; move the check to the server if duplicates show up.
+  const jobs = useResource(() => agentApi.jobs(run.projectId), "jobs:" + run.projectId);
+  const [starting, setStarting] = useState(false);
+  // One start per press: a second press in the same tick, before the button disables, sends nothing.
+  const pending = useRef(false);
+  const id = useId();
+  // After a refusal the button is enabled again; focus goes back to it from <body>, where disabling dropped it.
+  const [refusals, setRefusals] = useState(0);
+  useEffect(() => {
+    if (refusals) document.getElementById(id + "-button")?.focus();
+  }, [refusals]);
+  if (!providers.data || !jobs.data) return null;
+  const open = jobs.data.find((job) => job.scenario === "triage-failures" && job.input.runId === run.id && (job.status === "running" || job.status === "review"));
+  if (open)
+    return (
+      <LinkButton variant="secondary" href={href("ai/jobs/" + open.id)}>
+        <Sparkles aria-hidden="true" />
+        Open AI triage
+      </LinkButton>
+    );
+  const ready = providers.data.some((provider) => provider.capability === "text" && provider.verified);
+  const start = () => {
+    if (pending.current) return;
+    pending.current = true;
+    setStarting(true);
+    agentApi.start(run.projectId, { scenario: "triage-failures", runId: run.id, title: "Triage " + runTag(run.id) }).then(
+      (job) => navigate("ai/jobs/" + job.id),
+      (error) => {
+        pending.current = false;
+        setStarting(false);
+        setRefusals((count) => count + 1);
+        onFailure(errorMessage(error, hosted));
+      },
+    );
+  };
+  return (
+    <div className="flex max-w-60 flex-col items-start gap-1">
+      <Button id={id + "-button"} variant="secondary" isDisabled={!ready || starting} aria-describedby={id + "-sends" + (ready ? "" : " " + id + "-reason")} onPress={start}>
+        <Sparkles aria-hidden="true" />
+        Triage with AI
+      </Button>
+      <p id={id + "-sends"} className="text-[11px] text-fg-muted">
+        Sends this run's failure messages to the AI provider.
+      </p>
+      {!ready && (
+        <p id={id + "-reason"} className="text-[11px] text-warning-fg">
+          No text provider is verified
+        </p>
+      )}
     </div>
   );
 }
@@ -625,18 +707,17 @@ function Results({
   run,
   filter,
   compact,
+  marks,
   onDefect,
   onQuarantine,
 }: {
   run: Run;
   filter: Filter;
   compact?: boolean;
-  onDefect: (item: Result) => void;
-  onQuarantine: (caseId: string) => void;
+  marks: ReturnType<typeof useCaseMarks>;
+  onDefect: (source: DefectSource) => void;
+  onQuarantine: (target: { caseId: string; flaky: boolean }) => void;
 }) {
-  const { can } = useMe();
-  const mayDefect = can(run.projectId, "defects.write");
-  const mayQuarantine = can(run.projectId, "quarantine.manage");
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
   useEffect(() => setOffset(0), [filter, search]);
@@ -688,7 +769,7 @@ function Results({
                     <StatusIcon outcome={outcome} label={outcome} />
                   </td>
                   <td className="border-b border-border px-2.5 py-2 font-mono text-[11px] whitespace-nowrap">
-                    <a href={href("cases", { case: item.caseId.replace(/-[A-F0-9]{6}$/, "") })} className="rounded outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
+                    <a href={href("cases", { case: caseKey(item.caseId) })} className="rounded outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus">
                       {item.caseId}
                     </a>
                   </td>
@@ -701,29 +782,17 @@ function Results({
                       </div>
                     )}
                     {item.steps?.length ? <StepList steps={item.steps} /> : null}
+                    {item.status === "failed" && <CaseMarks className="mt-1" defects={marks.defectsOf(item.caseId)} quarantine={marks.quarantineOf(item.caseId)} />}
                   </td>
                   <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">{item.durationMs ? duration(item.durationMs) : "—"}</td>
                   <td className="border-b border-border px-2.5 py-1 text-right">
-                    {item.status === "failed" && (mayDefect || mayQuarantine) && (
-                      <MenuTrigger>
-                        <Button variant="ghost" size="icon" aria-label={"Actions for " + item.caseId}>
-                          <MoreHorizontal aria-hidden="true" />
-                        </Button>
-                        <Menu onAction={(key) => (key === "defect" ? onDefect(item) : onQuarantine(item.caseId))}>
-                          {mayDefect && (
-                            <MenuItem id="defect">
-                              <Bug aria-hidden="true" />
-                              Open a defect
-                            </MenuItem>
-                          )}
-                          {mayQuarantine && (
-                            <MenuItem id="quarantine">
-                              <ShieldOff aria-hidden="true" />
-                              Quarantine this case
-                            </MenuItem>
-                          )}
-                        </Menu>
-                      </MenuTrigger>
+                    {item.status === "failed" && (
+                      <CaseActions
+                        projectId={run.projectId}
+                        caseId={item.caseId}
+                        onDefect={() => onDefect({ kind: "result", target: caseTarget(item) })}
+                        onQuarantine={() => onQuarantine({ caseId: item.caseId, flaky: false })}
+                      />
                     )}
                   </td>
                 </tr>
@@ -779,14 +848,18 @@ function Errors({
   run,
   live,
   focusCase,
+  marks,
   onRerun,
   onDefect,
+  onQuarantine,
 }: {
   run: Run;
   live: boolean;
   focusCase: string | null;
+  marks: ReturnType<typeof useCaseMarks>;
   onRerun: () => void;
-  onDefect: (item: { caseId: string; title: string; message: string | null }) => void;
+  onDefect: (source: DefectSource) => void;
+  onQuarantine: (target: { caseId: string; flaky: boolean }) => void;
 }) {
   const { can, hosted } = useMe();
   const comparison = useResource(() => (live ? Promise.resolve(null) : testApi.compare(run.id)), run.id + run.status);
@@ -863,12 +936,19 @@ function Errors({
                 <li key={item.seq} className="flex items-center gap-2.5 border-t border-border px-3 py-[9px] text-xs">
                   <StatusIcon outcome="flaky" label="flaky" />
                   <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{item.caseId}</span>
+                  <CaseMarks defects={marks.defectsOf(item.caseId)} quarantine={marks.quarantineOf(item.caseId)} />
                   <HistoryStrip
                     size="sm"
                     label={`${item.retries + 1} attempts`}
                     items={[...Array.from({ length: item.retries }, (_, n) => ({ id: "f" + n, status: "failed" })), { id: "p", status: "passed" }]}
                   />
                   <span className="text-[11px] text-fg-muted">retry {item.retries}</span>
+                  <CaseActions
+                    projectId={run.projectId}
+                    caseId={item.caseId}
+                    onDefect={() => onDefect({ kind: "result", target: caseTarget(item) })}
+                    onQuarantine={() => onQuarantine({ caseId: item.caseId, flaky: true })}
+                  />
                 </li>
               ))}
             </ul>
@@ -905,16 +985,23 @@ function Errors({
               const trace = result ? traces.get(result.seq) : undefined;
               return (
                 <li key={item.caseId} className="flex items-center gap-2.5 border-b border-border py-1.5">
-                  <a href={href("cases", { case: item.caseId.replace(/-[A-F0-9]{6}$/, "") })} className="font-mono text-[11px] hover:underline">
+                  <a href={href("cases", { case: caseKey(item.caseId) })} className="font-mono text-[11px] hover:underline">
                     {item.caseId}
                   </a>
                   <span className="min-w-0 flex-1 truncate text-fg-muted">{item.title}</span>
+                  <CaseMarks defects={marks.defectsOf(item.caseId)} quarantine={marks.quarantineOf(item.caseId)} />
                   {trace && (
                     <Button variant="secondary" size="sm" aria-label={"Replay trace for " + item.caseId} onPress={() => void openTrace(trace, evidence.data?.traceViewer ?? false, hosted).then(setReplayNote)}>
                       Replay trace
                     </Button>
                   )}
                   <HistoryStrip size="sm" label={`${attempts} attempt${attempts === 1 ? "" : "s"}`} items={Array.from({ length: attempts }, (_, n) => ({ id: String(n), status: "failed" }))} />
+                  <CaseActions
+                    projectId={run.projectId}
+                    caseId={item.caseId}
+                    onDefect={() => onDefect({ kind: "result", target: result ? caseTarget(result) : { caseId: item.caseId, title: item.title, message: null } })}
+                    onQuarantine={() => onQuarantine({ caseId: item.caseId, flaky: false })}
+                  />
                 </li>
               );
             })}
@@ -936,88 +1023,17 @@ function Errors({
               </Button>
             )}
             {can(run.projectId, "defects.write") && (
-              <Button variant="secondary" onPress={() => onDefect({ caseId: group.cases[0]!.caseId, title: group.cases[0]!.title, message: first?.message ?? group.signature })}>
+              <Button
+                variant="secondary"
+                onPress={() => onDefect({ kind: "group", target: { caseId: group.cases[0]!.caseId, title: group.cases[0]!.title, message: first?.message ?? group.signature }, cases: group.cases })}
+              >
                 <Bug aria-hidden="true" />
-                Create issue from group
+                Create defect for group
               </Button>
             )}
           </div>
         </section>
       )}
     </div>
-  );
-}
-
-function DefectDialog({
-  projectId,
-  runId,
-  item,
-  onClose,
-}: {
-  projectId: string;
-  runId: string;
-  item: { caseId: string; title: string; message: string | null } | null;
-  onClose: () => void;
-}) {
-  return (
-    <FormDialog
-      key={item?.caseId ?? "none"}
-      title={"Defect for " + (item?.caseId ?? "")}
-      submitLabel="Save defect"
-      isOpen={item !== null}
-      onOpenChange={(open) => !open && onClose()}
-      onSubmit={async (values) => {
-        if (!item) return;
-        const caseKey = item.caseId.replace(/-[A-F0-9]{6}$/, "");
-        if (values.key) await testApi.linkDefect(projectId, { key: values.key, url: values.url || undefined, title: values.title, caseKey, runId });
-        else await testApi.createDefect(projectId, { title: values.title, description: values.description, caseKey, runId });
-      }}
-    >
-      {(errors) =>
-        item && (
-          <>
-            <TextField name="title" label="Title" defaultValue={item.caseId + " fails: " + item.title} isInvalid={!!errors.title} errorMessage={errors.title} />
-            <TextField
-              name="description"
-              label="Description"
-              multiline
-              rows={5}
-              defaultValue={[`Run ${runId}`, `Case ${item.caseId}: ${item.title}`, item.message ? "Error: " + item.message : ""].filter(Boolean).join("\n")}
-            />
-            <p className="text-xs text-fg-muted">Leave the key empty to open the issue in the project's tracker, or enter an existing issue to link it.</p>
-            <div className="grid grid-cols-2 gap-3">
-              <TextField name="key" label="Existing issue key" placeholder="PROJ-123" isInvalid={!!errors.key} errorMessage={errors.key} />
-              <TextField name="url" label="Issue link" isInvalid={!!errors.url} errorMessage={errors.url} />
-            </div>
-          </>
-        )
-      }
-    </FormDialog>
-  );
-}
-
-function QuarantineDialog({ projectId, caseId, onClose, onSaved }: { projectId: string; caseId: string | null; onClose: () => void; onSaved: () => void }) {
-  return (
-    <FormDialog
-      key={caseId ?? "none"}
-      title={"Quarantine " + (caseId ?? "")}
-      submitLabel="Quarantine"
-      isOpen={caseId !== null}
-      onOpenChange={(open) => !open && onClose()}
-      onSubmit={async (values) => {
-        if (!caseId) return;
-        await testApi.setQuarantine(projectId, { caseKey: caseId.replace(/-[A-F0-9]{6}$/, ""), reason: values.reason, owner: values.owner, days: Number(values.days || 14) });
-        onSaved();
-      }}
-    >
-      {(errors) => (
-        <>
-          <p className="text-xs text-fg-muted">The case keeps running; its failures stop failing the gate until the quarantine ends.</p>
-          <TextField name="reason" label="Reason" autoFocus isInvalid={!!errors.reason} errorMessage={errors.reason} />
-          <TextField name="owner" label="Owner" isInvalid={!!errors.owner} errorMessage={errors.owner} />
-          <TextField name="days" label="Days" defaultValue="14" isInvalid={!!errors.days} errorMessage={errors.days} />
-        </>
-      )}
-    </FormDialog>
   );
 }

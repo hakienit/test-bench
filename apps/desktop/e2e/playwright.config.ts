@@ -12,7 +12,7 @@ import { defineConfig } from "@playwright/test";
 // job's artifacts); otherwise the results stay in the temporary folder.
 export default defineConfig({
   testDir: ".",
-  testMatch: ["desktop.spec.ts", "updates.spec.ts", "local-clone.spec.ts", "launcher-ui.spec.ts", "updates-ui.spec.ts", "trace.spec.ts", "manual-leave.spec.ts", "manual-browser.spec.ts"],
+  testMatch: ["desktop.spec.ts", "updates.spec.ts", "local-clone.spec.ts", "launcher-ui.spec.ts", "updates-ui.spec.ts", "trace.spec.ts", "manual-leave.spec.ts", "manual-browser.spec.ts", "notifications.spec.ts"],
   workers: 1,
   fullyParallel: false,
   // Starting the server (data directory ACL, migrations) and a run takes longer than a browser page.

@@ -114,7 +114,7 @@ test("cases, requirements, a keyboard-driven manual cycle and an ingested run wi
   await expect(page.getByRole("heading", { name: /Timeout #ms/ })).toBeVisible();
   await page.getByRole("radio", { name: "Results" }).click();
   await page.getByRole("button", { name: "Actions for L02" }).click();
-  await page.getByRole("menuitem", { name: "Quarantine this case" }).click();
+  await page.getByRole("menuitem", { name: "Quarantine" }).click();
   const quarantine = page.getByRole("dialog", { name: "Quarantine L02" });
   await quarantine.getByRole("textbox", { name: "Reason" }).fill("Flaky on CI");
   await quarantine.getByRole("textbox", { name: "Owner" }).fill("QA");

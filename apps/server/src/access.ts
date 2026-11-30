@@ -51,6 +51,8 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["GET", /^notifications(\/settings)?$/, "user"],
   ["PUT", /^notifications\/settings$/, "user"],
   ["POST", /^notifications\/([0-9]{1,15}\/read|read-all)$/, "user"],
+  // TB-078: scheduled runs are local mode only; every account reaches the handler, which answers 404.
+  ["GET PUT", new RegExp(`^suites/${ID}/schedule$`), "user"],
   ["DELETE", new RegExp(`^${P}$`), "admin"],
 
   // Project settings, secrets and integrations
@@ -81,9 +83,11 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", new RegExp(`^${P}/suites$`), "suites.manage"],
   ["PATCH DELETE", new RegExp(`^suites/${ID}$`), "suites.manage"],
   ["POST", new RegExp(`^suites/${ID}/runs$`), "runs.start"],
-  ["POST", new RegExp(`^runs/${RUN}/(cancel|rerun-failed)$`), "runs.start"],
+  ["POST", new RegExp(`^runs/${RUN}/(cancel|rerun-failed|load)$`), "runs.start"],
   ["PUT", new RegExp(`^${P}/quarantine$`), "quarantine.manage"],
   ["DELETE", new RegExp(`^${P}/quarantine/[^/]+$`), "quarantine.manage"],
+  // TB-079a: the lists carry quarantine owners and reasons and tracker URLs; internal members only, before the "view" rules below.
+  ["GET", new RegExp(`^${P}/(quarantine|defects)$`), "view-internal"],
 
   // Test management
   ["POST", new RegExp(`^${P}/(cases|cases/import|requirements)$`), "cases.write"],
@@ -165,7 +169,7 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   // Everything else a member reads
   ["GET", new RegExp(`^${P}(/[a-z-]+(/[a-z-]+)?)?$`), "view"],
   ["GET", new RegExp(`^(environments|suites|cases|requirements|plans|cycles|defects)/${ID}(/[a-z]+)?$`), "view"],
-  ["GET", new RegExp(`^runs/${RUN}(/(results|events|compare|gate|report|performance))?$`), "view"],
+  ["GET", new RegExp(`^runs/${RUN}(/(results|events|compare|gate|report|performance|load))?$`), "view"],
 ];
 
 // The table that tells which project a resource belongs to, by the first path segment.

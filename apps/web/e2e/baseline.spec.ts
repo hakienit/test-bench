@@ -49,6 +49,8 @@ const ALLOWED_ADDITIONS: string[] = [
   "Edit rules", // TB-073: the Integrations tab's Release gate panel (accounts with settings.manage)
   "Evidence", // TB-059b: the Insights nav item (internal accounts); the run page tab of the same name is in the baseline, so only the added occurrence is ignored
   "Flows", // TB-061b: the Library nav item (internal accounts) to the business flows page
+  "Actions for L02", // TB-079a: the History flaky row menu (accounts with defects.write or quarantine.manage)
+  "Import load summary", // TB-082: the run page's Load test panel on a finished run (accounts with runs.start)
 ];
 
 /** Criterion 44: each "Export…" button now names its report; the old name stands in the baseline. */

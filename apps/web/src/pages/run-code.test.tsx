@@ -25,7 +25,7 @@ function stubRun(id: string, status: string, extra: Record<string, unknown> = {}
     "fetch",
     vi.fn(async (url: string) => {
       const path = new URL(url, "http://localhost").pathname;
-      const body = path.endsWith("/runs/" + id) ? run : path.endsWith("/events") ? [] : path.includes("/results") ? { items: [], total: 0 } : path.endsWith("/environments") ? [] : path.endsWith("/compare") ? { previousRunId: null, newFailures: [], firstTimeFailures: [], stillFailing: [], recovered: [] } : {};
+      const body = path.endsWith("/runs/" + id) ? run : path.endsWith("/events") ? [] : path.endsWith("/load") ? { scenarios: [] } : path.includes("/results") ? { items: [], total: 0 } : path.endsWith("/environments") ? [] : path.endsWith("/compare") ? { previousRunId: null, newFailures: [], firstTimeFailures: [], stillFailing: [], recovered: [] } : {};
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     }),
   );

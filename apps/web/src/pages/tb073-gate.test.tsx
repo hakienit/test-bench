@@ -83,6 +83,7 @@ function stubRun(gate: unknown, options: { me?: unknown; override?: { status: nu
       if (path === "/runs/R1/gate") return (reads += 1), reply(current);
       if (path.endsWith("/events") || path.endsWith("/environments")) return reply([]);
       if (path.endsWith("/compare")) return reply(COMPARISON);
+      if (path === "/runs/R1/load") return reply({ scenarios: [] }); // TB-082
       if (path.includes("/results")) return reply({ items: [], total: 0 });
       return reply({});
     }),

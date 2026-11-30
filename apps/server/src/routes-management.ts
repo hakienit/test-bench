@@ -50,6 +50,7 @@ import {
   planReadiness,
   recordDecision,
   revisePlan,
+  runLoad,
   runPerformance,
   saveGateRules,
   setQuarantine,
@@ -79,6 +80,7 @@ import {
 } from "./share.ts";
 import { createIssue } from "./trackers.ts";
 import { ownerIds, removeOwnerFolders } from "./artifacts.ts";
+import { importLoad } from "./load.ts";
 
 const ID = "([0-9a-f-]{36})";
 const RUN = "(RUN-[0-9TZ]+-[A-F0-9]{8})";
@@ -339,6 +341,9 @@ export const managementRoutes: Route[] = [
   ["POST", new RegExp(`^/api/v1/runs/${RUN}/gate/override$`), async (c, [id], r) => overrideGate(c.db, id!, await readJson(r)), 201],
   // Performance panel (TB-077, ADR 0061): numbers and URLs only, no person field, so external accounts get the same body.
   ["GET", new RegExp(`^/api/v1/runs/${RUN}/performance$`), (c, [id]) => runPerformance(c.db, id!)],
+  // Load-test summary (TB-082, ADR 0066): numbers and redacted names only, no person field; written once per finished run.
+  ["GET", new RegExp(`^/api/v1/runs/${RUN}/load$`), (c, [id]) => runLoad(c.db, id!)],
+  ["POST", new RegExp(`^/api/v1/runs/${RUN}/load$`), (c, [id], r) => importLoad(c, id!, r), 201],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/gate-rules$`), (c, [id]) => gateRules(c.db, id!, { external: c.user?.kind === "external" })],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/gate-rules/history$`), (c, [id]) => gateRuleHistory(c.db, id!, { external: c.user?.kind === "external" })],
   ["PUT", new RegExp(`^/api/v1/projects/${ID}/gate-rules$`), async (c, [id], r) => saveGateRules(c.db, id!, await readJson(r))],

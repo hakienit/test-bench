@@ -4,6 +4,7 @@ import {
   Link as AriaLink,
   type LinkProps as AriaLinkProps,
 } from "react-aria-components";
+import type { Ref } from "react";
 import { cx, focusRing } from "../cx";
 
 const variants = {
@@ -32,6 +33,7 @@ export interface ButtonProps extends Omit<AriaButtonProps, "className"> {
   /** `icon` needs an `aria-label`. */
   size?: keyof typeof sizes;
   className?: string;
+  ref?: Ref<HTMLButtonElement>;
 }
 
 export function Button({ variant = "primary", size = "md", className, ...props }: ButtonProps) {

@@ -12,6 +12,7 @@ import { managementRoutes } from "./routes-management.ts";
 import { notificationRoutes } from "./routes-notifications.ts";
 import { reportRoutes } from "./routes-reports.ts";
 import { reviewRoutes } from "./routes-review.ts";
+import { scheduleRoutes } from "./routes-schedules.ts";
 
 // One concrete path per route pattern, so every route the server has is checked against the policy.
 function sample(pattern: RegExp): string {
@@ -73,6 +74,10 @@ const EXPECTED: Record<string, string> = {
   // TB-051b: one item with its history is a read for every member, external accounts included (names are nulled by the handler).
   "GET cycles/:id/items/:id": "view",
   "PUT projects/:id/quarantine": "quarantine.manage",
+  // TB-079a: the marks on a failure row read both lists; they name owners and reasons, so external accounts never read them.
+  "GET projects/:id/quarantine": "view-internal",
+  "GET projects/:id/defects": "view-internal",
+  "POST projects/:id/defects": "defects.write",
   "POST projects/:id/defects/create": "defects.write",
   "GET projects/:id/jobs": "ai.use",
   "POST jobs/:id/push": "ai.deliver",
@@ -96,6 +101,10 @@ const EXPECTED: Record<string, string> = {
   "PUT notifications/settings": "user",
   "POST notifications/1/read": "user",
   "POST notifications/read-all": "user",
+  // TB-078 AC10, AC11: schedules are local mode only; the rule is `user` (not suites.manage), so every account reaches the handler and a hosted
+  // one gets 404 before any permission could answer 403.
+  "GET suites/:id/schedule": "user",
+  "PUT suites/:id/schedule": "user",
   // TB-059 AC22: evidence reads are for internal members; writes follow manual.execute and runs.start.
   "GET runs/RUN/artifacts": "view-internal",
   "DELETE runs/RUN/artifacts/:id": "runs.start",
@@ -160,6 +169,9 @@ const EXPECTED: Record<string, string> = {
   "GET runs/RUN/gate": "view",
   // TB-077 AC24: the Performance panel read is `view`, like the gate read next to it.
   "GET runs/RUN/performance": "view",
+  // TB-082 AC14, AC38: importing a load summary follows runs.start (no new permission); the panel read is `view`.
+  "POST runs/RUN/load": "runs.start",
+  "GET runs/RUN/load": "view",
   // TB-075 AC61: editing plan fields follows manual.execute, like creating and deleting a plan; reading one plan stays `view`.
   "PATCH plans/:id": "manual.execute",
   "GET plans/:id": "view",
@@ -189,7 +201,7 @@ const shown = (need: unknown): string =>
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {
   const seen: string[] = [];
-  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes, ...reviewRoutes, ...notificationRoutes]) {
+  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes, ...reviewRoutes, ...notificationRoutes, ...scheduleRoutes]) {
     const path = sample(pattern);
     const name = method + " " + path.replaceAll("00000000-0000-4000-8000-000000000000", ":id").replace(/RUN-\w+-\w+/, "RUN");
     const need = needOf(method, path);
@@ -288,6 +300,22 @@ test("TB-077 AC24, AC24a: the performance read needs `view` and nothing weaker; 
   assert.equal(needOf("POST", `runs/${run}/cancel`), "runs.start");
 });
 
+test("TB-082 AC14, AC22, AC38: the load import needs runs.start and the read needs view, nothing weaker; no other method opens them; the neighbours and the token path keep their rules", () => {
+  const run = "RUN-20261021T000000Z-ABCDEF12";
+  assert.equal(needOf("POST", `runs/${run}/load`), "runs.start");
+  assert.equal(needOf("GET", `runs/${run}/load`), "view");
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `runs/${run}/load`), "admin", method + " load");
+  assert.equal(needOf("GET", `runs/${run}/load/extra`), "admin");
+  assert.equal(needOf("POST", `runs/${run}/loads`), "admin");
+  assert.equal(needOf("POST", `runs/${run}/cancel`), "runs.start");
+  assert.equal(needOf("POST", `runs/${run}/rerun-failed`), "runs.start");
+  assert.equal(needOf("GET", `runs/${run}/performance`), "view");
+  // The token path never reaches handleApi; a session asking for it falls to the admin-only rule, so no member permission opens it.
+  assert.equal(needOf("POST", "ingest/load"), "admin");
+  // The gate-rule save keeps settings.manage (AC22): the new key adds no route and no rule.
+  assert.equal(needOf("PUT", "projects/00000000-0000-4000-8000-000000000000/gate-rules"), "settings.manage");
+});
+
 test("TB-046: the notification routes have their own rules, open to every account (the handler answers 404 on hosted); other methods and paths fall to admin-only", () => {
   assert.equal(needOf("GET", "notifications"), "user");
   assert.equal(needOf("GET", "notifications/settings"), "user");
@@ -332,6 +360,19 @@ test("TB-059b AC22: the evidence list, gallery, defect and bundle routes are vie
   assert.equal(needOf("GET", `cases/${id}/artifacts/extra`), "admin");
 });
 
+test("TB-079a: the quarantine and defect lists are view-internal; the writes keep their permissions; the single-defect read stays `view`; other methods are not opened", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  assert.equal(needOf("GET", `projects/${id}/quarantine`), "view-internal");
+  assert.equal(needOf("GET", `projects/${id}/defects`), "view-internal");
+  assert.equal(needOf("PUT", `projects/${id}/quarantine`), "quarantine.manage");
+  assert.equal(needOf("DELETE", `projects/${id}/quarantine/L01`), "quarantine.manage");
+  assert.equal(needOf("POST", `projects/${id}/defects`), "defects.write");
+  assert.equal(needOf("POST", `projects/${id}/defects/create`), "defects.write");
+  assert.equal(needOf("GET", `defects/${id}`), "view");
+  for (const method of ["POST", "PATCH", "DELETE"]) assert.equal(needOf(method, `projects/${id}/quarantine`), "admin", method + " quarantine list");
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `projects/${id}/defects`), "admin", method + " defect list");
+});
+
 test("TB-061b AC47: the flow rules sit ahead of the generic reads (an external account must not read a flow); other methods and longer paths stay admin-only", () => {
   const id = "00000000-0000-4000-8000-000000000000";
   // Without the rule order, GET projects/:id/flows would match the generic project read, which admits external accounts.
@@ -371,4 +412,12 @@ test("TB-059c AC62: accepting a baseline needs suites.manage and nothing weaker;
   assert.equal(needOf("POST", `runs/${run}/results/1/baselines`), "admin");
   assert.equal(needOf("GET", `runs/${run}/artifacts`), "view-internal", "the run evidence read is unchanged");
   assert.equal(needOf("POST", `runs/${run}/cancel`), "runs.start");
+});
+
+test("TB-078 AC10, AC11: both schedule methods are `user` (so a hosted account reaches the 404 handler, never a 403), ahead of the generic suite read", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  assert.equal(needOf("GET", `suites/${id}/schedule`), "user");
+  assert.equal(needOf("PUT", `suites/${id}/schedule`), "user");
+  assert.notEqual(needOf("GET", `suites/${id}/schedule`), "view", "the generic suite read must not answer first");
+  assert.equal(needOf("POST", `suites/${id}/schedule`), "admin", "no other method is opened");
 });

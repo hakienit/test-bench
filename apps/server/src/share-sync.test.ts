@@ -716,6 +716,12 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
       seeded["OLD-01"] = { id: one.id, version: 3 };
       seeded["OLD-02"] = { id: two.id, version: 1 };
       for (const sql of [
+        // TB-078: the schedule triggers sit on suites and environments, so they and their tables go first.
+        "DROP TRIGGER IF EXISTS schedules_void_on_environment", "DROP TRIGGER IF EXISTS schedules_void_on_suite_environment",
+        "DROP TABLE IF EXISTS schedule_occurrences", "DROP TABLE IF EXISTS schedules",
+        // TB-082: the load scenario table (its indexes go with it) and the partial audit index.
+        "DROP INDEX IF EXISTS audit_log_load_import",
+        "DROP TABLE IF EXISTS load_scenarios",
         // TB-061b: the flow tables of the flow migration (indexes go with them); the mapping and requirement rows go before the flow.
         "DROP TABLE IF EXISTS case_flow_links",
         "DROP TABLE IF EXISTS flow_requirements",

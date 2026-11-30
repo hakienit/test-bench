@@ -416,6 +416,7 @@ const RULE_TEXT: Record<GateCheck["rule"], string> = {
   maxTbtMs: "TBT",
   maxCls: "CLS",
   minPerformanceScore: "Performance score",
+  loadThresholds: "Load thresholds",
 };
 const COUNT_COLUMNS: Array<[ItemStatus, string]> = [
   ["passed", "Passed"],
@@ -428,7 +429,7 @@ const COUNT_COLUMNS: Array<[ItemStatus, string]> = [
 /** The rules a decision was judged by; the second part shows only when the project has moved on, so a relaxed limit is visible. */
 const rulesNote = (ruleVersion: number, current: number | undefined) => `Exit criteria: rules v${ruleVersion}${current !== undefined && current !== ruleVersion ? ` (project is at v${current})` : ""}`;
 
-const unmet = (checks: GateCheck[]) => checks.filter((check) => !check.met).map((check) => `${RULE_TEXT[check.rule]}: ${isBudget(check.rule) ? actualText(check) : (check.actual ?? "none")}`);
+const unmet = (checks: GateCheck[]) => checks.filter((check) => !check.met).map((check) => `${RULE_TEXT[check.rule]}: ${isBudget(check.rule) || check.rule === "loadThresholds" ? actualText(check) : (check.actual ?? "none")}`);
 
 /** Where the evaluated run came from and how much it held, e.g. "native · all · 120 results" or "CI upload · 85 results". */
 function runText(item: Evaluation) {

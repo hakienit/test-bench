@@ -47,7 +47,7 @@ function stub(evidence: RunArtifacts, user: Record<string, unknown> | null = nul
       if (path === "/runs/" + RUN_ID) return reply(200, RUN);
       if (path === `/runs/${RUN_ID}/artifacts`) return reply(200, evidence);
       if (path.endsWith("/compare")) return reply(200, { groups: [], newFailures: [], firstTimeFailures: [], stillFailing: [], recovered: [], previousRunId: null });
-      if (path.startsWith("/runs/")) return reply(200, path.endsWith("/events") ? [] : { items: [], total: 0 });
+      if (path.startsWith("/runs/")) return reply(200, path.endsWith("/events") ? [] : path.endsWith("/load") ? { scenarios: [] } : { items: [], total: 0 });
       return reply(200, []);
     }),
   );

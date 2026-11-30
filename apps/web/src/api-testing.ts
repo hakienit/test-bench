@@ -314,10 +314,12 @@ export interface GateRules {
   maxTbtMs?: number;
   maxCls?: number;
   minPerformanceScore?: number;
+  /** TB-082: present only when on. */
+  loadThresholds?: true;
 }
 
 export interface GateCheck {
-  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore";
+  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore" | "loadThresholds";
   limit: number | boolean | null;
   actual: number | string | null;
   met: boolean;
@@ -384,6 +386,46 @@ export interface Performance {
   applicable: boolean;
   truncated: boolean;
   urls: PerformanceUrl[];
+}
+
+/** Load-test values of one scenario in one run (TB-082): null is "not reported", never 0. */
+export interface LoadValues {
+  requests: number | null;
+  /** 0-1. */
+  errorRate: number | null;
+  avgMs: number | null;
+  p95Ms: number | null;
+  p99Ms: number | null;
+  requestsPerSecond: number | null;
+}
+
+export interface LoadThreshold {
+  name: string;
+  ok: boolean;
+}
+
+/** p95Ms and requestsPerSecond: percent worse (p95Ms: null when the previous was 0); errorRate: the increase. */
+export interface LoadDrop {
+  metric: "p95Ms" | "errorRate" | "requestsPerSecond";
+  previous: number;
+  current: number;
+  change: number | null;
+}
+
+export interface LoadRow {
+  runId: string;
+  createdAt: string;
+  environmentName: string | null;
+  values: LoadValues;
+  breached: number;
+  thresholdCount: number;
+  previous: LoadValues | null;
+  drops: LoadDrop[];
+}
+
+/** `scenarios` is empty for a run without a summary. Rows are newest first, at most 20; rows[0] is this run. */
+export interface LoadPanel {
+  scenarios: Array<{ name: string; occurrence: number; thresholds: LoadThreshold[]; rows: LoadRow[] }>;
 }
 
 /** Version 0 is the default (nothing saved): `createdAt` and `createdByName` are null; `createdByName` is null for external accounts too. */
@@ -512,6 +554,8 @@ export const testApi = {
   /** 201; refused with 409 run-not-finished, gate-passed, already-overridden or gate-changed. */
   overrideGate: (runId: string, reason: string, fingerprint: string) => request<Gate>("POST", `/runs/${runId}/gate/override`, { reason, fingerprint }),
   performance: (runId: string) => request<Performance>("GET", `/runs/${runId}/performance`),
+  load: (runId: string) => request<LoadPanel>("GET", `/runs/${runId}/load`),
+  importLoad: (runId: string, file: File) => upload<LoadPanel>(`/runs/${runId}/load`, file),
   gateRules: (projectId: string) => request<GateRulesVersion>("GET", `/projects/${projectId}/gate-rules`),
   gateRuleHistory: (projectId: string) => request<GateRulesVersion[]>("GET", `/projects/${projectId}/gate-rules/history`),
   /** `baseVersion` is the version the form was read from; a newer one answers 409 version-changed. */

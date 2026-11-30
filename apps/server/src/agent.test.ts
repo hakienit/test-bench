@@ -8,6 +8,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@test-bench/agent";
 import {
+  createCase,
   createEnvironment,
   createProject,
   createRepository,
@@ -38,6 +39,7 @@ let base: string;
 let db: Db;
 let agent: AgentManager;
 let runs: RunManager;
+let vault: Vault;
 let projectId: string;
 let suiteId: string;
 let repositoryId: string;
@@ -63,7 +65,7 @@ before(async () => {
   const dataDir = await prepareDataDir(join(base, "data"));
   db = openDb(dataDir);
   setCodeJobsAllowed(db, true); // off by default (TB-036); the tests below start code jobs
-  const vault = Vault.open(db, new MemoryProvider());
+  vault = Vault.open(db, new MemoryProvider());
   runs = new RunManager(db, vault, dataDir);
   agent = new AgentManager(db, vault, runs, dataDir);
 
@@ -490,6 +492,74 @@ test("AC10: triage history counts the later of two tied oldest runs", async () =
   const history = JSON.parse(block[2]!) as Array<{ caseId: string; passed: number; failed: number }>;
   const x = history.find((row) => row.caseId === "X")!;
   assert.deepEqual([x.failed, x.passed], [1, 19], "window holds newest, 18 between, and B; A is outside");
+});
+
+test("TB-079 criterion 31: triage history of a suite-less run counts only its own project's runs", async () => {
+  const finish = (projectId: string) => {
+    const run = createRun(db, { projectId, suiteId: null, label: "Imported" });
+    updateRunStatus(db, run.id, "running");
+    saveResults(db, run.id, [{ caseId: "X", title: "X", file: null, status: "failed", durationMs: 1, retries: 0, flaky: false, errorCode: "assertion-failed", message: null }]);
+    updateRunStatus(db, run.id, "failed");
+    return run;
+  };
+  const mine = createProject(db, { name: "Imported A" });
+  const run = finish(mine.id);
+  finish(createProject(db, { name: "Imported B" }).id); // newer, other project, also suite-less
+  const prompt = (agent as unknown as { prompt(job: { scenario: string; projectId: string; input: Record<string, unknown> }): string }).prompt({
+    scenario: "triage-failures",
+    projectId: mine.id,
+    input: { runId: run.id },
+  });
+  const block = /<(data-[0-9a-f]{12}) name="history-last-20-runs">\n([\s\S]*?)\n<\/\1>/.exec(prompt);
+  assert.ok(block, "the prompt holds the history block");
+  const history = JSON.parse(block[2]!) as Array<{ caseId: string; passed: number; failed: number }>;
+  assert.equal(history.find((row) => row.caseId === "X")!.failed, 1, "the other project's run is not counted");
+});
+
+type PromptJob = { scenario: string; projectId: string; suiteId?: string | null; input: Record<string, unknown> };
+const buildPrompt = (job: PromptJob) => (agent as unknown as { prompt(job: PromptJob): string }).prompt(job);
+
+test("TB-079a: a case of another project, or no case, is refused on caseIds before any job; the prompt refuses it too", async () => {
+  const other = createProject(db, { name: "Foreign cases" });
+  const foreign = createCase(db, other.id, { key: "FOREIGN-1", title: "Foreign case", steps: [{ action: "Read B's secret flow", expected: "Seen" }] });
+  const jobs = () => (db.prepare("SELECT COUNT(*) AS n FROM agent_jobs").get() as { n: number }).n;
+  const count = jobs();
+  const [own] = listCases(db, projectId);
+  for (const caseIds of [[foreign.id], [own!.id, foreign.id], ["00000000-0000-4000-8000-000000000000"]])
+    await assert.rejects(
+      agent.start(projectId, { scenario: "automate-cases", title: "Foreign", suiteId, caseIds }),
+      (e: unknown) => e instanceof InputError && e.code === "invalid" && e.field === "caseIds",
+      JSON.stringify(caseIds),
+    );
+  assert.equal(jobs(), count, "no job row is left");
+  // A job stored before this check: building its prompt refuses the foreign case.
+  assert.throws(
+    () => buildPrompt({ scenario: "automate-cases", projectId, suiteId, input: { caseIds: [foreign.id] } }),
+    (e: unknown) => e instanceof InputError && e.code === "invalid" && e.field === "caseIds",
+  );
+  assert.match(buildPrompt({ scenario: "automate-cases", projectId, suiteId, input: { caseIds: [own!.id] } }), new RegExp(own!.key));
+});
+
+test("TB-079a: project and run-environment secret values in failure titles and messages never reach the triage or fix prompt", () => {
+  const project = createProject(db, { name: "Redacted triage" });
+  const environment = createEnvironment(db, project.id, { name: "Staging", baseUrl: "https://staging.example.test" });
+  const suite = createSuite(db, project.id, { name: "Imported", kind: "vitest" });
+  vault.set({ projectId: project.id, name: "API_TOKEN", value: "project-token-4f9a" });
+  vault.set({ projectId: project.id, environmentId: environment.id, name: "API_TOKEN", value: "staging-token-77c1" });
+  const run = createRun(db, { projectId: project.id, suiteId: null, label: "CI upload", environmentId: environment.id });
+  updateRunStatus(db, run.id, "running");
+  saveResults(db, run.id, [
+    { caseId: "S1", title: "login with project-token-4f9a", file: null, status: "failed", durationMs: 1, retries: 0, flaky: false, errorCode: "assertion-failed", message: "401 for Bearer project-token-4f9a and staging-token-77c1" },
+  ]);
+  updateRunStatus(db, run.id, "failed");
+  for (const job of [
+    { scenario: "triage-failures", projectId: project.id, input: { runId: run.id } },
+    { scenario: "fix-tests", projectId: project.id, suiteId: suite.id, input: { runId: run.id } },
+  ]) {
+    const prompt = buildPrompt(job);
+    assert.ok(!prompt.includes("project-token-4f9a") && !prompt.includes("staging-token-77c1"), job.scenario + ": no secret value");
+    assert.match(prompt, /401 for Bearer \[redacted\] and \[redacted\]/, job.scenario + ": the message stays readable");
+  }
 });
 
 test("TB-052 ADR 0034: verify on a production environment is refused 409 before the worktree is touched and no run is queued", async () => {

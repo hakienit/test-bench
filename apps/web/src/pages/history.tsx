@@ -2,6 +2,7 @@ import { type CSSProperties, useState } from "react";
 import { Download } from "lucide-react";
 import { Badge, Button, Menu, MenuItem, MenuTrigger, PageHeader, Panel, ScrollArea, SegmentedControl, Select, TextField } from "@test-bench/ui";
 import { api, type Run, runsApi } from "../api";
+import type { Defect, Quarantine } from "../api-testing";
 import { LoadState, NoProject } from "../components";
 import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
@@ -10,6 +11,7 @@ import { href, type Location, navigate } from "../router";
 import type { ReportKind } from "@test-bench/reports/model";
 import { ExportDialog } from "../export-dialog";
 import { CodeNotes, duration, runTag, StatusBadge } from "../run-ui";
+import { CaseActions, CaseMarks, caseKey, DefectDialog, type DefectSource, QuarantineDialog } from "./case-actions";
 
 const PAGE = 50;
 /** Local calendar day, so a run at 01:00 counts on the day the tester saw it. */
@@ -335,7 +337,7 @@ function History({ projectId, location }: { projectId: string; location: Locatio
               </div>
             </Panel>
           )}
-          <FlakyPanel suites={suites.data ?? []} suiteId={suiteId === "all" ? undefined : suiteId} />
+          <FlakyPanel projectId={projectId} suites={suites.data ?? []} suiteId={suiteId === "all" ? undefined : suiteId} />
         </div>
       </div>
       {exporting && <ExportDialog key={exporting.path} kind={exporting.kind} path={exporting.path} subject={exporting.subject} range={{ from, to }} isOpen onOpenChange={(value) => !value && setExporting(null)} />}
@@ -343,10 +345,17 @@ function History({ projectId, location }: { projectId: string; location: Locatio
   );
 }
 
-function FlakyPanel({ suites, suiteId }: { suites: Array<{ id: string; name: string }>; suiteId?: string }) {
+function FlakyPanel({ projectId, suites, suiteId }: { projectId: string; suites: Array<{ id: string; name: string }>; suiteId?: string }) {
   const [chosen, setChosen] = useState<string | null>(null);
   const id = suiteId ?? chosen ?? suites[0]?.id ?? null;
   const flaky = useResource(() => (id ? runsApi.flaky(id) : Promise.resolve([])), id ?? "none");
+  const [defect, setDefect] = useState<DefectSource | null>(null);
+  const [quarantine, setQuarantine] = useState<{ caseId: string; flaky: boolean } | null>(null);
+  // No run here, so nothing is read on load: a row shows what its saves answered.
+  const [defects, setDefects] = useState<Defect[]>([]);
+  const [quarantines, setQuarantines] = useState<Quarantine[]>([]);
+  const defectsOf = (caseId: string) => defects.filter((item) => item.caseKey === caseKey(caseId));
+  const quarantineOf = (caseId: string) => quarantines.find((entry) => entry.caseKey === caseKey(caseId)) ?? null;
   if (!suites.length) return null;
   return (
     <Panel title="Flaky cases" aside="last 20 runs">
@@ -357,17 +366,26 @@ function FlakyPanel({ suites, suiteId }: { suites: Array<{ id: string; name: str
         <ul className="text-xs">
           {flaky.data?.slice(0, 12).map((item) => (
             <li key={item.caseId} className="flex items-center gap-2 border-t border-border py-1.5">
-              <a href={href("cases", { case: item.caseId.replace(/-[A-F0-9]{6}$/, "") })} className="font-mono text-[11px] hover:underline">
+              <a href={href("cases", { case: caseKey(item.caseId) })} className="font-mono text-[11px] hover:underline">
                 {item.caseId}
               </a>
               <span className="min-w-0 flex-1 truncate text-fg-muted">{item.title}</span>
+              <CaseMarks defects={defectsOf(item.caseId)} quarantine={quarantineOf(item.caseId)} />
               <Badge tone="warning">
                 {item.failed} failed · {item.passed} passed
               </Badge>
+              <CaseActions
+                projectId={projectId}
+                caseId={item.caseId}
+                onDefect={() => setDefect({ kind: "flaky", target: { caseId: item.caseId, title: item.title, message: null } })}
+                onQuarantine={() => setQuarantine({ caseId: item.caseId, flaky: true })}
+              />
             </li>
           ))}
         </ul>
       </LoadState>
+      <DefectDialog projectId={projectId} runId={null} source={defect} linked={defect ? defectsOf(defect.target.caseId) : []} onClose={() => setDefect(null)} onSaved={(saved) => setDefects((list) => [...list, saved])} />
+      <QuarantineDialog projectId={projectId} target={quarantine} onClose={() => setQuarantine(null)} onSaved={(saved) => setQuarantines((list) => [saved, ...list.filter((entry) => entry.caseKey !== saved.caseKey)])} />
     </Panel>
   );
 }

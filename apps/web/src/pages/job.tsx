@@ -7,6 +7,7 @@ import { busyRef, ConfirmDialog, FormDialog } from "../components";
 import { useResource } from "../hooks";
 import { href, navigate } from "../router";
 import { runTag, StatusBadge, usePolling } from "../run-ui";
+import { CaseActions, CaseMarks, DefectDialog, type DefectSource, QuarantineDialog, useCaseMarks } from "./case-actions";
 import { CaseChecklist } from "./case-checklist";
 import { ProposalQueue, RulesReport } from "./proposal-queue";
 import { JOB_STATUS } from "./workbench";
@@ -257,10 +258,45 @@ function AgentLog({ job, children }: { job: Job; children?: ReactNode }) {
   );
 }
 
+const RUN_ID = /^RUN-[0-9TZ]+-[A-F0-9]{8}$/;
+
+/**
+ * The triage rows are model output, shown as text. A row gets Create defect and Quarantine only when its case ID
+ * equals a failed result of the job's run, and the dialogs take that result; the AI call and rationale go only into
+ * the defect description's default.
+ */
 function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) => void }) {
   const items = job.output?.items ?? [];
+  // Stored as sent by the member who started the job, so it reaches a path or link only in the shape of a run ID.
+  const runId = typeof job.input.runId === "string" && RUN_ID.test(job.input.runId) ? job.input.runId : null;
+  // The same read as the run's Errors tab; its total is the run's failed count (the prompt takes the first 100).
+  const failed = useResource(() => (runId ? runsApi.results(runId, { status: "failed", limit: 500 }) : Promise.resolve(null)), "triage-failed:" + runId);
+  const byCase = new Map((failed.data?.items ?? []).map((result) => [result.caseId, result]));
+  const gone = !runId || (failed.error instanceof ApiError && failed.error.status === 404);
+  const marks = useCaseMarks(job.projectId, runId ?? "", byCase.size > 0);
+  const [defect, setDefect] = useState<DefectSource | null>(null);
+  const [quarantine, setQuarantine] = useState<{ caseId: string; flaky: boolean } | null>(null);
+  const total = failed.data?.total ?? 0;
   return (
-    <Panel padding="none" title={`Triage · ${items.length}`} aside={<a href={href("runs/" + String(job.input.runId), { tab: "errors" })} className="font-bold text-accent-fg hover:underline">Open the run ›</a>}>
+    <Panel
+      padding="none"
+      title={`Triage · ${items.length}`}
+      aside={
+        runId && (
+          <a href={href("runs/" + runId, { tab: "errors" })} className="font-bold text-accent-fg hover:underline">
+            Open the run ›
+          </a>
+        )
+      }
+    >
+      {total > 100 && <p className="px-3.5 pb-2 text-xs text-fg-muted">The first 100 of {new Intl.NumberFormat().format(total)} failures were triaged.</p>}
+      {gone ? (
+        <p className="px-3.5 pb-2 text-xs text-fg-muted">The run of this triage no longer exists.</p>
+      ) : failed.error ? (
+        <p role="alert" className="px-3.5 pb-2 text-xs text-danger-fg">
+          {errorMessage(failed.error)}
+        </p>
+      ) : null}
       <ScrollArea label="Triage">
         <table aria-label="Triage" className="w-full text-xs">
           <thead>
@@ -270,22 +306,50 @@ function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) =>
                   {label}
                 </th>
               ))}
+              <th scope="col" className="border-b border-border px-2.5 py-[7px]">
+                <span className="sr-only">Actions</span>
+              </th>
             </tr>
           </thead>
           <tbody>
-            {items.map((item) => (
-              <tr key={item.caseId} className="align-top">
-                <td className="border-b border-border px-2.5 py-2 font-mono text-[11px]">{item.caseId}</td>
-                <td className="border-b border-border px-2.5 py-2">
-                  <Badge tone={CATEGORY_TONE[item.category as keyof typeof CATEGORY_TONE] ?? "neutral"}>{item.category}</Badge>
-                </td>
-                <td className="border-b border-border px-2.5 py-2">{item.rationale}</td>
-                <td className="border-b border-border px-2.5 py-2 text-fg-muted">{item.nextStep}</td>
-              </tr>
-            ))}
+            {items.map((item, index) => {
+              const result = byCase.get(item.caseId);
+              return (
+                // By position: the model's case IDs can repeat.
+                <tr key={index} className="align-top">
+                  <td className="border-b border-border px-2.5 py-2 font-mono text-[11px] [overflow-wrap:anywhere]">
+                    {item.caseId}
+                    {result ? (
+                      <CaseMarks className="mt-1 flex font-sans" defects={marks.defectsOf(result.caseId)} quarantine={marks.quarantineOf(result.caseId)} />
+                    ) : (
+                      failed.data && <span className="mt-0.5 block font-sans text-fg-muted">not a failure of this run</span>
+                    )}
+                  </td>
+                  <td className="border-b border-border px-2.5 py-2">
+                    <Badge tone={CATEGORY_TONE[item.category as keyof typeof CATEGORY_TONE] ?? "neutral"}>{item.category}</Badge>
+                  </td>
+                  <td className="border-b border-border px-2.5 py-2 [overflow-wrap:anywhere]">{item.rationale}</td>
+                  <td className="border-b border-border px-2.5 py-2 text-fg-muted">{item.nextStep}</td>
+                  <td className="border-b border-border px-2.5 py-1 text-right">
+                    {result && (
+                      <CaseActions
+                        projectId={job.projectId}
+                        caseId={result.caseId}
+                        onDefect={() =>
+                          setDefect({ kind: "triage", target: { caseId: result.caseId, title: result.title, message: result.message }, ai: { category: String(item.category), rationale: String(item.rationale) } })
+                        }
+                        onQuarantine={() => setQuarantine({ caseId: result.caseId, flaky: false })}
+                      />
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </ScrollArea>
+      <DefectDialog projectId={job.projectId} runId={runId} source={defect} linked={defect ? marks.defectsOf(defect.target.caseId) : []} onClose={() => setDefect(null)} onSaved={marks.reload} />
+      <QuarantineDialog projectId={job.projectId} target={quarantine} onClose={() => setQuarantine(null)} onSaved={marks.reload} />
       {job.status === "review" && (
         <div className="px-3.5 py-2.5">
           <Button onPress={() => act(() => agentApi.acknowledge(job.id))}>

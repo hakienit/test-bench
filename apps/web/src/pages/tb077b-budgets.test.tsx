@@ -62,6 +62,7 @@ function stubRun(gate: unknown) {
       if (path === "/runs/R1/performance") return reply({ applicable: false, truncated: false, urls: [] });
       if (path.endsWith("/events") || path.endsWith("/environments")) return reply([]);
       if (path.endsWith("/compare")) return reply(COMPARISON);
+      if (path === "/runs/R1/load") return reply({ scenarios: [] }); // TB-082
       if (path.includes("/results")) return reply({ items: [], total: 0 });
       return reply({});
     }),

@@ -1,8 +1,13 @@
+import { useState } from "react";
 import { Select, TextField } from "@test-bench/ui";
-import { api, runsApi, type Suite } from "../api";
+import { api, ApiError, runsApi, type Suite } from "../api";
+import { schedulesApi, type SuiteSchedule } from "../api-schedules";
 import { FormDialog, list } from "../components";
 import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
+import { useMe } from "../me-context";
+import { needsConfirmation } from "../production-confirm";
+import { ScheduleSection, scheduleBody } from "./suite-schedule";
 
 /** `id: arg arg "quoted arg"` per line. */
 export function parseTargets(text: string) {
@@ -55,13 +60,29 @@ export function SuiteDialog({
   const environments = useResource(() => api.environments(projectId), projectId);
   const repoItems = (repositories.data ?? []).map((repo) => ({ id: repo.id, label: repo.name }));
   const envItems = [{ id: "none", label: "None" }, ...(environments.data ?? []).map((env) => ({ id: env.id, label: env.name }))];
+  // The schedule section (TB-078) follows the environment chosen here, so the select is controlled. One environment is the obvious default for a new suite.
+  const [pickedEnv, setPickedEnv] = useState<string>();
+  // The Scope choices follow the Targets text as it is typed, not only the saved targets.
+  const [targetsText, setTargetsText] = useState<string>();
+  const envKey = pickedEnv ?? (suite ? (suite.environmentId ?? "none") : envItems.length === 2 ? envItems[1]!.id : "none");
+  // Local mode, an existing suite: read afresh on each open (the stale answer of the last open is not shown while loading).
+  const { hosted } = useMe();
+  const scheduled = !hosted && suite !== null && isOpen;
+  const loaded = useResource<SuiteSchedule | null | undefined>(() => (scheduled ? schedulesApi.get(suite.id) : Promise.resolve(undefined)), `schedule:${suite?.id}:${scheduled}`);
+  const schedule = loaded.loading ? undefined : loaded.data;
   return (
     <FormDialog
       key={(suite?.id ?? "new") + "-edit"}
       title={suite ? "Edit " + suite.name : "Add suite"}
       submitLabel={suite ? "Save suite" : "Add suite"}
       isOpen={isOpen}
-      onOpenChange={onOpenChange}
+      onOpenChange={(open) => {
+        if (!open) {
+          setPickedEnv(undefined);
+          setTargetsText(undefined);
+        }
+        onOpenChange(open);
+      }}
       onSubmit={async (values) => {
         const input = {
           name: values.name,
@@ -79,6 +100,25 @@ export function SuiteDialog({
         if (suite) await runsApi.updateSuite(suite.id, input);
         else await runsApi.createSuite(projectId, input);
         onSaved();
+        if (!scheduled || !suite) return;
+        // The suite is saved first (it may change the environment); a refused schedule keeps the dialog open, the suite stays saved.
+        const body = scheduleBody(
+          values,
+          schedule,
+          input.environmentId !== suite.environmentId,
+          environments.data?.find((env) => env.id === input.environmentId) ?? null,
+        );
+        if (!body) return;
+        try {
+          await schedulesApi.save(suite.id, body);
+        } catch (error) {
+          if (!needsConfirmation(error)) throw error;
+          // The environment became production, or the stored confirmation was voided, since this dialog read them: read both again
+          // (the typed fields stay) so the name field shows, and put the 409 under it. Without the field yet it shows above the buttons.
+          loaded.reload();
+          environments.reload();
+          throw new ApiError(409, "production-confirmation-required", "confirmProduction");
+        }
       }}
     >
       {(errors) => (
@@ -112,13 +152,12 @@ export function SuiteDialog({
             errorMessage={errors.workingDir}
           />
           <Select
-            // One environment is the obvious default for a new suite; the key remounts the select once the list has loaded.
-            key={envItems.length}
             name="environmentId"
             label="Default environment"
             help={helpText("suite.environment")}
             items={envItems}
-            defaultSelectedKey={suite ? (suite.environmentId ?? "none") : envItems.length === 2 ? envItems[1]!.id : "none"}
+            selectedKey={envKey}
+            onSelectionChange={(key) => setPickedEnv(String(key))}
           />
           <TextField
             name="targets"
@@ -128,6 +167,7 @@ export function SuiteDialog({
             multiline
             rows={3}
             defaultValue={formatTargets(suite)}
+            onChange={setTargetsText}
             isInvalid={!!errors.targets}
             errorMessage={errors.targets}
           />
@@ -173,6 +213,15 @@ export function SuiteDialog({
             isInvalid={!!errors.timeoutMinutes}
             errorMessage={errors.timeoutMinutes}
           />
+          {scheduled && suite && (
+            <ScheduleSection
+              targetIds={[...new Set(parseTargets(targetsText ?? formatTargets(suite)).map((target) => target.id))]}
+              state={{ loading: loaded.loading, error: loaded.loading ? undefined : loaded.error, schedule }}
+              environment={environments.data?.find((env) => env.id === envKey) ?? null}
+              environmentChanged={envKey !== (suite.environmentId ?? "none")}
+              errors={errors}
+            />
+          )}
         </>
       )}
     </FormDialog>

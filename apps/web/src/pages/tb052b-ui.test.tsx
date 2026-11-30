@@ -44,7 +44,7 @@ function stub(route: Route = () => undefined, user: Record<string, unknown> | nu
       if (path === "/live") return reply(200, { active: null, queued: [] });
       if (path === `/projects/${P}/dashboard`) return reply(200, { counts: { failed: 0, flaky: 0, noResult: 0 }, suites: [], attention: { total: 0, items: [] }, qc: null, recent: [] });
       if (path.endsWith("/compare")) return reply(200, { groups: [], newFailures: [], firstTimeFailures: [], stillFailing: [], recovered: [], previousRunId: null });
-      if (path.startsWith("/runs/")) return reply(200, path.endsWith("/events") ? [] : { items: [], total: 0 });
+      if (path.startsWith("/runs/")) return reply(200, path.endsWith("/events") ? [] : path.endsWith("/load") ? { scenarios: [] } : { items: [], total: 0 });
       return reply(200, []);
     }),
   );

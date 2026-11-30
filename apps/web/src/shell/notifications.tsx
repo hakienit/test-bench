@@ -185,13 +185,13 @@ function SettingsView({ onBack }: { onBack: () => void }) {
   const ref = useFocusOnMount();
   const settings = useResource(() => notificationsApi.settings(), "notification-settings");
   // Switches the person changed here; they win over the loaded value until a save fails.
-  const [changed, setChanged] = useState<Partial<Record<NotificationKind, boolean>>>({});
+  const [changed, setChanged] = useState<Partial<Record<NotificationKind | "desktop", boolean>>>({});
   const [problem, setProblem] = useState<string | null>(null);
-  const toggle = (kind: NotificationKind, on: boolean) => {
-    setChanged((previous) => ({ ...previous, [kind]: on }));
+  const toggle = (key: NotificationKind | "desktop", on: boolean) => {
+    setChanged((previous) => ({ ...previous, [key]: on }));
     setProblem(null);
-    notificationsApi.saveSettings({ kinds: { [kind]: on } }).catch((error) => {
-      setChanged((previous) => ({ ...previous, [kind]: !on }));
+    notificationsApi.saveSettings(key === "desktop" ? { desktop: on } : { kinds: { [key]: on } }).catch((error) => {
+      setChanged((previous) => ({ ...previous, [key]: !on }));
       setProblem(errorMessage(error));
     });
   };
@@ -210,6 +210,16 @@ function SettingsView({ onBack }: { onBack: () => void }) {
               {KIND_LABELS[kind]}
             </Switch>
           ))}
+          {settings.data?.desktop?.available && (
+            <div className="flex flex-col gap-1 border-t border-border pt-3">
+              <Switch help={false} aria-describedby="desktop-notifications-note" isSelected={changed.desktop ?? settings.data.desktop?.on} onChange={(on) => toggle("desktop", on)}>
+                Desktop notifications
+              </Switch>
+              <p id="desktop-notifications-note" className="text-xs text-fg-muted">
+                Your operating system can also block these in its own settings.
+              </p>
+            </div>
+          )}
         </div>
       ) : settings.error ? (
         <ErrorBlock onRetry={settings.reload}>{errorMessage(settings.error)}</ErrorBlock>

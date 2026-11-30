@@ -24,29 +24,33 @@ const RULE: Record<GateCheck["rule"], string> = {
   maxTbtMs: "TBT",
   maxCls: "CLS",
   minPerformanceScore: "Performance score",
+  loadThresholds: "Load thresholds",
 };
 
 /** Lighthouse budgets (TB-077b): LCP and TBT are in ms, CLS and the score have no unit. */
 export const isBudget = (rule: GateCheck["rule"]) => rule === "maxLcpMs" || rule === "maxTbtMs" || rule === "maxCls" || rule === "minPerformanceScore";
 const budgetValue = (rule: GateCheck["rule"], value: number | string) => (rule === "maxLcpMs" || rule === "maxTbtMs" ? `${value} ms` : String(value));
 
-/** The budgets that are on, as "LCP at most 2500 ms"; a budget key is absent when off. */
-export const budgetLines = (rules: GateRules) =>
-  (["maxLcpMs", "maxTbtMs", "maxCls", "minPerformanceScore"] as const).flatMap((rule) => {
+/** The budgets that are on, as "LCP at most 2500 ms", then "Load thresholds met" (TB-082); a key is absent when off. */
+export const budgetLines = (rules: GateRules) => [
+  ...(["maxLcpMs", "maxTbtMs", "maxCls", "minPerformanceScore"] as const).flatMap((rule) => {
     const limit = rules[rule];
     return limit === undefined || limit === null ? [] : [`${RULE[rule]} ${limitText({ rule, limit, actual: null, met: true })}`];
-  });
+  }),
+  ...(rules.loadThresholds ? ["Load thresholds met"] : []),
+];
 
 function limitText({ rule, limit }: GateCheck) {
   if (rule === "completed") return "Finished";
   if (rule === "requireEnvironment") return limit ? "Required" : "Not required";
   if (limit === null) return "Not checked";
+  if (rule === "loadThresholds") return "0 breached";
   if (isBudget(rule)) return `${rule === "minPerformanceScore" ? "at least" : "at most"} ${budgetValue(rule, limit as number)}`;
   return rule === "minPassRate" ? `at least ${limit}%` : `at most ${limit}`;
 }
 
 export function actualText({ rule, actual }: GateCheck) {
-  if (actual === null) return isBudget(rule) ? "Not measured" : rule === "requireEnvironment" ? "None" : rule === "minPassRate" ? "No cases counted" : "—";
+  if (actual === null) return rule === "loadThresholds" ? "No thresholds" : isBudget(rule) ? "Not measured" : rule === "requireEnvironment" ? "None" : rule === "minPassRate" ? "No cases counted" : "—";
   if (isBudget(rule)) return budgetValue(rule, actual);
   return rule === "minPassRate" ? `${actual}%` : String(actual);
 }
@@ -126,6 +130,7 @@ export function GatePanel({
                   Overridden{override.byName ? ` by ${override.byName}` : ""} · {formatTime(override.at)}
                 </p>
                 {gate.decision === "passed" && <p className="mt-1">The gate passes now; the override stays on record.</p>}
+                {gate.decision === "failed" && <p className="mt-1">A failing load check came after this override; start a new run.</p>}
                 <p className="mt-1.5 font-semibold">Reason</p>
                 <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{override.reason}</p>
               </div>
@@ -138,7 +143,7 @@ export function GatePanel({
               )}
             </>
           )}
-          {mayOverride && gate.decision === "failed" && (
+          {mayOverride && gate.decision === "failed" && !override && (
             <div>
               <Button size="sm" variant="secondary" onPress={() => (setShown(gate.fingerprint), (stale.current = false), setOverriding(true))}>
                 Override…

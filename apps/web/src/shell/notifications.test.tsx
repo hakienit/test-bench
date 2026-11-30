@@ -22,13 +22,14 @@ const item = (id: number, over: Partial<NotificationItem> = {}): NotificationIte
 const KINDS: NotificationKind[] = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict"];
 
 /** `list` answers each poll; `put` answers a settings save. */
-function stub(options: { list?: () => Response | Promise<Response>; put?: (body: unknown) => Response } = {}) {
+function stub(options: { list?: () => Response | Promise<Response>; put?: (body: unknown) => Response; desktop?: { available: boolean; on: boolean } | null } = {}) {
   const calls: string[] = [];
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     const call = (init?.method ?? "GET") + " " + url.replace("/api/v1", "");
     calls.push(call);
     if (call === "GET /notifications") return options.list?.() ?? reply(200, { items: [], unread: 0 });
-    if (call === "GET /notifications/settings") return reply(200, { kinds: Object.fromEntries(KINDS.map((kind) => [kind, true])) });
+    if (call === "GET /notifications/settings")
+      return reply(200, { kinds: Object.fromEntries(KINDS.map((kind) => [kind, true])), desktop: options.desktop === null ? undefined : (options.desktop ?? { available: false, on: true }) });
     if (call === "PUT /notifications/settings") return options.put?.(JSON.parse(String(init?.body))) ?? reply(200, {});
     return reply(200, { unread: 0 });
   });
@@ -252,5 +253,48 @@ describe("settings view", () => {
     await userEvent.click(toggle);
     expect(await screen.findByRole("alert")).toBeTruthy();
     await waitFor(() => expect((screen.getByRole("switch", { name: "Run passed" }) as HTMLInputElement).checked).toBe(true));
+  });
+
+  const openSettings = async () => {
+    render(<NotificationBell />);
+    await open();
+    await userEvent.click(await screen.findByRole("button", { name: "Notification settings" }));
+  };
+
+  it("hides the Desktop notifications switch when the server is not the desktop app", async () => {
+    stub({ desktop: { available: false, on: true } });
+    await openSettings();
+    await screen.findByRole("switch", { name: "Run passed" });
+    expect(screen.queryByRole("switch", { name: "Desktop notifications" })).toBeNull();
+    expect(screen.queryByText(/operating system/)).toBeNull();
+  });
+
+  it("shows the 8 kind switches and no desktop switch when the answer has no desktop key", async () => {
+    stub({ desktop: null });
+    await openSettings();
+    expect(await screen.findAllByRole("switch")).toHaveLength(8);
+    expect(screen.queryByRole("switch", { name: "Desktop notifications" })).toBeNull();
+  });
+
+  it("shows the switch with its line, on or off as saved, and sends only desktop when it is changed", async () => {
+    const saved: unknown[] = [];
+    stub({ desktop: { available: true, on: true }, put: (body) => (saved.push(body), reply(200, {})) });
+    await openSettings();
+    const toggle = await screen.findByRole("switch", { name: "Desktop notifications" });
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+    expect(toggle.getAttribute("aria-describedby")).toBe(screen.getByText("Your operating system can also block these in its own settings.").id);
+    await userEvent.click(toggle);
+    await waitFor(() => expect(saved).toEqual([{ desktop: false }]));
+    expect((screen.getByRole("switch", { name: "Desktop notifications" }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("starts the switch off when saved off, and returns it to its stored value when the save fails", async () => {
+    stub({ desktop: { available: true, on: false }, put: () => reply(400, { error: "invalid", field: "desktop" }) });
+    await openSettings();
+    const toggle = await screen.findByRole("switch", { name: "Desktop notifications" });
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    await userEvent.click(toggle);
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    await waitFor(() => expect((screen.getByRole("switch", { name: "Desktop notifications" }) as HTMLInputElement).checked).toBe(false));
   });
 });

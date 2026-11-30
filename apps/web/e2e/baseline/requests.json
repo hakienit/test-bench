@@ -158,6 +158,7 @@
       "GET /api/v1/runs/:id/compare",
       "GET /api/v1/runs/:id/events",
       "GET /api/v1/runs/:id/gate",
+      "GET /api/v1/runs/:id/load",
       "GET /api/v1/runs/:id/results"
     ],
     "manual": [

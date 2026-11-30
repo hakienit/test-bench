@@ -855,11 +855,9 @@ async function manyBaselines(w: World, groups: number, junk: number) {
   }
   for (let at = 0; at < junk; at++) baselines.push({ name: `junk${at}-expected.png`, path: `j${at}.check.mjs-snapshots/j.png` });
   const files = { logs: { stdout: "", stderr: "" }, artifactsReadable: true, results: [{ caseId: "V0", title: "visual 0", attempts: [{ attempt: 1, status: "failed", attachments, baselines }] }] } as Parameters<typeof registerRun>[2];
-  const before = process.cpuUsage();
   await registerRun({ db: w.inst.db, dataDir: w.inst.dir }, run.id, files, []);
-  const cpuMs = (process.cpuUsage(before).user + process.cpuUsage(before).system) / 1000;
   updateRunStatus(w.inst.db, run.id, "failed");
-  return { rows: listRunArtifacts(w.inst.db, run.id, { limit: 1000 }).items.filter((row) => row.kind === "visual-diff"), cpuMs };
+  return { rows: listRunArtifacts(w.inst.db, run.id, { limit: 1000 }).items.filter((row) => row.kind === "visual-diff") };
 }
 
 test("fix round: many baselines in one attempt: each group gets its own path and the baselines that name no group record nothing (the behaviour twin of the lookup bound)", async () => {

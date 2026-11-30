@@ -51,6 +51,7 @@ function stub(performance: (call: number) => Response | Promise<Response>, run: 
       if (path === "/runs/R1/gate") return reply(GATE);
       if (path.endsWith("/events") || path.endsWith("/environments")) return reply([]);
       if (path.endsWith("/compare")) return reply(COMPARISON);
+      if (path === "/runs/R1/load") return reply({ scenarios: [] }); // TB-082
       if (path.includes("/results")) return reply({ items: [], total: 0 });
       return reply({});
     }),

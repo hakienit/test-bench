@@ -287,6 +287,8 @@ function readRules(values: Record<string, string>): GateRules {
     ...budget("maxTbtMs", "gate-max-tbt", whole(600000, 1)),
     ...budget("maxCls", "gate-max-cls", (text) => /^(\d{1,2}(\.\d{1,3})?|\.\d{1,3})$/.test(text) && Number(text) <= 10),
     ...budget("minPerformanceScore", "gate-min-score", whole(100, 0)),
+    // Unchecked leaves the key out, as the budgets do.
+    ...(values.loadThresholds === "yes" ? { loadThresholds: true as const } : {}),
   };
 }
 
@@ -319,6 +321,7 @@ function ReleaseGate({ projectId }: { projectId: string }) {
               <li>TBT at most: {current.rules.maxTbtMs === undefined ? "not checked" : `${current.rules.maxTbtMs} ms`}</li>
               <li>CLS at most: {current.rules.maxCls === undefined ? "not checked" : current.rules.maxCls}</li>
               <li>Performance score at least: {current.rules.minPerformanceScore === undefined ? "not checked" : current.rules.minPerformanceScore}</li>
+              <li>Load thresholds: {current.rules.loadThresholds ? "checked" : "not checked"}</li>
             </ul>
           </>
         )}
@@ -459,6 +462,9 @@ function ReleaseGate({ projectId }: { projectId: string }) {
               />
               <Checkbox name="requireEnvironment" value="yes" defaultSelected={base?.rules.requireEnvironment} help={helpText("integrations.gate.requireEnvironment")}>
                 Require a recorded environment
+              </Checkbox>
+              <Checkbox name="loadThresholds" value="yes" defaultSelected={base?.rules.loadThresholds} help={helpText("integrations.gate.loadThresholds")}>
+                Load thresholds met
               </Checkbox>
               <TextField name="note" label="Note" help={helpText("integrations.gate.note")} description="Optional, up to 500 characters." multiline rows={2} isInvalid={!!errors.note} errorMessage={errors.note} />
             </>

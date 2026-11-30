@@ -70,7 +70,7 @@ function stubRun(id: string, errorCode: string | null, status = "failed", extra:
     vi.fn(async (url: string) => {
       const path = new URL(url, "http://localhost").pathname;
       if (hosted && path.endsWith("/me")) return new Response(JSON.stringify(HOSTED_ME), { status: 200, headers: { "Content-Type": "application/json" } });
-      const body = path.endsWith("/runs/" + id) ? run : path.endsWith("/events") || path.endsWith("/environments") ? [] : path.endsWith("/compare") ? comparison : path.includes("/results") ? { items: [], total: 0 } : {};
+      const body = path.endsWith("/runs/" + id) ? run : path.endsWith("/events") || path.endsWith("/environments") ? [] : path.endsWith("/compare") ? comparison : path.endsWith("/load") ? { scenarios: [] } : path.includes("/results") ? { items: [], total: 0 } : {};
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     }),
   );

@@ -16,9 +16,12 @@ import {
   gitHostList,
   isTemporaryDir,
   lockDataDir,
+  markNotificationRead,
+  notificationSettings,
   openDb,
   prepareDataDir,
   safeEnvironment,
+  unreadCount,
   updatableClones,
 } from "@test-bench/core";
 import {
@@ -33,6 +36,7 @@ import {
 import { sweepScratch } from "@test-bench/runners";
 import { AgentManager } from "./agent.ts";
 import { RunManager } from "./runs.ts";
+import { Scheduler } from "./scheduler.ts";
 import { BrowserRelay } from "./browser.ts";
 import { recoverClones, shellFolderPicker } from "./local-clone.ts";
 import { createBenchServer, HOST } from "./server.ts";
@@ -138,7 +142,16 @@ try {
   throw error;
 }
 // Notifications exist in local mode only (ADR 0023); recovery in the managers below writes them, so enable first.
-if (publicOrigin === undefined) enableNotifications(db);
+// Started by the desktop shell, the server also tells it about each change (TB-047, ADR 0024), but only after `ready`: entries
+// of an earlier session, and those written by the recovery above, never raise an OS notice.
+let readySent = false;
+const tellShell = (created: { id: number; kind: string; link: string | null } | null) => {
+  if (!readySent || !process.send || !process.connected) return;
+  const message = { type: "notifications", unread: unreadCount(db), desktop: notificationSettings(db).desktop, ...(created ? { created } : {}) };
+  // The callback keeps a channel that closes under this send from becoming an unhandled 'error' event; a lost shell ends the server anyway.
+  process.send(message, undefined, undefined, () => {});
+};
+if (publicOrigin === undefined) enableNotifications(db, { changed: tellShell });
 
 // A hosted instance without accounts creates its first admin; the password must be changed at first sign-in.
 if (publicOrigin && countUsers(db) === 0) {
@@ -209,6 +222,8 @@ const openTrace =
 // Local, started by the desktop shell: the manual browser view in the dashboard window (TB-053, ADR 0037).
 const browser = publicOrigin === undefined && process.send ? new BrowserRelay((message) => process.connected && (process.send!(message), true)) : undefined;
 const agent = new AgentManager(db, vault, runs, dataDir);
+// Scheduled runs (TB-078, ADR 0065), local mode only: a hosted instance has no timer. Started once the server listens.
+const scheduler = publicOrigin === undefined ? new Scheduler(db, runs) : null;
 if (values["insecure-agent-scripts"]) {
   const dir = resolve(values["insecure-agent-scripts"]);
   const script = (id: string, capability: "text" | "write", file: string) => ({
@@ -250,9 +265,17 @@ server.listen(port, HOST, () => {
   const open = publicOrigin ? publicOrigin + " (sign in with a Test Bench account)" : `${origin}/?token=${token}`;
   process.stdout.write(`Test Bench ${VERSION}\nData: ${dataDir}\nOpen: ${open}\n`);
   // The desktop shell (TB-030) starts the server with an IPC channel; the sign-in token travels only over it.
-  if (process.send && process.connected) process.send({ type: "ready", origin, token, version: VERSION });
+  if (process.send && process.connected) {
+    process.send({ type: "ready", origin, token, version: VERSION });
+    // Local only: one message with the count for the badge and the switch, and nothing to show (ADR 0024).
+    if (publicOrigin === undefined) {
+      readySent = true;
+      tellShell(null);
+    }
+  }
   // Shared folders (TB-032), local mode only: after listen, so the app opens at once and the project page shows the result.
   if (publicOrigin === undefined) void syncAllShared(db);
+  scheduler?.start();
 });
 
 // One query each, through the primary key, in the order given (oldest first).
@@ -266,6 +289,16 @@ if (process.send) {
   process.on("message", (message: { type?: unknown } | null) => {
     if (message?.type === "shutdown") shutdown();
     else if (message?.type === "picked-folder") void picker?.answer(message as { id?: unknown; path?: unknown });
+    // A click on an OS notification (TB-047): the change hook then sends the new count. Anything but a known id is ignored.
+    else if (message?.type === "notification-read" && publicOrigin === undefined) {
+      const id = (message as { id?: unknown }).id;
+      if (typeof id === "number" && Number.isSafeInteger(id) && id >= 1)
+        try {
+          markNotificationRead(db, id);
+        } catch {
+          // An unknown id, or the database already closed by a stop.
+        }
+    }
     else if (message?.type === "browser-state" || message?.type === "browser-captured" || message?.type === "browser-ended") browser?.receive(message);
     // Also answered while stopping: the shell asks then whether a merge still runs, and waits for it (TB-044).
     else if (message?.type === "status" && process.connected)
@@ -290,6 +323,8 @@ if (process.send) {
 function shutdown() {
   if (stopping) return;
   stopping = true;
+  // Final: nothing scheduled may be queued once the runs stop, even when the listen callback comes later.
+  scheduler?.stop();
   // Cancel the active run and every agent first so their process trees end before Test Bench does.
   void Promise.all([runs.stop(), agent.stop()]).then(() =>
     server.close(() => {

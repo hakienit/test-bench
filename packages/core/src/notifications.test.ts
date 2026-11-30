@@ -238,6 +238,42 @@ test("settings: unknown-kind and invalid store nothing, not even the valid part 
   }
 });
 
+test("desktop (TB-047): on by default, off only when stored as false, stored alone or with kinds, followed by the hook", async () => {
+  const t = await setup();
+  try {
+    assert.equal(notificationSettings(t.db).desktop, true);
+    assert.equal(setNotificationSettings(t.db, { desktop: false }).desktop, false);
+    assert.equal(getMeta(t.db, "notifications.desktop"), "false");
+    assert.deepEqual(t.calls, [null], "the change called the hook");
+    assert.ok(Object.values(notificationSettings(t.db).kinds).every((on) => on), "kinds untouched by a desktop-only body");
+    const both = setNotificationSettings(t.db, { desktop: true, kinds: { "ai.failed": false } });
+    assert.deepEqual([both.desktop, both.kinds["ai.failed"]], [true, false]);
+    setNotificationSettings(t.db, { kinds: { "ai.failed": true } });
+    assert.equal(notificationSettings(t.db).desktop, true, "a kinds-only body keeps desktop");
+    t.db.prepare("UPDATE meta SET value = 'garbage' WHERE key = 'notifications.desktop'").run();
+    assert.equal(notificationSettings(t.db).desktop, true, "any value but false reads as on");
+  } finally {
+    await t.close();
+  }
+});
+
+test("desktop (TB-047): a non-boolean desktop is invalid and stores nothing, not even the valid kinds beside it", async () => {
+  const t = await setup();
+  try {
+    setNotificationSettings(t.db, { desktop: false });
+    const calls = t.calls.length;
+    for (const desktop of [null, "false", 0, 1, [], {}]) {
+      assert.throws(() => setNotificationSettings(t.db, { desktop }), { field: "desktop", code: "invalid" }, JSON.stringify(desktop));
+      assert.throws(() => setNotificationSettings(t.db, { kinds: { "run.failed": false }, desktop }), { field: "desktop", code: "invalid" });
+    }
+    assert.equal(notificationSettings(t.db).desktop, false);
+    assert.equal(notificationSettings(t.db).kinds["run.failed"], true);
+    assert.equal(t.calls.length, calls, "no hook call for a refused change");
+  } finally {
+    await t.close();
+  }
+});
+
 test("retention: 200 rows stay (never 201) and the oldest goes; a row older than 30 days goes on the next insert", async () => {
   const t = await setup();
   try {

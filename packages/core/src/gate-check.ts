@@ -18,10 +18,12 @@ export interface GateRules {
   maxCls?: number;
   /** Lowest performance score, 0-100. */
   minPerformanceScore?: number;
+  /** Load thresholds (TB-082, ADR 0066): present only when on; a run with a load summary breaches none of them. */
+  loadThresholds?: true;
 }
 
 export interface GateCheck {
-  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore";
+  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore" | "loadThresholds";
   limit: number | boolean | null;
   actual: number | string | null;
   met: boolean;

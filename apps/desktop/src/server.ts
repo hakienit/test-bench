@@ -62,6 +62,8 @@ export class Server {
   private ended = false;
   private stderr = "";
   private readonly gone: Promise<void>;
+  /** The newest `notifications` message: the one sent right after `ready` can arrive before anyone subscribes. */
+  private notices: unknown;
 
   constructor(options: StartOptions) {
     this.child = spawn(options.node, [...options.nodeArgs, options.script, ...options.args], {
@@ -77,6 +79,7 @@ export class Server {
     this.gone = new Promise((done) => this.child.once("exit", () => ((this.ended = true), done())));
     this.outcome = new Promise((done) => {
       this.child.on("message", (message) => {
+        if ((message as { type?: unknown })?.type === "notifications") this.notices = message;
         if (isReady(message)) {
           this.isReady = true;
           done({ kind: "ready", ready: { origin: message.origin, token: message.token, version: message.version } });
@@ -117,6 +120,20 @@ export class Server {
       if (m?.type !== "open-trace" || typeof m.viewer !== "string" || typeof m.trace !== "string" || !isAbsolute(m.viewer) || !isAbsolute(m.trace)) return;
       open(m.viewer, m.trace);
     });
+  }
+
+  /**
+   * Hands the server's `notifications` messages (ADR 0024) to `handle`, the newest one received so far first; `handle`
+   * validates every field (notices.ts). Ids repeat only in that first one, and the shell skips ids it saw.
+   */
+  onNotifications(handle: (message: unknown) => void) {
+    if (this.notices !== undefined) handle(this.notices);
+    this.child.on("message", (message) => (message as { type?: unknown })?.type === "notifications" && handle(message));
+  }
+
+  /** Marks a notification read after its OS notice was clicked; dropped when the channel is gone. */
+  markRead(id: number) {
+    if (!this.ended && this.child.connected) this.child.send({ type: "notification-read", id }, () => undefined);
   }
 
   /** Hands the server's manual browser messages (TB-053, ADR 0037) to `handle`, once each is checked field by field; others are ignored. */

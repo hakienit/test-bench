@@ -139,9 +139,9 @@ test("AC32: the sample's failed run opens on Errors with the message, offers no 
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("alert")).toHaveCount(0);
 
-  // Q1: "Create issue from group" stays, as on every project, and names the next step when no tracker is set up.
+  // Q1: "Create defect for group" stays, as on every project, and names the next step when no tracker is set up.
   await views.getByRole("radio", { name: /^Errors/ }).click();
-  await page.getByRole("button", { name: "Create issue from group" }).click();
+  await page.getByRole("button", { name: "Create defect for group" }).click();
   const defect = page.getByRole("dialog", { name: /^Defect for / });
   await expect(defect).toBeVisible();
   await defect.getByRole("button", { name: "Save defect" }).click();

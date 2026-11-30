@@ -1,5 +1,5 @@
 import type { Db } from "./db.ts";
-import { getMeta, setMeta } from "./db.ts";
+import { getMeta, setMeta, transaction } from "./db.ts";
 import { NotFoundError } from "./projects.ts";
 import { InputError } from "./validate.ts";
 
@@ -24,6 +24,8 @@ export interface NotificationItem {
 
 export interface NotificationSettings {
   kinds: Record<NotificationKind, boolean>;
+  /** TB-047: OS notifications and the icon badge of the desktop shell; on unless stored as "false". */
+  desktop: boolean;
 }
 
 type Created = { id: number; kind: NotificationKind; link: string | null } | null;
@@ -32,6 +34,7 @@ interface Options {
 }
 
 const MUTED = "notifications.muted";
+const DESKTOP = "notifications.desktop";
 const KEEP = 200;
 const DAYS = 30;
 const PAGE = 50;
@@ -210,19 +213,35 @@ export function markAllNotificationsRead(db: Db): number {
 
 export function notificationSettings(db: Db): NotificationSettings {
   const muted = mutedKinds(db);
-  return { kinds: Object.fromEntries(NOTIFICATION_KINDS.map((kind) => [kind, !muted.has(kind)])) as Record<NotificationKind, boolean> };
+  return {
+    kinds: Object.fromEntries(NOTIFICATION_KINDS.map((kind) => [kind, !muted.has(kind)])) as Record<NotificationKind, boolean>,
+    desktop: getMeta(db, DESKTOP) !== "false",
+  };
 }
 
-/** `{ kinds: { <kind>: boolean } }`, partial: kinds left out keep their value. Everything is checked before anything is stored. */
+/**
+ * `{ kinds?: { <kind>: boolean }, desktop?: boolean }`, partial: kinds left out keep their value, and at least one of the two
+ * keys is needed. Everything is checked before anything is stored.
+ */
 export function setNotificationSettings(db: Db, input: unknown): NotificationSettings {
-  const given = typeof input === "object" && input !== null ? (input as { kinds?: unknown }).kinds : undefined;
-  if (typeof given !== "object" || given === null || Array.isArray(given)) throw new InputError("kinds", "invalid");
-  const entries = Object.entries(given);
-  if (entries.some(([kind]) => !kinds.has(kind))) throw new InputError("kinds", "unknown-kind");
-  if (entries.some(([, on]) => typeof on !== "boolean")) throw new InputError("kinds", "invalid");
-  const muted = mutedKinds(db);
-  for (const [kind, on] of entries) on ? muted.delete(kind) : muted.add(kind);
-  setMeta(db, MUTED, JSON.stringify([...muted]));
+  const body = typeof input === "object" && input !== null ? (input as { kinds?: unknown; desktop?: unknown }) : {};
+  if (body.kinds === undefined && body.desktop === undefined) throw new InputError("kinds", "invalid");
+  const entries: Array<[string, unknown]> = [];
+  if (body.kinds !== undefined) {
+    if (typeof body.kinds !== "object" || body.kinds === null || Array.isArray(body.kinds)) throw new InputError("kinds", "invalid");
+    entries.push(...Object.entries(body.kinds));
+    if (entries.some(([kind]) => !kinds.has(kind))) throw new InputError("kinds", "unknown-kind");
+    if (entries.some(([, on]) => typeof on !== "boolean")) throw new InputError("kinds", "invalid");
+  }
+  if (body.desktop !== undefined && typeof body.desktop !== "boolean") throw new InputError("desktop", "invalid");
+  transaction(db, () => {
+    if (body.kinds !== undefined) {
+      const muted = mutedKinds(db);
+      for (const [kind, on] of entries) on ? muted.delete(kind) : muted.add(kind);
+      setMeta(db, MUTED, JSON.stringify([...muted]));
+    }
+    if (body.desktop !== undefined) setMeta(db, DESKTOP, String(body.desktop));
+  });
   notificationsChanged(db);
   return notificationSettings(db);
 }

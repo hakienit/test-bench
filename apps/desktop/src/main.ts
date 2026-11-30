@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, session, shell, WebContentsView, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, session, shell, WebContentsView, type MenuItemConstructorOptions } from "electron";
 import {
   addHidingStyle, allowedTop, blockedOrigin, type Bounds, type BrowserCommand, type BrowserEnvironment, Buffers, fitJpeg, HIDE_PASSWORDS, loadError,
   placeBounds, REMOVE_HIDING_STYLE, testBenchRequest,
@@ -16,6 +16,7 @@ import {
   debugRequested, devArgs, EXIT, externalUrl, FIRST_PORT, LAST_PORT, type LauncherState, LOGIN_ENV_SCRIPT, MIN_PASSPHRASE,
   keepTlsChecks, parseLoginEnv, pickedFolder, sameOrigin, serverEnvironment, sshAuthSockArgs, startFailure, stopConfirmation,
 } from "./logic.ts";
+import { badgeText, Burst, OS_TEXT, overlayBitmap, parseNotifications, shouldShow, UPDATE_TEXT } from "./notices.ts";
 import { IDLE, Server, type Ready } from "./server.ts";
 import { serveTrace } from "./trace.ts";
 import {
@@ -54,10 +55,7 @@ if (app.isPackaged && debugRequested(process.argv, (name) => app.commandLine.has
 } else {
   app.on("second-instance", () => {
     const window = [dashboard, launcher, updatesWindow].find((candidate) => candidate && !candidate.isDestroyed());
-    if (!window) return;
-    if (window.isMinimized()) window.restore();
-    window.show();
-    window.focus();
+    if (window) bringForward(window);
   });
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", beforeQuit);
@@ -99,6 +97,12 @@ function open() {
   showLauncher();
   if (dev.passphrase) show({ screen: "passphrase" });
   else void begin();
+}
+
+function bringForward(window: BrowserWindow) {
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
 }
 
 const fromLauncher = (sender: Electron.WebContents) => launcher !== undefined && !launcher.isDestroyed() && sender === launcher.webContents;
@@ -175,6 +179,9 @@ function showDashboard(info: Ready) {
     // The launcher goes only now, so the app never has no window. destroy: its close would quit the app.
     launcher?.destroy();
     launcher = undefined;
+    // The count sent right after ready came before this window existed (Windows draws it on the window).
+    shownBadge = undefined;
+    showBadge();
     scheduleUpdates();
   });
   void window.loadURL(info.origin + "/");
@@ -544,6 +551,7 @@ function opened(started: Server, info: Ready) {
   started.onPickFolder(pickFolder);
   started.onOpenTrace((viewer, trace) => void openTrace(viewer, trace));
   started.onBrowser(steerBrowser);
+  started.onNotifications((message) => onNotices(message, info.origin));
   // The token goes into the window's session directly: never into an address, a log or an argument (criteria 3, 4).
   void session.defaultSession.cookies
     .set({ url: info.origin, name: "test_bench_session", value: info.token, path: "/", httpOnly: true, sameSite: "strict" })
@@ -552,11 +560,117 @@ function opened(started: Server, info: Ready) {
     // "stopping": the quit is stopping this server, so its end is no failure (and must not replace that screen).
     if (quitting || replacing || state.screen === "stopping") return;
     ready = undefined;
+    // No count beside the error screen (the Dock badge outlives the window).
+    unread = 0;
+    showBadge();
     // The error screen first: destroying the last window emits window-all-closed at once, which would quit the app.
     show({ ...startFailure(code, stderr), kind: "stopped", message: "Test Bench stopped unexpectedly." });
     dashboard?.destroy();
     dashboard = undefined;
   });
+}
+
+// OS notifications and the unread badge (TB-047, ADR 0024): the server announces, notices.ts decides, this part shows.
+
+let unread = 0;
+/** The switch as the server last sent it; off until it says, so an older server raises no OS notice. */
+let desktopOn = false;
+/** The highest created id handled: a repeat is never shown again (criterion 7). */
+let lastId = 0;
+const burst = new Burst(Date.now);
+let burstTimer: NodeJS.Timeout | undefined;
+/**
+ * Shown notices, kept until clicked or failed: a collected instance loses its click. Not dropped on close: a Windows toast
+ * that times out moves to the notification centre and can still be clicked. The oldest go beyond MAX_NOTICES.
+ */
+const notices = new Set<Notification>();
+const MAX_NOTICES = 20;
+// A world of its own for the click's hash change (as PAINT_WORLD): page script cannot answer for it.
+const NOTICE_WORLD = 1047;
+/** What the icon shows now; a message that changes nothing redraws nothing. */
+let shownBadge: string | undefined;
+const halting = () => stopping() || replacing || installing;
+// Any Test Bench window counts: the dashboard, Updates, a trace.
+const focused = () => BrowserWindow.getFocusedWindow() !== null;
+const quiet = () => !desktopOn || focused() || halting();
+
+/** One `notifications` message: only the fields notices.ts lets through are used. */
+function onNotices(message: unknown, origin: string) {
+  const parsed = parseNotifications(message);
+  if (!parsed) return;
+  ({ unread, desktop: desktopOn } = parsed);
+  showBadge();
+  const created = parsed.created;
+  if (!created) return;
+  const show = shouldShow({ desktop: desktopOn, focused: focused(), stopping: halting(), lastId }, created);
+  lastId = Math.max(lastId, created.id);
+  const link = created.link;
+  if (!show || link === null) return;
+  burstTimer ??= setInterval(summarise, 1000);
+  if (burst.add().show === "single") notify(OS_TEXT[created.kind]!, () => openNotice({ origin, link, id: created.id }));
+}
+
+function summarise() {
+  const summary = burst.tick();
+  if (summary && !quiet()) notify(summary, () => openNotice());
+  if (burst.idle) {
+    clearInterval(burstTimer);
+    burstTimer = undefined;
+  }
+}
+
+/** Fixed text only; no urgency, so the OS's Do Not Disturb and Focus hold it back (criterion 13). */
+function notify(text: { title: string; body: string }, click: () => void) {
+  // Linux without a notification service: the in-app entry is all there is (criterion 33).
+  if (!Notification.isSupported()) return;
+  try {
+    const notice = new Notification({ title: text.title, body: text.body, icon });
+    const forget = () => notices.delete(notice);
+    notice.on("click", () => (forget(), click()));
+    notice.on("failed", forget);
+    notices.add(notice);
+    if (notices.size > MAX_NOTICES) notices.delete(notices.values().next().value!);
+    notice.show();
+  } catch {
+    // The OS refused it: the in-app entry still holds the event.
+  }
+}
+
+/**
+ * A click: when the launcher is open it only comes forward (criterion 18). Otherwise the dashboard does and, for an
+ * event, shows its page and marks it read (14-19); a summary only brings the dashboard forward.
+ */
+function openNotice(target?: { origin: string; link: string; id: number }) {
+  if (launcher && !launcher.isDestroyed()) return bringForward(launcher);
+  const window = dashboard;
+  if (!window || window.isDestroyed() || halting()) return;
+  bringForward(window);
+  // A notice from a server that has since been replaced (its origin is gone), or a page that is not the dashboard's own.
+  const contents = window.webContents;
+  if (!target || target.origin !== ready?.origin || !sameOrigin(contents.getURL(), target.origin)) return;
+  // Only the fragment changes, so the page's router and its leave guard decide. This listener comes after the router's: it
+  // reads the answer, and on Stay the router has put the old hash back. The same hash fires no event and is already shown.
+  // In a world of its own, so page script cannot fake the answer; an error page keeps the failed URL but its origin is "null".
+  const hash = JSON.stringify("#/" + target.link);
+  const go = `new Promise((done) => { if (location.origin !== ${JSON.stringify(target.origin)}) return done(false); if (location.hash === ${hash}) return done(true); addEventListener("hashchange", () => done(location.hash === ${hash}), { once: true }); location.hash = ${hash}; })`;
+  void contents.executeJavaScriptInIsolatedWorld(NOTICE_WORLD, [{ code: go }]).then((arrived) => arrived === true && server?.markRead(target.id), () => undefined);
+}
+
+/** The unread count on the app icon, none while the switch is off (24-28); follows every message, also while focused. */
+function showBadge() {
+  const count = desktopOn ? unread : 0;
+  // The Dock shows the number; the Windows overlay only its text, the same for every count above 99.
+  const shown = WINDOWS ? badgeText(count) : String(count);
+  if (shown === shownBadge) return;
+  try {
+    if (!WINDOWS) app.setBadgeCount(count);
+    else if (dashboard && !dashboard.isDestroyed()) {
+      dashboard.setOverlayIcon(shown ? nativeImage.createFromBitmap(overlayBitmap(shown), { width: 16, height: 16 }) : null, shown ? `${count} unread` : "");
+    } else return;
+    shownBadge = shown;
+  } catch {
+    // A launcher without badge support: nothing to show.
+  }
 }
 
 /** Quit (menu, Cmd+Q, window close, Alt+F4): confirm when work is active, then end the server, then leave. */
@@ -775,12 +889,7 @@ function openUpdates() {
 }
 
 function showUpdates() {
-  if (updatesWindow && !updatesWindow.isDestroyed()) {
-    if (updatesWindow.isMinimized()) updatesWindow.restore();
-    updatesWindow.show();
-    updatesWindow.focus();
-    return;
-  }
+  if (updatesWindow && !updatesWindow.isDestroyed()) return bringForward(updatesWindow);
   const window = new BrowserWindow({
     width: 560,
     height: 540,
@@ -852,14 +961,22 @@ async function automaticCheck() {
       // Work is active or unknown: the menu names the version, no window (AC10).
       held = found.label;
       setView(availableView(found));
+      updateNotice();
       return;
     }
+    // Before showUpdates takes the focus.
+    updateNotice();
     announced.add(found.label);
     setView(availableView(found));
     showUpdates();
   } catch {
     // An automatic check fails quietly (AC23).
   }
+}
+
+/** The update-available notice (TB-047 Q5): outside the burst, no badge; a click opens the Updates window (16). */
+function updateNotice() {
+  if (!quiet()) notify(UPDATE_TEXT, () => (launcher && !launcher.isDestroyed() ? bringForward(launcher) : !halting() && showUpdates()));
 }
 
 /** Runs now whatever the 24 hours (AC6); shows every result, a skipped version included (AC22, 24). */

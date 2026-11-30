@@ -89,12 +89,12 @@ const BUDGETS = [
   ["minPerformanceScore", (v: unknown) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 100],
 ] as const;
 
-/** The four keys required, the budget keys optional, no other key: a later rule kind comes with code and a default, not with stored data. */
+/** The four keys required, the budget keys and loadThresholds optional, no other key: a later rule kind comes with code and a default, not with stored data. */
 export function parseGateRules(value: unknown): GateRules {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new InputError("rules", "invalid");
   const input = value as Record<string, unknown>;
   // The field names the key only when it looks like one, so no arbitrary input comes back.
-  const unknown = Object.keys(input).find((key) => !(KEYS as readonly string[]).includes(key) && !BUDGETS.some(([name]) => name === key));
+  const unknown = Object.keys(input).find((key) => !(KEYS as readonly string[]).includes(key) && !BUDGETS.some(([name]) => name === key) && key !== "loadThresholds");
   if (unknown !== undefined) throw new InputError(/^[A-Za-z]{1,40}$/.test(unknown) ? `rules.${unknown}` : "rules", "invalid");
   const rate = input.minPassRate;
   const checks: Record<(typeof KEYS)[number], boolean> = {
@@ -112,6 +112,10 @@ export function parseGateRules(value: unknown): GateRules {
     if (!valid(budget)) throw new InputError(`rules.${name}`, "invalid");
     (rules as unknown as Record<string, number>)[name] = budget as number;
   }
+  // TB-082: stored last and only when true, so a save without it stores today's exact JSON.
+  const load = input.loadThresholds;
+  if (load !== undefined && load !== null && typeof load !== "boolean") throw new InputError("rules.loadThresholds", "invalid");
+  if (load === true) rules.loadThresholds = true;
   return rules;
 }
 
@@ -188,6 +192,19 @@ function budgetChecks(db: Db, run: ReturnType<typeof getRun>, rules: GateRules):
 }
 
 /**
+ * The load check (TB-082, ADR 0066) of a finished run of any source, after the others: limit 0 breached thresholds over the
+ * run's summary. Empty when the rule is off (no query, so older versions stay byte-identical) or the run has no summary; a
+ * summary without thresholds is not met with a null actual. Reads load_scenarios itself (gate.ts never imports load.ts).
+ */
+function loadCheck(db: Db, runId: string, rules: GateRules): GateCheck[] {
+  if (rules.loadThresholds !== true) return [];
+  const a = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(threshold_count), 0) AS t, COALESCE(SUM(breached), 0) AS b FROM load_scenarios WHERE run_id = ?").get(runId) as Record<"n" | "t" | "b", number>;
+  if (!a.n) return [];
+  if (!a.t) return [{ rule: "loadThresholds", limit: 0, actual: null, met: false }];
+  return [{ rule: "loadThresholds", limit: 0, actual: a.b, met: a.b === 0 }];
+}
+
+/**
  * The gate of a run now: the project's current rules (or the given version), the quarantine active now, the run's failed case
  * ids and one aggregate of its results (passed rows are not loaded). Writes nothing. An unfinished (or errored, cancelled)
  * run has one check, `completed`, not met. `fingerprint` names the answer without its time, for an override's precondition.
@@ -217,7 +234,7 @@ export function evaluateGate(db: Db, runId: string, ruleVersion?: number, contex
       { rule: "maxFlaky", limit: rules.maxFlaky, actual: flaky, met: rules.maxFlaky === null || flaky <= rules.maxFlaky },
       { rule: "requireEnvironment", limit: rules.requireEnvironment, actual: environment, met: !rules.requireEnvironment || environment !== null },
     ];
-    checks.push(...budgetChecks(db, run, rules));
+    checks.push(...budgetChecks(db, run, rules), ...loadCheck(db, runId, rules));
   }
   const frozen = { ruleVersion: version, checks, quarantined: [...quarantined] };
   return {
@@ -245,14 +262,19 @@ export interface GateOverride {
 
 export type GateView = GateEvaluation & { decision: "passed" | "failed" | "overridden"; override: GateOverride | null };
 
-/** The live gate plus the override, if any: an override never reads as passed, and a later live pass wins. */
+/**
+ * The live gate plus the override, if any: an override never reads as passed, and a later live pass wins. A failing load
+ * check the override never saw failing (a summary imported after it, TB-082) reads failed; every other check keeps TB-073.
+ */
 export function gateView(db: Db, runId: string, options: Options & { ruleVersion?: number; context?: GateContext } = {}): GateView {
   const live = evaluateGate(db, runId, options.ruleVersion, options.context);
   const row = db.prepare("SELECT * FROM gate_overrides WHERE run_id = ?").get(runId) as Row | undefined;
   const override: GateOverride | null = row
     ? { reason: row.reason as string, byName: options.external ? null : (row.by_name as string) || null, at: row.at as string, evaluation: JSON.parse(row.evaluation as string) }
     : null;
-  return { ...live, decision: live.passed ? "passed" : override ? "overridden" : "failed", override };
+  const failing = (checks: GateCheck[]) => checks.some((check) => check.rule === "loadThresholds" && !check.met);
+  const unseenLoad = override !== null && failing(live.checks) && !failing(override.evaluation.checks);
+  return { ...live, decision: live.passed ? "passed" : override && !unseenLoad ? "overridden" : "failed", override };
 }
 
 /**

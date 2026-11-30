@@ -209,6 +209,63 @@ cycle in a project whose environment has "Allow manual browser and recording" on
 2. Type a password into a field of the page and mark the step: open the "auto" screenshot in the evidence. The field is empty; other text
    fields keep their text (known limit: only password fields are hidden).
 
+## Notifications and the badge (TB-047, ADR 0024)
+
+The decisions (when a notice is shown, when not, the burst of 3 + 1, the fixed text, the link whitelist, the badge text), the server's
+messages and the switch are automated: `src/tb047-notices.test.ts`, `apps/server/src/tb047-ipc.test.ts` and `e2e/notifications.spec.ts`
+(criteria 1-11, 14, 15, 17-24, 26-33; 15 for an AI job only; 12 only as the pure rule "stopping gives none", no e2e: a quit ends work as `cancelled`, which is never notified). That e2e replaces `Notification`, `BrowserWindow.getFocusedWindow` and the
+badge calls, so it proves what the shell asks the system for, not what the system does with it. What needs the real operating system is
+below: run it on each platform with the packaged, unsigned build, the switch On (the first start default) and the OS notifications of the
+app allowed. A step that needs a project with runs: open the sample project (Try the sample) and start its suite, or upload a result file
+with a failure through an ingest token.
+
+### N1. The real notice, its text and its click (criteria 1, 5, 14, 19, 20)
+1. Start a run that takes a few seconds. Switch to another program (or minimise Test Bench) before it ends.
+2. Within about 2 seconds of the end the system shows one notice titled `Run finished` or `Run failed`, body `A run has finished.` / `A run has failed.`
+   Neither holds a project, suite, case, branch, path or error word.
+3. Click it. The window comes back (restored if it was minimised, on this virtual desktop or Space), has the focus, and shows that run's page. The bell no longer lists the entry as new.
+4. Repeat with the Test Bench window in front: no notice shows (the bell shows the entry).
+
+### N1b. A notice whose toast has timed out still works (criteria 14, 19)
+1. Repeat N1 steps 1 and 2, but do not click the toast. Wait about 10 seconds until it disappears from the screen.
+2. Windows: open the notification centre (Action Center). macOS: Notification Center. Linux: the notification panel. The notice is listed there.
+3. Click it. The window comes back, has the focus and shows that run's page; the entry is read (the badge or overlay drops by one). If the list entry does nothing, report it: the shell lost the click handler of a notice whose toast closed.
+
+### N2. Focus, Do Not Disturb and quiet hours (criterion 13)
+1. Windows: turn on Do not disturb (Focus). macOS: turn on a Focus. Ubuntu/GNOME: turn on Do Not Disturb in the notification panel.
+2. End a run while another program is in front. The system holds the notice back: no banner and no sound; it appears in the notification centre when the mode ends (or never, as the OS decides).
+3. Turn the mode off and end another run: the banner shows. In both cases the badge or overlay shows the unread count.
+4. Linux: with `dbus-monitor "interface='org.freedesktop.Notifications'"` open, the Notify call carries no `urgency` hint, or urgency 1 (normal), never 2 (critical).
+
+### N3. The Windows toast carries the app name and icon (criterion 34)
+1. The notice of N1 names `Test Bench` in its header and shows the app icon, not `electron.exe`, `dev.testbench.desktop` or a generic icon.
+2. Settings, System, Notifications lists `Test Bench` with its icon; turning it off there stops the notices and the app shows no error (the bell still lists the entries).
+
+### N4. macOS first notice and the Dock badge (criteria 24, 35)
+1. First notice of a new, unsigned app: the system asks once whether `Test Bench` may send notifications. Choose Don't Allow: the app shows no error, no later notice asks again, the bell still lists the entries.
+2. In System Settings, Notifications, allow it. The next notice shows.
+3. The Dock icon shows the unread count as a red badge; opening the entries in the bell and reading them lowers it, and at 0 the badge is gone, also while the window has the focus.
+
+### N5. The Windows taskbar overlay (criteria 25, 26)
+1. With 5 unread entries the taskbar button carries a small overlay with `5`. Hover the button or use a screen reader: the overlay's description is `5 unread`.
+2. With 100 or more unread entries (upload 100 result files with a failure, or run a loop of `test-bench ingest`), the overlay reads `99+` and stays readable at 100% and at 200% display scale; its description gives the real count.
+3. Read all in the bell while the window has the focus: the overlay disappears at once.
+4. Switch Desktop notifications Off in the bell's settings: the overlay is gone; On again: it returns.
+
+### N6. Linux badge and a session with no notification service (criteria 24, 28, 33)
+1. A launcher that supports counts (Ubuntu's dock, KDE's task manager) shows the unread count on the Test Bench icon. One that does not (a plain panel) shows nothing, and the app shows no error.
+2. Run the app in a session with no notification daemon (for example `dbus-run-session -- <app>` on a minimal desktop, or stop the daemon). End a run with another window in front: no dialog, no crash, no error screen; the bell lists the entry.
+
+### N7. The update notice (criterion 16)
+1. Install an older packaged build that carries a release source, with a newer release published for this OS (the setup of step U1). Minimise the app, then open it again through a start that makes an automatic check due.
+2. With no Test Bench window focused: a notice `Update available`, body `A new version of Test Bench is available.` shows once, with no count on the badge for it. Click it: the Updates window opens, shows and has the focus, with the version on offer.
+3. With a Test Bench window focused when the check ends: no notice; the Updates window opens as in step U1.
+4. With the switch Off: no notice; the Updates window opens as before.
+
+### N8. The lock screen and a shared screen (criterion 20, the spec's story 5)
+1. Lock the screen, end a run from another computer (an ingest upload) or from a scheduled run, and look at the lock screen (only on systems that show notices there): the text is `Run finished` or `Run failed` and the generic body, with no name.
+2. Share the screen in a meeting and end a run: the same, no names.
+
 ## Not proven by the Linux CI run
 
 The `desktop-e2e` job runs both spec files on Linux under xvfb. It does not prove these; each is a manual step of this file or the
@@ -224,6 +281,7 @@ opt-in run on a Mac.
 - Packaged build on a computer without Node: manual step 1, U1
 - Manual browser bounds, zoom, second screen, F6 and focus rings: manual step B1, B2
 - Manual browser on a real page, an identity provider, a corporate proxy, the profile folder after quit and a hung page: manual step B3, B4, B5
+- Real toast, its name and icon, Do Not Disturb, the lock screen, the macOS prompt, the Windows overlay look, the Linux badge and daemon, the update notice: manual step N1 to N8
 
 ## Platform notes
 

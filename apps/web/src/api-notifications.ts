@@ -29,6 +29,8 @@ export interface NotificationItem {
 
 export interface NotificationSettings {
   kinds: Record<NotificationKind, boolean>;
+  /** `available` is true only on a server started by the desktop app (TB-047); `on` is the saved choice. Left out by an older server. */
+  desktop?: { available: boolean; on: boolean };
 }
 
 /** Local mode only: a hosted instance answers 404 `not-found` and the web shows no bell. */
@@ -38,6 +40,6 @@ export const notificationsApi = {
   read: (id: number) => request<{ unread: number }>("POST", `/notifications/${id}/read`),
   readAll: () => request<{ unread: number }>("POST", "/notifications/read-all"),
   settings: () => request<NotificationSettings>("GET", "/notifications/settings"),
-  /** Partial: kinds left out keep their value. */
-  saveSettings: (input: { kinds: Partial<Record<NotificationKind, boolean>> }) => request<NotificationSettings>("PUT", "/notifications/settings", input),
+  /** Partial: kinds left out keep their value; send `desktop` alone to change only the OS switch. */
+  saveSettings: (input: { kinds?: Partial<Record<NotificationKind, boolean>>; desktop?: boolean }) => request<NotificationSettings>("PUT", "/notifications/settings", input),
 };

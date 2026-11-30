@@ -763,6 +763,68 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE artifacts ADD COLUMN accepted_by TEXT;
   CREATE INDEX artifacts_baseline ON artifacts (project_id, baseline_path) WHERE accepted_at IS NOT NULL;
   `,
+  // Load-test summaries (TB-082, ADR 0066): one row per imported scenario of a finished run, numbers only plus the
+  // redacted threshold names and results; written once per run. The run's, the suite's or the project's deletion removes
+  // them (a suite's deletion keeps its runs). The partial audit index finds a run's import row, which keeps a run whose rows
+  // went with its suite from taking a second summary. No existing row changes.
+  `
+  CREATE TABLE load_scenarios (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    suite_id TEXT REFERENCES suites(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    requests INTEGER,
+    error_rate REAL,
+    avg_ms INTEGER,
+    p95_ms INTEGER,
+    p99_ms INTEGER,
+    requests_per_second REAL,
+    thresholds TEXT NOT NULL,
+    threshold_count INTEGER NOT NULL,
+    breached INTEGER NOT NULL,
+    imported_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, seq)
+  );
+  CREATE INDEX load_scenarios_name ON load_scenarios (project_id, name);
+  CREATE INDEX load_scenarios_suite ON load_scenarios (suite_id);
+  CREATE INDEX audit_log_load_import ON audit_log (target) WHERE action = 'load.import';
+  `,
+  // Scheduled runs (TB-078, ADR 0065): at most one schedule per suite (local time HH:MM, one target, the stored production
+  // confirmation), one occurrence per suite and local date (a queued run or a missed reason) so a date never starts twice,
+  // and two triggers that void a confirmation when the suite is re-pointed or its environment loses the production mark
+  // or changes its base URL or allowed origins. Local mode only; no existing row changes.
+  `
+  CREATE TABLE schedules (
+    suite_id TEXT PRIMARY KEY REFERENCES suites(id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL,
+    time TEXT NOT NULL,
+    target TEXT NOT NULL,
+    confirmed_environment_id TEXT REFERENCES environments(id) ON DELETE SET NULL,
+    saved_at TEXT NOT NULL
+  );
+  CREATE INDEX schedules_confirmed ON schedules (confirmed_environment_id) WHERE confirmed_environment_id IS NOT NULL;
+  CREATE TABLE schedule_occurrences (
+    suite_id TEXT NOT NULL REFERENCES suites(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    run_id TEXT REFERENCES runs(id) ON DELETE SET NULL,
+    missed TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (suite_id, date)
+  );
+  CREATE INDEX schedule_occurrences_due ON schedule_occurrences (due_at);
+  CREATE TRIGGER schedules_void_on_suite_environment AFTER UPDATE OF environment_id ON suites
+    WHEN OLD.environment_id IS NOT NEW.environment_id
+  BEGIN
+    UPDATE schedules SET confirmed_environment_id = NULL WHERE suite_id = NEW.id;
+  END;
+  CREATE TRIGGER schedules_void_on_environment AFTER UPDATE OF production, base_url, allowed_origins ON environments
+    WHEN (OLD.production = 1 AND NEW.production = 0) OR OLD.base_url IS NOT NEW.base_url OR OLD.allowed_origins IS NOT NEW.allowed_origins
+  BEGIN
+    UPDATE schedules SET confirmed_environment_id = NULL WHERE confirmed_environment_id = NEW.id;
+  END;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

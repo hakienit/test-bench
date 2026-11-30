@@ -37,6 +37,7 @@ export const HELP_TEXTS = {
   "suite.env": "Plain settings given to the test run, one KEY=value per line. Everyone on the project can read them, so never put a password here: use a secret.",
   "suite.secrets": "Names of project secrets the run may read as environment variables. Values stay encrypted and are never shown. Add the secret first on the Secrets tab.",
   "suite.originKeys": "Names of variables that hold a URL, for example API_URL. Before the run each URL must be inside the environment's allowed origins, or the run is refused.",
+  "suite.schedule": "Runs this suite once a day at this time while Test Bench is open. A night when it is closed or asleep shows as missed; it is never run late.",
   "suite.scriptPin": "Optional safety check. Name a package script and the command it must contain; if someone changes the script, the run is refused.",
   "run.toolDefault": "Uses the number set in the test tool's own config file.",
   "run.live": "The browser picture and the steps of the test running now. The picture refreshes about once a second; it is not a recording.",
@@ -77,9 +78,11 @@ export const HELP_TEXTS = {
   "integrations.gate.maxCls": "The largest Cumulative Layout Shift a Lighthouse run may show on any page, from 0 to 10 with up to three decimals. Leave it empty to skip this check.",
   "integrations.gate.minPerformanceScore": "The lowest Lighthouse Performance score, from 0 to 100, every page must reach. Leave it empty to skip this check.",
   "integrations.gate.requireEnvironment": "Fails the gate for a run that does not record which environment it ran on, such as an upload without an environment name.",
+  "integrations.gate.loadThresholds": "A run with an imported load summary fails the gate when any threshold in it is breached, or when it lists no thresholds. Runs without a summary are not checked.",
   "integrations.gate.note": "Optional. Why the rules changed. It is listed with this version.",
   "run.gate": "The release check of this finished run, against the project's current gate rules. It can change when rules or quarantines change. An override keeps the checks as they were.",
   "run.performance": "Per URL: this run's median beside the suite's last 20 runs. A drop is worse than the run before in the same environment: a score over 10 points lower, LCP over 20% and 300 ms slower, TBT over 20% and 100 ms slower, or CLS over 0.05 higher.",
+  "run.load": "A summary from your team's load tool, imported once per finished run. Previous is the same scenario in the same environment. A drop: p95 over 20% and at least 50 ms up, error rate over 0.01 up, or requests per second over 20% down.",
   "run.gate.reason": "Why a failed gate is accepted anyway. It is kept with your name and the checks as they are now, and shows in the release readiness report. It cannot be changed or removed.",
   "integrations.tracker.kind": "Which issue service to use. Pick the one your team files bugs in.",
   "integrations.tracker.baseUrl": "The web address of your GitLab or Jira site, as you open it in a browser.",
@@ -137,6 +140,13 @@ export const HELP_TEXTS = {
   "flows.coverage": "A transition is covered when a case that is not deprecated maps one of its steps to it. Counted from the current mappings when the page opens.",
   "flows.revision": "Each save adds 1 to the revision. If someone saved first, your save is refused and your edits stay on screen until you reload.",
   "flows.mapping": "Choose a flow, then the transition each step of this case walks. Steps left as Not mapped are skipped by the flow checks. Mapping a case does not change the case or its version.",
+  "defect.title": "The issue's title in the tracker. It starts from the case and its title; change it to say what is wrong.",
+  "defect.description": "Sent to the tracker as the issue's text. It starts from the run, the case and the error; any AI text in it is a suggestion to check before you save.",
+  "defect.key": "An issue that already exists, for example PROJ-123. Test Bench links it and opens nothing in the tracker.",
+  "defect.url": "Optional. The address of that existing issue, so the key opens it.",
+  "quarantine.reason": "Why the case is set aside, for example the known defect. Shown next to the case until the quarantine ends.",
+  "quarantine.owner": "The person who fixes the case or decides to end the quarantine.",
+  "quarantine.days": "How long the quarantine lasts, 1 to 90 days. The case still runs; its failures stop failing the gate until then.",
 } as const satisfies Record<string, string>;
 
 export type HelpKey = keyof typeof HELP_TEXTS;

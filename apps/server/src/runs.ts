@@ -30,6 +30,7 @@ import {
   type RunRecord,
   saveResults,
   saveRunMetrics,
+  scheduleConfirmation,
   setRunCode,
   setRunRecord,
   transaction,
@@ -158,8 +159,8 @@ export class RunManager {
   private readonly vault: Vault;
   private readonly dataDir: string;
   private active: Active | null = null;
-  /** `repositoryId`: the suite's repository at enqueue; `actor`: who queued it (ADR 0056). */
-  private queue: Array<{ runId: string; repositoryId: string | null; actor: Actor }> = [];
+  /** `repositoryId`: the suite's repository at enqueue; `actor`: who queued it (ADR 0056); `scheduled`: queued by the Scheduler (TB-078). */
+  private queue: Array<{ runId: string; repositoryId: string | null; actor: Actor; scheduled?: true }> = [];
   private idle: Promise<void> = Promise.resolve();
   private jobs: RepositoryJob[] = [];
   private lastTurn: "job" | "run" | null = null;
@@ -340,6 +341,8 @@ export class RunManager {
     options?: { workers?: unknown; retries?: unknown; headed?: unknown };
     /** A person's explicit yes to a run on a production environment: that environment's id (ADR 0034); never enough for an AI run. */
     confirmProduction?: string;
+    /** Queued by the Scheduler (TB-078, ADR 0065): `run.start` says so, and a production run re-checks the stored confirmation at its turn. */
+    scheduled?: true;
   }): Run {
     const suite = getSuite(this.db, input.suiteId);
     const target = suite.targets.find((item) => item.id === (input.target ?? suite.targets[0]!.id));
@@ -363,7 +366,7 @@ export class RunManager {
       const created = createRun(this.db, {
         projectId: suite.projectId,
         suiteId: suite.id,
-        label: input.label ?? suite.name + (suite.targets.length > 1 ? " · " + target.label : "") + (input.caseFilter ? " · rerun" : ""),
+        label: input.label ?? suite.name + (suite.targets.length > 1 ? " · " + target.label : "") + (input.caseFilter ? " · rerun" : "") + (input.scheduled ? " · scheduled" : ""),
         worktree: input.worktree ?? null,
         target: target.id,
         environmentId,
@@ -378,7 +381,7 @@ export class RunManager {
         setRunCode(this.db, created.id, { phase: "waiting", commit: null, updateReason: null, dependenciesReason: null });
       return created;
     });
-    this.queue.push({ runId: run.id, repositoryId: suite.repositoryId, actor: currentActor() });
+    this.queue.push({ runId: run.id, repositoryId: suite.repositoryId, actor: currentActor(), ...(input.scheduled ? { scheduled: true as const } : {}) });
     this.pump();
     return run;
   }
@@ -474,17 +477,17 @@ export class RunManager {
       return;
     }
     if (next < 0) return;
-    const { runId, actor } = this.queue.splice(next, 1)[0]!;
+    const { runId, actor, scheduled } = this.queue.splice(next, 1)[0]!;
     this.lastTurn = "run";
     const controller = new AbortController();
     this.active = { runId, controller, progress: { completed: 0, total: null, currentCaseId: null, passed: 0, failed: 0, flaky: 0 }, live: null };
-    this.idle = withActor(actor, () => this.execute(runId, controller)).finally(() => {
+    this.idle = withActor(actor, () => this.execute(runId, controller, scheduled === true)).finally(() => {
       this.active = null;
       this.pump();
     });
   }
 
-  private async execute(runId: string, controller: AbortController) {
+  private async execute(runId: string, controller: AbortController, scheduled = false) {
     let seq = 0;
     try {
       updateRunStatus(this.db, runId, "running");
@@ -498,6 +501,8 @@ export class RunManager {
         if (record.environment && !current) throw new Refusal("environment-missing");
         if (current?.production && run.worktree) throw new Refusal("production-blocked-for-ai");
         if (current?.production && !record.environment?.production) throw new Refusal("production-confirmation-required");
+        // TB-078 (ADR 0065): nobody confirmed this run; the stored confirmation must still hold now.
+        if (current?.production && scheduled && scheduleConfirmation(this.db, run.suiteId!) !== current.id) throw new Refusal("production-confirmation-required");
         return current;
       };
       let environment = turnEnvironment();
@@ -584,6 +589,7 @@ export class RunManager {
         target: target.id,
         secrets: [...secrets.keys()].join(","),
         ...(environment?.production ? { production: true } : {}),
+        ...(scheduled ? { scheduled: true } : {}),
       });
       // Read by the run's own Playwright process before its tests (ADR 0035), only from an allowed origin.
       const versionUrl = environment?.versionUrl && environment.allowedOrigins.includes(new URL(environment.versionUrl).origin) ? environment.versionUrl : null;

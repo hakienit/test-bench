@@ -64,7 +64,9 @@ async function open(page: Page, width: number, height: number, theme: "light" | 
 async function go(page: Page, hash: string) {
   await page.evaluate((value) => (location.hash = "/" + value), hash);
   await expect(page.locator("main h1:visible")).toHaveCount(1);
-  await expect(page.locator("main").getByRole("status")).toHaveCount(0, { timeout: 15_000 });
+  // A status with text is a loading state still showing; an empty one is a live region kept mounted for later announcements
+  // (TB-082: the Load test panel's import message on the run page).
+  await expect(page.locator("main").getByRole("status").filter({ hasText: /\S/ })).toHaveCount(0, { timeout: 15_000 });
 }
 
 const STATIC_TITLES = ["overview", "run", "runs", "manual", "cases", "import", "ai/new", "ai/drafts", "history", "reports", "projects", "settings"];

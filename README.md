@@ -179,6 +179,31 @@ only; an unreadable or oversized report gives no numbers, never a failed run. Th
 Release gate) can also set performance budgets: highest LCP and TBT, highest CLS and lowest performance score
 across the run's URLs. A budget that is set fails a Lighthouse run that has no stored numbers.
 
+Load tests: Test Bench does not run them, it imports their result. Convert your load tool's output to this JSON
+(one small file, at most 1 MiB, 1 to 20 scenarios, 0 to 20 thresholds each; every number is optional):
+
+```json
+{ "format": "test-bench-load-summary", "version": 1,
+  "scenarios": [ { "name": "checkout", "requests": 4300, "errorRate": 0.0123, "avgMs": 120, "p95Ms": 432,
+                   "p99Ms": 810, "requestsPerSecond": 71.4,
+                   "thresholds": [ { "name": "p95 under 500 ms", "ok": true } ] } ] }
+```
+
+On a finished run page choose **Import load summary** (needs permission to start runs), or from CI send the file to
+`POST /api/v1/ingest/load?runId=<run id>` with the project upload token (`Authorization: Bearer tbi_...`,
+`Content-Type: application/octet-stream`; the run id is the `id` the results upload answered). A run takes one summary
+and it cannot be replaced. The **Load test** panel shows each scenario's last 20 runs of the environment and marks a
+drop (p95 up more than 20% and at least 50 ms, error rate up more than 0.01, requests per second down more than 20%).
+The release gate rule **Load thresholds met** (Integrations → Release gate, off by default) fails a run whose summary
+has a breached threshold or no thresholds; a run without a summary is not checked. Scenario and threshold names
+are visible to every member, and values of project secrets in them are masked.
+
+Scheduled runs (local mode only, while the app or `pnpm start` is running): in **Edit suite** choose **Run every day**
+and a time in the computer's local time. A night the app was not running, or could not start (queue full, suite
+busy, repository not ready), is listed as missed and never run late. A schedule on a production environment needs
+you to type the environment's name when you save it, and that confirmation is cancelled when the suite is pointed
+at another environment or the environment's production mark, base URL or allowed origins change.
+
 A release is a **plan** (Manual QC → Plans): choose its cases (keys and folders), one environment, start and end
 day and the gate rule version that counts as its exit criteria. **Freeze baseline** records the case versions
 once; its cycles then test exactly those versions, and a later change to a case is shown as "Not the baseline

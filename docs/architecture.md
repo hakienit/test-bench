@@ -100,7 +100,7 @@ flowchart TB
 | `packages/agent` | AI providers (Claude Code, Codex), escape probe, git worktrees, commit and branch policy, merge requests | Agents get a credential-free environment |
 | `packages/cli` | `test-bench start, doctor, ingest, secrets import, import-legacy, mcp` | MCP is read-only over stdio (local mode) |
 | `packages/ui` | Design system with Storybook and visual tests | |
-| `apps/desktop` | Electron shell: starts the server on the bundled Node over an IPC channel, launcher page (starting, passphrase, error), dashboard window, quit confirmation, Updates window (check of the GitLab release, download, SHA-256 check, start of the installer) | Imports no `@test-bench/*` package; the dashboard has no Node, no preload, no other origin (ADR 0016); the update check runs in the main process, only the Updates and launcher pages have a bridge (ADR 0020) |
+| `apps/desktop` | Electron shell: starts the server on the bundled Node over an IPC channel, launcher page (starting, passphrase, error), dashboard window, quit confirmation, Updates window (check of the GitLab release, download, SHA-256 check, start of the installer), OS notifications and the unread badge on the app icon (TB-047) | Imports no `@test-bench/*` package; the dashboard has no Node, no preload, no other origin (ADR 0016); the update check runs in the main process, only the Updates and launcher pages have a bridge (ADR 0020) |
 
 ### Server request pipeline
 
@@ -108,8 +108,9 @@ flowchart TB
    public host; the `Origin` header must be the instance's own origin for every write;
    `Sec-Fetch-Site` must be same-origin. This blocks DNS rebinding and cross-site requests.
 2. `GET /healthz`: answers `{"status":"ok"}` after one database query. No sign-in.
-3. `POST /api/v1/ingest` with `Authorization: Bearer tbi_…`: CI upload, checked against hashed
-   project tokens.
+3. `POST /api/v1/ingest` and `POST /api/v1/ingest/load` with `Authorization: Bearer tbi_…`: CI upload of
+   results or of a load-test summary, checked against hashed project tokens. Only these two paths with a well-formed
+   bearer skip the `Origin` check.
 4. Sign-in. Local mode: the per-start session cookie. Hosted mode: `POST /api/v1/auth/login` opens a
    session; every other `/api` call needs it (`401 login-required` otherwise), and an account with a
    temporary password may only change it (`403 password-change-required`).
@@ -144,7 +145,7 @@ directories of repositories connected to GitLab, ADR 0007; never edited by hand)
 
 ### Schema
 
-The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 32 steps). Each step runs
+The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 34 steps). Each step runs
 under `BEGIN IMMEDIATE` and is skipped if another process already applied it. `projects`, `users` and
 `roles` carry a `workspace_id` (default `local`); every other table hangs off a project, so a later
 multi-workspace mode can partition data from there. A hosted instance serves one customer organisation, so the
@@ -153,13 +154,13 @@ column stays `local` and new tables do not add it ([ADR 0058](adr/0058-a-hosted-
 | Area | Tables |
 | ---- | ------ |
 | Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
-| Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE) |
+| Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE), `load_scenarios` (v33: one row per scenario of an imported load-test summary), `schedules` and `schedule_occurrences` (v34, local mode) |
 | Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter; v26: `revision_of`), `plan_baselines` and `plan_baseline_items` (v26, append-only), `plan_decisions` (v27, append-only), `run_metrics` (v28: one row per Lighthouse run and URL), `cycles`, `cycle_items`, `defects`, `flows`, `flow_requirements` and `case_flow_links` (v30) |
 | Evidence | `artifacts` (v14: one row per file a run, a capture or a tester left, its path relative to the data directory; `runs.evidence` marks a run's files registered; v29: `sha256`; v32: `baseline_path`, `accepted_at`, `accepted_by`), `artifact_defects` (v29) |
 | AI | `agent_jobs`, `agent_events`, `case_proposals` (v21) |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
-| Notifications (local, v31) | `notifications` (meta key `notifications.muted` holds the muted kinds) |
-| System | `meta` (vault salt, wrapped data key, settings), `audit_log` (v23: `actor_kind`, `actor_id`, `actor_name`, `project_id`; triggers refuse UPDATE and DELETE with `audit-append-only`) |
+| Notifications (local, v31) | `notifications` (meta key `notifications.muted` holds the muted kinds; `notifications.desktop`, TB-047 with no migration, turns the desktop app's OS notices and badge off only when it holds exactly `"false"`, and is on when absent) |
+| System | `meta` (vault salt, wrapped data key, settings), `audit_log` (v23: `actor_kind`, `actor_id`, `actor_name`, `project_id`; triggers refuse UPDATE and DELETE with `audit-append-only`; v33: partial index `audit_log_load_import`) |
 
 Migration 9 also creates `repository_folders` (`location`, `project_id`): the project that last created or connected
 each hosted folder under `/data/repos`. It has no foreign key, so the owner survives the deletion of its repository
@@ -231,6 +232,30 @@ with `/` separators, set at registration on every row of the group; null when no
 `accepted_by` (the actor's name), set once on the `actual` row whose image was accepted as the new baseline. The
 partial index `artifacts_baseline` (project, baseline path, only rows with `accepted_at` set) serves the stale check
 at accept and the gallery's review filter. No row is rewritten and nothing is backfilled.
+
+Migration 33 (TB-082, [ADR 0066](adr/0066-load-test-summaries-are-imported-once-per-finished-run-and-their-thresholds-are-an-optional-gate-rule-key.md))
+creates `load_scenarios`: one row per scenario of a run's imported load-test summary, keyed by run and the scenario's
+place in the file (`seq`), with project, suite (nullable; null for runs without a suite), name, the six bounded
+numbers (null when the file gave none or an invalid one), the thresholds as JSON `[{name, ok}]` after redaction, their
+count, the breached count and `imported_at`. The run's, the project's and the suite's deletion removes the rows; a
+suite's deletion keeps its runs (`ON DELETE SET NULL` on `runs.suite_id`) but not their summaries. The index
+`load_scenarios_name` (project, name) serves the trend read, `load_scenarios_suite` the suite cascade. The same step
+adds the partial index `audit_log_load_import` (`target`, only rows with action `load.import`): the import's audit
+row is append-only, so it keeps a run whose rows went with its suite from taking a second summary. No existing row
+changes.
+
+Migration 34 (TB-078, [ADR 0065](adr/0065-scheduled-runs-are-a-timer-in-the-local-server-and-a-production-schedule-keeps-a-confirmation-that-database-triggers-void.md))
+creates two tables, written in local mode only. `schedules` holds at most one row per suite (primary key, deleted with
+the suite): `enabled`, `time` (`HH:MM`, the computer's local time), `target` (a target id of the suite, which may have
+been removed since), `saved_at` and `confirmed_environment_id`, the stored production confirmation (`ON DELETE SET
+NULL`, so deleting the environment clears it; partial index on non-null values). `schedule_occurrences` holds one row
+per suite and local date (primary key, deleted with the suite): `due_at`, `run_id` (the queued run, set to null when
+the run is deleted) or `missed` (the reason), and `created_at`; a row with neither is a date claimed whose outcome was
+never written. The index on `due_at` serves the window read and the prune. Two triggers void a stored confirmation:
+`schedules_void_on_suite_environment` when a suite's `environment_id` changes, and `schedules_void_on_environment`
+when an environment's `production` goes from 1 to 0 or its `base_url` or `allowed_origins` change. Their `WHEN`
+clauses keep a save that rewrites the same values from voiding. A later step that rebuilds `suites` or
+`environments` must recreate both triggers. No existing row changes.
 
 Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
 latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run
@@ -309,6 +334,57 @@ container cannot confine itself, `error / confinement-failed`. A run container h
 run that exits non-zero after Docker reports a memory kill ends `error / out-of-memory` with no results
 ([ADR 0015](adr/0015-hosted-run-containers-have-a-memory-limit-and-sized-tmpfs.md)).
 
+### Scheduled runs (local mode)
+
+A suite can run once a day at a set local time while Test Bench is open (TB-078,
+[ADR 0065](adr/0065-scheduled-runs-are-a-timer-in-the-local-server-and-a-production-schedule-keeps-a-confirmation-that-database-triggers-void.md)).
+The schedule is set in the "Edit suite" dialog of an existing suite: "Run every day", the time and, for a suite with
+more than one target, the scope. `GET` and `PUT suites/:id/schedule` read and save it.
+
+- Timer. `main.ts` creates a `Scheduler` (`apps/server/src/scheduler.ts`) only without `--public-origin` and starts it
+  in the `listen` callback: one check at once, then one every 30 s on an `unref`'d timer. Shutdown stops it before the
+  runs stop, for good. Hosted instances, the CLI and the MCP server have no scheduler. A check is synchronous, never
+  throws, and runs as the actor `system`. Time comes from `Intl.DateTimeFormat` with the system time zone read at each
+  check, never from `TZ`.
+- Due dates. A date's due instant is the first instant whose local wall time on that date is at or after the set
+  time: exactly that time on a normal day, the first of a repeated hour, the end of a skipped hour. Per enabled
+  schedule, in suite creation order, a check looks at the local dates from today back 7 days whose due instant lies
+  after `saved_at` and not after now, keeps the 7 latest, and skips any date that already has a row. Every save sets
+  `saved_at`, so nothing due before a save is run or missed.
+- One occurrence per suite and local date. The check first claims the date (an insert that does nothing when the date
+  has a row), then starts it, then writes the outcome onto the claim. So a date never starts twice: not on a second
+  check, a restart, a clock set back or a repeated hour. A date seen within 120 s of its due instant is on time; a later
+  one is recorded missed `app-not-running` and never run late. An on-time date is missed with the first reason that
+  applies: `target-missing` (the scope left the suite), `production-confirmation-needed` (no valid stored
+  confirmation), `suite-busy` (a run of the suite is queued or running), then the refusals of `enqueue`: `queue-full`,
+  `repository-not-ready`, and `production-confirmation-required` read as `production-confirmation-needed`. Any other
+  failure is `start-failed`, with only the line `scheduler: start-failed` on stderr; one suite's failure never stops
+  the others. Writing a row deletes rows due more than 30 days ago and missed rows due more than a day ahead (left by a
+  clock that jumped forward). A claim whose outcome could not be written stays: that date never starts again and
+  shows neither a run nor a missed reason.
+- The start is one more `RunManager.enqueue` call, so every ADR 0034 check holds. It passes the suite and the target,
+  no options, worktree, environment or case filter, and `scheduled: true`; the run's label is the default one with
+  ` · scheduled`. `confirmProduction` is passed only from the stored confirmation, and only while it is valid. The run's
+  `run.start` audit row adds `scheduled: true` (and `production: true` on production), actor `system`. At the run's
+  turn, a scheduled run whose environment is production checks the stored confirmation again and ends `error /
+  production-confirmation-required` if it no longer holds. Queued runs do not survive a restart; the occurrence row
+  does, so the date is not started again.
+- Production. Switching a schedule on for a suite whose environment is production needs a confirmation: the person
+  types the environment's name and the client sends its id as `confirmProduction`. A wrong id answers 409
+  `production-confirmation-required` and stores nothing. A save with no id keeps a stored confirmation that is still
+  valid, and answers the same 409 when there is none. The stored confirmation is valid while it names the suite's current environment and that environment is
+  still production. It is voided by the migration's triggers (re-pointing the suite, the production mark going from 1
+  to 0, a change of base URL or allowed origins) and by deleting the environment; setting the mark again does not
+  revive it, only a new save with the id does. A save that switches the schedule off with no id stores none. On a
+  non-production environment none is stored.
+- Answer. `SuiteSchedule` is `{suiteId, enabled, time, target, confirmed, savedAt, nextRunAt, missed}`: `confirmed`
+  is the validity now, `nextRunAt` the next due instant after both now and `saved_at` whose date has no row (null when
+  off), `missed` the 7 latest missed dates with reason, newest first. `PUT` validates `enabled`, `time`
+  (`^([01][0-9]|2[0-3]):[0-5][0-9]$`), `target` (absent: the current one while the suite has it, else the suite's
+  first) and `confirmProduction` (1 to 100 characters) in that order, with `400 invalid {field}`, then the 409, all
+  before any write, and writes the row and the audit row `schedule.update` (`projectId`, suite name, time, enabled,
+  target, `confirmed`) in one transaction. Hosted instances answer 404 to every account.
+
 ### Performance metrics (Lighthouse runs)
 
 After a Lighthouse suite run that ended `passed` or `failed`, the runner reads the reports the project's own
@@ -326,6 +402,51 @@ value in the same environment (looked up in the suite's newest 500 runs) and a d
 points, LCP or TBT worse by more than 20% and by 300 or 100 ms, CLS up more than 0.05). The run detail carries
 `suiteKind` so the panel mounts only for Lighthouse runs. Runs from before v28 and runs of other tools have no
 metrics; deleting a suite removes its metrics and keeps its runs.
+
+### Load-test summaries
+
+Test Bench starts no load test. A team converts its load tool's export into one documented JSON shape and attaches it
+to a finished Test Bench run (TB-082,
+[ADR 0066](adr/0066-load-test-summaries-are-imported-once-per-finished-run-and-their-thresholds-are-an-optional-gate-rule-key.md)):
+`{"format": "test-bench-load-summary", "version": 1, "scenarios": [...]}`, each scenario a `name`, the optional
+numbers `requests`, `errorRate`, `avgMs`, `p95Ms`, `p99Ms`, `requestsPerSecond`, and optional `thresholds`
+`[{name, ok}]`. `ok` is the tool's verdict; Test Bench holds no threshold logic.
+
+- Paths. `POST runs/:id/load` from the run page (`runs.start`), or CI with the project's upload token:
+  `POST /api/v1/ingest/load?runId=<run id>` with `Authorization: Bearer tbi_…`. The token decides the project and is
+  the audit actor; the run id must be the token's project's: a missing, malformed, unknown or other project's run id,
+  and a run deleted while the body streams in, all answer the identical `400 unknown {runId}`, so another project's
+  run ids are never confirmed. A well-formed but unknown token is `401 token-invalid`. The token answer is
+  `{id, scenarios, thresholds, breached}` for this run only; the page route answers the panel. Both answer 201.
+- Order. The run must exist, be `passed` or `failed` (`409 run-not-finished`) and never have had a summary (`409
+  already-imported`), before the body is read. The body is `application/octet-stream` (`415 binary-required`) of at
+  most 1 MiB (`413 body-too-large`, from Content-Length and while streaming). The parser (`parseLoadSummary`,
+  `packages/core/src/load.ts`, in the server process) decodes strict UTF-8 (a leading BOM dropped), parses JSON in a
+  try/catch, and reads only the listed own properties at every level, so `__proto__`, `constructor` and unknown keys
+  have no effect and nothing else is kept. It needs the format marker and version 1, 1 to 20 scenarios with names of
+  1 to 80 characters after trimming, unique in the file, and 0 to 20 thresholds per scenario with names of 1 to 120
+  characters and a boolean `ok`. Names with control, format, surrogate, private-use, unassigned, separator or
+  default-ignorable characters are refused. Every refusal is `400 summary-invalid {summary}`. A number that is absent,
+  not finite, negative or out of range is null for that metric only: `requests` a safe integer, `errorRate` 0 to 1 at
+  4 decimals, the three times 0 to 3,600,000 ms rounded to whole ms, `requestsPerSecond` 0 to 10,000,000 at 1 decimal.
+- Secrets. Only then are the secrets decrypted: the project-scope ones and those of the run's environment key, each
+  scope resolved on its own (at most two `secret.resolve` audit rows, none without secrets). Every scenario and
+  threshold name is redacted with them (`[redacted]`, ADR 0044); values under 4 characters are not masked.
+- Write. One transaction checks the run again, inserts the rows in file order and writes the audit row `load.import`
+  (`projectId`, `runId`, scenario count; no name). A summary is never replaced: the once-per-run rule is the table's
+  primary key (a concurrent second import answers 409, never a 500 or mixed rows) and the append-only `load.import`
+  row, so a run whose summary went with its deleted suite still answers `already-imported`. Such a run shows an empty
+  panel and gets no load check. An import changes no run status, result or total.
+- Panel. `GET runs/:id/load` (`view`; `{"scenarios": []}` for a run without a summary) gives, per scenario of the run
+  in file order, its thresholds and the newest 20 rows of the same name in the project up to this run (ordered by
+  `created_at`, `rowid`; a name repeated after redaction is kept apart by its occurrence). Each row has the run's
+  environment name, the values, the breached and total threshold counts, and the previous row of the same environment
+  key (ADR 0055) found among the newest 500 rows of that name; an older one reads as none. A drop is p95 worse by more
+  than 20% and at least 50 ms, an error rate higher by more than 0.01, or requests per second lower by more than 20%;
+  a null on either side is never a drop. The run page shows a "Load test" panel once the run is no longer queued or running: one labelled table
+  per scenario, the thresholds as "Breached" or "OK", drops as text, and a p95 line with a text label. "Import load
+  summary" shows to members with `runs.start` on passed or failed runs; the client refuses a file over 1 MiB, and an
+  import reloads the gate. The values hold no person name, so external accounts read the same body.
 
 ### Repository from GitLab (hosted)
 
@@ -455,7 +576,8 @@ curl -X POST "https://<test-bench-host>/api/v1/ingest?label=Nightly&suiteId=<opt
 ```
 
 The body is CTRF JSON or JUnit XML (the format is detected). The token alone decides the project; no
-account is involved.
+account is involved. The answer's `id` is the run id that the load-test summary upload with an upload token of the same project,
+`POST /api/v1/ingest/load?runId=<run id>`, takes (see "Load-test summaries").
 
 Optional query parameters name where the results ran: `environment` (the exact, case-sensitive name of one of
 the project's environments), `appVersion` (1 to 80 printable characters) and `commit` (a 40 or 64 digit hex SHA,
@@ -482,6 +604,15 @@ value ("Not measured"), and a breaching value wins over a missing one. Runs of o
 a deleted suite get no budget checks; without any budget key the checks, `passed` and the fingerprint are exactly
 what they were. Overrides and release decisions freeze the budget checks with the others.
 
+`loadThresholds` is one more optional key (TB-082, [ADR 0066](adr/0066-load-test-summaries-are-imported-once-per-finished-run-and-their-thresholds-are-an-optional-gate-rule-key.md)):
+`true` is stored, last after the budget keys; `false`, `null` or absent store nothing, so a save without it stores the
+same JSON as before; any other value is `400 invalid {rules.loadThresholds}`. With the key on, a finished run of any
+source that has a load-test summary gets one check after the others, read by one aggregate query on `load_scenarios`
+in `gate.ts`: limit 0, actual the breached thresholds across all scenarios, met when 0; a summary without thresholds
+is not met with no actual ("No thresholds"). A run without a summary gets no load check, so with nobody uploading the
+rule never fails. A version without the key has the same checks, `passed` and fingerprint as before, with or without a
+summary.
+
 `GET runs/:id/gate` evaluates a finished run against the project's current rule version
 (`packages/core/src/gate.ts`, [ADR 0057](adr/0057-release-gate-rules-are-versioned-project-data-and-an-override-keeps-the-evaluation-it-overrode.md)).
 Rules are `{maxFailed, minPassRate, maxFlaky, requireEnvironment}`; with none saved (version 0) the answer is the
@@ -493,7 +624,9 @@ actual and met; the view names the rule version, a `fingerprint` of the evaluati
 (`quarantine.manage`) records a 10 to 500 character reason with the evaluation as it was, once per run, for a
 passed or failed run whose live gate fails; an optional `fingerprint` of the gate the person read makes a changed
 gate answer 409 `gate-changed`. Changing rules or quarantine afterwards changes the live answer, never the
-recorded evaluation; an override never reads as `passed`. Audit rows `gate.rules` and `gate.override` carry the
+recorded evaluation; an override never reads as `passed`. It reads `failed`, not `overridden`, in one case only: the
+live gate has a failing load check and the override's frozen evaluation has none failing (a summary imported after
+the override, or `loadThresholds` switched on after it). The override stays one per run, so such a run cannot be overridden again. Audit rows `gate.rules` and `gate.override` carry the
 acting account and never the reason or note. External accounts read no author names. The release readiness report
 prints each suite's latest gate (rule version, checks, decision, any override); its verdict counts a suite as
 blocking only when its gate decision is `failed`. The run report prints the decision.
@@ -626,6 +759,53 @@ The drawer lists the newest 50 with "Mark read" and "Mark all read", and a setti
 notifications`); the first list only sets that id. Hosted instances show no bell, and every notification route
 answers 404 there.
 
+### OS notifications (desktop app)
+
+The desktop app turns each new notification into an OS notice and keeps the unread count on its icon (TB-047,
+[ADR 0024](adr/0024-the-server-pushes-notification-events-to-the-desktop-shell-over-its-ipc-channel.md)). It adds no
+route and no migration.
+
+- Messages. The server sends `{ type: "notifications", unread, desktop, created? }` over the IPC channel from core's
+  `changed` hook: after each new row (`created: { id, kind, link }`), each read change, each settings change and a
+  project delete. It sends only in local mode, only once `ready` was sent and while the channel is connected; right
+  after `ready` comes one message without `created`. So rows of an earlier session, and those the restart recoveries
+  write, never raise an OS notice. The shell sends `{ type: "notification-read", id }` after a click (see Click below); the server takes
+  only a safe integer >= 1, marks that row read (an unknown id is ignored), and the hook sends the new count.
+  `pnpm start` has no channel and sends nothing.
+- Switch. The meta key `notifications.desktop` (section 4) is off only when it holds exactly `"false"`. `GET` and `PUT
+  notifications/settings` carry it as `desktop: { available, on }`; PUT takes `desktop?: boolean` beside `kinds?`
+  (400 `invalid` `{field: "desktop"}`; a body with neither key is 400 `invalid` `{field: "kinds"}`). `available` is
+  `Boolean(c.pickFolder)`: true only under the desktop shell, whose IPC channel also gives the folder picker, and the
+  drawer's settings view shows the "Desktop notifications" switch only then. The shell holds the switch off until the
+  server's first message, so an older server raises no notice; a change reaches it with the next message, without a
+  restart.
+- Decision (`apps/desktop/src/notices.ts`, pure). The shell reads only `unread`, `desktop`, `created.id`,
+  `created.kind` and `created.link`, and drops a message that fails any check. A link must match
+  `^(runs/RUN-[0-9TZ]+-[A-F0-9]{8}|ai/jobs/[0-9a-f-]{36}|projects/[0-9a-f-]{36}(\?tab=(repositories|share))?)$`, else it
+  becomes null and no notice shows (the count still sets the badge). An event shows when the switch is on, no Test Bench window (launcher, dashboard,
+  Updates or a trace) is focused, the app is not quitting or installing an update, its id is above the highest id handled, its kind
+  has OS text (`share.conflict` stays in-app) and its link is valid. Title and body are fixed per kind ("Run failed",
+  "A run has failed."): no run label, project, path, error or AI text reaches the OS. Notices set no urgency, so the
+  OS's Do Not Disturb and Focus hold them back; where `Notification.isSupported()` is false (Linux without a
+  notification service) only the in-app entry remains.
+- Burst. Fixed 10 s windows from the first event: the first 3 events of a burst show singly, the rest are counted, and
+  each window that counted any gives one summary, title "Test Bench", body "N more events in Test Bench." (a 1 s timer
+  checks; the summary obeys the switch, focus and stopping rules too). A window that closes with no event ends the burst.
+- Click. The shell keeps at most 20 shown notices, each until it is clicked or fails: an instance that is garbage-collected
+  loses its click. While the launcher is open, a click only brings it forward. Otherwise the
+  dashboard is restored and focused; for an event of the current server, when the dashboard shows a page of the
+  server's own origin, the shell runs one fixed script in that page that sets `location.hash` to the whitelisted link
+  (quoted with `JSON.stringify`) and waits for `hashchange` after the page's router, so the router and its leave guard
+  decide. Only once the page reports that it arrived at the link does the shell send `notification-read` (a Stay in the
+  leave question leaves the entry unread). A summary click only brings the dashboard forward.
+- Update notice. The automatic update check (ADR 0020) raises "Update available" itself when it finds a version to
+  announce or hold, under the same switch, focus and stopping rules, outside the burst and without the badge. A click
+  opens the Updates window, or brings the launcher forward when only the launcher is open.
+- Badge. Every message sets it, also while a window is focused; 0 while the switch is off. macOS and Linux use
+  `app.setBadgeCount`. On Windows the dashboard gets an overlay icon instead: a 16x16 bitmap the shell draws ("1" to
+  "99", "99+" above) with the description "N unread", set again when the dashboard first shows. An unexpected server
+  exit resets the badge.
+
 ### AI jobs
 
 Text jobs (cases from a requirement, coverage gaps, failure triage) return proposals that a person
@@ -673,6 +853,25 @@ in the same transaction as the decision; a rejected title is not queued again fo
 the cases of its requirement and earlier drafts of the job for duplicates, on read. The job's rules report (JSON or
 CSV) maps Test Bench fields to the ISO/IEC/IEEE 29119-3 test case items, and each document has a coverage matrix;
 every CSV cell is formula-neutralised and neither export carries test data or requirement text.
+
+From triage to action (TB-079a). A triage starts from a failed run's page: "Triage with AI" (permission `ai.use`, shown
+when AI is on, also for an imported CI run) starts a text job over the run's failure messages, or opens the triage of
+that run that is already running or in review. Imported CI runs are stored unredacted, so the failure messages are
+redacted with the project and environment secrets before the prompt is built. Nothing is created on its own: a row
+leads to an action, and a person decides it.
+
+- Actions: each failure row on the run page's Results and Errors tabs, each flaky case on the History page and each
+  triage row has an "Actions for <case ID>" menu with Create defect (`defects.write`) and Quarantine
+  (`quarantine.manage`); an item the account may not use is left out, and a menu with neither is not drawn. Local mode
+  has every permission. A row also shows the case's linked defects and active quarantine.
+- A job page's triage row gets the menu only when its case ID equals a failed result of the job's run exactly. Any
+  other row says "not a failure of this run" and has no action; the dialogs take the case ID, title and message from
+  that result, never from the AI answer.
+- Untrusted AI text enters one place only: the default of the defect dialog's Description, and it is stored only when a
+  person presses Save. It is never a key, an id, a URL, a title or a quarantine reason. The default holds one line per AI
+  field, with control and bidirectional-formatting characters removed and a length cap.
+- Project scope: the triage history query reads only the run's project, and `automate-cases` and `verify` refuse case
+  ids of another project.
 
 ### Visual review and new baselines
 
@@ -726,7 +925,7 @@ items or cases) is refused before printing with `pdf-too-large`, and a print sti
 | Admin role | Possible | Never |
 | Project roles | Any role | Viewer only |
 | End date | None | Required; after it the account cannot sign in and its sessions stop working |
-| Hidden even when a member | — | Project members, repositories (except their state codes), secrets, CI tokens, tracker settings, AI jobs, users, roles, evidence (files, lists, bundles), case checks, business flows and case flow mappings |
+| Hidden even when a member | — | Project members, repositories (except their state codes), secrets, CI tokens, tracker settings, AI jobs, users, roles, evidence (files, lists, bundles), case checks, business flows and case flow mappings, and the project's quarantine and defect lists (`GET projects/:id/quarantine`, `GET projects/:id/defects`, TB-079a; view-internal) |
 
 - Usernames: 3-40 characters, lower case letters, digits, `.`, `_`, `-`. Names are optional.
 - Passwords: at least 12 characters, hashed with scrypt (N = 2^15, r = 8, p = 1, random salt).
@@ -768,7 +967,7 @@ once for the instance by admins and used in every project.
 | ---------- | ------ |
 | `cases.write` | Create, edit, delete and import cases and requirements; create, edit and delete business flows and map a case's steps to one |
 | `manual.execute` | Plans and cycles: create, edit a plan's scope, environment, days and exit criteria (`PATCH plans/:id`, optimistic `editCount`, 409 `plan-changed`), freeze a plan's baseline and create a revision, record results, close, delete |
-| `runs.start` | Start, cancel and rerun suite runs; retry a hosted repository's clone or install, update it now |
+| `runs.start` | Start, cancel and rerun suite runs; import a finished run's load-test summary; retry a hosted repository's clone or install, update it now |
 | `defects.write` | Link and open defects, attach evidence to them |
 | `quarantine.manage` | Quarantine cases (affects the release gate), override a failed gate and record a plan's go/no-go decision |
 | `suites.manage` | Add, change and delete suites (their commands run with project secrets); accept a visual test's actual image as the new baseline (the zip download) |
@@ -803,7 +1002,11 @@ rule; `POST runs/:runId/baselines` (TB-059c) needs `suites.manage`, which extern
 only); an artifact's `baselinePath` (a repository-relative test file path) is not withheld from Viewers. The five
 notification routes (TB-046: `GET notifications`, `POST notifications/:id/read`, `POST notifications/read-all`, `GET`
 and `PUT notifications/settings`) are `user` rules, because on a hosted instance every handler answers 404
-(`localOnly`) and no row is ever written.
+(`localOnly`) and no row is ever written. `GET` and `PUT suites/:id/schedule` (TB-078) are `user` rules for the same
+reason: every hosted account, admins included, gets 404 and no timer runs. A run's load-test summary (TB-082): `POST
+runs/:id/load` needs `runs.start` (external accounts never hold it), and `GET runs/:id/load` is `view`, so external
+accounts read the values, which hold no person name. The token path `POST /api/v1/ingest/load`, like
+`/api/v1/ingest`, never reaches the access policy and has no rule: the token decides the project.
 
 The web app reads `GET /api/v1/me` (account, and each project with its permissions) to show only what
 the account may do; the server checks every call regardless.
@@ -827,9 +1030,12 @@ the account may do; the server checks every call regardless.
 | Evidence bundle | `GET runs/:id/results/:seq/bundle` ([ADR 0041](adr/0041-evidence-bundles-and-baseline-downloads-are-stored-zips-streamed-by-the-server.md)), one result of a finished run: a ZIP with stored entries, streamed with no length and one file chunk in memory at a time. It holds `summary.json` (run, result, each artifact's metadata with `sha256` and its entry name, and what was left out), `error.txt`, then the result's files of every attempt. Every file is opened through the contained open before the first byte; one refused is left out as `missing`. The files, not `summary.json` and `error.txt`, are capped at 200 MiB: above it videos are left out first, then traces, screenshots, visual diffs and the other kinds, the largest first within each, each listed as `size`. Entry names are `attempt-<n>/` (`run/` when the attempt is unknown), the stem of the cleaned name with every character but ASCII letters, digits, space and `_.()-` turned into `-`, and an extension taken from the stored type (`.bin` for an unknown one), never the name the run chose; a name already taken, compared without letter case, gets `-2`, `-3`. The writer refuses an empty name, a `..` or empty segment, a backslash or a control character. A file that changed size or fails to read after the start cuts the response, so the client never gets a shorter archive that looks whole. The `artifact.bundle` audit row (project, result, case key, file count and bytes, never content) is written before the first byte. The test commit is withheld from those who do not see the run's commit (section 6). There is no limit on concurrent bundles |
 | Visual baselines | TB-059c, [ADR 0064](adr/0064-accepting-a-visual-baseline-records-the-decision-on-the-artifact-and-downloads-a-zip-test-bench-writes-into-no-repository.md): the baseline path comes from the run's reporter, so it is untrusted: it is only joined as a string, never resolved on disk, and checked by `checkBaselinePath` at registration and again at accept; `zipStream` checks every entry name too, so an entry cannot be absolute, leave the repository root, name `.git` or fail to unpack on Windows. Accept opens only the stored actual image through the contained open (capped as a visual diff) and opens, stats and writes nothing in a repository or working copy. Runs that verify an AI job record no path, so AI-run output is never offered as a baseline. The mark, the stale check and the `artifact.baseline` audit row (actor from the request, path and SHA-256 kept, so the row stands alone after the artifact is deleted) share one transaction |
 | Notifications (local) | TB-046: text from names and validated codes only, never an address, path, branch, git or agent output; rendered as text. Only the local server's enabled handle writes; hosted instances write no row and answer 404 on every route |
+| OS notifications (desktop) | TB-047, [ADR 0024](adr/0024-the-server-pushes-notification-events-to-the-desktop-shell-over-its-ipc-channel.md): the shell treats every `notifications` message as untrusted input: it reads five fields, drops a message that fails a check, and acts only on a link that matches the whitelist, used only as the fragment after the server's own origin (a same-document navigation that cannot leave that origin, and the page's leave guard still applies). The OS text is fixed per kind, so no name, path, error or AI text reaches a lock screen or a shared screen. The server sends only in local mode and only after `ready`, and acts on `notification-read` only for a safe integer id >= 1. The dashboard is still refused the web `Notification` permission |
+| Load-test summaries | TB-082, [ADR 0066](adr/0066-load-test-summaries-are-imported-once-per-finished-run-and-their-thresholds-are-an-optional-gate-rule-key.md): the file is untrusted and parsed in the server process, not the worker: at most 1 MiB, checked before the parse (Content-Length and streamed), strict UTF-8, `JSON.parse` in a try/catch, only the listed own properties read, so prototype keys have no effect; only bounded numbers, booleans and checked names are stored. Names refuse control, format, separator, unassigned and default-ignorable characters, are rendered as text and are redacted with every project and environment-key secret; the secrets are decrypted only after the run checks and the parse, and dropped after. The token path takes a run id and answers the identical 400 for a missing, malformed, unknown or other project's id. A summary is written once per run (primary key and append-only audit row) and only ever adds a gate check. Residual: whoever imports first (a `runs.start` member or the token) fixes the run's load result, and there is no replace; the uploader chooses the names and a reader sees them masked, so names can test guesses of a weak secret value (bounded by 20 scenario and 400 threshold names per import, one import per finished run; values under 4 characters are never masked); deleting a suite removes its runs' load checks |
+| Scheduled runs (local) | TB-078, [ADR 0065](adr/0065-scheduled-runs-are-a-timer-in-the-local-server-and-a-production-schedule-keeps-a-confirmation-that-database-triggers-void.md): an unattended start goes through `enqueue` and every ADR 0034 check, with no options, worktree or case filter, so AI isolation is untouched. The production confirmation is typed at save time and stored as the environment id; the scheduler passes it only while it is valid, and the run's turn checks it again. Database triggers void it when the suite is re-pointed, the production mark goes from 1 to 0, or the base URL or allowed origins change; the foreign key clears it on delete. It is a standing consent until voided, audited at save (`schedule.update` with `confirmed`) and at each start (`run.start` with `scheduled`, `production`, actor `system`). A schedule holds no command, argument or variable. Hosted instances run no timer and answer 404 on the routes |
 | Business flows | TB-061b: names, states, actions, guards and anchors are bounded user text with control characters refused, rendered as plain text. A link's flow must be of the case's project (an unknown and a foreign flow answer the same 400 `invalid`, no name), its transitions of that flow; a flow body's transition ids must be of that flow and its requirement keys of its project. Audit rows hold ids, keys, counts and the flow name only |
 | PDF printing (hosted) | Chromium sandbox on, in the separate `pdf` container: no network, data or secrets, no capability except `SYS_CHROOT` (unusable by uid 1000), read-only; `app` reaches its socket over a read-only mount; `app` keeps Docker's default seccomp |
-| AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates. A write provider's probe also fails when a write lands in the git directory its worktree's `.git` names (`cannot write the git directory`) or when a detached process it was asked to leave writes its file after the agent ended (`descendant processes ended with the job`, checked after a `settleMs` wait of 8 s for a write 5 s late; informational for a provider with no command tool; a failure with detail `containment-unavailable` on Windows). Records carry the probe revision (`PROBE_REVISION = 2`): a write provider verified before revision 2 is unverified until probed again, text providers keep their records, and a provider whose CLI version cannot be read is never verified. Document text goes to Claude Code only, redacted by default, after a confirmed notice; on hosted instances only when an admin allowed it; model output becomes review rows only |
+| AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates. A write provider's probe also fails when a write lands in the git directory its worktree's `.git` names (`cannot write the git directory`) or when a detached process it was asked to leave writes its file after the agent ended (`descendant processes ended with the job`, checked after a `settleMs` wait of 8 s for a write 5 s late; informational for a provider with no command tool; a failure with detail `containment-unavailable` on Windows). Records carry the probe revision (`PROBE_REVISION = 2`): a write provider verified before revision 2 is unverified until probed again, text providers keep their records, and a provider whose CLI version cannot be read is never verified. Document text goes to Claude Code only, redacted by default, after a confirmed notice; on hosted instances only when an admin allowed it; model output becomes review rows only. Triage text (TB-079a) reaches a stored record only as the default of a defect description that a person saves; the failure messages it reads are redacted with the project and environment secrets first |
 
 ## 8. Configuration reference
 
@@ -1095,6 +1301,8 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | Manual QC cycles and reports | Yes | |
 | CI ingest of JUnit or CTRF | Yes | Needs the instance reachable from CI runners |
 | Run history, comparison, flaky cases, quarantine, release gate | Yes | |
+| Load-test summaries | Yes | Imported from the run page or by CI with the upload token |
+| Scheduled runs | Local only | A timer in the local server while the app is open; hosted routes answer 404 |
 | Reports in every format | Yes | PDF through the bundled Chromium |
 | Running suites on the server | Yes, once `TB_GIT_HOSTS` is set | "Connect GitLab" on the Repositories tab clones the repository into `/data/repos/<folder>` with a read-only token, installs its dependencies (pnpm or npm lockfile) and its Playwright chromium, updates it before every run and on "Update now", and shows its state (section 5). Other cases (Yarn, other browsers, no GitLab) stay operator setup: clone directly under `/data/repos` (a real folder, not a link), dependencies and browsers (`/data/ms-playwright/<name>`) through `runner`'s prepare command (`deploy/README.md` section 4), never inside `app`, then "Already on the VM" in the UI; connecting such a folder with the same address adopts it. Each run executes in its own container (ADR 0005, section 7): it sees only that repository, its own run folders and that repository's browsers, and reaches the network the VM reaches except the metadata endpoint, Azure's host endpoint and the server's own ports. Any other folder (`/data/repos/a/b`, a link) or a folder another project already uses ends the run `repository-not-allowed` |
 | AI text and code jobs | Off | Turn AI off with the workspace switch on the AI workbench page after the first start. The image has no agent CLI; agents need credentials and an isolation provider in the container |

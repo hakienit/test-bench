@@ -12,6 +12,7 @@ import {
   createCase,
   createJob,
   type Db,
+  environmentKey,
   getCase,
   getJob,
   getRemote,
@@ -25,6 +26,7 @@ import {
   listJobEvents,
   listRequirements,
   listResults,
+  type Run,
   type Scenario,
   multilineText,
   notifyJob,
@@ -67,6 +69,7 @@ import {
   withTestBenchContributor,
   worktreeDiff,
 } from "@test-bench/agent";
+import { redactor } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
 import { Generations } from "./generation.ts";
 import { HttpError } from "./http.ts";
@@ -76,10 +79,15 @@ const MAX_ACTIVE = 2;
 /** `<id8>-verify-<random>` under `<data>/worktrees`: a job's verification checkout (agent worktrees are `<id8>`). */
 const VERIFY_FOLDER = /^[0-9a-f]{8}-verify-[0-9a-f]{8}$/;
 
-/** Cases for the automate prompt (and the keys of a verify run); step data goes along, under the prompt's credential rule. */
-function caseKeys(db: Db, ids: unknown): Array<AutomateCase & { id: string }> {
+/**
+ * Cases for the automate prompt (and the keys of a verify run); step data goes along, under the prompt's credential rule.
+ * Only the job's project's cases: a missing and another project's case answer the same code, so no ID is confirmed.
+ */
+function caseKeys(db: Db, projectId: string, ids: unknown): Array<AutomateCase & { id: string }> {
   if (!Array.isArray(ids) || !ids.length || ids.length > 50) throw new InputError("caseIds", "invalid");
   return ids.map((id) => {
+    const found = db.prepare("SELECT project_id AS projectId FROM cases WHERE id = ?").get(String(id)) as { projectId: string } | undefined;
+    if (found?.projectId !== projectId) throw new InputError("caseIds", "invalid");
     const { key, title, objective, preconditions, testData, steps, postconditions, requirementKeys, priority, id: caseId } = getCase(db, String(id));
     return { id: caseId, key, title, objective, preconditions, testData, steps, postconditions, requirementKeys, priority };
   });
@@ -248,6 +256,7 @@ export class AgentManager {
     if (definition.capability === "write") {
       const suite = getSuite(this.db, String(input.suiteId));
       if (suite.projectId !== projectId || !suite.repositoryId) throw new InputError("suiteId", "suite-needs-repository");
+      if (scenario === "automate-cases") caseKeys(this.db, projectId, input.caseIds);
       // The worktree is added at once, below: not while a clone, update or job of the repository writes in its folder (TB-044).
       if (this.runs.repositoryBusy(suite.repositoryId)) throw new HttpError(409, "repository-busy");
       suiteId = suite.id;
@@ -315,6 +324,25 @@ export class AgentManager {
     while (this.active.size && Date.now() < deadline) await new Promise((done) => setTimeout(done, 100));
   }
 
+  /**
+   * A redactor of every project-scope and run-environment-scope secret value: CI uploads and imported runs store failure
+   * messages as sent, so the prompt masks them before they reach the provider. Each scope is resolved on its own (at most
+   * two `secret.resolve` audit rows, none without secrets); the values live only in this call.
+   */
+  // shortcut: same loop as RunManager.redactUrls and load.ts secretValues; share them in one helper when those files are free.
+  private runRedactor(run: Run): (text: string) => string {
+    const secrets = this.vault.list(run.projectId);
+    const environmentId = environmentKey(run);
+    const values: string[] = [];
+    for (const scope of environmentId ? [null, environmentId] : [null]) {
+      const names = [...new Set(secrets.filter((secret) => secret.environmentId === scope).map((secret) => secret.name))];
+      if (names.length) for (const secret of this.vault.resolve(run.projectId, scope, names).values()) values.push(secret.value);
+    }
+    const redact = redactor(values, "[redacted]");
+    values.length = 0;
+    return redact;
+  }
+
   /** Builds the prompt from the database; returns the prompt and, for write jobs, nothing else. */
   private prompt(job: AgentJob): string {
     const input = job.input;
@@ -348,14 +376,15 @@ export class AgentManager {
         const history = db
           .prepare(
             `SELECT r.case_id AS caseId, SUM(r.status = 'passed') AS passed, SUM(r.status = 'failed') AS failed, SUM(r.flaky) AS retried
-               FROM results r JOIN (SELECT id FROM runs WHERE suite_id IS ? AND status IN ('passed','failed') ORDER BY created_at DESC, rowid DESC LIMIT 20) u ON u.id = r.run_id
+               FROM results r JOIN (SELECT id FROM runs WHERE project_id = ? AND suite_id IS ? AND status IN ('passed','failed') ORDER BY created_at DESC, rowid DESC LIMIT 20) u ON u.id = r.run_id
               GROUP BY r.case_id`,
           )
-          .all(run.suiteId) as Array<{ caseId: string; passed: number; failed: number; retried: number }>;
+          .all(run.projectId, run.suiteId) as Array<{ caseId: string; passed: number; failed: number; retried: number }>;
         const keys = new Set(failures.map((item) => item.caseId));
+        const redact = this.runRedactor(run);
         return triagePrompt({
           suite: run.label,
-          failures: failures.map(({ caseId, title, message, errorCode }) => ({ caseId, title, message, errorCode })),
+          failures: failures.map(({ caseId, title, message, errorCode }) => ({ caseId, title: redact(title), message: message === null ? null : redact(message), errorCode })),
           history: history.filter((row) => keys.has(row.caseId)),
           groups: compareRun(db, run.id).groups.map((group) => ({ signature: group.signature, count: group.cases.length })),
         });
@@ -365,7 +394,7 @@ export class AgentManager {
         return automatePrompt({
           tool: suite.kind === "playwright" ? "Playwright" : "Vitest",
           workingDir: suite.workingDir,
-          cases: caseKeys(db, input.caseIds),
+          cases: caseKeys(db, job.projectId, input.caseIds),
           instructions: typeof input.instructions === "string" ? input.instructions.slice(0, 4000) : "",
         });
       }
@@ -374,12 +403,13 @@ export class AgentManager {
         const run = getRun(db, String(input.runId));
         if (run.projectId !== job.projectId) throw new InputError("runId", "invalid");
         const wanted = Array.isArray(input.caseIds) ? new Set(input.caseIds.map(String)) : null;
+        const redact = this.runRedactor(run);
         return fixPrompt({
           tool: suite.kind === "playwright" ? "Playwright" : "Vitest",
           workingDir: suite.workingDir,
           failures: listResults(db, run.id, { status: "failed", limit: 100 })
             .items.filter((item) => !wanted || wanted.has(item.caseId))
-            .map(({ caseId, title, message }) => ({ caseId, title, message })),
+            .map(({ caseId, title, message }) => ({ caseId, title: redact(title), message: message === null ? null : redact(message) })),
           instructions: typeof input.instructions === "string" ? input.instructions.slice(0, 4000) : "",
         });
       }
@@ -619,7 +649,7 @@ export class AgentManager {
     if (suite.environmentId && getEnvironment(this.db, suite.environmentId).production) throw new HttpError(409, "production-blocked-for-ai");
     const keys =
       job.scenario === "automate-cases"
-        ? caseKeys(this.db, job.input.caseIds).map((item) => item.key)
+        ? caseKeys(this.db, job.projectId, job.input.caseIds).map((item) => item.key)
         : listResults(this.db, String(job.input.runId), { status: "failed", limit: 200 }).items.map((item) => item.caseId.replace(/-[A-F0-9]{6}$/, ""));
     const filter = suite.kind === "playwright" ? keys.filter((key) => !key.startsWith("CASE-")).slice(0, 200) : undefined;
     // Also refuses while an earlier verification run is queued or running: its folder is replaced below. No await from

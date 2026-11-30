@@ -5,6 +5,7 @@ import { extname, resolve, sep } from "node:path";
 import { type Actor, ConflictError, InputError, NotFoundError, SESSION_HOURS, sessionUser, signIn, signOut, withActor } from "@test-bench/core";
 import { handleApi, type ApiContext } from "./api.ts";
 import { handleIngest } from "./ingest.ts";
+import { handleLoadIngest } from "./load.ts";
 import { cookies, error, guard, hasSession, HttpError, json, readJson, SESSION_COOKIE, sameToken, securityHeaders } from "./http.ts";
 
 export const HOST = "127.0.0.1";
@@ -66,7 +67,8 @@ export function createBenchServer(options: BenchServerOptions): { server: Server
       securityHeaders(response);
       const url = new URL(request.url ?? "/", origin);
       const bearer = /^Bearer (tbi_[A-Za-z0-9_-]{32})$/.exec(request.headers.authorization ?? "")?.[1];
-      const upload = request.method === "POST" && url.pathname === "/api/v1/ingest" && bearer !== undefined;
+      // Exactly two token paths: results (TB-071) and a load summary (TB-082); no other path skips the Origin check.
+      const upload = request.method === "POST" && (url.pathname === "/api/v1/ingest" || url.pathname === "/api/v1/ingest/load") && bearer !== undefined;
       if (!guard(request, response, HOST, options.port, upload, options.publicOrigin)) return;
       // Container health checks: no session, no data beyond "the database answers".
       if (request.method === "GET" && url.pathname === "/healthz") {
@@ -75,9 +77,10 @@ export function createBenchServer(options: BenchServerOptions): { server: Server
       }
       if (upload) {
         try {
-          await handleIngest(options, request, response, url, bearer!);
+          await (url.pathname === "/api/v1/ingest" ? handleIngest : handleLoadIngest)(options, request, response, url, bearer!);
         } catch (failure) {
           if (failure instanceof InputError) return error(response, 400, failure.code, failure.field);
+          if (failure instanceof ConflictError) return error(response, 409, failure.message);
           if (failure instanceof HttpError) return error(response, failure.status, failure.message);
           throw failure;
         }

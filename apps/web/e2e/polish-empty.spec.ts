@@ -54,6 +54,7 @@ const NO_PROJECT_PAGES: Array<[string, string]> = [
   ["AI workbench", "ai/new"],
   ["Drafts inbox", "ai/drafts"],
   ["Run history", "history"],
+  ["Evidence", "evidence"],
   ["Reports & exports", "reports"],
 ];
 
@@ -195,6 +196,7 @@ test.describe.serial("an empty project", () => {
       ["Test cases", "cases"],
       ["Drafts inbox", "ai/drafts"],
       ["Run history", "history"],
+      ["Evidence", "evidence"],
       ["Reports & exports", "reports"],
       ["Project", "projects/" + project],
       ["Run detail", "runs/" + NO_RUN],
@@ -245,6 +247,7 @@ test.describe.serial("an empty project", () => {
       ["Test cases", "cases"],
       ["Drafts inbox", "ai/drafts"],
       ["Run history", "history"],
+      ["Evidence", "evidence"],
       ["Reports & exports", "reports"],
       ["Project", "projects/" + project],
     ]) {

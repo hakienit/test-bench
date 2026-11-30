@@ -131,7 +131,7 @@ describe("Replay trace", () => {
   const trace = (id: string, extra: Partial<RunArtifact> = {}): RunArtifact => ({
     id, projectId: P, source: "run", kind: "trace", runId: RUN_ID, resultSeq: 0, cycleId: null, caseId: null, caseKey: "TC-1", caseVersion: null, step: null, testTitle: "Login works",
     attempt: 1, environment: null, appVersion: null, testCommit: null, group: null, variant: null, name: id + ".zip", type: "application/zip", size: 2048, createdAt: "2026-10-01T09:01:00Z",
-    createdBy: null, resultStatus: "failed", ...extra,
+    createdBy: null, sha256: null, resultStatus: "failed", ...extra,
   });
   const route = (items: RunArtifact[], traceViewer: boolean, more: Route = () => undefined): Route => (path, method, body) => {
     if (path === "/runs/" + RUN_ID) return RUN;

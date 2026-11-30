@@ -121,6 +121,13 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["DELETE", new RegExp(`^cycles/${ID}/artifacts/${ID}$`), "manual.execute"],
   ["GET", new RegExp(`^artifacts/${ID}$`), "view-internal"],
   ["POST", new RegExp(`^artifacts/${ID}/open$`), "view-internal"],
+  // TB-059b: case evidence, the gallery, a result's bundle and a defect's evidence; before the "view" rules below.
+  ["GET", new RegExp(`^cases/${ID}/artifacts$`), "view-internal"],
+  ["GET", new RegExp(`^${P}/artifacts$`), "view-internal"],
+  ["GET", new RegExp(`^runs/${RUN}/results/[0-9]{1,5}/bundle$`), "view-internal"],
+  ["GET", new RegExp(`^defects/${ID}/artifacts$`), "view-internal"],
+  // The answer lists evidence: external accounts never pass, as they are never admins and hold only the Viewer role, which has no permission (accounts.ts).
+  ["POST", new RegExp(`^defects/${ID}/artifacts$`), "defects.write"],
 
   // AI workbench
   ["POST", new RegExp(`^jobs/${ID}/(verify|commit|push|merge-request)$`), "ai.deliver"],

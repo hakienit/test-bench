@@ -1,6 +1,8 @@
 import { useState } from "react";
-import { Badge, type BadgeTone, Button, Checkbox, EmptyState, ErrorBlock, Loading, LinkButton, Panel } from "@test-bench/ui";
+import { Badge, type BadgeTone, Button, Checkbox, EmptyState, ErrorBlock, HelpTip, Loading, LinkButton, Panel } from "@test-bench/ui";
 import { ApiError, type Artifact, artifactUrl, errorMessage, runsApi, type RunArtifact } from "../api";
+import { bundleUrl } from "../api-evidence";
+import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { LogViewer } from "../log-viewer";
 import { useMe } from "../me-context";
@@ -78,6 +80,7 @@ export function Evidence({ runId, status }: { runId: string; status: string }) {
           Failed only
         </Checkbox>
         <span className="text-xs text-fg-muted tabular-nums">{page.total} file{page.total === 1 ? "" : "s"}</span>
+        {shown.some((item) => item.resultSeq !== null && item.resultStatus === "failed") && <HelpTip subject="Download evidence">{helpText("evidence.bundle")}</HelpTip>}
       </div>
       {page.notStored.length > 0 && (
         <div role="alert" className="rounded-xl border border-warning bg-warning-subtle px-4 py-2.5 text-xs text-warning-fg">
@@ -99,6 +102,14 @@ export function Evidence({ runId, status }: { runId: string; status: string }) {
           <Panel
             key={seq ?? "run"}
             padding="none"
+            aside={
+              seq !== null &&
+              first.resultStatus === "failed" && (
+                <LinkButton variant="secondary" size="sm" href={bundleUrl(runId, seq)} download aria-label={`Download evidence of ${first.caseKey ?? first.testTitle ?? "test " + seq}`}>
+                  Download evidence
+                </LinkButton>
+              )
+            }
             title={
               seq === null ? (
                 "Whole run"

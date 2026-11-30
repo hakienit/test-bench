@@ -693,6 +693,20 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX run_metrics_suite ON run_metrics (suite_id, url);
   `,
+  // Evidence slice b (TB-059, ADR 0026, ADR 0063): the SHA-256 of each artifact's stored bytes (null: not recorded,
+  // rows before this step are never backfilled), links from defects to artifacts (at most 20 per defect, checked in
+  // code), and the case evidence index. No existing row changes.
+  `
+  ALTER TABLE artifacts ADD COLUMN sha256 TEXT;
+  CREATE TABLE artifact_defects (
+    defect_id TEXT NOT NULL REFERENCES defects(id) ON DELETE CASCADE,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (defect_id, artifact_id)
+  );
+  CREATE INDEX artifact_defects_artifact ON artifact_defects (artifact_id);
+  CREATE INDEX artifacts_case ON artifacts (project_id, case_key, created_at DESC);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

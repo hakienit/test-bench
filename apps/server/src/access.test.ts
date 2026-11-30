@@ -20,6 +20,7 @@ function sample(pattern: RegExp): string {
     .replaceAll("(RUN-[0-9TZ]+-[A-F0-9]{8})", "RUN-20261021T000000Z-ABCDEF12")
     .replaceAll("([A-Za-z0-9-]{1,60})", "L01")
     .replaceAll("([0-9]{1,3})", "1")
+    .replaceAll("([0-9]{1,5})", "1")
     .replaceAll("([a-z-]{1,40})", "claude-text")
     .replaceAll("([0-9a-z-]{1,36})", "member")
     .replace(/\(([a-z-]+)\|[^)]*\)/g, "$1")
@@ -154,6 +155,13 @@ const EXPECTED: Record<string, string> = {
   // TB-075c AC61: the release decision follows quarantine.manage, like a gate override; the readiness read stays `view`.
   "POST plans/:id/decision": "quarantine.manage",
   "GET plans/:id/readiness": "view",
+  // TB-059b: the case, project and defect evidence lists and the bundle are internal reads (the generic `view` rules would admit external
+  // accounts); attaching evidence to a defect follows defects.write.
+  "GET cases/:id/artifacts": "view-internal",
+  "GET projects/:id/artifacts": "view-internal",
+  "GET defects/:id/artifacts": "view-internal",
+  "POST defects/:id/artifacts": "defects.write",
+  "GET runs/RUN/results/1/bundle": "view-internal",
 };
 
 // A need that every permission must meet is `{ all: [...] }`; a list stays any-of.
@@ -268,4 +276,27 @@ test("TB-074 AC39: the starter-tests route has its own rule, open to every accou
   assert.equal(needOf("GET", `environments/${id}/starter-tests`), "admin");
   assert.equal(needOf("DELETE", `environments/${id}/starter-tests`), "admin");
   assert.equal(needOf("POST", `environments/${id}/starter-tests/extra`), "admin");
+});
+
+test("TB-059b AC22: the evidence list, gallery, defect and bundle routes are view-internal, never the generic `view`; attach needs defects.write; other methods and paths are not opened", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  const run = "RUN-20261021T000000Z-ABCDEF12";
+  for (const path of [`cases/${id}/artifacts`, `projects/${id}/artifacts`, `defects/${id}/artifacts`, `runs/${run}/results/0/bundle`, `runs/${run}/results/99999/bundle`])
+    assert.equal(needOf("GET", path), "view-internal", "GET " + path);
+  assert.equal(needOf("POST", `defects/${id}/artifacts`), "defects.write");
+  // The generic reads beside them stay `view`: the new rules are what make these internal.
+  assert.equal(needOf("GET", `cases/${id}`), "view");
+  assert.equal(needOf("GET", `defects/${id}`), "view");
+  assert.equal(needOf("GET", `projects/${id}/cases`), "view");
+  // No other method, and no longer seq than the contract's five digits, is opened.
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+    assert.equal(needOf(method, `cases/${id}/artifacts`), "admin", method + " case list");
+    assert.equal(needOf(method, `projects/${id}/artifacts`), "admin", method + " gallery");
+    assert.equal(needOf(method, `runs/${run}/results/1/bundle`), "admin", method + " bundle");
+  }
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `defects/${id}/artifacts`), "admin", method + " defect evidence (no detach route)");
+  assert.equal(needOf("GET", `runs/${run}/results/100000/bundle`), "admin", "six digits");
+  assert.equal(needOf("GET", `runs/${run}/results/x/bundle`), "admin");
+  assert.equal(needOf("GET", `runs/${run}/results/1/bundle/extra`), "admin");
+  assert.equal(needOf("GET", `cases/${id}/artifacts/extra`), "admin");
 });

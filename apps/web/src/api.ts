@@ -276,6 +276,9 @@ export const MESSAGES: Record<string, string> = {
   "item-quota-exceeded": "This item's evidence is full (50 MB).",
   "cycle-quota-exceeded": "This cycle's evidence is full (100 MB).",
   "trace-viewer-unavailable": "The trace viewer of this project's Playwright was not found; the trace is downloaded instead.",
+  "too-many-attachments": "A defect holds at most 20 files of evidence. Untick some, then try again.",
+  // Client-made: the gallery's 400 `invalid` on field `range`.
+  "invalid-range": "Use dates like 2026-11-30, with the end on or after the start.",
   // The "Already on the VM" form: invalid-location reads differently where only /data/repos/<name> runs suites.
   "invalid-location-hosted": "On this instance use /data/repos/<name>.",
   // Environments and runs (TB-052). `origin-not-allowed` here is the version URL's; a run that ends with it reads RUN_ERRORS.
@@ -566,6 +569,8 @@ export interface Artifact {
   size: number;
   createdAt: string;
   createdBy: string | null;
+  /** SHA-256 of the stored bytes, 64 lower-case hex; null: not recorded (older files, failed hashing). */
+  sha256: string | null;
 }
 
 export interface RunArtifact extends Artifact {

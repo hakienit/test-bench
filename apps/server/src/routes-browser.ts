@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { dirname, join } from "node:path";
@@ -133,7 +133,7 @@ async function capture(c: ApiContext, cycleId: string, caseId: string, request: 
     await writeFile(file, content, { flag: "wx" });
     let stored: ReturnType<typeof replaceAutoArtifact>;
     try {
-      stored = replaceAutoArtifact(c.db, { id, projectId: cycle.projectId, source: "auto", kind, cycleId, caseId, step, name, type, size: content.length, path, createdBy: c.user?.username ?? null });
+      stored = replaceAutoArtifact(c.db, { id, projectId: cycle.projectId, source: "auto", kind, cycleId, caseId, step, name, type, size: content.length, path, sha256: createHash("sha256").update(content).digest("hex"), createdBy: c.user?.username ?? null });
     } catch (failure) {
       await unlink(file).catch(() => undefined);
       if (failure instanceof InputError && (failure.code === "item-quota-exceeded" || failure.code === "cycle-quota-exceeded")) {

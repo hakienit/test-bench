@@ -1,5 +1,6 @@
 import type { FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
   createEnvironment,
@@ -143,6 +144,16 @@ export class FileStream {
     this.type = type;
     this.filename = headerName(filename);
     this.inline = inline;
+  }
+}
+
+/** A streamed archive (evidence bundles, ADR 0041): chunked, no length; an error of the stream cuts the response. */
+export class ZipReply {
+  readonly stream: Readable;
+  readonly filename: string;
+  constructor(stream: Readable, filename: string) {
+    this.stream = stream;
+    this.filename = headerName(filename);
   }
 }
 
@@ -559,6 +570,9 @@ async function dispatch(context: ApiContext, request: IncomingMessage, response:
         await result.handle.close();
         response.end();
       }
+    } else if (result instanceof ZipReply) {
+      response.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${result.filename}"` });
+      await pipeline(result.stream, response);
     } else if (result instanceof FileReply) {
       response.writeHead(200, { "Content-Type": result.type });
       response.end(result.buffer);

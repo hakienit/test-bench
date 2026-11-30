@@ -1,11 +1,12 @@
 // Evidence store on disk (TB-059, ADR 0026). Rows live in core; this module registers a run's files, serves, writes and
 // deletes them. Files a run wrote stay in `artifacts/<runId>/` and are only opened through openContained (ADR 0005);
 // Test Bench's own files go to `evidence/runs/<runId>/` and `evidence/cycles/<cycleId>/`, named by the artifact id.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { chmod, type FileHandle, lstat, mkdir, opendir, readdir, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join, posix, resolve } from "node:path";
+import { Readable } from "node:stream";
 import {
   addArtifact,
   type Artifact,
@@ -24,6 +25,8 @@ import {
   InputError,
   LIMITS,
   type NewArtifact,
+  resultEvidence,
+  type Run,
   runCode,
   setRunEvidence,
   sniffType,
@@ -33,6 +36,7 @@ import {
 import { openContained, resolveTool } from "@test-bench/runners";
 import { ENTRY_MAX, evidenceRedaction } from "./artifacts-redact.ts";
 import { HttpError, readBuffer } from "./http.ts";
+import { zipStream } from "./zip.ts";
 
 /** What registration and the file helpers need from the server. */
 export interface Store {
@@ -49,6 +53,7 @@ export interface RunFiles {
       attempt: number;
       status: string;
       error?: string;
+      failedStep?: number;
       attachments: Array<{ name: string; contentType: string; path: string }>;
     }>;
   }>;
@@ -128,6 +133,38 @@ function environmentName(db: Db, id: string | null): string | null {
   }
 }
 
+/** What a run's rows carry of the run (registration, and the bundle's `run`): from its record (TB-052, ADR 0036) when it has one: the name as run, the reported version, the full commit. */
+function runMeta(db: Db, run: Run): Pick<Artifact, "environment" | "appVersion" | "testCommit"> {
+  const { appVersion, testCommit } = run.record ?? {};
+  return {
+    environment: run.record?.environment?.name ?? environmentName(db, run.environmentId),
+    appVersion: typeof appVersion === "object" && appVersion ? [appVersion.version, appVersion.commit].filter(Boolean).join(" ") || null : null,
+    testCommit: typeof testCommit === "object" && testCommit ? testCommit.sha : (runCode(db, run.id)?.commit ?? null),
+  };
+}
+
+/** The SHA-256 (hex) of a file the contained open accepts (ADR 0063); null when it cannot be read whole. Never throws. */
+export async function sha256File(file: string, root: string, max: number): Promise<string | null> {
+  try {
+    const opened = await openContained(file, root, max);
+    if (!opened) return null;
+    const hash = createHash("sha256");
+    let read = 0;
+    if (opened.size)
+      for await (const chunk of opened.handle.createReadStream({ start: 0, end: opened.size - 1 }) as AsyncIterable<Buffer>) {
+        read += chunk.length;
+        hash.update(chunk);
+      }
+    else await opened.handle.close();
+    return read === opened.size ? hash.digest("hex") : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The attempt's first failed step as the reporter sent it (untrusted): an integer 1-500, else null. */
+const stepOf = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 500 ? value : null);
+
 const isPng = (name: string) => name.toLowerCase().endsWith(".png");
 
 /** The first `max` PNG (or `match`) file names (relative, with `/`, sorted) under `root` that are not in `skip`; reads at most `budget` entries. Links are not followed. */
@@ -161,18 +198,9 @@ type Pending = NewArtifact & { file?: string; text?: string };
  */
 export async function registerRun(c: Store, runId: string, outcome: RunFiles, secrets: string[] = []): Promise<void> {
   const run = getRun(c.db, runId);
-  const { appVersion, testCommit } = run.record ?? {};
   const root = artifactsDir(c.dataDir, runId);
   const redact = secrets.length ? evidenceRedaction(secrets) : null;
-  const base = {
-    projectId: run.projectId,
-    source: "run" as const,
-    runId,
-    // From the run's record (TB-052, ADR 0036) when it has one: the name as run, the reported version, the full commit.
-    environment: run.record?.environment?.name ?? environmentName(c.db, run.environmentId),
-    appVersion: typeof appVersion === "object" && appVersion ? [appVersion.version, appVersion.commit].filter(Boolean).join(" ") || null : null,
-    testCommit: typeof testCommit === "object" && testCommit ? testCommit.sha : (runCode(c.db, runId)?.commit ?? null),
-  };
+  const base = { projectId: run.projectId, source: "run" as const, runId, ...runMeta(c.db, run) };
   const rows: Pending[] = [];
   const notStored = new Set<string>();
   const drop = (path: string) => unlink(path).catch(() => undefined);
@@ -187,6 +215,8 @@ export async function registerRun(c: Store, runId: string, outcome: RunFiles, se
       const known = caseAtRunStart(c.db, run.projectId, result.caseId, run.startedAt);
       for (const attempt of result.attempts ?? []) {
         const owner = { ...base, resultSeq: seq, attempt: attempt.attempt, caseKey: known.caseKey, caseVersion: known.caseVersion, testTitle: result.title };
+        // The attempt's pictures and error belong to its first failed step (TB-059b); traces and videos cover the whole test.
+        const step = attempt.status === "failed" ? stepOf(attempt.failedStep) : null;
         for (const attachment of attempt.attachments) {
           if (seen.has(attachment.path)) continue;
           const file = join(root, attachment.path);
@@ -204,11 +234,13 @@ export async function registerRun(c: Store, runId: string, outcome: RunFiles, se
             notStored.add("size");
             continue;
           }
-          if (!folders.has(posix.dirname(attachment.path))) folders.set(posix.dirname(attachment.path), owner);
-          rows.push({ ...owner, ...kind, name: basename(attachment.path), type: found.type!, size: found.size, path: `artifacts/${runId}/${attachment.path}`, file });
+          // Only PNG files inherit the folder's owner, so its step goes with it.
+          if (!folders.has(posix.dirname(attachment.path))) folders.set(posix.dirname(attachment.path), { ...owner, step });
+          const picture = kind.kind === "screenshot" || kind.kind === "visual-diff";
+          rows.push({ ...owner, ...kind, step: picture ? step : null, name: basename(attachment.path), type: found.type!, size: found.size, path: `artifacts/${runId}/${attachment.path}`, file });
         }
         if (attempt.status === "failed" && attempt.error)
-          rows.push({ ...owner, kind: "error", name: `error-attempt-${attempt.attempt}.txt`, type: TEXT, size: 0, path: "", text: textArtifact(attempt.error) });
+          rows.push({ ...owner, step, kind: "error", name: `error-attempt-${attempt.attempt}.txt`, type: TEXT, size: 0, path: "", text: textArtifact(attempt.error) });
       }
     }
     // PNG files no attachment named (a test's own screenshots, other reporters, the old layout).
@@ -236,16 +268,12 @@ export async function registerRun(c: Store, runId: string, outcome: RunFiles, se
     rows.splice(0, rows.length, ...rows.filter((row) => keep.has(row)));
     notStored.add("count");
   }
-  // Over the run's cap: the largest videos first, then traces, then screenshots and diffs, until it fits.
-  let total = rows.reduce((sum, row) => sum + row.size, 0);
-  for (const kind of ["video", "trace", "screenshot", "visual-diff"]) {
-    for (const row of rows.filter((item) => item.kind === kind).sort((a, b) => b.size - a.size)) {
-      if (total <= LIMITS.run) break;
-      rows.splice(rows.indexOf(row), 1);
-      await drop(row.file!);
-      total -= row.size;
-      notStored.add("size");
-    }
+  // Over the run's cap: the largest videos first, then traces, then screenshots and diffs, until it fits; logs and errors stay.
+  const texts = rows.reduce((sum, row) => sum + (LEAVE_ORDER.includes(row.kind) ? 0 : row.size), 0);
+  for (const row of overLimit(rows.filter((item) => LEAVE_ORDER.includes(item.kind)), LIMITS.run - texts)) {
+    rows.splice(rows.indexOf(row), 1);
+    await drop(row.file!);
+    notStored.add("size");
   }
   if (redact)
     try {
@@ -271,6 +299,15 @@ export async function registerRun(c: Store, runId: string, outcome: RunFiles, se
     } finally {
       await redact.close();
     }
+
+  // The hash of each stored file as it is served (ADR 0063): after the caps and the redaction. A file that cannot be read
+  // keeps its row with no hash; the run's outcome never depends on it.
+  let unhashed = false;
+  for (const row of rows) {
+    row.sha256 = row.text !== undefined ? createHash("sha256").update(row.text).digest("hex") : await sha256File(row.file!, root, CAPS[row.kind]!);
+    unhashed ||= row.sha256 === null;
+  }
+  if (unhashed) process.stderr.write(`artifacts: hash-failed ${runId}\n`);
 
   const own = join(c.dataDir, "evidence", "runs", runId);
   for (const row of rows) {
@@ -334,6 +371,121 @@ export async function openArtifact(c: Store, id: string): Promise<{ artifact: St
   return { artifact, ...opened };
 }
 
+/** The kinds a bundle or a run over its cap leaves out first, in this order (largest first within each); every other kind after them. */
+const LEAVE_ORDER = ["video", "trace", "screenshot", "visual-diff"];
+
+/** The rows a bundle leaves out to keep its files within `limit` bytes (ADR 0041). */
+export function overLimit<T extends { kind: string; size: number }>(rows: T[], limit: number): Set<T> {
+  const rank = (kind: string) => (LEAVE_ORDER.includes(kind) ? LEAVE_ORDER.indexOf(kind) : LEAVE_ORDER.length);
+  let total = rows.reduce((sum, row) => sum + row.size, 0);
+  const out = new Set<T>();
+  for (const row of [...rows].sort((a, b) => rank(a.kind) - rank(b.kind) || b.size - a.size)) {
+    if (total <= limit) break;
+    out.add(row);
+    total -= row.size;
+  }
+  return out;
+}
+
+/** A bundled file's extension, from its stored type: never the one the run chose (a picture named `shot.hta`). */
+const ENTRY_EXTENSIONS: Record<string, string> = { ...EXTENSIONS, "application/zip": "zip", "video/webm": "webm" };
+
+/**
+ * The entry name of a bundled file: `attempt-<n>/<stem>.<extension of its type>` (`run/` when the attempt is unknown),
+ * the stem limited to letters, digits and ` _.()-`; "-2", "-3" before the extension when taken in any letter case.
+ */
+export function entryName(artifact: Pick<Artifact, "id" | "attempt" | "name" | "type">, used: Set<string>): string {
+  const folder = artifact.attempt === null ? "run/" : `attempt-${artifact.attempt}/`;
+  const extension = "." + (ENTRY_EXTENSIONS[artifact.type] ?? "bin");
+  const name = cleanName(artifact.name);
+  const dot = name.lastIndexOf(".");
+  let stem = (dot > 0 ? name.slice(0, dot) : name).replace(/[^\w .()-]/g, "-");
+  // Unreachable while cleanName keeps 120 characters; guards the 255-byte entry limit if that changes.
+  if (Buffer.byteLength(stem) > 200) stem = artifact.id;
+  let entry = folder + stem + extension;
+  for (let n = 2; used.has(entry.toLowerCase()); n++) entry = `${folder}${stem}-${n}${extension}`;
+  used.add(entry.toLowerCase());
+  return entry;
+}
+
+/** The artifact as an account reads it: the test commit only for those who see the run code's commit (isMember, TB-063). */
+export const withholdCommit = <T extends { testCommit: string | null }>(item: T, member: boolean): T => (member ? item : { ...item, testCommit: null });
+
+/** Reopens a probed file for the bundle; a file refused now or of another size fails the archive. */
+async function reopen(c: Store, artifact: StoredArtifact, size: number): Promise<Readable> {
+  const opened = await openFile(c, artifact);
+  if (!opened || opened.size !== size) {
+    await opened?.handle.close();
+    throw new Error("bundle-file-changed");
+  }
+  if (!size) {
+    await opened.handle.close();
+    return Readable.from([]);
+  }
+  // The stream closes the handle on end, error and destroy (a client that went away).
+  return opened.handle.createReadStream({ start: 0, end: size - 1 });
+}
+
+/**
+ * The evidence bundle of one result of a finished run (TB-059b, ADR 0041): `summary.json`, `error.txt`, then the result's
+ * files of every attempt. Every file is probed through the contained open first (sizes from the handle); one refused is
+ * left out as `missing`, and over `LIMITS.bundle` (read now) the largest videos, traces, screenshots, diffs, then the rest
+ * as `size`. The audit entry is written before the first byte. `member` false withholds the test commit (TB-063).
+ */
+export async function resultBundle(c: Store, runId: string, seq: number, member: boolean): Promise<{ stream: Readable; filename: string }> {
+  const run = getRun(c.db, runId);
+  const evidence = resultEvidence(c.db, runId, seq);
+  const leftOut: Array<{ id: string; name: string; kind: string; size: number; reason: "size" | "missing" }> = [];
+  const left = (artifact: Artifact, size: number, reason: "size" | "missing") => leftOut.push({ id: artifact.id, name: artifact.name, kind: artifact.kind, size, reason });
+  const probed: Array<{ artifact: StoredArtifact; kind: string; size: number }> = [];
+  const errors: Array<{ attempt: number; text: string }> = [];
+  for (const artifact of evidence.artifacts) {
+    const opened = await openFile(c, artifact);
+    if (!opened) {
+      left(artifact, artifact.size, "missing");
+      continue;
+    }
+    try {
+      // At most LIMITS.text: openFile caps an error row's file at its kind's size.
+      if (artifact.kind === "error") {
+        const { bytesRead, buffer } = await opened.handle.read(Buffer.alloc(opened.size), 0, opened.size, 0);
+        errors.push({ attempt: artifact.attempt ?? 0, text: buffer.subarray(0, bytesRead).toString("utf8") });
+      }
+    } finally {
+      await opened.handle.close();
+    }
+    probed.push({ artifact, kind: artifact.kind, size: opened.size });
+  }
+  const dropped = overLimit(probed, LIMITS.bundle);
+  for (const { artifact, size } of dropped) left(artifact, size, "size");
+  const used = new Set<string>();
+  const sent = probed.filter((item) => !dropped.has(item)).map((item) => ({ ...item, file: entryName(item.artifact, used) }));
+
+  const shown = ({ path: _path, ...artifact }: StoredArtifact) => withholdCommit(artifact, member);
+  const meta = runMeta(c.db, run);
+  const { message, ...result } = evidence.result;
+  const summary = {
+    run: { id: run.id, label: run.label, status: run.status, environment: meta.environment, appVersion: meta.appVersion, testCommit: member ? meta.testCommit : null },
+    result,
+    artifacts: sent.map(({ artifact, file }) => ({ ...shown(artifact), file })),
+    leftOut,
+  };
+  const error = errors.length
+    ? errors
+        .sort((a, b) => a.attempt - b.attempt)
+        .map((item) => `Attempt ${item.attempt}\n${item.text}`)
+        .join("\n\n")
+    : message || "No error recorded.";
+  // Built (names checked) before the audit entry; nothing is read until the response pulls.
+  const stream = zipStream([
+    { name: "summary.json", data: Buffer.from(JSON.stringify(summary, null, 2)) },
+    { name: "error.txt", data: Buffer.from(textArtifact(error)) },
+    ...sent.map(({ artifact, size, file }) => ({ name: file, size, open: () => reopen(c, artifact, size) })),
+  ]);
+  audit(c.db, "artifact.bundle", runId, { projectId: run.projectId, seq, caseKey: result.caseKey, files: sent.length, size: sent.reduce((sum, item) => sum + item.size, 0) });
+  return { stream, filename: `evidence-${runId}-${seq}.zip` };
+}
+
 /** Unlinks the artifact's file after the contained check; a link or a file out of its folder is left alone. */
 export async function removeArtifactFile(c: Store, artifact: StoredArtifact): Promise<void> {
   const opened = await openFile(c, artifact);
@@ -392,6 +544,7 @@ export async function storeUpload(c: Store & { user?: { username: string } }, cy
         type,
         size: body.length,
         path,
+        sha256: createHash("sha256").update(body).digest("hex"),
         createdBy: c.user?.username ?? null,
       });
       audit(c.db, "artifact.upload", id, { projectId: cycle.projectId, cycleId, caseKey: artifact.caseKey, name: artifact.name, size: artifact.size });

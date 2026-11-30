@@ -39,6 +39,11 @@ The hosted team instance (`deploy/`) is not part of 0.1.0.
   cycles and keyboard-first manual execution; run comparison and failure groups; quarantine with a
   gate; defects linked or opened in GitLab or Jira; run and cycle reports; CI uploads of JUnit XML or
   CTRF with project tokens; `test-bench ingest` and a read-only `test-bench mcp` server for agents.
+  Evidence (screenshots, videos, traces, logs, visual diffs and uploaded files) is stored per run and
+  manual test with a SHA-256 of each file (files stored before that show "not recorded"); the Evidence
+  page filters it by type, environment and dates, a case's Evidence tab groups it by step, "Download
+  evidence" on a failed test saves one zip (at most 200 MiB, the largest videos left out first and listed in
+  its summary), and evidence can be attached to a defect created from the manual runner.
 - M5: AI workbench ([`packages/agent`](packages/agent)). Text jobs (cases from a requirement file, cases
   by technique from a loaded requirements document, redacted, with an admin switch on hosted instances,
   reviewed one by one with duplicate and rule checks, a rules report and a coverage matrix per document,

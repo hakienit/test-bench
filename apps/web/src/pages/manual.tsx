@@ -26,6 +26,7 @@ import {
 } from "@test-bench/ui";
 import { api, ApiError, errorMessage, MESSAGES } from "../api";
 import { browserApi } from "../api-browser";
+import { evidenceApi } from "../api-evidence";
 import { type Cycle, type CycleItem, type HistoryEntry, type ItemResult, type ItemStatus, type StepResult, testApi } from "../api-testing";
 import { ConfirmDialog, FormDialog, formatTime, LoadState, NoProject } from "../components";
 import { ExportDialog } from "../export-dialog";
@@ -448,7 +449,9 @@ function CyclePage({ cycleId }: { cycleId: string }) {
   const [showHistory, setShowHistory] = useState(false);
   /** Results returned by saves since the last load, laid over the loaded items. */
   const [saved, setSaved] = useState<{ counts: Cycle["counts"]; results: Record<string, ItemResult> } | null>(null);
-  const [defect, setDefect] = useState<{ caseId: string; caseKey: string; title: string; description: string; draft: Draft } | null>(null);
+  const [defect, setDefect] = useState<{ caseId: string; caseKey: string; title: string; description: string; draft: Draft; step: number | null } | null>(null);
+  /** The defect was created but its evidence was not attached (TB-059b). Not tied to a case: auto-advance moves on, the notice stays until dismissed. */
+  const [attachNote, setAttachNote] = useState<string>();
   const [noTracker, setNoTracker] = useState<string>();
   const [announcement, setAnnouncement] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -694,7 +697,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
       setNoTracker(current.caseId);
       return void focusBox("defect");
     }
-    const opened = { caseId: current.caseId, caseKey: current.case.key, draft: value, ...defectDraft(current, value.steps, value.note, stepped ? at : null) };
+    const opened = { caseId: current.caseId, caseKey: current.case.key, draft: value, step: stepped ? at + 1 : null, ...defectDraft(current, value.steps, value.note, stepped ? at : null) };
     // The dialog hides the browser view, so a capture just asked for settles first.
     if (lastCapture.current && lastCapture.current !== before) void lastCapture.current.then(() => setDefect(opened));
     else setDefect(opened);
@@ -1142,6 +1145,11 @@ function CyclePage({ cycleId }: { cycleId: string }) {
               ) : (
                 failure && <ErrorBlock onRetry={() => void save(draft)}>Not saved: {failure}</ErrorBlock>
               )}
+              {attachNote && (
+                <ErrorBlock onRetry={() => setAttachNote(undefined)} retryLabel="Dismiss">
+                  {attachNote}
+                </ErrorBlock>
+              )}
               {!closed && (
                 <div className="mt-1 flex flex-wrap items-center gap-2">
                   {data && can(data.projectId, "defects.write") && (
@@ -1266,7 +1274,12 @@ function CyclePage({ cycleId }: { cycleId: string }) {
       {exporting && <ExportDialog kind="cycle" path={`/cycles/${cycleId}/report`} subject={data?.name} isOpen onOpenChange={setExporting} />}
       <DefectDialog
         projectId={data?.projectId ?? ""}
+        cycleId={cycleId}
         value={defect}
+        onAttachFailed={(text) => {
+          setAttachNote(text);
+          setAnnouncement(text);
+        }}
         onClose={() => {
           setDefect(null);
           // The dialog gives focus back to where it came from; if that is gone, the runner takes it.
@@ -1275,6 +1288,7 @@ function CyclePage({ cycleId }: { cycleId: string }) {
         onCreated={(key) => {
           // Nothing is saved before the issue exists; the marks and the new key are saved together.
           if (!defect) return;
+          setAttachNote(undefined);
           const value = { ...defect.draft, defect: key };
           setDrafts((all) => ({ ...all, [defect.caseId]: value }));
           void save(value, "auto");
@@ -1318,16 +1332,21 @@ function CaseHistory({ cycleId, item }: { cycleId: string; item: CycleItem }) {
 }
 
 /** The prefilled defect: created in the project's tracker only on submit; cancelling saves nothing. */
-function DefectDialog({
+export function DefectDialog({
   projectId,
+  cycleId,
   value,
   onClose,
   onCreated,
+  onAttachFailed,
 }: {
   projectId: string;
-  value: { caseKey: string; title: string; description: string } | null;
+  cycleId: string;
+  value: { caseId: string; caseKey: string; title: string; description: string; step: number | null } | null;
   onClose: () => void;
   onCreated: (key: string) => void;
+  /** The defect exists but the evidence did not attach; the text names the defect and says why. */
+  onAttachFailed: (text: string) => void;
 }) {
   return (
     <FormDialog
@@ -1340,6 +1359,10 @@ function DefectDialog({
         if (!value) return;
         const defect = await testApi.createDefect(projectId, { title: values.title, description: values.description, caseKey: value.caseKey });
         onCreated(defect.key);
+        // The ticked files are the form's own checkboxes; the defect is never lost when attaching fails.
+        const ids = Object.entries(values).filter(([name]) => name.startsWith("evidence-")).map(([, id]) => id);
+        if (!ids.length) return;
+        await evidenceApi.attach(defect.id, ids).catch((error) => onAttachFailed(`Defect ${defect.key} created; evidence not attached: ${errorMessage(error)}`));
       }}
     >
       {(errors) =>
@@ -1347,9 +1370,57 @@ function DefectDialog({
           <>
             <TextField name="title" label="Title" help={false} defaultValue={value.title} isInvalid={!!errors.title} errorMessage={errors.title} />
             <TextField name="description" label="Description" help={false} multiline rows={10} defaultValue={value.description} isInvalid={!!errors.description} errorMessage={errors.description} />
+            <DefectEvidence cycleId={cycleId} caseId={value.caseId} step={value.step} />
           </>
         )
       }
     </FormDialog>
+  );
+}
+
+const MAX_ATTACH = 20;
+
+/** The case's files as checkboxes; those of the failed step start ticked (a case without steps: the files of the whole case). At most 20. */
+function DefectEvidence({ cycleId, caseId, step }: { cycleId: string; caseId: string; step: number | null }) {
+  const list = useResource(() => testApi.itemArtifacts(cycleId, caseId), `defect-evidence:${cycleId}:${caseId}`);
+  const items = list.data?.items ?? [];
+  const [touched, setTouched] = useState<ReadonlySet<string> | null>(null);
+  const ticked = touched ?? new Set(items.filter((item) => item.step === step).slice(0, MAX_ATTACH).map((item) => item.id));
+  const full = ticked.size >= MAX_ATTACH;
+  const toggle = (id: string, on: boolean) => setTouched(new Set(on ? [...ticked, id] : [...ticked].filter((other) => other !== id)));
+  return (
+    <fieldset className="flex flex-col gap-1.5 text-xs">
+      <legend className="mb-1 text-[11px] font-bold text-fg-muted">Evidence to attach</legend>
+      {list.error ? (
+        <p role="alert" className="text-danger-fg">
+          {errorMessage(list.error)} The defect can still be created without evidence.
+        </p>
+      ) : list.loading && !list.data ? (
+        <Loading />
+      ) : !items.length ? (
+        <p className="text-fg-muted">This case has no evidence to attach.</p>
+      ) : (
+        <>
+          <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto">
+            {items.map((item) => (
+              <Checkbox
+                key={item.id}
+                help={false}
+                name={"evidence-" + item.id}
+                value={item.id}
+                isSelected={ticked.has(item.id)}
+                isDisabled={full && !ticked.has(item.id)}
+                onChange={(on) => toggle(item.id, on)}
+              >
+                {item.name} ({item.step === null ? "whole case" : "step " + item.step})
+              </Checkbox>
+            ))}
+          </div>
+          <p className="min-h-4 text-fg-muted tabular-nums">
+            {ticked.size} of {MAX_ATTACH} selected{full ? ". The limit is 20 files per defect; untick one to choose another." : ""}
+          </p>
+        </>
+      )}
+    </fieldset>
   );
 }

@@ -11,7 +11,7 @@ const P = "11111111-1111-4111-8111-111111111111";
 const reply = (status: number, body?: unknown) =>
   body === undefined ? new Response(null, { status }) : new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const art = (id: string, name: string, type: string, step: number | null, over: Record<string, unknown> = {}) => ({
-  id, projectId: P, source: "manual", kind: type.startsWith("image/") ? "screenshot" : "file", name, type, size: 2048, step, createdAt: "2026-11-09T10:00:00Z", createdBy: null, ...over,
+  id, projectId: P, source: "manual", kind: type.startsWith("image/") ? "screenshot" : "file", name, type, size: 2048, step, createdAt: "2026-11-09T10:00:00Z", createdBy: null, sha256: null, ...over,
 });
 
 interface Call {

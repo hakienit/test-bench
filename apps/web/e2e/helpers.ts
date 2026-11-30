@@ -234,6 +234,7 @@ export function routes(f: Fixture): Array<[string, string]> {
     ["AI workbench", "ai/new"],
     ["Drafts inbox", "ai/drafts"],
     ["Run history", "history"],
+    ["Evidence", "evidence"],
     ["Reports & exports", "reports"],
     ["Projects", "projects"],
     ["Project", "projects/" + f.project],

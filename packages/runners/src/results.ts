@@ -32,6 +32,8 @@ export interface Attempt {
   status: CaseStatus;
   /** Failed attempts: message and stack, newlines kept. */
   error?: string;
+  /** The number (1-500) of the first numbered step that failed in this attempt (TB-059b); left out when there is none. */
+  failedStep?: number;
   attachments: Array<{ name: string; contentType: string; path: string }>;
 }
 
@@ -154,6 +156,8 @@ function attempts(value: unknown): Attempt[] | undefined {
         ? item.error.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "")
         : "";
     if (error.trim() && error.length <= MAX_ERROR) attempt.error = error;
+    const failed = item.failedStep;
+    if (typeof failed === "number" && Number.isInteger(failed) && failed >= 1 && failed <= 500) attempt.failedStep = failed;
     return [attempt];
   });
 }

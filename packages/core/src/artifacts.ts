@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
-import { NotFoundError } from "./projects.ts";
+import { audit } from "./audit.ts";
+import { getProject, NotFoundError } from "./projects.ts";
 import { CASE_KEY } from "./cases.ts";
 import { InputError } from "./validate.ts";
 
@@ -25,6 +26,10 @@ export const LIMITS = {
   run: 500 * MiB,
   /** Rows a finished run registers; the rest are not stored (`count`). */
   runRows: 2000,
+  /** Bytes of files in one result's evidence bundle (ADR 0041); read at call time. */
+  bundle: 200 * MiB,
+  /** Artifacts attached to one defect. */
+  defectLinks: 20,
 };
 
 export interface Artifact {
@@ -51,9 +56,20 @@ export interface Artifact {
   size: number;
   createdAt: string;
   createdBy: string | null;
+  /** Lower-case hex of the stored bytes, taken when the row was registered (ADR 0063); null: not recorded. */
+  sha256: string | null;
 }
 
 export type RunArtifact = Artifact & { resultStatus: "passed" | "flaky" | "failed" | "skipped" | null };
+
+/** An artifact in the case, gallery and defect lists. `failed`: the run result failed, or the manual step (or item) did. */
+export interface ListedArtifact extends Artifact {
+  resultStatus: RunArtifact["resultStatus"];
+  failed: boolean;
+  cycleName: string | null;
+  /** Attached defects, in attach order. */
+  defects: Array<{ id: string; key: string; url: string | null }>;
+}
 
 /**
  * A row to insert. Run artifacts carry their metadata; for `manual` and `auto` the project, case key, case version and
@@ -84,6 +100,8 @@ export interface NewArtifact {
   /** Relative to the data directory, "/" separators; never returned. */
   path: string;
   createdBy?: string | null;
+  /** 64 lower-case hex characters, or null/absent when not recorded. */
+  sha256?: string | null;
 }
 
 const IMAGES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -175,7 +193,12 @@ const toArtifact = (row: Row): Artifact => ({
   size: row.size as number,
   createdAt: row.created_at as string,
   createdBy: row.created_by as string | null,
+  sha256: (row.sha256 ?? null) as string | null,
 });
+
+/** A result's status as the run page shows it: a passed result with retries is flaky. */
+const resultStatus = (status: unknown, flaky: unknown): RunArtifact["resultStatus"] =>
+  status === null || status === undefined ? null : status === "passed" && flaky === 1 ? "flaky" : (status as RunArtifact["resultStatus"]);
 
 /**
  * Inserts one artifact. `manual` and `auto` rows belong to a cycle item: the item, the open cycle, the kind, the step,
@@ -187,6 +210,7 @@ const toArtifact = (row: Row): Artifact => ({
 export function addArtifact(db: Db, input: NewArtifact): Artifact {
   return transaction(db, () => {
     const row = { ...input, id: input.id ?? randomUUID(), createdAt: new Date().toISOString() };
+    if (input.sha256 != null && !(typeof input.sha256 === "string" && /^[0-9a-f]{64}$/.test(input.sha256))) throw new InputError("sha256", "invalid");
     if (input.source === "run") {
       if (!input.runId) throw new InputError("run", "required");
       if (!(ARTIFACT_KINDS as readonly string[]).includes(input.kind)) throw new InputError("kind", "kind-invalid");
@@ -221,8 +245,8 @@ export function addArtifact(db: Db, input: NewArtifact): Artifact {
     } else throw new InputError("source", "invalid");
     db.prepare(
       `INSERT INTO artifacts (id, project_id, source, kind, run_id, result_seq, cycle_id, case_id, case_key, case_version, step, test_title, attempt,
-         environment, app_version, test_commit, group_key, variant, name, type, size, path, created_at, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         environment, app_version, test_commit, group_key, variant, name, type, size, path, created_at, created_by, sha256)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       row.id,
       row.projectId,
@@ -248,6 +272,7 @@ export function addArtifact(db: Db, input: NewArtifact): Artifact {
       row.path,
       row.createdAt,
       row.createdBy ?? null,
+      row.sha256 ?? null,
     );
     return getArtifact(db, row.id);
   });
@@ -256,12 +281,12 @@ export function addArtifact(db: Db, input: NewArtifact): Artifact {
 /**
  * Inserts an `auto` artifact in place of the item's earlier `auto` ones of the same step and kind (TB-053): one
  * transaction, so the caps count without the replaced rows and a refused insert keeps them. `removed` are the replaced
- * rows' paths, for the server to unlink after the commit.
+ * rows' paths, for the server to unlink after the commit. A row attached to a defect stays beside the new one (TB-059b).
  */
 export function replaceAutoArtifact(db: Db, input: NewArtifact): { artifact: Artifact; removed: string[] } {
   if (input.source !== "auto") throw new InputError("source", "invalid");
   return transaction(db, () => {
-    const where = "cycle_id = ? AND case_id = ? AND step IS ? AND kind = ? AND source = 'auto'";
+    const where = "cycle_id = ? AND case_id = ? AND step IS ? AND kind = ? AND source = 'auto' AND id NOT IN (SELECT artifact_id FROM artifact_defects)";
     const values = [input.cycleId ?? "", input.caseId ?? "", input.step ?? null, input.kind] as const;
     const removed = (db.prepare(`SELECT path FROM artifacts WHERE ${where}`).all(...values) as Array<{ path: string }>).map((row) => row.path);
     db.prepare(`DELETE FROM artifacts WHERE ${where}`).run(...values);
@@ -290,10 +315,7 @@ export function listRunArtifacts(db: Db, runId: string, page: { limit?: number; 
     .all(runId, Math.min(Math.max(page.limit ?? 500, 1), 1000), Math.max(page.offset ?? 0, 0)) as Row[];
   return {
     total: n,
-    items: rows.map((row) => ({
-      ...toArtifact(row),
-      resultStatus: row.result_status === null ? null : row.result_status === "passed" && row.result_flaky === 1 ? "flaky" : (row.result_status as RunArtifact["resultStatus"]),
-    })),
+    items: rows.map((row) => ({ ...toArtifact(row), resultStatus: resultStatus(row.result_status, row.result_flaky) })),
   };
 }
 
@@ -306,6 +328,178 @@ export function listItemArtifacts(db: Db, cycleId: string, caseId?: string): Art
     )
     .all(...(caseId === undefined ? [cycleId] : [cycleId, caseId])) as Row[];
   return rows.map(toArtifact);
+}
+
+// The case, gallery and defect lists (TB-059b): one SELECT per page plus one grouped query for the page's defects.
+const JOINS = `LEFT JOIN results r ON r.run_id = a.run_id AND r.seq = a.result_seq
+  LEFT JOIN runs u ON u.id = a.run_id
+  LEFT JOIN cycles c ON c.id = a.cycle_id
+  LEFT JOIN cycle_items i ON i.cycle_id = a.cycle_id AND i.case_id = a.case_id`;
+/** 1 when the run result failed (flaky is passed), the row's manual step failed, or (no step) its item failed; else 0. */
+const FAILED = `CASE WHEN a.source = 'run' THEN r.status IS 'failed'
+  WHEN a.step IS NOT NULL THEN json_extract(i.step_results, '$[' || (a.step - 1) || '].status') IS 'failed'
+  ELSE i.status IS 'failed' END`;
+const COLUMNS = `a.*, r.status AS result_status, r.flaky AS result_flaky, c.name AS cycle_name, ${FAILED} AS failed`;
+/** Rows of a queued or running run are not evidence yet. */
+const FINISHED = "(a.run_id IS NULL OR u.status NOT IN ('queued', 'running'))";
+const UUID = /^[0-9a-f-]{36}$/;
+
+function listed(db: Db, rows: Row[]): ListedArtifact[] {
+  const defects = new Map<string, ListedArtifact["defects"]>();
+  if (rows.length) {
+    const links = db
+      .prepare(
+        `SELECT l.artifact_id, d.id, d.key, d.url FROM artifact_defects l JOIN defects d ON d.id = l.defect_id
+          WHERE l.artifact_id IN (SELECT value FROM json_each(?)) ORDER BY l.created_at, d.id`,
+      )
+      .all(JSON.stringify(rows.map((row) => row.id))) as Row[];
+    for (const link of links) {
+      const list = defects.get(link.artifact_id as string) ?? [];
+      list.push({ id: link.id as string, key: link.key as string, url: link.url as string | null });
+      defects.set(link.artifact_id as string, list);
+    }
+  }
+  return rows.map((row) => ({
+    ...toArtifact(row),
+    resultStatus: resultStatus(row.result_status, row.result_flaky),
+    failed: row.failed === 1,
+    cycleName: row.cycle_name as string | null,
+    defects: defects.get(row.id as string) ?? [],
+  }));
+}
+
+/** Finished rows matching `where`, newest first; 1-100 per page, 50 by default. */
+function listedPage(db: Db, where: string[], values: Array<string | number>, page: { limit?: number; offset?: number }): { total: number; items: ListedArtifact[] } {
+  const filter = [...where, FINISHED].join(" AND ");
+  const { n } = db.prepare(`SELECT COUNT(*) AS n FROM artifacts a ${JOINS} WHERE ${filter}`).get(...values) as { n: number };
+  const rows = db
+    .prepare(`SELECT ${COLUMNS} FROM artifacts a ${JOINS} WHERE ${filter} ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`)
+    .all(...values, Math.min(Math.max(page.limit ?? 50, 1), 100), Math.max(page.offset ?? 0, 0)) as Row[];
+  return { total: n, items: listed(db, rows) };
+}
+
+/**
+ * A case's evidence across runs and cycles, by the case's project and key. `step`: absent for all, "1"-"500" for that
+ * step, "none" for whole-test rows, "extra" for steps past the case's current step count. NotFoundError("case").
+ */
+export function listCaseArtifacts(db: Db, caseId: string, q: { step?: string; limit?: number; offset?: number } = {}): { total: number; items: ListedArtifact[] } {
+  const item = db.prepare("SELECT project_id, key, json_array_length(steps) AS steps FROM cases WHERE id = ?").get(caseId) as Row | undefined;
+  if (!item) throw new NotFoundError("case");
+  const where = ["a.project_id = ?", "a.case_key = ?"];
+  const values: Array<string | number> = [item.project_id as string, item.key as string];
+  if (q.step === "none") where.push("a.step IS NULL");
+  else if (q.step === "extra") (where.push("a.step > ?"), values.push(item.steps as number));
+  else if (q.step !== undefined) {
+    if (!/^[1-9]\d{0,2}$/.test(q.step) || Number(q.step) > 500) throw new InputError("step", "invalid");
+    (where.push("a.step = ?"), values.push(Number(q.step)));
+  }
+  return listedPage(db, where, values, q);
+}
+
+/** The start of a `YYYY-MM-DD` day (UTC), plus `days`; InputError("range", "invalid") for anything else. */
+function dayStart(value: string, days = 0): string {
+  const start = new Date(value + "T00:00:00.000Z");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(start.getTime()) || start.toISOString().slice(0, 10) !== value) throw new InputError("range", "invalid");
+  return new Date(start.getTime() + days * 86_400_000).toISOString();
+}
+
+/**
+ * A project's evidence gallery, newest first. Filters: `kind` (one of ARTIFACT_KINDS), `failed` ("1"), `environment`
+ * (the stored name, 1-100 characters), `from` and `to` (`YYYY-MM-DD`, both days included). `environments` are the
+ * filter choices, independent of the other filters. NotFoundError("project"); InputError(field, "invalid").
+ */
+export function listProjectArtifacts(
+  db: Db,
+  projectId: string,
+  q: { kind?: string; failed?: string; environment?: string; from?: string; to?: string; limit?: number; offset?: number } = {},
+): { total: number; items: ListedArtifact[]; environments: string[] } {
+  getProject(db, projectId);
+  const where = ["a.project_id = ?"];
+  const values: Array<string | number> = [projectId];
+  if (q.kind !== undefined) {
+    if (!(ARTIFACT_KINDS as readonly string[]).includes(q.kind)) throw new InputError("kind", "invalid");
+    (where.push("a.kind = ?"), values.push(q.kind));
+  }
+  if (q.failed !== undefined) {
+    if (q.failed !== "1") throw new InputError("failed", "invalid");
+    where.push(`(${FAILED}) = 1`);
+  }
+  if (q.environment !== undefined) {
+    if (!q.environment || [...q.environment].length > 100) throw new InputError("environment", "invalid");
+    (where.push("a.environment = ?"), values.push(q.environment));
+  }
+  const from = q.from === undefined ? undefined : dayStart(q.from);
+  const to = q.to === undefined ? undefined : dayStart(q.to, 1);
+  if (from !== undefined && to !== undefined && q.to! < q.from!) throw new InputError("range", "invalid");
+  if (from !== undefined) (where.push("a.created_at >= ?"), values.push(from));
+  if (to !== undefined) (where.push("a.created_at < ?"), values.push(to));
+  // The filter choices: on the first page only (the web reads them there), so "Load more" skips the DISTINCT scan.
+  const environments = (q.offset ?? 0) > 0
+    ? []
+    : (db.prepare("SELECT DISTINCT environment FROM artifacts WHERE project_id = ? AND environment IS NOT NULL ORDER BY environment LIMIT 100").all(projectId) as Array<{ environment: string }>);
+  return { ...listedPage(db, where, values, q), environments: environments.map((row) => row.environment) };
+}
+
+/** A defect's attached artifacts in attach order. NotFoundError("defect"). */
+export function listDefectArtifacts(db: Db, defectId: string): { items: ListedArtifact[] } {
+  if (!db.prepare("SELECT 1 FROM defects WHERE id = ?").get(defectId)) throw new NotFoundError("defect");
+  const rows = db
+    .prepare(`SELECT ${COLUMNS} FROM artifact_defects l JOIN artifacts a ON a.id = l.artifact_id ${JOINS} WHERE l.defect_id = ? ORDER BY l.created_at, a.id`)
+    .all(defectId) as Row[];
+  return { items: listed(db, rows) };
+}
+
+/**
+ * Attaches artifacts of the defect's project to it (ADR 0026), at most 20 per defect; an id already attached is a
+ * no-op. One transaction: a refusal attaches nothing. NotFoundError("defect"); InputError("artifactIds", "invalid") for
+ * a body that is not a non-empty array of distinct UUIDs of the project's artifacts; "too-many-attachments" over 20.
+ */
+export function attachArtifacts(db: Db, defectId: string, ids: unknown): { items: ListedArtifact[] } {
+  return transaction(db, () => {
+    const defect = db.prepare("SELECT project_id, key FROM defects WHERE id = ?").get(defectId) as Row | undefined;
+    if (!defect) throw new NotFoundError("defect");
+    const invalid = new InputError("artifactIds", "invalid");
+    if (!Array.isArray(ids) || !ids.length || !ids.every((id) => typeof id === "string" && UUID.test(id)) || new Set(ids).size !== ids.length) throw invalid;
+    // CROSS JOIN keeps json_each outside: one primary-key lookup per id, not a walk of the project's artifacts.
+    const known = db
+      .prepare("SELECT COUNT(*) AS n FROM json_each(?) j CROSS JOIN artifacts a ON a.id = j.value WHERE a.project_id = ?")
+      .get(JSON.stringify(ids), defect.project_id as string) as { n: number };
+    if (known.n !== ids.length) throw invalid;
+    const tooMany = new InputError("artifactIds", "too-many-attachments");
+    if (ids.length > LIMITS.defectLinks) throw tooMany;
+    const insert = db.prepare("INSERT OR IGNORE INTO artifact_defects (defect_id, artifact_id, created_at) VALUES (?, ?, ?)");
+    const now = new Date().toISOString();
+    const added = (ids as string[]).filter((id) => insert.run(defectId, id, now).changes > 0);
+    const { n } = db.prepare("SELECT COUNT(*) AS n FROM artifact_defects WHERE defect_id = ?").get(defectId) as { n: number };
+    if (n > LIMITS.defectLinks) throw tooMany;
+    if (added.length) audit(db, "defect.attach", defectId, { projectId: defect.project_id as string, key: defect.key as string, added: added.length, artifactIds: added.join(",") });
+    return listDefectArtifacts(db, defectId);
+  });
+}
+
+/** One run result and its own artifacts (attempt order, with paths, for the server's bundle). NotFoundError("result"). */
+export function resultEvidence(
+  db: Db,
+  runId: string,
+  seq: number,
+): {
+  result: { seq: number; caseKey: string | null; caseVersion: number | null; title: string; status: "passed" | "flaky" | "failed" | "skipped"; message: string | null };
+  artifacts: Array<Artifact & { path: string }>;
+} {
+  const row = db.prepare("SELECT case_key, case_version, title, status, flaky, message FROM results WHERE run_id = ? AND seq = ?").get(runId, seq) as Row | undefined;
+  if (!row) throw new NotFoundError("result");
+  const rows = db.prepare("SELECT * FROM artifacts WHERE run_id = ? AND result_seq = ? ORDER BY attempt, group_key, kind, name, id").all(runId, seq) as Row[];
+  return {
+    result: {
+      seq,
+      caseKey: row.case_key as string | null,
+      caseVersion: row.case_version as number | null,
+      title: row.title as string,
+      status: resultStatus(row.status, row.flaky)!,
+      message: row.message as string | null,
+    },
+    artifacts: rows.map((item) => ({ ...toArtifact(item), path: item.path as string })),
+  };
 }
 
 export function deleteArtifactRow(db: Db, id: string): void {

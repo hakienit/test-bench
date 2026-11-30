@@ -47,6 +47,7 @@ const ALLOWED_ADDITIONS: string[] = [
   "Download CSV", // TB-072: the log's two downloads
   "Download JSON Lines",
   "Edit rules", // TB-073: the Integrations tab's Release gate panel (accounts with settings.manage)
+  "Evidence", // TB-059b: the Insights nav item (internal accounts); the run page tab of the same name is in the baseline, so only the added occurrence is ignored
 ];
 
 /** Criterion 44: each "Export…" button now names its report; the old name stands in the baseline. */

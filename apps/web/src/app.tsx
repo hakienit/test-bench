@@ -11,6 +11,7 @@ import { MeProvider, useMe } from "./me-context";
 import { CasesPage } from "./pages/cases";
 import { CoveragePage } from "./pages/coverage";
 import { DocumentsPage } from "./pages/documents";
+import { EvidencePage } from "./pages/evidence";
 import { HelpPage } from "./pages/help";
 import { HistoryPage } from "./pages/history";
 import { ImportPage } from "./pages/import";
@@ -60,6 +61,8 @@ function PageContent({ location }: { location: Location }) {
       return <HistoryPage location={location} />;
     case "reports":
       return <ReportsPage />;
+    case "evidence":
+      return <EvidencePage location={location} />;
     case "projects":
       return id ? <ProjectPage projectId={id} /> : <ProjectsPage />;
     case "settings":
@@ -132,11 +135,11 @@ function Gate() {
 function Shell({ run }: { run: OpenRun | undefined }) {
   const location = useLocation();
   const { projectId } = useProject();
-  const { can, hosted } = useMe();
+  const { can, hosted, user } = useMe();
   const summary = useResource(() => (projectId ? dashboardApi.summary(projectId) : Promise.resolve(undefined)), "summary:" + projectId);
   usePolling(Boolean(projectId), summary.reload, 5000);
   const groups = navGroups(summary.data, run)
-    .map((group) => ({ ...group, items: group.items.filter((item) => !item.need || can(projectId, item.need)) }))
+    .map((group) => ({ ...group, items: group.items.filter((item) => (!item.need || can(projectId, item.need)) && !(item.internal && user?.kind === "external")) }))
     .filter((group) => group.items.length);
   const trail = crumbs(location, run);
   const [theme, setTheme] = useState<Theme>(() => (document.documentElement.classList.contains("dark") ? "dark" : "light"));

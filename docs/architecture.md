@@ -133,6 +133,7 @@ Administrators). The server refuses to start if it is a link or readable by othe
 | `instance.lock` | Held exclusively by the running local server; a second server on the directory refuses to start ([ADR 0017](adr/0017-a-local-server-locks-its-data-directory.md)) |
 | `backups/` | `bench.db.v<N>-<timestamp>.bak`, taken automatically before pending migrations |
 | `artifacts/<runId>/` | Reports, traces and screenshots a run left behind |
+| `evidence/runs/<runId>/`, `evidence/cycles/<cycleId>/` | Test Bench's own evidence files, named by artifact id: a run's logs and errors as text; a cycle's tester uploads and manual-browser captures. A cycle's folder goes with its cycle, plan or project, a run's with its project |
 | `worktrees/<jobId>/` | Git worktrees of AI code jobs; `worktrees/<id8>-verify-<8 hex>/` a verification run's fresh checkout of the reviewed tree (removed on reject, commit, rework and start-up); `worktrees/.tb-checkout-*`, `.tb-diff-*` short-lived index scratch |
 | `tmp/<runId>/`, `tmp/<jobId>/` | Scratch files of a run or a repository job (owner-only secret files), removed afterwards |
 
@@ -143,7 +144,7 @@ directories of repositories connected to GitLab, ADR 0007; never edited by hand)
 
 ### Schema
 
-The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 21 steps). Each step runs
+The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 29 steps). Each step runs
 under `BEGIN IMMEDIATE` and is skipped if another process already applied it. `projects`, `users` and
 `roles` carry a `workspace_id` (default `local`); every other table hangs off a project, so a later
 multi-workspace mode can partition data from there. A hosted instance serves one customer organisation, so the
@@ -154,6 +155,7 @@ column stays `local` and new tables do not add it ([ADR 0058](adr/0058-a-hosted-
 | Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE) |
 | Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter; v26: `revision_of`), `plan_baselines` and `plan_baseline_items` (v26, append-only), `plan_decisions` (v27, append-only), `run_metrics` (v28: one row per Lighthouse run and URL), `cycles`, `cycle_items`, `defects` |
+| Evidence | `artifacts` (v14: one row per file a run, a capture or a tester left, its path relative to the data directory; `runs.evidence` marks a run's files registered; v29: `sha256`), `artifact_defects` (v29) |
 | AI | `agent_jobs`, `agent_events`, `case_proposals` (v21) |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
 | System | `meta` (vault salt, wrapped data key, settings), `audit_log` (v23: `actor_kind`, `actor_id`, `actor_name`, `project_id`; triggers refuse UPDATE and DELETE with `audit-append-only`) |
@@ -199,6 +201,12 @@ creates `case_proposals`: one AI-drafted case per row, tied to its project and r
 job (set to null when the job is deleted) and, once accepted, its case (set to null when the case is deleted); content
 as JSON, status and flags checked in code. Indexes serve the review queue, the per-requirement title hash, the job and
 the case. No existing row changes.
+
+Migration 29 (TB-059, [ADR 0063](adr/0063-every-artifact-records-the-sha-256-of-its-stored-bytes-when-it-is-registered.md))
+adds the nullable `artifacts.sha256` (lower-case hex of the stored bytes, set when a row is registered; no backfill),
+creates `artifact_defects` (defect, artifact and time, keyed by the pair, deleted with either side; at most 20 per defect,
+checked in code) and the index `artifacts_case` (project, case key, newest first) behind a case's evidence list. No
+existing row changes.
 
 Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
 latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run
@@ -604,7 +612,7 @@ items or cases) is refused before printing with `pdf-too-large`, and a print sti
 | Admin role | Possible | Never |
 | Project roles | Any role | Viewer only |
 | End date | None | Required; after it the account cannot sign in and its sessions stop working |
-| Hidden even when a member | — | Project members, repositories (except their state codes), secrets, CI tokens, tracker settings, AI jobs, users, roles |
+| Hidden even when a member | — | Project members, repositories (except their state codes), secrets, CI tokens, tracker settings, AI jobs, users, roles, evidence (files, lists, bundles) |
 
 - Usernames: 3-40 characters, lower case letters, digits, `.`, `_`, `-`. Names are optional.
 - Passwords: at least 12 characters, hashed with scrypt (N = 2^15, r = 8, p = 1, random salt).
@@ -647,7 +655,7 @@ once for the instance by admins and used in every project.
 | `cases.write` | Create, edit, delete and import cases and requirements |
 | `manual.execute` | Plans and cycles: create, edit a plan's scope, environment, days and exit criteria (`PATCH plans/:id`, optimistic `editCount`, 409 `plan-changed`), freeze a plan's baseline and create a revision, record results, close, delete |
 | `runs.start` | Start, cancel and rerun suite runs; retry a hosted repository's clone or install, update it now |
-| `defects.write` | Link and open defects |
+| `defects.write` | Link and open defects, attach evidence to them |
 | `quarantine.manage` | Quarantine cases (affects the release gate), override a failed gate and record a plan's go/no-go decision |
 | `suites.manage` | Add, change and delete suites (their commands run with project secrets) |
 | `ai.use` | AI jobs: start, review, accept or reject proposals; accepting a proposal from a document job also needs `cases.write` |
@@ -691,6 +699,8 @@ the account may do; the server checks every call regardless.
 | GitLab tokens (hosted) | ADR 0007: sent only to hosts in `--git-hosts`; decrypted only for a fetch and handed over in the job's 0600 `run.env`; only the network git calls of the fetch container get it, as a host-scoped header; that container mounts no checkout and runs no project code. `/data/git/<folder>` is never mounted into run, install or browser containers, and only read-only into the checkout container, so a `.git` a run plants is never read. Output is redacted before it is stored |
 | GitLab clone (local) | ADR 0022: the user's own git, `~/.ssh` and agent; Test Bench reads, passes on and stores no credential. Only the clone's git children get the agent socket (`--ssh-auth-sock`), never suites or agents; `BatchMode=yes` and `GIT_TERMINAL_PROMPT=0`, stdin closed; hooks, fsmonitor, LFS filters, submodules, credential helpers, signature checks (`merge.verifySignatures=false`) and every transport but ssh off on the command line; never `push`. A `.git/config` of the same user can still name filter drivers, `core.sshCommand` or a `ProxyCommand` (accepted). Routes absent on hosted instances |
 | Uploaded files | Parsed in a permission-restricted worker with limits |
+| Evidence | TB-059, [ADR 0026](adr/0026-evidence-is-one-artifact-record-per-file-run-files-stay-where-the-run-wrote-them.md): files a run wrote stay in `artifacts/<runId>/` and are read only through the contained open above, with a size cap per kind; Test Bench's own files sit under `evidence/`, named by artifact id. Hosted: evidence lists, files and bundles are for internal members only. A case's evidence across runs and cycles and the project's Evidence gallery (filters: kind, failed, environment, days) leave out rows of queued and running runs; a run's own list answers empty and its bundles `404` until the run has also left its slot. Each row records the SHA-256 of its stored bytes when it is registered, after the caps and the redaction ([ADR 0063](adr/0063-every-artifact-records-the-sha-256-of-its-stored-bytes-when-it-is-registered.md)); rows made before migration 29, the rows an older run gets when its files are first listed, and a file that could not be read whole keep null, never filled in later. The hash shows that a file still matches its registration; it is not tamper evidence against someone who can write the data directory (TB-097). A defect holds at most 20 artifacts of its own project (`defects.write`; `too-many-attachments` over 20, `invalid` for an artifact id of another project or none, and a refusal attaches nothing); the links and their `defect.attach` audit row (defect key, count and artifact ids, only when something was added) share one transaction |
+| Evidence bundle | `GET runs/:id/results/:seq/bundle` ([ADR 0041](adr/0041-evidence-bundles-and-baseline-downloads-are-stored-zips-streamed-by-the-server.md)), one result of a finished run: a ZIP with stored entries, streamed with no length and one file chunk in memory at a time. It holds `summary.json` (run, result, each artifact's metadata with `sha256` and its entry name, and what was left out), `error.txt`, then the result's files of every attempt. Every file is opened through the contained open before the first byte; one refused is left out as `missing`. The files, not `summary.json` and `error.txt`, are capped at 200 MiB: above it videos are left out first, then traces, screenshots, visual diffs and the other kinds, the largest first within each, each listed as `size`. Entry names are `attempt-<n>/` (`run/` when the attempt is unknown), the stem of the cleaned name with every character but ASCII letters, digits, space and `_.()-` turned into `-`, and an extension taken from the stored type (`.bin` for an unknown one), never the name the run chose; a name already taken, compared without letter case, gets `-2`, `-3`. The writer refuses an empty name, a `..` or empty segment, a backslash or a control character. A file that changed size or fails to read after the start cuts the response, so the client never gets a shorter archive that looks whole. The `artifact.bundle` audit row (project, result, case key, file count and bytes, never content) is written before the first byte. The test commit is withheld from those who do not see the run's commit (section 6). There is no limit on concurrent bundles |
 | PDF printing (hosted) | Chromium sandbox on, in the separate `pdf` container: no network, data or secrets, no capability except `SYS_CHROOT` (unusable by uid 1000), read-only; `app` reaches its socket over a read-only mount; `app` keeps Docker's default seccomp |
 | AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates. A write provider's probe also fails when a write lands in the git directory its worktree's `.git` names (`cannot write the git directory`) or when a detached process it was asked to leave writes its file after the agent ended (`descendant processes ended with the job`, checked after a `settleMs` wait of 8 s for a write 5 s late; informational for a provider with no command tool; a failure with detail `containment-unavailable` on Windows). Records carry the probe revision (`PROBE_REVISION = 2`): a write provider verified before revision 2 is unverified until probed again, text providers keep their records, and a provider whose CLI version cannot be read is never verified. Document text goes to Claude Code only, redacted by default, after a confirmed notice; on hosted instances only when an admin allowed it; model output becomes review rows only |
 

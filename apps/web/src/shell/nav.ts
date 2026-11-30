@@ -8,6 +8,7 @@ import {
   FileText,
   FolderKanban,
   History,
+  Images,
   Inbox,
   LayoutDashboard,
   ListChecks,
@@ -36,6 +37,8 @@ export interface NavItem {
   current: (location: Location) => boolean;
   /** Hosted: shown only to members whose role grants this in the current project. */
   need?: Permission;
+  /** Hosted: hidden from external accounts, whose role is Viewer only and who read no stored file (the server refuses them too). */
+  internal?: boolean;
 }
 
 export interface NavGroup {
@@ -102,6 +105,7 @@ export function navGroups(summary: Summary | undefined, run?: OpenRun): NavGroup
       label: "Insights",
       items: [
         { label: "Run history", to: href("history"), icon: History, current: (l) => at("history")(l) || (Boolean(run?.final) && at("runs")(l) && Boolean(l.path[1])) },
+        { label: "Evidence", to: href("evidence"), icon: Images, internal: true, current: at("evidence") },
         { label: "Reports & exports", to: href("reports"), icon: FileBarChart, current: at("reports") },
       ],
     },
@@ -152,6 +156,8 @@ export function crumbs(location: Location, run?: OpenRun): string[] {
       return ["Insights", "Run history"];
     case "reports":
       return ["Insights", "Reports & exports"];
+    case "evidence":
+      return ["Insights", "Evidence"];
     case "projects":
       return id ? ["System", "Projects", "Project"] : ["System", "Projects"];
     case "settings":

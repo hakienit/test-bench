@@ -208,6 +208,9 @@ export default class TestBenchPlaywrightReporter {
     if (!retrying) this.completed += 1;
     this.last.set(test.id, { test, result });
     const attempt = { attempt: (result.retry ?? 0) + 1, status: outcome(result.status), attachments: attachments(result.attachments) };
+    // The first numbered step that failed (a step still open counts, see onStepBegin); a passed attempt has none.
+    const failedStep = attempt.status === "failed" ? this.steps.get(result)?.find((item) => item.status === "failed")?.number : undefined;
+    if (failedStep) attempt.failedStep = failedStep;
     const error = attempt.status === "failed" ? errorText(result.error) : undefined;
     if (error && this.errorBytes + error.length <= MAX_ERRORS) {
       this.errorBytes += error.length;

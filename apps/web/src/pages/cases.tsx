@@ -34,6 +34,7 @@ import { href, type Location, navigate } from "../router";
 import { ago, runTag } from "../run-ui";
 import { environmentName, needsConfirmation, ProductionConfirm } from "../production-confirm";
 import { AutomatedSummary, StepStatus, storedSteps, useCaseAutomated } from "./case-automated";
+import { CaseEvidenceTab } from "./case-evidence";
 import { CaseDialog, Requirements, TraceabilityView } from "./case-forms";
 import { CaseReview } from "./case-review";
 import { OfflineBanner, useShareStatus } from "./share";
@@ -462,6 +463,7 @@ function CaseDrawer({
           <TabList aria-label="Case sections">
             <Tab id="details">Details</Tab>
             {item && <Tab id="review">Review</Tab>}
+            {item && internal && <Tab id="evidence">Evidence</Tab>}
           </TabList>
           <TabPanel id="details" className="flex flex-col gap-3 text-xs text-fg">
             <div className="flex flex-wrap items-center gap-2">
@@ -714,6 +716,11 @@ function CaseDrawer({
           {item && (
             <TabPanel id="review">
               <CaseReview key={item.id + "-" + item.version} caseId={item.id} version={item.version} />
+            </TabPanel>
+          )}
+          {item && internal && (
+            <TabPanel id="evidence">
+              <CaseEvidenceTab key={item.id + "-" + item.version} projectId={projectId} caseId={item.id} steps={item.steps} />
             </TabPanel>
           )}
         </Tabs>

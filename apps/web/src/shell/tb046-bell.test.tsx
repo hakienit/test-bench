@@ -17,6 +17,7 @@ const KINDS: Array<[string, string]> = [
   ["ai.review", "AI job ready for review"],
   ["ai.failed", "AI job failed"],
   ["share.conflict", "Shared folder conflict"],
+  ["schedule.missed", "Scheduled run missed"],
 ];
 const RUN = "RUN-20261130T100000Z-ABCD1234";
 const reply = (status: number, body?: unknown) =>
@@ -446,7 +447,7 @@ describe("AC30 (fix round): the live region", () => {
 });
 
 describe("AC31: the settings view", () => {
-  it("lists all 8 kinds by their label, all on; Back returns to the list", async () => {
+  it("lists all 9 kinds by their label, all on; Back returns to the list", async () => {
     render(<NotificationBell />);
     await userEvent.click(await bell("Notifications"));
     await userEvent.click(await screen.findByRole("button", { name: "Notification settings" }));
@@ -455,7 +456,7 @@ describe("AC31: the settings view", () => {
       const control = await screen.findByRole("switch", { name: label });
       expect((control as HTMLInputElement).checked, label).toBe(true);
     }
-    expect(screen.getAllByRole("switch")).toHaveLength(8);
+    expect(screen.getAllByRole("switch")).toHaveLength(9);
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByRole("button", { name: "Mark all read" })).toBeTruthy();
   });

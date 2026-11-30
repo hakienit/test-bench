@@ -1,4 +1,4 @@
-import { catalog, getProject, InputError, getRun, isFlaky, neverRun, projectDashboard, projectSummary, type Run, search } from "@test-bench/core";
+import { catalog, getProject, InputError, getRun, isFlaky, neverRun, projectDashboard, projectSummary, type Run, scheduleSignals, search } from "@test-bench/core";
 import { visibleProjects } from "./access.ts";
 import { query, type Route, shownRun } from "./api.ts";
 
@@ -6,7 +6,16 @@ const ID = "([0-9a-f-]{36})";
 
 export const dashboardRoutes: Route[] = [
   ["GET", new RegExp(`^/api/v1/projects/${ID}/summary$`), (c, [id]) => projectSummary(c.db, id!)],
-  ["GET", new RegExp(`^/api/v1/projects/${ID}/dashboard$`), (c, [id]) => projectDashboard(c.db, id!)],
+  [
+    "GET",
+    new RegExp(`^/api/v1/projects/${ID}/dashboard$`),
+    (c, [id]) => {
+      const board = projectDashboard(c.db, id!);
+      // Local mode only: hosted instances have no scheduler and never read the schedule tables.
+      const schedule = c.user ? null : scheduleSignals(c.db, id!);
+      return schedule ? { ...board, schedule } : board;
+    },
+  ],
   [
     "GET",
     new RegExp(`^/api/v1/projects/${ID}/catalog$`),

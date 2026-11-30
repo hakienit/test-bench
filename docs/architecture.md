@@ -219,8 +219,8 @@ as JSON; indexed by flow). The mapping sits outside the versioned case: saving i
 changes.
 
 Migration 31 (TB-046, [ADR 0023](adr/0023-notifications-are-rows-written-by-core-at-each-end-in-local-mode.md))
-creates `notifications`, written in local mode only: one row per end of a run, a clone or update, an AI job or a
-shared-folder sync, with its kind, project (deleted with it), object type and id, the text, `created_at` and
+creates `notifications`, written in local mode only: one row per end of a run, a clone or update, an AI job, a
+shared-folder sync or the nights one scheduler check missed (TB-078b), with its kind, project (deleted with it), object type and id, the text, `created_at` and
 `read_at`, and no recipient (the computer is the user). A unique `event_key` makes a repeated end a no-op, and
 `AUTOINCREMENT` ids never come back after a delete. Right after each insert, rows older than 30 days are deleted and
 then only the newest 200 kept. The muted kinds are the meta key `notifications.muted`; a muted kind stores nothing. No
@@ -384,6 +384,35 @@ more than one target, the scope. `GET` and `PUT suites/:id/schedule` read and sa
   first) and `confirmProduction` (1 to 100 characters) in that order, with `400 invalid {field}`, then the 409, all
   before any write, and writes the row and the audit row `schedule.update` (`projectId`, suite name, time, enabled,
   target, `confirmed`) in one transaction. Hosted instances answer 404 to every account.
+- Missed-night notice (TB-078b). After the loop of a check, still as `system`, the scheduler calls
+  `notifyScheduleMissed` once per suite that has at least one night this check settled as missed (any of the reasons
+  above), in suite order; see "Notifications (local mode)" for the text, key and link. Launch, claim, settle and the
+  reason order are unchanged by it.
+- Overview signals (TB-078b). `GET projects/:id/dashboard` (rule `view`, unchanged) carries an optional `schedule` key,
+  built by core's `scheduleSignals` and merged into the answer by the route. It is present only in local mode (no
+  account on the request) and only when the project has at least one enabled schedule; hosted instances never read the
+  schedule tables, and a project with none, or only disabled ones, gets the answer as before. No new route, request or
+  migration. Dates and times are in the computer's zone. The value is `{ next, items }`:
+  - `next`: the earliest `nextRunAt` of the project's enabled schedules (a tie goes to the older suite), with the
+    suite, the instant, its local date and `HH:MM`, and `day` (`today`, `tomorrow` or null). It names the next due
+    night even when that night will be missed for a known reason; the reason shows the morning after.
+  - `items`, per suite with an enabled schedule in creation order, a missed item before a stale one. A `missed` item
+    exists when the suite's latest occurrence row (by date) is a missed one: any later row (a queued run, an unsettled
+    claim, a run since deleted) hides it. It carries the date, the local `HH:MM` of the due instant and the reason. A
+    `stale` item exists when 48 h or more (inclusive) have passed since the later of the suite's last `passed` or
+    `failed` run (any source, a re-run of selected cases and an ingested result included; `finished_at`, else
+    `created_at`) and the time the schedule was saved; it carries `days` (whole days, at least 2) and `since`. Runs that
+    ended `error` or `cancelled` do not count, and a suite with no schedule or a disabled one gets no item.
+  - The Overview (`apps/web/src/pages/overview.tsx`) shows `Next run: <suite>, tomorrow at 02:00` (or `on 2 Dec`) as a
+    line after the catalog filter, and the items as a separate list "Scheduled runs" at the top of "Needs attention",
+    above the case list and never inside `attention.items`: "<suite>: scheduled run missed at 02:00 on 29 Nov (app
+    was not running)" or "<suite>: no result for 2 days", each a link to Run suites, where "Edit suite" holds the
+    schedule, with a "Schedule" badge. The panel's count adds both lists, and the empty text shows only when both are
+    empty.
+  - Deep link. A notice's link `#/overview?project=<id>` makes the Overview choose that project, once per value of the
+    query, and only when the id is in the project list the page loaded; an unknown id does nothing, and a later pick in
+    the project switcher is not overridden. The page never rewrites the address, because the desktop shell marks the
+    notice read only while the hash still equals the link.
 
 ### Performance metrics (Lighthouse runs)
 
@@ -745,7 +774,15 @@ write: `updateRunStatus` (`run.passed`, `run.failed`, `run.error`; a cancelled r
 restart, and not again when the text equals that repository's newest notice), `updateJob` (`ai.review`
 `<title> finished`, unless a cancelled rework; `ai.failed`) and the end of a shared-folder sync that left more conflicts than
 it found (`share.conflict`). The two restart recoveries in the server (running runs, active AI jobs) notify their
-rows too. Text is built once from names and codes; a code appears only when it matches `^[a-z0-9-]{1,40}$`, and the
+rows too. The ninth and last kind, `schedule.missed` (TB-078b), is written by `notifyScheduleMissed` after each
+scheduler check, once per suite, for the nights that check recorded as missed for any reason (not only
+`app-not-running`; a date another check already claimed is not counted): "<suite>: 1 scheduled run missed" or
+"<suite>: N scheduled runs missed". Its `event_key` is `schedule:<suiteId>:<instant of the check>`, so a repeated call
+is a no-op, and the next check finds no pending date and writes nothing. Its object is the suite, its link is
+`overview?project=<projectId>` (the project's Overview), and the link stays valid after the suite is deleted, because
+the row lives and dies with its project. The call follows the occurrence's settle and swallows its own failure, so a
+notice never changes a recorded night; a muted kind stores nothing, and the occurrence rows stay. A scheduled run's own
+end keeps its `run.*` notice as for any run. Text is built once from names and codes; a code appears only when it matches `^[a-z0-9-]{1,40}$`, and the
 text is cut to 300 characters. Links are computed when listed and null once the run, job or repository is gone. Only
 a database handle the server enabled writes anything, and `main.ts` enables it only without `--public-origin`: tests,
 the CLI, the MCP server and hosted instances write no row. Every write sits in a try/catch that swallows, so a failed
@@ -753,8 +790,8 @@ notice never changes the status write around it.
 
 The web polls `GET notifications` every 5 s while the tab is visible (as the header summary does); a failed poll keeps
 the last count. The bell's name carries the unread count ("Notifications, N unread"; the badge shows "99+" above 99).
-The drawer lists the newest 50 with "Mark read" and "Mark all read", and a settings view with one switch per kind
-(`PUT notifications/settings`, partial; 400 `unknown-kind` or `invalid` stores nothing). An always-mounted
+The drawer lists the newest 50 with "Mark read" and "Mark all read", and a settings view with one switch per kind (nine;
+the web list ends with "Scheduled run missed") (`PUT notifications/settings`, partial; 400 `unknown-kind` or `invalid` stores nothing). An always-mounted
 `role="status"` region announces items newer than the highest id seen (`New notification: <text>` or `N new
 notifications`); the first list only sets that id. Hosted instances show no bell, and every notification route
 answers 404 there.
@@ -781,11 +818,13 @@ route and no migration.
   restart.
 - Decision (`apps/desktop/src/notices.ts`, pure). The shell reads only `unread`, `desktop`, `created.id`,
   `created.kind` and `created.link`, and drops a message that fails any check. A link must match
-  `^(runs/RUN-[0-9TZ]+-[A-F0-9]{8}|ai/jobs/[0-9a-f-]{36}|projects/[0-9a-f-]{36}(\?tab=(repositories|share))?)$`, else it
+  `^(runs/RUN-[0-9TZ]+-[A-F0-9]{8}|ai/jobs/[0-9a-f-]{36}|projects/[0-9a-f-]{36}(\?tab=(repositories|share))?|overview\?project=[0-9a-f-]{36})$`
+  (the last shape, a project's Overview, is TB-078b's; it takes no other parameter), else it
   becomes null and no notice shows (the count still sets the badge). An event shows when the switch is on, no Test Bench window (launcher, dashboard,
   Updates or a trace) is focused, the app is not quitting or installing an update, its id is above the highest id handled, its kind
   has OS text (`share.conflict` stays in-app) and its link is valid. Title and body are fixed per kind ("Run failed",
-  "A run has failed."): no run label, project, path, error or AI text reaches the OS. Notices set no urgency, so the
+  "A run has failed."; `schedule.missed`: "Scheduled run missed" / "A scheduled run did not start."): no run label, suite
+  or project name, count, path, error or AI text reaches the OS. Notices set no urgency, so the
   OS's Do Not Disturb and Focus hold them back; where `Notification.isSupported()` is false (Linux without a
   notification service) only the in-app entry remains.
 - Burst. Fixed 10 s windows from the first event: the first 3 events of a burst show singly, the rest are counted, and

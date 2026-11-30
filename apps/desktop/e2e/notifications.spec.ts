@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import { api, cleanup, dashboard, dialogs, enterPassphrase, exitWithin, killProcess, launch, launcher, newScratch, requestQuit, serverProcesses, stubDialogs } from "./fixtures/launch";
 
@@ -251,6 +252,50 @@ test("AC14, AC19: clicking the notice of a run restores and focuses the dashboar
   expect(state, "restored and shown").toEqual({ minimised: false, visible: true });
   expect((await focusCalls(app)).slice(calls).some((url) => /^http:\/\/127\.0\.0\.1:/.test(url)), "the dashboard was focused").toBe(true);
   await expect.poll(() => unreadOf(page), { message: "AC19: the entry is read", timeout: 30_000 }).toBe(0);
+  await expectBadge(app, 0);
+});
+
+test("TB-078b AC28, AC30: nights the scheduler found missed give one notice with the fixed OS text; clicking it shows that project's Overview and marks the entry read", async () => {
+  test.setTimeout(240_000);
+  const { app, dataDir } = await launch(scratch);
+  const page = await dashboard(app);
+  await stubNotices(app);
+  const id = unique();
+  // A decoy that sorts first, so the dashboard shows another project when the notice is clicked.
+  const decoy = await api(page, "POST", "/projects", { name: "A decoy " + id });
+  expect([200, 201], JSON.stringify(decoy.body)).toContain(decoy.status);
+  const project = await api(page, "POST", "/projects", { name: "Missed nights " + id });
+  expect([200, 201], JSON.stringify(project.body)).toContain(project.status);
+  const repository = await api(page, "POST", `/projects/${project.body.id}/repositories`, { name: "web", location: scratch });
+  expect([200, 201], JSON.stringify(repository.body)).toContain(repository.status);
+  const suite = await api(page, "POST", `/projects/${project.body.id}/suites`, { name: "Nightly " + id, kind: "vitest", repositoryId: repository.body.id });
+  expect([200, 201], JSON.stringify(suite.body)).toContain(suite.status);
+  // 12 hours from now: no night is on time, so every night since the save is a missed one, whatever the hour the test runs at.
+  const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(Date.now() + 12 * 3_600_000));
+  const saved = await api(page, "PUT", `/suites/${suite.body.id}/schedule`, { enabled: true, time });
+  expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+  // The save is stamped now; move it two days back, in the shell's own data directory, as if the app had been closed since then.
+  const db = new DatabaseSync(join(dataDir, "bench.db"), { timeout: 10_000 });
+  try {
+    db.prepare("UPDATE schedules SET saved_at = ? WHERE suite_id = ?").run(new Date(Date.now() - 2 * 86_400_000).toISOString(), suite.body.id);
+  } finally {
+    db.close();
+  }
+
+  // The scheduler checks every 30 s: wait for its notice (one per suite per check).
+  await expect.poll(async () => (await shown(app)).length, { message: "the scheduler's missed-night notice", timeout: 90_000 }).toBe(1);
+  const [notice] = await shown(app);
+  expect(notice).toMatchObject({ title: "Scheduled run missed", body: "A scheduled run did not start." });
+  expect(JSON.stringify(notice), "AC30: no suite or project name, no count").not.toMatch(/Nightly|Missed nights|[0-9]/);
+  expect(await unreadOf(page)).toBe(1);
+
+  await clickNotice(app, 0);
+  await expect.poll(() => page.url(), { message: "the dashboard is on the project's Overview", timeout: 30_000 }).toMatch(new RegExp(`#/overview\\?project=${project.body.id}$`));
+  await expect(page.getByRole("button", { name: "Project: Missed nights " + id })).toBeVisible();
+  await expect(page.getByText(/^Next run: Nightly /)).toBeVisible();
+  await expect(page.getByRole("list", { name: "Scheduled runs" }).getByText(/scheduled runs? missed at/).first()).toBeVisible();
+  // The address still equals the link (the web never rewrites it), so the shell's mark-read rule holds.
+  await expect.poll(() => unreadOf(page), { message: "the entry is read", timeout: 30_000 }).toBe(0);
   await expectBadge(app, 0);
 });
 

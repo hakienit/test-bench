@@ -12,15 +12,20 @@ import {
   createSuite,
   deleteSuite,
   dueAt,
+  enableNotifications,
   getSchedule,
   InputError,
+  listNotifications,
   localDate,
   NotFoundError,
+  notifyScheduleMissed,
   openDb,
   pendingOccurrences,
   prepareDataDir,
   recordOccurrence,
   saveSchedule,
+  scheduleSignals,
+  setNotificationSettings,
   settleOccurrence,
   scheduleConfirmation,
   updateEnvironment,
@@ -366,6 +371,211 @@ test("claimOccurrence and settleOccurrence: a claimed date has a row but is not 
     assert.equal(claimOccurrence(t.db, next, at("2026-12-01T01:00:00Z")), true);
     settleOccurrence(t.db, id, "2026-12-01", { runId: run.id });
     assert.deepEqual({ ...t.db.prepare("SELECT run_id, missed FROM schedule_occurrences WHERE date = '2026-12-01'").get() }, { run_id: run.id, missed: null });
+  } finally {
+    await t.close();
+  }
+});
+
+test("scheduleSignals: null without an enabled schedule; other projects and suites without one never count", async () => {
+  const t = await setup();
+  try {
+    const now = at("2026-12-01T09:00:00Z");
+    const { id } = t.suite("Nightly");
+    const bare = t.suite("Bare");
+    assert.equal(scheduleSignals(t.db, t.project.id, now, BERLIN), null);
+    saveSchedule(t.db, id, { enabled: false, time: "02:00" }, at("2026-11-01T09:00:00Z"), BERLIN);
+    assert.equal(scheduleSignals(t.db, t.project.id, now, BERLIN), null);
+    // A disabled schedule shows no stale or missed item, however old.
+    recordOccurrence(t.db, { suiteId: id, date: "2026-11-30", dueAt: "2026-11-30T01:00:00.000Z", missed: "app-not-running" }, now);
+    assert.equal(scheduleSignals(t.db, t.project.id, now, BERLIN), null);
+    saveSchedule(t.db, id, { enabled: true, time: "02:00" }, at("2026-11-01T09:00:00Z"), BERLIN);
+    const other = createProject(t.db, { name: "Other" });
+    assert.equal(scheduleSignals(t.db, other.id, now, BERLIN), null);
+    // A suite with no schedule and a run 5 days old gets no item.
+    const run = createRun(t.db, { projectId: t.project.id, suiteId: bare.id, label: "Bare", status: "passed" });
+    t.db.prepare("UPDATE runs SET created_at = ?, finished_at = ? WHERE id = ?").run("2026-11-26T09:00:00.000Z", "2026-11-26T09:00:00.000Z", run.id);
+    assert.deepEqual(scheduleSignals(t.db, t.project.id, now, BERLIN)!.items.map((item) => item.suiteId), [id, id]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("scheduleSignals: the next run is the earliest one, today or tomorrow in the computer's zone, a tie goes to the older suite", async () => {
+  const t = await setup();
+  try {
+    const saved = at("2026-11-29T09:00:00Z");
+    const zeta = t.suite("Zeta");
+    const alpha = t.suite("Alpha");
+    const late = t.suite("Late");
+    saveSchedule(t.db, zeta.id, { enabled: true, time: "06:00" }, saved, BERLIN);
+    saveSchedule(t.db, alpha.id, { enabled: true, time: "02:00" }, saved, BERLIN);
+    saveSchedule(t.db, late.id, { enabled: true, time: "02:00" }, saved, BERLIN);
+    // 23:00 on the 30th in Berlin: the 02:00 night is tomorrow.
+    const night = scheduleSignals(t.db, t.project.id, at("2026-11-30T22:00:00Z"), BERLIN)!;
+    assert.deepEqual(night.next, { suiteId: alpha.id, suiteName: "Alpha", at: "2026-12-01T01:00:00.000Z", date: "2026-12-01", time: "02:00", day: "tomorrow" });
+    // 01:00 Berlin on the 1st (00:00Z): the 02:00 run is still today.
+    assert.deepEqual([night.items, scheduleSignals(t.db, t.project.id, at("2026-12-01T00:00:00Z"), BERLIN)!.next!.day], [[], "today"]);
+    // A date with a row is skipped; with the next two dates taken, the next run is neither today nor tomorrow.
+    for (const date of ["2026-12-01", "2026-12-02"])
+      for (const suite of [alpha, late, zeta]) claimOccurrence(t.db, { suiteId: suite.id, date, dueAt: date + "T05:00:00.000Z" }, at("2026-11-30T22:00:00Z"));
+    const far = scheduleSignals(t.db, t.project.id, at("2026-11-30T22:00:00Z"), BERLIN)!.next!;
+    assert.deepEqual([far.date, far.day, far.suiteName], ["2026-12-03", null, "Alpha"]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("scheduleSignals: a missed item only while the suite's latest date is the missed one", async () => {
+  const t = await setup();
+  try {
+    const now = at("2026-11-30T09:00:00Z");
+    const { id } = t.suite("Nightly");
+    saveSchedule(t.db, id, { enabled: true, time: "02:00" }, at("2026-11-20T09:00:00Z"), BERLIN);
+    const items = () => scheduleSignals(t.db, t.project.id, now, BERLIN)!.items.filter((item) => item.kind === "missed");
+    const row = (date: string, outcome: { runId?: string; missed?: "app-not-running" | "queue-full" }) =>
+      recordOccurrence(t.db, { suiteId: id, date, dueAt: date + "T01:00:00.000Z", ...outcome }, now);
+    row("2026-11-28", { missed: "queue-full" });
+    row("2026-11-29", { missed: "app-not-running" });
+    // Several missed dates give one item: the latest.
+    assert.deepEqual(items(), [{ kind: "missed", suiteId: id, suiteName: "Nightly", date: "2026-11-29", time: "02:00", reason: "app-not-running" }]);
+    // A later row hides it whatever its state: an unsettled claim, a queued run, then that run deleted (run_id set null).
+    claimOccurrence(t.db, { suiteId: id, date: "2026-11-30", dueAt: "2026-11-30T01:00:00.000Z" }, now);
+    assert.deepEqual(items(), []);
+    const run = createRun(t.db, { projectId: t.project.id, suiteId: id, label: "Nightly · scheduled" });
+    t.db.prepare("DELETE FROM schedule_occurrences WHERE date = '2026-11-30'").run();
+    row("2026-11-30", { runId: run.id });
+    assert.deepEqual(items(), []);
+    t.db.prepare("DELETE FROM runs WHERE id = ?").run(run.id);
+    assert.deepEqual(items(), []);
+    // A later missed night replaces it.
+    t.db.prepare("UPDATE schedule_occurrences SET missed = 'suite-busy' WHERE date = '2026-11-30'").run();
+    assert.deepEqual(items().map((item) => item.kind === "missed" && [item.date, item.reason]), [["2026-11-30", "suite-busy"]]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("scheduleSignals: the time of a missed night in a skipped hour is the instant it was due", async () => {
+  const t = await setup();
+  try {
+    const { id } = t.suite("Nightly");
+    saveSchedule(t.db, id, { enabled: true, time: "02:30" }, at("2026-03-28T12:00:00Z"), BERLIN);
+    const now = at("2026-03-29T08:00:00Z");
+    recordOccurrence(t.db, { suiteId: id, date: "2026-03-29", dueAt: dueAt("2026-03-29", "02:30", BERLIN).toISOString(), missed: "app-not-running" }, now);
+    assert.deepEqual(scheduleSignals(t.db, t.project.id, now, BERLIN)!.items, [
+      { kind: "missed", suiteId: id, suiteName: "Nightly", date: "2026-03-29", time: "03:00", reason: "app-not-running" },
+    ]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("scheduleSignals: stale from 48 hours after the later of the last passed or failed run and the save", async () => {
+  const t = await setup();
+  try {
+    const now = at("2026-12-01T09:00:00Z");
+    const hours = (count: number) => new Date(now.getTime() - count * 3_600_000).toISOString();
+    const { id } = t.suite("Nightly");
+    saveSchedule(t.db, id, { enabled: true, time: "02:00" }, at("2026-11-01T09:00:00Z"), BERLIN);
+    // finished_at comes from the real clock, so it is set by SQL relative to the injected now.
+    const finished = (status: "passed" | "failed" | "error" | "cancelled", ago: number, source: "native" | "ingest" = "native", suiteId = id) => {
+      const run = createRun(t.db, { projectId: t.project.id, suiteId, label: "Nightly", status, source });
+      t.db.prepare("UPDATE runs SET created_at = ?, finished_at = ? WHERE id = ?").run(hours(ago), hours(ago), run.id);
+      return run.id;
+    };
+    const stale = () => scheduleSignals(t.db, t.project.id, now, BERLIN)!.items.filter((item) => item.kind === "stale");
+    const reset = () => t.db.prepare("DELETE FROM runs").run();
+    finished("passed", 47);
+    assert.deepEqual(stale(), []);
+    reset();
+    finished("failed", 48);
+    assert.deepEqual(stale(), [{ kind: "stale", suiteId: id, suiteName: "Nightly", days: 2, since: hours(48) }]);
+    reset();
+    finished("passed", 49);
+    assert.equal((stale()[0] as { days: number }).days, 2);
+    reset();
+    finished("passed", 72);
+    assert.equal((stale()[0] as { days: number }).days, 3);
+    // The newest of several counts.
+    finished("failed", 5);
+    assert.deepEqual(stale(), []);
+    reset();
+    // error and cancelled never count, so the save (3 days ago) is the start.
+    saveSchedule(t.db, id, { enabled: true, time: "02:00" }, new Date(now.getTime() - 72 * 3_600_000), BERLIN);
+    finished("error", 1);
+    finished("cancelled", 2);
+    assert.deepEqual(stale().map((item) => [(item as { days: number }).days, item.suiteName]), [[3, "Nightly"]]);
+    // A run older than the save does not move the start back; an ingested pass 1 day ago clears the item.
+    finished("passed", 100);
+    assert.equal((stale()[0] as { since: string }).since, hours(72));
+    finished("passed", 24, "ingest");
+    assert.deepEqual(stale(), []);
+    // A run without finished_at (legacy) counts from its creation.
+    reset();
+    const legacy = finished("passed", 10);
+    t.db.prepare("UPDATE runs SET finished_at = NULL, created_at = ? WHERE id = ?").run(hours(60), legacy);
+    saveSchedule(t.db, id, { enabled: true, time: "02:00" }, at("2026-11-01T09:00:00Z"), BERLIN);
+    assert.equal((stale()[0] as { days: number }).days, 2);
+    // A saved schedule is fresh: nothing is stale before 48 hours.
+    saveSchedule(t.db, id, { enabled: true, time: "02:00" }, new Date(now.getTime() - 47 * 3_600_000), BERLIN);
+    reset();
+    assert.deepEqual(stale(), []);
+  } finally {
+    await t.close();
+  }
+});
+
+test("scheduleSignals: items follow suite creation order, a suite's missed item before its stale one", async () => {
+  const t = await setup();
+  try {
+    const now = at("2026-12-01T09:00:00Z");
+    const first = t.suite("Zeta");
+    const second = t.suite("Alpha");
+    for (const suite of [first, second]) saveSchedule(t.db, suite.id, { enabled: true, time: "02:00" }, at("2026-11-20T09:00:00Z"), BERLIN);
+    recordOccurrence(t.db, { suiteId: second.id, date: "2026-11-30", dueAt: "2026-11-30T01:00:00.000Z", missed: "queue-full" }, now);
+    recordOccurrence(t.db, { suiteId: first.id, date: "2026-11-30", dueAt: "2026-11-30T01:00:00.000Z", missed: "queue-full" }, now);
+    assert.deepEqual(scheduleSignals(t.db, t.project.id, now, BERLIN)!.items.map((item) => [item.suiteName, item.kind]), [
+      ["Zeta", "missed"],
+      ["Zeta", "stale"],
+      ["Alpha", "missed"],
+      ["Alpha", "stale"],
+    ]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("notifyScheduleMissed: one row per suite and check, singular and plural text, the project Overview link, muted and silent handles", async () => {
+  const t = await setup();
+  try {
+    const { id } = t.suite("Nightly");
+    const calls: unknown[] = [];
+    const when = at("2026-11-30T09:00:00Z");
+    // A handle nobody enabled stays silent.
+    notifyScheduleMissed(t.db, id, 2, when);
+    assert.equal(listNotifications(t.db).items.length, 0);
+    enableNotifications(t.db, { changed: (created) => calls.push(created) });
+    notifyScheduleMissed(t.db, id, 0, when);
+    notifyScheduleMissed(t.db, "missing", 2, when);
+    assert.equal(listNotifications(t.db).items.length, 0);
+    notifyScheduleMissed(t.db, id, 3, when);
+    // The same check again (same instant) adds nothing; a later check adds one.
+    notifyScheduleMissed(t.db, id, 3, when);
+    notifyScheduleMissed(t.db, id, 1, at("2026-12-01T09:00:00Z"));
+    const items = listNotifications(t.db).items;
+    assert.deepEqual(items.map((item) => [item.kind, item.text, item.link, item.projectId]), [
+      ["schedule.missed", "Nightly: 1 scheduled run missed", "overview?project=" + t.project.id, t.project.id],
+      ["schedule.missed", "Nightly: 3 scheduled runs missed", "overview?project=" + t.project.id, t.project.id],
+    ]);
+    assert.deepEqual(calls.map((created) => (created as { kind: string; link: string }).link), ["overview?project=" + t.project.id, "overview?project=" + t.project.id]);
+    // The suite is gone, the project is not: the link stays valid.
+    deleteSuite(t.db, id);
+    assert.equal(listNotifications(t.db).items[0]!.link, "overview?project=" + t.project.id);
+    // Muted: nothing is written; other kinds are unaffected.
+    const again = t.suite("Again").id;
+    setNotificationSettings(t.db, { kinds: { "schedule.missed": false } });
+    notifyScheduleMissed(t.db, again, 2, at("2026-12-02T09:00:00Z"));
+    assert.equal(listNotifications(t.db).items.length, 2);
   } finally {
     await t.close();
   }

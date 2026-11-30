@@ -35,6 +35,9 @@ async function setup(page: Page): Promise<Seed> {
   const origin = new URL(page.url()).origin;
   const call = caller(page) as Seed["call"];
   const id = unique();
+  // Earlier specs share this server and leave unread entries; read them all first, so the count the test starts from is a settled 0
+  // and not a value the bell has not fetched yet (a first read of 0 followed by 22 old entries failed the delta).
+  await call("POST", "/notifications/read-all");
   await call("POST", "/projects", { name: "A decoy " + id });
   const project = await call("POST", "/projects", { name: "Notif e2e " + id });
   const { token } = await call("POST", `/projects/${project.id}/ingest-tokens`, { name: "CI" });
@@ -160,7 +163,7 @@ test("AC28: Enter or Space opens the panel, Tab stays inside it, Escape closes i
 
   await panel.getByRole("button", { name: "Notification settings" }).click();
   const settings = page.getByRole("dialog", { name: "Notification settings" });
-  await expect(settings.getByRole("switch")).toHaveCount(8);
+  await expect(settings.getByRole("switch")).toHaveCount(9);
   await axe(page);
   await settings.getByRole("button", { name: "Back" }).click();
   await expect(page.getByRole("dialog", { name: "Notifications" })).toBeVisible();
@@ -176,7 +179,7 @@ test("AC31: a kind switched off stays off after a reload and stops its notificat
     const panel = await open(page);
     await panel.getByRole("button", { name: "Notification settings" }).click();
     const settings = page.getByRole("dialog", { name: "Notification settings" });
-    const labels = ["Run passed", "Run failed", "Run stopped with an error", "Repository cloned", "Repository clone or update failed", "AI job ready for review", "AI job failed", "Shared folder conflict"];
+    const labels = ["Run passed", "Run failed", "Run stopped with an error", "Repository cloned", "Repository clone or update failed", "AI job ready for review", "AI job failed", "Shared folder conflict", "Scheduled run missed"];
     for (const label of labels) await expect(settings.getByRole("switch", { name: label })).toBeChecked();
     const failedSwitch = settings.getByRole("switch", { name: "Run failed" });
     await settings.locator("label", { has: page.getByRole("switch", { name: "Run failed" }) }).click();

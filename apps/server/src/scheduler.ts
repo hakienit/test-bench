@@ -6,6 +6,7 @@ import {
   localZone,
   type MissedReason,
   claimOccurrence,
+  notifyScheduleMissed,
   pendingOccurrences,
   scheduleConfirmation,
   settleOccurrence,
@@ -52,6 +53,7 @@ export class Scheduler {
         process.stderr.write("scheduler: check-failed\n");
         return;
       }
+      const missedBySuite = new Map<string, number>();
       for (const item of due) {
         // The date is claimed before anything starts: a row, even one never settled, means it never starts again.
         try {
@@ -72,10 +74,13 @@ export class Scheduler {
         // Apart from the start: a failed write must not record a queued night as start-failed. Unsettled, the claim stays.
         try {
           settleOccurrence(this.db, item.suiteId, item.date, outcome);
+          if ("missed" in outcome) missedBySuite.set(item.suiteId, (missedBySuite.get(item.suiteId) ?? 0) + 1);
         } catch {
           process.stderr.write("scheduler: record-failed\n");
         }
       }
+      // One notice per suite per check (TB-078b); it swallows its own failure, so it cannot touch a recorded night.
+      for (const [suiteId, nights] of missedBySuite) notifyScheduleMissed(this.db, suiteId, nights, now);
     });
   }
 

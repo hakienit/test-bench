@@ -7,7 +7,7 @@ import { InputError } from "./validate.ts";
 // in local mode only. Text is built from names and validated codes, never from addresses, paths or output. Nothing here
 // may break the end write it follows: every notify function swallows its own failure.
 
-export const NOTIFICATION_KINDS = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict"] as const;
+export const NOTIFICATION_KINDS = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict", "schedule.missed"] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 // Named NotificationItem, not Notification: the DOM and Electron globals carry that name.
@@ -77,6 +77,8 @@ const codeText = (value: unknown): string | null => (typeof value === "string" &
 const linkFor = (kind: NotificationKind, projectId: string, objectId: string): string => {
   if (kind.startsWith("run.")) return "runs/" + objectId;
   if (kind.startsWith("ai.")) return "ai/jobs/" + objectId;
+  // TB-078b: the project Overview; the object is a suite, which may be gone while the project is not.
+  if (kind === "schedule.missed") return "overview?project=" + projectId;
   return "projects/" + projectId + (kind === "share.conflict" ? "?tab=share" : "?tab=repositories");
 };
 
@@ -154,6 +156,17 @@ export function notifyShare(db: Db, projectId: string, conflicts: number, at: st
     store(db, options, "share.conflict", projectId, "project", projectId, "share:" + projectId + ":" + at,
       conflicts === 1 ? "1 conflict in the shared folder" : conflicts + " conflicts in the shared folder"),
   );
+}
+
+/** TB-078b: `count` (at least 1) dates of a suite that one scheduler check settled as missed; one notice per suite per check. */
+export function notifyScheduleMissed(db: Db, suiteId: string, count: number, at: Date): void {
+  if (!(count >= 1)) return;
+  attempt(db, (options) => {
+    const suite = db.prepare("SELECT project_id, name FROM suites WHERE id = ?").get(suiteId) as { project_id: string; name: string } | undefined;
+    if (!suite) return;
+    store(db, options, "schedule.missed", suite.project_id, "suite", suiteId, "schedule:" + suiteId + ":" + at.toISOString(),
+      suite.name + (count === 1 ? ": 1 scheduled run missed" : ": " + count + " scheduled runs missed"));
+  });
 }
 
 /** Tells the enabled handle that rows went away (a project delete); the server pushes the new count on it. */

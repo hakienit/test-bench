@@ -10,7 +10,8 @@ const RUN = "runs/RUN-20261130T101010123Z-0A1B2C3D";
 const UUID = "123e4567-e89b-12d3-a456-426614174000";
 const JOB = "ai/jobs/" + UUID;
 const PROJECT = "projects/" + UUID;
-const ELIGIBLE: NoticeKind[] = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed"];
+const OVERVIEW = "overview?project=" + UUID;
+const ELIGIBLE: NoticeKind[] = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "schedule.missed"];
 const ALL: NoticeKind[] = [...ELIGIBLE, "share.conflict"];
 const idle = { desktop: true, focused: false, stopping: false, lastId: 0 };
 const created = (kind: NoticeKind, link: string | null = RUN, id = 1) => ({ id, kind, link });
@@ -18,8 +19,9 @@ const message = (extra: Record<string, unknown> = {}) => ({ type: "notifications
 
 test("AC1: with the switch on and no window focused, each eligible kind is shown once, from a valid message", () => {
   for (const kind of ELIGIBLE) {
-    const parsed = parseNotifications(message({ created: { id: 4, kind, link: RUN } }));
-    assert.deepEqual(parsed?.created, { id: 4, kind, link: RUN }, kind);
+    const link = kind === "schedule.missed" ? OVERVIEW : RUN;
+    const parsed = parseNotifications(message({ created: { id: 4, kind, link } }));
+    assert.deepEqual(parsed?.created, { id: 4, kind, link }, kind);
     assert.equal(shouldShow(idle, parsed!.created), true, kind);
     assert.ok(OS_TEXT[kind], kind + " has its fixed text");
   }
@@ -28,7 +30,7 @@ test("AC1: with the switch on and no window focused, each eligible kind is shown
 test("AC2: a kind with no OS text (share.conflict) is never shown, and has no entry in the table", () => {
   assert.equal(OS_TEXT["share.conflict"], undefined);
   assert.equal(shouldShow(idle, created("share.conflict", PROJECT + "?tab=share")), false);
-  assert.deepEqual(Object.keys(OS_TEXT).sort(), [...ELIGIBLE].sort(), "the table holds exactly the seven eligible kinds");
+  assert.deepEqual(Object.keys(OS_TEXT).sort(), [...ELIGIBLE].sort(), "the table holds exactly the eight eligible kinds");
 });
 
 test("AC4: with the switch off, nothing is shown", () => {
@@ -122,6 +124,7 @@ test("AC20, AC21: titles and bodies are the fixed table; no name, number, path o
     "ai.failed": { title: "AI job failed", body: "An AI job has failed." },
     "repository.cloned": { title: "Repository ready", body: "A repository clone or update has finished." },
     "repository.failed": { title: "Repository failed", body: "A repository clone or update has failed." },
+    "schedule.missed": { title: "Scheduled run missed", body: "A scheduled run did not start." },
   });
   assert.deepEqual(UPDATE_TEXT, { title: "Update available", body: "A new version of Test Bench is available." });
   for (const text of [...Object.values(OS_TEXT), UPDATE_TEXT]) for (const part of [text!.title, text!.body]) assert.match(part, /^[A-Za-z ]+\.?$/, part);
@@ -184,6 +187,28 @@ test("AC22: a link that is not a relative page of the dashboard gives no link an
     PROJECT + "?tab=",
     PROJECT + "/runs",
     "projects/..",
+    // TB-078b: the Overview link has exactly one shape.
+    "overview",
+    "overview?project=x",
+    "overview?project=",
+    OVERVIEW + "&tab=share",
+    "overview?tab=share&project=" + UUID,
+    "#/" + OVERVIEW,
+    "/" + OVERVIEW,
+    OVERVIEW + " ",
+    OVERVIEW + "\n",
+    OVERVIEW + '"',
+    OVERVIEW + "'",
+    OVERVIEW + "`",
+    OVERVIEW + "\\",
+    OVERVIEW + "/",
+    OVERVIEW.replace("overview", "Overview"),
+    "overview?project=" + UUID.toUpperCase(),
+    "overview?project=" + UUID + "0",
+    "overview?project=" + UUID.slice(1),
+    "overview?project=" + UUID + "#x",
+    "overview/" + UUID,
+    "//" + OVERVIEW,
     "",
   ];
   for (const link of bad) {
@@ -197,10 +222,24 @@ test("AC22: a link that is not a relative page of the dashboard gives no link an
 });
 
 test("AC22: the whitelisted links are accepted as they are", () => {
-  for (const link of [RUN, JOB, PROJECT, PROJECT + "?tab=repositories", PROJECT + "?tab=share"]) {
+  for (const link of [RUN, JOB, PROJECT, PROJECT + "?tab=repositories", PROJECT + "?tab=share", OVERVIEW]) {
     assert.equal(LINK.test(link), true, link);
     assert.equal(parseNotifications(message({ created: { id: 5, kind: "run.failed", link } }))?.created?.link, link);
   }
+});
+
+test("TB-078b AC30: a schedule.missed notice (with the real link of AC28) is parsed, shown when idle, and silent with the switch off or a focused window; the OS text names nothing", () => {
+  const parsed = parseNotifications(message({ unread: 4, created: { id: 8, kind: "schedule.missed", link: OVERVIEW } }));
+  assert.deepEqual(parsed, { unread: 4, desktop: true, created: { id: 8, kind: "schedule.missed", link: OVERVIEW } }, "not null: the message is accepted whole, so the badge count is kept");
+  assert.equal(shouldShow(idle, parsed!.created), true);
+  assert.equal(shouldShow({ ...idle, desktop: false }, parsed!.created), false, "desktop off");
+  assert.equal(shouldShow({ ...idle, focused: true }, parsed!.created), false, "a focused window");
+  assert.equal(shouldShow({ ...idle, stopping: true }, parsed!.created), false, "stopping");
+  assert.deepEqual(OS_TEXT["schedule.missed"], { title: "Scheduled run missed", body: "A scheduled run did not start." });
+  // With a link outside the whitelist the notice is dropped, but the message (and its badge count) still parses.
+  const bad = parseNotifications(message({ unread: 4, created: { id: 9, kind: "schedule.missed", link: "overview?project=x" } }));
+  assert.equal(bad?.unread, 4);
+  assert.equal(shouldShow(idle, bad!.created), false);
 });
 
 test("AC5, AC22: a message that is not a valid notifications message is refused whole (null)", () => {

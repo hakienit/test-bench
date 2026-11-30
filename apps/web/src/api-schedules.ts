@@ -45,6 +45,34 @@ export const MISSED_WORDS: Record<MissedReason, string> = {
   "start-failed": "the run could not be queued",
 };
 
+/** The Overview's schedule lines (TB-078b); present in the dashboard answer only in local mode with an enabled schedule. */
+export interface ScheduleSignals {
+  next: { suiteId: string; suiteName: string; at: string; date: string; time: string; day: "today" | "tomorrow" | null } | null;
+  items: ScheduleAttention[];
+}
+export type ScheduleAttention =
+  | { kind: "missed"; suiteId: string; suiteName: string; date: string; time: string; reason: MissedReason }
+  | { kind: "stale"; suiteId: string; suiteName: string; days: number; since: string };
+
+// Fixed English names: Intl en-GB prints "Sept" on newer ICU.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "2026-11-29" gives "29 Nov". */
+export function shortDate(date: string) {
+  const [, month = "", day = ""] = date.split("-");
+  return `${Number(day)} ${MONTHS[Number(month) - 1] ?? month}`;
+}
+
+export function nextRunText(next: NonNullable<ScheduleSignals["next"]>) {
+  return `Next run: ${next.suiteName}, ${next.day ?? "on " + shortDate(next.date)} at ${next.time}`;
+}
+
+export function scheduleItemText(item: ScheduleAttention) {
+  return item.kind === "missed"
+    ? `${item.suiteName}: scheduled run missed at ${item.time} on ${shortDate(item.date)} (${MISSED_WORDS[item.reason]})`
+    : `${item.suiteName}: no result for ${item.days} days`;
+}
+
 export const schedulesApi = {
   /** Null when the suite never had a schedule. */
   get: (suiteId: string) => request<{ schedule: SuiteSchedule | null }>("GET", `/suites/${suiteId}/schedule`).then((body) => body.schedule ?? null),

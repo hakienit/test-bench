@@ -1,7 +1,7 @@
 // OS notifications and the unread badge (TB-047, ADR 0024): the policy, kept pure so it is tested without Electron.
 // The server's message is untrusted input: five fields are read, the text is fixed here, and the link must match LINK.
 
-export type NoticeKind = "run.passed" | "run.failed" | "run.error" | "repository.cloned" | "repository.failed" | "ai.review" | "ai.failed" | "share.conflict";
+export type NoticeKind = "run.passed" | "run.failed" | "run.error" | "repository.cloned" | "repository.failed" | "ai.review" | "ai.failed" | "share.conflict" | "schedule.missed";
 
 export interface NoticesMessage {
   unread: number;
@@ -9,10 +9,10 @@ export interface NoticesMessage {
   created: { id: number; kind: NoticeKind; link: string | null } | null;
 }
 
-const KINDS = new Set<string>(["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict"]);
+const KINDS = new Set<string>(["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict", "schedule.missed"]);
 
-/** The only targets a click may open, as `<origin>/#/<link>`: a run, an AI job, or a project with a known tab. */
-export const LINK = /^(runs\/RUN-[0-9TZ]+-[A-F0-9]{8}|ai\/jobs\/[0-9a-f-]{36}|projects\/[0-9a-f-]{36}(\?tab=(repositories|share))?)$/;
+/** The only targets a click may open, as `<origin>/#/<link>`: a run, an AI job, a project with a known tab, or a project's Overview. */
+export const LINK = /^(runs\/RUN-[0-9TZ]+-[A-F0-9]{8}|ai\/jobs\/[0-9a-f-]{36}|projects\/[0-9a-f-]{36}(\?tab=(repositories|share))?|overview\?project=[0-9a-f-]{36})$/;
 
 /** No names, paths, errors or AI text: the lock screen and a shared screen show these (criterion 20). share.conflict stays in-app. */
 export const OS_TEXT: Partial<Record<NoticeKind, { title: string; body: string }>> = {
@@ -23,6 +23,7 @@ export const OS_TEXT: Partial<Record<NoticeKind, { title: string; body: string }
   "ai.failed": { title: "AI job failed", body: "An AI job has failed." },
   "repository.cloned": { title: "Repository ready", body: "A repository clone or update has finished." },
   "repository.failed": { title: "Repository failed", body: "A repository clone or update has failed." },
+  "schedule.missed": { title: "Scheduled run missed", body: "A scheduled run did not start." },
 };
 
 export const UPDATE_TEXT = { title: "Update available", body: "A new version of Test Bench is available." };

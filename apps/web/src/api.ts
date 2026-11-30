@@ -1,3 +1,5 @@
+import type { ScheduleSignals } from "./api-schedules";
+
 // Mirrors the server's response shapes (apps/server/src/api.ts); kept here so the browser bundle has no server code.
 export interface Project {
   id: string;
@@ -693,6 +695,8 @@ export interface Dashboard {
   recent: RunRow[];
   /** Requirements with at least one linked case (the traceability rule); total 0 when none are loaded. */
   requirements: { total: number; covered: number };
+  /** Local mode, with at least one enabled schedule (TB-078b). */
+  schedule?: ScheduleSignals;
 }
 
 export interface SearchResults {

@@ -11,8 +11,10 @@ import {
   createProject,
   createRepository,
   createRun,
+  claimOccurrence,
   createSuite,
   type Db,
+  enableNotifications,
   getRun,
   InputError,
   listAudit,
@@ -43,11 +45,13 @@ let db: Db;
 let vault: Vault;
 let projectId: string;
 let counter = 0;
+const pushed: Array<{ kind: string; link: string | null } | null> = [];
 
 before(async () => {
   base = await mkdtemp(join(tmpdir(), "tb078-scheduler-"));
   dataDir = await prepareDataDir(join(base, "data"));
   db = openDb(dataDir);
+  enableNotifications(db, { changed: (created) => pushed.push(created && { kind: created.kind, link: created.link }) });
   vault = Vault.open(db, new MemoryProvider());
   projectId = createProject(db, { name: "Scheduler" }).id;
 });
@@ -167,6 +171,106 @@ test("decision 5: a late occurrence is missed app-not-running and never started;
   stopped.check();
   assert.equal(occurrence(later.id), undefined);
   assert.equal(calls.length, 0);
+});
+
+/** The suite's schedule.missed notices, oldest first. */
+const missedNotices = (suiteId: string) =>
+  (db.prepare("SELECT text, project_id AS projectId FROM notifications WHERE kind = 'schedule.missed' AND object_id = ? ORDER BY id").all(suiteId) as Array<{ text: string; projectId: string }>).map((row) => ({ ...row }));
+
+/** A suite whose 02:00 schedule was saved at `saved`. */
+function savedAt(saved: string) {
+  const suite = createSuite(db, projectId, { name: "Notice " + ++counter, kind: "vitest", targets: TARGETS });
+  saveSchedule(db, suite.id, { enabled: true, time: "02:00", target: "a" }, new Date(saved), ZONE);
+  return suite;
+}
+
+// 10:00 in Berlin on 2026-11-30: the 02:00 night of that date is late, so it is missed, not started.
+const MORNING = new Date("2026-11-30T09:00:00.000Z");
+
+test("TB-078b decision 2: one notice per suite per check with that suite's count, in suite order; a second check adds none", async () => {
+  const three = savedAt("2026-11-27T12:00:00.000Z"); // nights of 28, 29 and 30 Nov
+  const one = savedAt("2026-11-29T12:00:00.000Z"); // the night of 30 Nov
+  const { runs, calls } = standIn();
+  pushed.length = 0;
+  await checkOnly(runs, [three.id, one.id], MORNING);
+  assert.deepEqual(missedNotices(three.id), [{ text: `${three.name}: 3 scheduled runs missed`, projectId }]);
+  assert.deepEqual(missedNotices(one.id), [{ text: `${one.name}: 1 scheduled run missed`, projectId }]);
+  assert.deepEqual(pushed, [
+    { kind: "schedule.missed", link: "overview?project=" + projectId },
+    { kind: "schedule.missed", link: "overview?project=" + projectId },
+  ]);
+  assert.equal(calls.length, 0, "nothing started");
+  await checkOnly(runs, [three.id, one.id], new Date(MORNING.getTime() + 30_000));
+  assert.equal(missedNotices(three.id).length, 1);
+  assert.equal(missedNotices(one.id).length, 1);
+});
+
+test("TB-078b decision 2: an on-time refusal counts as one, a started run counts none, and a date that already has a row is not pending, so not counted", async () => {
+  const busy = savedAt("2026-11-29T12:00:00.000Z");
+  createRun(db, { projectId, suiteId: busy.id, label: "busy", status: "running" });
+  const started = savedAt("2026-11-29T12:00:00.000Z");
+  const claimed = savedAt("2026-11-28T12:00:00.000Z"); // nights of 29 and 30 Nov
+  assert.ok(claimOccurrence(db, { suiteId: claimed.id, date: "2026-11-29", dueAt: "2026-11-29T01:00:00.000Z" }, DUE));
+  const { runs } = standIn();
+  await checkOnly(runs, [busy.id, started.id], DUE);
+  assert.deepEqual(missedNotices(busy.id).map((row) => row.text), [`${busy.name}: 1 scheduled run missed`]);
+  assert.deepEqual(missedNotices(started.id), []);
+  await checkOnly(runs, [claimed.id], MORNING);
+  assert.deepEqual(missedNotices(claimed.id).map((row) => row.text), [`${claimed.name}: 1 scheduled run missed`]);
+});
+
+test("TB-078b decision 2: a date claimed by someone else between the pending read and the claim is not counted", async () => {
+  const raced = savedAt("2026-11-29T12:00:00.000Z"); // only the night of 30 Nov is due at MORNING
+  const other = savedAt("2026-11-29T12:00:00.000Z");
+  // The pending query reads taken dates with `due_at >= ?`: right after it answers, another writer takes the raced suite's date.
+  const rival = () => claimOccurrence(db, { suiteId: raced.id, date: "2026-11-30", dueAt: "2026-11-30T01:00:00.000Z" }, MORNING);
+  const spy = new Proxy(db, {
+    get(target, name) {
+      const value = Reflect.get(target, name);
+      if (typeof value !== "function") return value;
+      if (name !== "prepare") return value.bind(target);
+      return (sql: string) => {
+        const statement = target.prepare(sql);
+        if (!sql.includes("due_at >= ?")) return statement;
+        return new Proxy(statement, {
+          get(inner, method) {
+            const member = Reflect.get(inner, method);
+            if (typeof member !== "function") return member;
+            return (...args: unknown[]) => {
+              const answer = member.apply(inner, args);
+              if (method === "all") assert.ok(rival(), "the rival claim took the date");
+              return answer;
+            };
+          },
+        });
+      };
+    },
+  }) as Db;
+  enableNotifications(spy); // notifications are enabled per handle, and the proxy is another one
+  const { runs } = standIn();
+  await only([raced.id, other.id], () => new Scheduler(spy, runs, { now: () => MORNING, timeZone: ZONE }).check());
+  assert.deepEqual(occurrence(raced.id), { runId: null, missed: null }, "the rival's claim is untouched: this check did not settle it");
+  assert.deepEqual(missedNotices(raced.id), [], "counting before the claim would have written a notice for a night it did not record");
+  assert.deepEqual(missedNotices(other.id).map((row) => row.text), [`${other.name}: 1 scheduled run missed`], "the next suite is still counted");
+});
+
+test("TB-078b decision 2: a failing notice write changes no recorded night and stops no other suite", async (t) => {
+  const first = savedAt("2026-11-29T12:00:00.000Z");
+  const second = savedAt("2026-11-29T12:00:00.000Z");
+  const { runs } = standIn();
+  const written: string[] = [];
+  t.mock.method(process.stderr, "write", (line: string) => (written.push(line), true));
+  db.exec("CREATE TEMP TRIGGER fail_notice BEFORE INSERT ON main.notifications BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  try {
+    await checkOnly(runs, [first.id, second.id], MORNING);
+  } finally {
+    db.exec("DROP TRIGGER temp.fail_notice");
+  }
+  t.mock.restoreAll();
+  assert.deepEqual(occurrence(first.id), { runId: null, missed: "app-not-running" });
+  assert.deepEqual(occurrence(second.id), { runId: null, missed: "app-not-running" });
+  assert.deepEqual(written, ["notifications: write-failed\n", "notifications: write-failed\n"]);
+  assert.deepEqual(missedNotices(first.id), []);
 });
 
 /** Makes every write of this kind to schedule_occurrences fail until the returned function is called. */

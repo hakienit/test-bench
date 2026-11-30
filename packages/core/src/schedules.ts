@@ -51,6 +51,17 @@ export interface PendingOccurrence {
   target: string;
 }
 
+/** TB-078b: what the Overview shows of the schedules of one project (local mode only). */
+export interface ScheduleSignals {
+  /** The earliest next run among the enabled schedules (a tie: the older suite); null when none has a next date. */
+  next: { suiteId: string; suiteName: string; at: string; date: string; time: string; day: "today" | "tomorrow" | null } | null;
+  items: ScheduleAttention[];
+}
+
+export type ScheduleAttention =
+  | { kind: "missed"; suiteId: string; suiteName: string; date: string; time: string; reason: MissedReason }
+  | { kind: "stale"; suiteId: string; suiteName: string; days: number; since: string };
+
 const TIME = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 const DAY = 86_400_000;
 const ON_TIME_MS = 120_000;
@@ -145,6 +156,50 @@ export function getSchedule(db: Db, suiteId: string, now = new Date(), timeZone 
     nextRunAt,
     missed: missed.map((item) => ({ date: item.date, dueAt: item.due_at, reason: item.missed })),
   };
+}
+
+const STALE_MS = 2 * DAY;
+
+/** "HH:MM" of `at` in `timeZone`. */
+const localTime = (at: number, timeZone: string) => new Date(wall(at, timeZone)).toISOString().slice(11, 16);
+
+/**
+ * The Overview's schedule lines for a project: the next run, a suite whose latest date was missed and a suite with no
+ * passed or failed run for 48 hours since the later of that run and its save. Only enabled schedules count; null when none.
+ */
+export function scheduleSignals(db: Db, projectId: string, now = new Date(), timeZone = localZone()): ScheduleSignals | null {
+  const suites = db
+    .prepare("SELECT s.id, s.name, sc.saved_at FROM schedules sc JOIN suites s ON s.id = sc.suite_id WHERE s.project_id = ? AND sc.enabled = 1 ORDER BY s.created_at, s.rowid")
+    .all(projectId) as Array<{ id: string; name: string; saved_at: string }>;
+  if (suites.length === 0) return null;
+  const today = localDate(now, timeZone);
+  const signals: ScheduleSignals = { next: null, items: [] };
+  for (const suite of suites) {
+    const nextRunAt = getSchedule(db, suite.id, now, timeZone)!.nextRunAt;
+    // Strictly earlier only, so a tie keeps the older suite.
+    if (nextRunAt && (!signals.next || nextRunAt < signals.next.at)) {
+      const date = localDate(new Date(nextRunAt), timeZone);
+      signals.next = {
+        suiteId: suite.id,
+        suiteName: suite.name,
+        at: nextRunAt,
+        date,
+        time: localTime(Date.parse(nextRunAt), timeZone),
+        day: date === today ? "today" : date === shiftDate(today, 1) ? "tomorrow" : null,
+      };
+    }
+    // Any later row (a run, an unsettled claim, a run since deleted) shows a start was attempted after a missed night.
+    const latest = db.prepare("SELECT date, due_at, missed FROM schedule_occurrences WHERE suite_id = ? ORDER BY date DESC LIMIT 1").get(suite.id) as
+      | { date: string; due_at: string; missed: MissedReason | null }
+      | undefined;
+    if (latest?.missed)
+      signals.items.push({ kind: "missed", suiteId: suite.id, suiteName: suite.name, date: latest.date, time: localTime(Date.parse(latest.due_at), timeZone), reason: latest.missed });
+    const last = db.prepare("SELECT MAX(COALESCE(finished_at, created_at)) AS at FROM runs WHERE suite_id = ? AND status IN ('passed', 'failed')").get(suite.id) as { at: string | null };
+    const since = Math.max(Date.parse(suite.saved_at), last.at ? Date.parse(last.at) : 0);
+    if (now.getTime() - since >= STALE_MS)
+      signals.items.push({ kind: "stale", suiteId: suite.id, suiteName: suite.name, days: Math.floor((now.getTime() - since) / DAY), since: new Date(since).toISOString() });
+  }
+  return signals;
 }
 
 /**

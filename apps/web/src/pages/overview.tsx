@@ -1,23 +1,46 @@
+import { useEffect } from "react";
 import { Play } from "lucide-react";
 import { Badge, CountChip, EmptyState, ErrorBlock, HistoryStrip, LinkButton, Loading, PageHeader, Panel, ResultBar, ScrollArea, SectionLabel } from "@test-bench/ui";
 import { dashboardApi, errorMessage, type Dashboard } from "../api";
+import { nextRunText, scheduleItemText } from "../api-schedules";
 import { NoProject } from "../components";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 import { useProject } from "../project-context";
-import { href, navigate } from "../router";
+import { href, navigate, readLocation, useLocation } from "../router";
 import { ago, runTag, usePolling } from "../run-ui";
 import { useStartHidden } from "../guidance";
 import { SampleNotice, StartSlot, TrySampleButton } from "./setup-checklist";
 
 const link = "rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus";
 
+/** The last `?project=` value acted on (decision 3 of TB-078b). */
+let appliedProject: string | null = null;
+
 /** Draft 1 frame (a): the morning glance for the chosen project. */
 export function OverviewPage() {
-  const { projects, projectId, loading, reload } = useProject();
+  const { projects, projectId, choose, loading, reload } = useProject();
   const { hosted, user } = useMe();
   const startHidden = useStartHidden();
   const current = projects?.find((project) => project.id === projectId);
+  // A notice links to `overview?project=<id>`: pick that project once per new value. The address is not touched on arrival
+  // (the desktop shell marks the notice read only while the hash still equals the link); a later pick of another project
+  // drops the query, so the same link opened again is a real hash change.
+  const wanted = useLocation().query.get("project");
+  useEffect(() => {
+    if (!wanted) appliedProject = null;
+    else if (wanted !== appliedProject && projects?.some((project) => project.id === wanted)) {
+      appliedProject = wanted;
+      choose(wanted);
+    } else if (wanted === appliedProject && projectId && projectId !== wanted) {
+      history.replaceState(null, "", "#/overview");
+      dispatchEvent(new HashChangeEvent("hashchange"));
+    }
+  });
+  // The app remounts this page (keyed by project) on a switcher pick, so the memory lives outside it; it is cleared once the address leaves the query.
+  useEffect(() => () => {
+    if (readLocation().query.get("project") !== appliedProject) appliedProject = null;
+  }, []);
   if (projectId) return <ProjectOverview key={projectId} projectId={projectId} name={current?.name ?? ""} sample={current?.sample === true} />;
   return (
     <>
@@ -102,6 +125,9 @@ function Loaded({ data, projectId }: { data: Dashboard; projectId: string }) {
   const canRun = can(projectId, "runs.start");
   const canManage = can(projectId, "suites.manage");
   const hasSuites = data.suites.length > 0;
+  const schedule = data.schedule;
+  const scheduleItems = schedule?.items ?? [];
+  const attentionCount = data.attention.total + scheduleItems.length;
   // Local mode can do everything, so it always takes the first branch of each case.
   const askLead = "No suites yet. Ask a Lead or an admin to add one.";
   const notRunner = "Runs are started by someone with permission to run suites.";
@@ -143,6 +169,8 @@ function Loaded({ data, projectId }: { data: Dashboard; projectId: string }) {
         <CountChip tone="none" label="No result" count={data.counts.noResult} onPress={() => navigate("cases", { view: "never-run" })} />
         <span className="hidden text-xs text-fg-muted sm:inline">Click a count to open Test cases filtered to it.</span>
       </div>
+
+      {schedule?.next && <p className="text-xs text-fg-muted">{nextRunText(schedule.next)}</p>}
 
       {/* Requirement text is internal; an external account never sees the line. Absent when no requirement is loaded. */}
       {user?.kind !== "external" && requirements && requirements.total > 0 && (
@@ -221,7 +249,22 @@ function Loaded({ data, projectId }: { data: Dashboard; projectId: string }) {
       )}
 
       <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <Panel padding="none" title="Needs attention" aside={`${data.attention.total} item${data.attention.total === 1 ? "" : "s"} · sorted by severity`}>
+        <Panel padding="none" title="Needs attention" aside={`${attentionCount} item${attentionCount === 1 ? "" : "s"} · sorted by severity`}>
+          {scheduleItems.length > 0 && (
+            <ul aria-label="Scheduled runs">
+              {scheduleItems.map((item) => (
+                <li key={item.kind + ":" + item.suiteId}>
+                  <a
+                    href={href("run")}
+                    className="flex items-center gap-2.5 border-t border-border px-3 py-[9px] text-xs outline-none first:border-t-0 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset"
+                  >
+                    <Badge tone="warning">Schedule</Badge>
+                    <span className="min-w-0 flex-1 break-words">{scheduleItemText(item)}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
           {data.attention.items.length ? (
             <ul>
               {data.attention.items.map((item) => (
@@ -238,7 +281,7 @@ function Loaded({ data, projectId }: { data: Dashboard; projectId: string }) {
                 </li>
               ))}
             </ul>
-          ) : (
+          ) : scheduleItems.length === 0 && (
             <EmptyState inset>Nothing needs attention: no failing, flaky, blocked or unrun cases.</EmptyState>
           )}
           {data.attention.total > data.attention.items.length && (

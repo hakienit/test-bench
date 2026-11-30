@@ -1,6 +1,6 @@
 import { request } from "./api";
 
-export const NOTIFICATION_KINDS = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict"] as const;
+export const NOTIFICATION_KINDS = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict", "schedule.missed"] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 /** Labels of the settings switches, in the order the server lists the kinds (TB-046). */
@@ -13,6 +13,7 @@ export const KIND_LABELS: Record<NotificationKind, string> = {
   "ai.review": "AI job ready for review",
   "ai.failed": "AI job failed",
   "share.conflict": "Shared folder conflict",
+  "schedule.missed": "Scheduled run missed",
 };
 
 export interface NotificationItem {

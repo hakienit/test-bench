@@ -12,7 +12,7 @@ const JOB = "ai/jobs/" + UUID;
 const PROJECT = "projects/" + UUID;
 const OVERVIEW = "overview?project=" + UUID;
 const ELIGIBLE: NoticeKind[] = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "schedule.missed"];
-const ALL: NoticeKind[] = [...ELIGIBLE, "share.conflict"];
+const ALL: NoticeKind[] = [...ELIGIBLE, "share.conflict", "quarantine.expiring"];
 const idle = { desktop: true, focused: false, stopping: false, lastId: 0 };
 const created = (kind: NoticeKind, link: string | null = RUN, id = 1) => ({ id, kind, link });
 const message = (extra: Record<string, unknown> = {}) => ({ type: "notifications", unread: 3, desktop: true, created: { id: 5, kind: "run.failed", link: RUN }, ...extra });
@@ -27,9 +27,16 @@ test("AC1: with the switch on and no window focused, each eligible kind is shown
   }
 });
 
-test("AC2: a kind with no OS text (share.conflict) is never shown, and has no entry in the table", () => {
+test("AC2: a kind with no OS text (share.conflict, TB-083b quarantine.expiring) is never shown, and has no entry in the table", () => {
   assert.equal(OS_TEXT["share.conflict"], undefined);
   assert.equal(shouldShow(idle, created("share.conflict", PROJECT + "?tab=share")), false);
+  assert.equal(OS_TEXT["quarantine.expiring"], undefined);
+  assert.equal(LINK.test(PROJECT + "?tab=integrations"), false, "no link shape either: the kind is in-app only");
+  const expiring = parseNotifications(message({ unread: 2, created: { id: 6, kind: "quarantine.expiring", link: PROJECT + "?tab=integrations" } }));
+  assert.ok(expiring, "TB-083b AC35: the kind is known, so the message (and the badge count) is not dropped");
+  assert.equal(expiring.unread, 2);
+  assert.equal(expiring.created?.link, null, "a link outside the whitelist becomes null, harmlessly");
+  assert.equal(shouldShow(idle, expiring.created), false, "with the switch on and no focus, still no OS notice");
   assert.deepEqual(Object.keys(OS_TEXT).sort(), [...ELIGIBLE].sort(), "the table holds exactly the eight eligible kinds");
 });
 

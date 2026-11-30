@@ -68,7 +68,8 @@ function PageContent({ location }: { location: Location }) {
     case "evidence":
       return <EvidencePage location={location} />;
     case "projects":
-      return id ? <ProjectPage projectId={id} /> : <ProjectsPage />;
+      // The tab is part of the key so a link that changes only `?tab=` opens that tab on an already open project.
+      return id ? <ProjectPage key={location.query.get("tab") ?? ""} projectId={id} /> : <ProjectsPage />;
     case "settings":
       return <SettingsPage />;
     case "help":

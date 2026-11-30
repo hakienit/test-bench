@@ -16,6 +16,7 @@ export interface Quarantine {
   reason: string;
   owner: string;
   expiresAt: string;
+  /** When the entry was last set (a renewal sets it again), so `expiresAt - createdAt` is the length it was set for. */
   createdAt: string;
 }
 
@@ -28,7 +29,7 @@ export function setQuarantine(db: Db, projectId: string, input: Record<string, u
   const now = new Date();
   const expiresAt = new Date(now.getTime() + days * 86_400_000).toISOString();
   db.prepare(
-    "INSERT INTO quarantine (project_id, case_key, reason, owner, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id, case_key) DO UPDATE SET reason = excluded.reason, owner = excluded.owner, expires_at = excluded.expires_at",
+    "INSERT INTO quarantine (project_id, case_key, reason, owner, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id, case_key) DO UPDATE SET reason = excluded.reason, owner = excluded.owner, expires_at = excluded.expires_at, created_at = excluded.created_at",
   ).run(projectId, caseKey, multilineText(input.reason, "reason", 500), text(input.owner, "owner", 80), expiresAt, now.toISOString());
   audit(db, "quarantine.set", projectId, { caseKey, days });
   return listQuarantine(db, projectId).find((item) => item.caseKey === caseKey)!;

@@ -6,6 +6,7 @@ import {
   localZone,
   type MissedReason,
   claimOccurrence,
+  notifyQuarantineExpiring,
   notifyScheduleMissed,
   pendingOccurrences,
   scheduleConfirmation,
@@ -26,6 +27,7 @@ const REFUSALS: Record<string, MissedReason> = {
  * Scheduled runs (TB-078, ADR 0065), local servers only: each check queues the on-time occurrences through
  * `RunManager.enqueue` (every ADR 0034 check stays) and records late ones missed. A check is synchronous and never
  * throws; one bad suite never stops the others. The (suite, local date) row keeps a date from starting twice.
+ * The same tick has a second duty (TB-083b): the notice for a quarantine entry that ends within 3 days.
  */
 export class Scheduler {
   private readonly db: Db;
@@ -46,9 +48,12 @@ export class Scheduler {
     // Nobody is present: the start and its audit rows are the system's, whatever context the call came from.
     withActor({ kind: "system", id: null, name: "" }, () => {
       const now = this.clock.now?.() ?? new Date();
+      // TB-083b: first, so a failed schedule read cannot skip it; it swallows its own failure.
+      const zone = this.clock.timeZone ?? localZone();
+      notifyQuarantineExpiring(this.db, now, zone);
       let due: ReturnType<typeof pendingOccurrences>;
       try {
-        due = pendingOccurrences(this.db, now, this.clock.timeZone ?? localZone());
+        due = pendingOccurrences(this.db, now, zone);
       } catch {
         process.stderr.write("scheduler: check-failed\n");
         return;

@@ -1,7 +1,7 @@
 // OS notifications and the unread badge (TB-047, ADR 0024): the policy, kept pure so it is tested without Electron.
 // The server's message is untrusted input: five fields are read, the text is fixed here, and the link must match LINK.
 
-export type NoticeKind = "run.passed" | "run.failed" | "run.error" | "repository.cloned" | "repository.failed" | "ai.review" | "ai.failed" | "share.conflict" | "schedule.missed";
+export type NoticeKind = "run.passed" | "run.failed" | "run.error" | "repository.cloned" | "repository.failed" | "ai.review" | "ai.failed" | "share.conflict" | "schedule.missed" | "quarantine.expiring";
 
 export interface NoticesMessage {
   unread: number;
@@ -9,12 +9,12 @@ export interface NoticesMessage {
   created: { id: number; kind: NoticeKind; link: string | null } | null;
 }
 
-const KINDS = new Set<string>(["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict", "schedule.missed"]);
+const KINDS = new Set<string>(["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict", "schedule.missed", "quarantine.expiring"]);
 
 /** The only targets a click may open, as `<origin>/#/<link>`: a run, an AI job, a project with a known tab, or a project's Overview. */
 export const LINK = /^(runs\/RUN-[0-9TZ]+-[A-F0-9]{8}|ai\/jobs\/[0-9a-f-]{36}|projects\/[0-9a-f-]{36}(\?tab=(repositories|share))?|overview\?project=[0-9a-f-]{36})$/;
 
-/** No names, paths, errors or AI text: the lock screen and a shared screen show these (criterion 20). share.conflict stays in-app. */
+/** No names, paths, errors or AI text: the lock screen and a shared screen show these (criterion 20). share.conflict and quarantine.expiring stay in-app. */
 export const OS_TEXT: Partial<Record<NoticeKind, { title: string; body: string }>> = {
   "run.passed": { title: "Run finished", body: "A run has finished." },
   "run.failed": { title: "Run failed", body: "A run has failed." },

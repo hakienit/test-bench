@@ -1,13 +1,14 @@
 import type { Db } from "./db.ts";
 import { getMeta, setMeta, transaction } from "./db.ts";
 import { NotFoundError } from "./projects.ts";
+import { localDate } from "./schedules.ts";
 import { InputError } from "./validate.ts";
 
 // Notifications (TB-046, ADR 0023): one row per end of a run, clone or update, AI job or shared-folder sync, written by core
 // in local mode only. Text is built from names and validated codes, never from addresses, paths or output. Nothing here
 // may break the end write it follows: every notify function swallows its own failure.
 
-export const NOTIFICATION_KINDS = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict", "schedule.missed"] as const;
+export const NOTIFICATION_KINDS = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict", "schedule.missed", "quarantine.expiring"] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 // Named NotificationItem, not Notification: the DOM and Electron globals carry that name.
@@ -79,6 +80,8 @@ const linkFor = (kind: NotificationKind, projectId: string, objectId: string): s
   if (kind.startsWith("ai.")) return "ai/jobs/" + objectId;
   // TB-078b: the project Overview; the object is a suite, which may be gone while the project is not.
   if (kind === "schedule.missed") return "overview?project=" + projectId;
+  // TB-083b: the quarantine table lives on the Integrations tab.
+  if (kind === "quarantine.expiring") return "projects/" + projectId + "?tab=integrations";
   return "projects/" + projectId + (kind === "share.conflict" ? "?tab=share" : "?tab=repositories");
 };
 
@@ -167,6 +170,37 @@ export function notifyScheduleMissed(db: Db, suiteId: string, count: number, at:
     if (!suite) return;
     store(db, options, "schedule.missed", suite.project_id, "suite", suiteId, "schedule:" + suiteId + ":" + at.toISOString(),
       suite.name + (count === 1 ? ": 1 scheduled run missed" : ": " + count + " scheduled runs missed"));
+  });
+}
+
+const QUARANTINE_WARN_MS = 3 * 86_400_000;
+
+/**
+ * TB-083b: one notice per quarantine entry and expiry inside 3 days: not expired yet, expiring within 3 days, set for more
+ * than 3 days (a short entry is already known to be short), and no notice with its key yet. Stateless: read at each check;
+ * the unique key makes a repeat a no-op. Local, enabled handle only; never throws.
+ * shortcut: the dedupe is the notice row, which `store`'s 200-row cap can delete. With a full table, an entry whose window
+ * opened before the oldest surviving row is taken as noticed and pruned, and skipped (else it would come back unread at every
+ * check and push the next one out). Cost: when the table is full of newer notices as this version first starts, or the kind
+ * is unmuted, that entry gets no notice. Upgrade to a nullable `quarantine.noticed_for` column (new migration) if that matters.
+ */
+export function notifyQuarantineExpiring(db: Db, now: Date, timeZone: string): void {
+  attempt(db, (options) => {
+    const rows = db
+      .prepare(
+        `SELECT project_id, case_key, expires_at, created_at FROM quarantine q WHERE expires_at > ? AND expires_at <= ?
+         AND NOT EXISTS (SELECT 1 FROM notifications WHERE event_key = 'quarantine:' || q.project_id || ':' || q.case_key || ':' || q.expires_at)`,
+      )
+      .all(now.toISOString(), new Date(now.getTime() + QUARANTINE_WARN_MS).toISOString()) as Array<{ project_id: string; case_key: string; expires_at: string; created_at: string }>;
+    if (!rows.length) return;
+    const table = db.prepare("SELECT count(*) AS n, min(created_at) AS oldest FROM notifications").get() as { n: number; oldest: string | null };
+    const full = table.n >= KEEP && table.oldest !== null ? Date.parse(table.oldest) : null;
+    for (const row of rows) {
+      if (Date.parse(row.expires_at) - Date.parse(row.created_at) <= QUARANTINE_WARN_MS) continue;
+      if (full !== null && Math.max(Date.parse(row.created_at), Date.parse(row.expires_at) - QUARANTINE_WARN_MS) < full) continue;
+      const day = localDate(new Date(row.expires_at), timeZone);
+      store(db, options, "quarantine.expiring", row.project_id, "quarantine", row.case_key, "quarantine:" + row.project_id + ":" + row.case_key + ":" + row.expires_at, row.case_key + ": quarantine ends on " + day);
+    }
   });
 }
 

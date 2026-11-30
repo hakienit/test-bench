@@ -163,7 +163,7 @@ test("AC28: Enter or Space opens the panel, Tab stays inside it, Escape closes i
 
   await panel.getByRole("button", { name: "Notification settings" }).click();
   const settings = page.getByRole("dialog", { name: "Notification settings" });
-  await expect(settings.getByRole("switch")).toHaveCount(9);
+  await expect(settings.getByRole("switch")).toHaveCount(10);
   await axe(page);
   await settings.getByRole("button", { name: "Back" }).click();
   await expect(page.getByRole("dialog", { name: "Notifications" })).toBeVisible();
@@ -179,7 +179,7 @@ test("AC31: a kind switched off stays off after a reload and stops its notificat
     const panel = await open(page);
     await panel.getByRole("button", { name: "Notification settings" }).click();
     const settings = page.getByRole("dialog", { name: "Notification settings" });
-    const labels = ["Run passed", "Run failed", "Run stopped with an error", "Repository cloned", "Repository clone or update failed", "AI job ready for review", "AI job failed", "Shared folder conflict", "Scheduled run missed"];
+    const labels = ["Run passed", "Run failed", "Run stopped with an error", "Repository cloned", "Repository clone or update failed", "AI job ready for review", "AI job failed", "Shared folder conflict", "Scheduled run missed", "Quarantine expiring"];
     for (const label of labels) await expect(settings.getByRole("switch", { name: label })).toBeChecked();
     const failedSwitch = settings.getByRole("switch", { name: "Run failed" });
     await settings.locator("label", { has: page.getByRole("switch", { name: "Run failed" }) }).click();

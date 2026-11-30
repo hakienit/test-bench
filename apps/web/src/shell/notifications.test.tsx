@@ -19,7 +19,7 @@ const item = (id: number, over: Partial<NotificationItem> = {}): NotificationIte
   ...over,
 });
 
-const KINDS: NotificationKind[] = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict", "schedule.missed"];
+const KINDS: NotificationKind[] = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict", "schedule.missed", "quarantine.expiring"];
 
 /** `list` answers each poll; `put` answers a settings save. */
 function stub(options: { list?: () => Response | Promise<Response>; put?: (body: unknown) => Response; desktop?: { available: boolean; on: boolean } | null } = {}) {
@@ -229,14 +229,14 @@ describe("panel states", () => {
 });
 
 describe("settings view", () => {
-  it("lists the nine kinds, all on; a save sends that one kind", async () => {
+  it("lists the ten kinds, all on; a save sends that one kind", async () => {
     const saved: unknown[] = [];
     stub({ put: (body) => (saved.push(body), reply(200, {})) });
     render(<NotificationBell />);
     await open();
     await userEvent.click(await screen.findByRole("button", { name: "Notification settings" }));
     const switches = await screen.findAllByRole("switch");
-    expect(switches).toHaveLength(9);
+    expect(switches).toHaveLength(10);
     expect(switches.every((entry) => (entry as HTMLInputElement).checked)).toBe(true);
     await userEvent.click(screen.getByRole("switch", { name: "Run failed" }));
     await waitFor(() => expect(saved).toEqual([{ kinds: { "run.failed": false } }]));
@@ -269,10 +269,10 @@ describe("settings view", () => {
     expect(screen.queryByText(/operating system/)).toBeNull();
   });
 
-  it("shows the 9 kind switches and no desktop switch when the answer has no desktop key", async () => {
+  it("shows the 10 kind switches and no desktop switch when the answer has no desktop key", async () => {
     stub({ desktop: null });
     await openSettings();
-    expect(await screen.findAllByRole("switch")).toHaveLength(9);
+    expect(await screen.findAllByRole("switch")).toHaveLength(10);
     expect(screen.queryByRole("switch", { name: "Desktop notifications" })).toBeNull();
   });
 

@@ -55,7 +55,7 @@ const OWN_PASSWORD = "the user's own password";
 const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
 // A URL, not a path: `--import` reads `D:\...` as a URL scheme on Windows.
 const HOOK = new URL("./workspace-resolve.mjs", import.meta.url).href;
-const KINDS = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict", "schedule.missed"];
+const KINDS = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict", "schedule.missed", "quarantine.expiring"];
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 interface Reply {
   status: number;
@@ -579,7 +579,7 @@ test("AC27: a notification whose run, repository or job is gone lists with link 
   assert.deepEqual(listNotifications(db), { items: [], unread: 0 });
 });
 
-test("AC31, AC32: the settings list all 9 kinds on; a kind switched off stays off; an unknown kind is 400 unknown-kind and stores nothing", async () => {
+test("AC31, AC32: the settings list all 10 kinds on; a kind switched off stays off; an unknown kind is 400 unknown-kind and stores nothing", async () => {
   const server = await start("settings-" + counter++, false);
   try {
     const initial = await server.call("GET", "/notifications/settings");

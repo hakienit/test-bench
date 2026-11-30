@@ -68,7 +68,7 @@ export const HELP_TEXTS = {
   "integrations.tracker": "Connects this project to GitLab or Jira so a failed case can open an issue in one step.",
   "integrations.ci": "Lets a CI pipeline send test results into this project, so they show in Run history next to runs started here.",
   "history.environment": "Shows only the runs made on one environment. A run compares with the previous run on the same environment, so Staging and Production results are never mixed.",
-  "integrations.quarantine": "Cases set aside while a known problem is fixed. Each has a reason, an owner and an end date. Release a case to count it normally again.",
+  "integrations.quarantine": "Cases set aside while a known problem is fixed, with a reason, an owner and an end date. Release one to count it again. In the desktop app and a local install, the bell warns three days before an entry set for more than three days ends.",
   "integrations.gate": "The rules that decide whether a finished run passes the release gate. Each save is a new version; older versions stay listed, and every run is checked against the newest.",
   "integrations.gate.maxFailed": "How many failures that are not quarantined the gate accepts. 0 means any such failure fails the gate.",
   "integrations.gate.minPassRate": "The lowest share of counted cases that must pass, from 0 to 100. Leave it empty to skip this check.",

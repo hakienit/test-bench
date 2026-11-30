@@ -322,7 +322,7 @@ test("AC29, AC30: the settings say desktop.available true under the shell (an IP
     const reply = await call(shell, "GET", "/notifications/settings");
     assert.equal(reply.status, 200);
     assert.deepEqual(reply.json.desktop, { available: true, on: true });
-    assert.deepEqual(Object.keys(reply.json.kinds).length, 9);
+    assert.deepEqual(Object.keys(reply.json.kinds).length, 10);
   } finally {
     await stop(shell);
   }

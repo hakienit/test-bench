@@ -222,7 +222,7 @@ changes.
 
 Migration 31 (TB-046, [ADR 0023](adr/0023-notifications-are-rows-written-by-core-at-each-end-in-local-mode.md))
 creates `notifications`, written in local mode only: one row per end of a run, a clone or update, an AI job, a
-shared-folder sync or the nights one scheduler check missed (TB-078b), with its kind, project (deleted with it), object type and id, the text, `created_at` and
+shared-folder sync, the nights one scheduler check missed (TB-078b) or a quarantine entry near its end (TB-083b), with its kind, project (deleted with it), object type and id, the text, `created_at` and
 `read_at`, and no recipient (the computer is the user). A unique `event_key` makes a repeated end a no-op (a run
 merged from CI shards keys each notice by its upload count, see "Notifications (local mode)"), and
 `AUTOINCREMENT` ids never come back after a delete. Right after each insert, rows older than 30 days are deleted and
@@ -355,7 +355,9 @@ more than one target, the scope. `GET` and `PUT suites/:id/schedule` read and sa
 - Timer. `main.ts` creates a `Scheduler` (`apps/server/src/scheduler.ts`) only without `--public-origin` and starts it
   in the `listen` callback: one check at once, then one every 30 s on an `unref`'d timer. Shutdown stops it before the
   runs stop, for good. Hosted instances, the CLI and the MCP server have no scheduler. A check is synchronous, never
-  throws, and runs as the actor `system`. Time comes from `Intl.DateTimeFormat` with the system time zone read at each
+  throws, and runs as the actor `system`. Before any schedule work, each check calls `notifyQuarantineExpiring`
+  (TB-083b, see "Notifications (local mode)"); it comes first so a failed schedule read, which ends the check early,
+  cannot skip it, and it swallows its own failure. Time comes from `Intl.DateTimeFormat` with the system time zone read at each
   check, never from `TZ`.
 - Due dates. A date's due instant is the first instant whose local wall time on that date is at or after the set
   time: exactly that time on a normal day, the first of a repeated hour, the end of a skipped hour. Per enabled
@@ -881,7 +883,7 @@ it found (`share.conflict`). A run's `event_key` is `run:<id>`, except for a run
 its key is `run:<id>:<uploads>`, the upload count after the upload that ended it. The first upload always notifies;
 a later shard's merge notifies only when it changes the run's status, so fail, pass, fail gives three
 notices, an upload that leaves the status as it was gives none, and a refused upload gives none. The two restart recoveries in the server (running runs, active AI jobs) notify their
-rows too. The ninth and last kind, `schedule.missed` (TB-078b), is written by `notifyScheduleMissed` after each
+rows too. The ninth kind, `schedule.missed` (TB-078b), is written by `notifyScheduleMissed` after each
 scheduler check, once per suite, for the nights that check recorded as missed for any reason (not only
 `app-not-running`; a date another check already claimed is not counted): "<suite>: 1 scheduled run missed" or
 "<suite>: N scheduled runs missed". Its `event_key` is `schedule:<suiteId>:<instant of the check>`, so a repeated call
@@ -889,7 +891,20 @@ is a no-op, and the next check finds no pending date and writes nothing. Its obj
 `overview?project=<projectId>` (the project's Overview), and the link stays valid after the suite is deleted, because
 the row lives and dies with its project. The call follows the occurrence's settle and swallows its own failure, so a
 notice never changes a recorded night; a muted kind stores nothing, and the occurrence rows stay. A scheduled run's own
-end keeps its `run.*` notice as for any run. Text is built once from names and codes; a code appears only when it matches `^[a-z0-9-]{1,40}$`, and the
+end keeps its `run.*` notice as for any run. The tenth and last kind, `quarantine.expiring` (TB-083b), is written by
+`notifyQuarantineExpiring` at the start of each scheduler check (every 30 s and once at start), so it is local mode only
+like the scheduler. It is stateless: each check reads the `quarantine` table and writes one notice for each entry that is
+not expired yet, expires within 3 days (inclusive), was set for more than 3 days (`expires_at` minus `created_at`; a short
+entry is already known to be short), and has no notice with its key yet. Nothing is written at the expiry itself. The text
+is `<caseKey>: quarantine ends on <YYYY-MM-DD>`, the date in the server's local zone, with no owner and no reason; the
+object is the case key, the link is `projects/<id>?tab=integrations`, and the `event_key` is
+`quarantine:<projectId>:<caseKey>:<expiresAt>`, so a repeat is a no-op and a renewal, which sets a new `expires_at`,
+can notify again. `setQuarantine` sets `created_at` each time the entry is set, so it means "last set", not "first
+set". A muted kind stores nothing. Because the dedupe relies on a stored row that the 200-row cap can prune, a full
+table makes the check skip an entry whose notice window opened before the oldest surviving notification (its notice was
+already written and pruned), so the notice does not come back and a pruned notice never loops. Residual cost: when the
+table is full of newer notices at the first start of this version, or when the kind is unmuted, such an entry gets no
+notice (a nullable column in a new migration would remove it; not done). Text is built once from names and codes; a code appears only when it matches `^[a-z0-9-]{1,40}$`, and the
 text is cut to 300 characters. Links are computed when listed and null once the run, job or repository is gone. Only
 a database handle the server enabled writes anything, and `main.ts` enables it only without `--public-origin`: tests,
 the CLI, the MCP server and hosted instances write no row. Every write sits in a try/catch that swallows, so a failed
@@ -897,10 +912,14 @@ notice never changes the status write around it.
 
 The web polls `GET notifications` every 5 s while the tab is visible (as the header summary does); a failed poll keeps
 the last count. The bell's name carries the unread count ("Notifications, N unread"; the badge shows "99+" above 99).
-The drawer lists the newest 50 with "Mark read" and "Mark all read", and a settings view with one switch per kind (nine;
-the web list ends with "Scheduled run missed") (`PUT notifications/settings`, partial; 400 `unknown-kind` or `invalid` stores nothing). An always-mounted
+The drawer lists the newest 50 with "Mark read" and "Mark all read", and a settings view with one switch per kind (ten;
+the web list ends with "Quarantine expiring") (`PUT notifications/settings`, partial; 400 `unknown-kind` or `invalid` stores nothing). An always-mounted
 `role="status"` region announces items newer than the highest id seen (`New notification: <text>` or `N new
-notifications`); the first list only sets that id. Hosted instances show no bell, and every notification route
+notifications`); the first list only sets that id. A `quarantine.expiring` link opens the project's Integrations tab:
+`ProjectPage` is keyed by the project id and the `?tab=` value (`apps/web/src/app.tsx`), so a link that changes only the
+tab opens it on an already open project. In the quarantine table there, the Until cell shows the end date and, from the
+browser's local clock, a word beside it: "Expired" (date struck through), "Expires today", "Expires in 1 day" or "Expires
+in N days" when the end is within 3 days, counted on the local calendar; nothing when it is further away. Hosted instances show no bell, and every notification route
 answers 404 there.
 
 ### OS notifications (desktop app)
@@ -929,7 +948,8 @@ route and no migration.
   (the last shape, a project's Overview, is TB-078b's; it takes no other parameter), else it
   becomes null and no notice shows (the count still sets the badge). An event shows when the switch is on, no Test Bench window (launcher, dashboard,
   Updates or a trace) is focused, the app is not quitting or installing an update, its id is above the highest id handled, its kind
-  has OS text (`share.conflict` stays in-app) and its link is valid. Title and body are fixed per kind ("Run failed",
+  has OS text (`share.conflict` and `quarantine.expiring` stay in-app: the kind is in the shell's kind set, so the message
+  and the badge count are kept, but the kind has no OS text, and its link shape is not in the whitelist above) and its link is valid. Title and body are fixed per kind ("Run failed",
   "A run has failed."; `schedule.missed`: "Scheduled run missed" / "A scheduled run did not start."): no run label, suite
   or project name, count, path, error or AI text reaches the OS. Notices set no urgency, so the
   OS's Do Not Disturb and Focus hold them back; where `Notification.isSupported()` is false (Linux without a

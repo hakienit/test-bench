@@ -680,10 +680,11 @@ test("AC34, AC35 (route): the missed night and the stale suite come in schedule.
   assert.deepEqual(uploaded.json.schedule.items.map((item: Json) => item.kind), ["missed"]);
 });
 
-test("AC28, AC29 (settings): the settings answer lists schedule.missed last and on, a PUT switches it off and on again, and nothing else moves", async () => {
+test("AC28, AC29 (settings): the settings answer lists schedule.missed second to last (TB-083b: quarantine.expiring is last) and on, a PUT switches it off and on again, and nothing else moves", async () => {
   const initial = await local.call("GET", "/notifications/settings");
   assert.equal(initial.status, 200);
-  assert.equal(Object.keys(initial.json.kinds).at(-1), "schedule.missed");
+  assert.equal(Object.keys(initial.json.kinds).at(-2), "schedule.missed");
+  assert.equal(Object.keys(initial.json.kinds).at(-1), "quarantine.expiring");
   assert.equal(initial.json.kinds["schedule.missed"], true);
   const off = await local.call("PUT", "/notifications/settings", { kinds: { "schedule.missed": false } });
   assert.deepEqual(off.json.kinds, { ...initial.json.kinds, "schedule.missed": false });

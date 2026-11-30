@@ -9,6 +9,19 @@ import { budgetLines } from "./run-gate";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
 
+const DAY = 86_400_000;
+
+/** Words for the Until cell (TB-083b): none when the end is more than 3 days away; days counted on the local calendar. */
+export function expiryText(expiresAt: string, now: Date): string | null {
+  const end = new Date(expiresAt);
+  if (end.getTime() <= now.getTime()) return "Expired";
+  if (end.getTime() - now.getTime() > 3 * DAY) return null;
+  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((midnight(end) - midnight(now)) / DAY); // rounded: a DST day is not 24 h
+  if (days > 3) return null; // a 23 h spring-forward day can put the 3rd calendar day past the 72 h window
+  return days === 0 ? "Expires today" : days === 1 ? "Expires in 1 day" : "Expires in " + days + " days";
+}
+
 export function Integrations({ projectId }: { projectId: string }) {
   const { hosted } = useMe();
   const tracker = useResource(() => testApi.tracker(projectId), projectId + "-tracker");
@@ -155,12 +168,18 @@ export function Integrations({ projectId }: { projectId: string }) {
               </Column>
             </TableHeader>
             <TableBody items={(quarantine.data ?? []).map((item) => ({ ...item, id: item.caseKey }))}>
-              {(item) => (
+              {(item) => {
+                const now = new Date();
+                const words = expiryText(item.expiresAt, now);
+                return (
                 <Row id={item.caseKey}>
                   <Cell className="font-mono font-semibold">{item.caseKey}</Cell>
                   <Cell>{item.reason}</Cell>
                   <Cell>{item.owner}</Cell>
-                  <Cell className={new Date(item.expiresAt) < new Date() ? "text-fg-muted line-through" : "text-fg-muted"}>{formatTime(item.expiresAt)}</Cell>
+                  <Cell className="text-fg-muted">
+                    <span className={Date.parse(item.expiresAt) <= now.getTime() ? "line-through" : undefined}>{formatTime(item.expiresAt)}</span>
+                    {words && <span className="ml-2 font-medium text-fg">{words}</span>}
+                  </Cell>
                   <Cell className="text-right">
                     <Button
                       variant="ghost"
@@ -172,7 +191,8 @@ export function Integrations({ projectId }: { projectId: string }) {
                     </Button>
                   </Cell>
                 </Row>
-              )}
+                );
+              }}
             </TableBody>
           </Table>
         </LoadState>

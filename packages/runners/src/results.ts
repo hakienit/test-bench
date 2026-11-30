@@ -35,6 +35,8 @@ export interface Attempt {
   /** The number (1-500) of the first numbered step that failed in this attempt (TB-059b); left out when there is none. */
   failedStep?: number;
   attachments: Array<{ name: string; contentType: string; path: string }>;
+  /** Snapshot files of failed screenshot comparisons (TB-059c): `-expected.png` names, paths relative to the run's working folder; left out when none. */
+  baselines?: Array<{ name: string; path: string }>;
 }
 
 export interface ProgressEvent {
@@ -139,6 +141,16 @@ function attachment(raw: unknown): Attempt["attachments"] {
   return [{ name, contentType, path }];
 }
 
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** A reporter's baseline kept only with an `-expected.png` name and a bounded relative `.png` path; the server checks the path again (`..` too). */
+function baseline(raw: unknown): NonNullable<Attempt["baselines"]> {
+  const { name, path } = (raw ?? {}) as Record<string, unknown>;
+  if (typeof name !== "string" || !name || name.length > 200 || CONTROL.test(name) || !name.toLowerCase().endsWith("-expected.png")) return [];
+  if (typeof path !== "string" || !path || path.length > 500 || CONTROL.test(path) || /^(?:[/\\]|[A-Za-z]:)/.test(path) || !path.toLowerCase().endsWith(".png")) return [];
+  return [{ name, path }];
+}
+
 function attempts(value: unknown): Attempt[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value.slice(0, 20).flatMap((raw): Attempt[] => {
@@ -158,6 +170,8 @@ function attempts(value: unknown): Attempt[] | undefined {
     if (error.trim() && error.length <= MAX_ERROR) attempt.error = error;
     const failed = item.failedStep;
     if (typeof failed === "number" && Number.isInteger(failed) && failed >= 1 && failed <= 500) attempt.failedStep = failed;
+    const snapshots = Array.isArray(item.baselines) ? item.baselines.slice(0, 20).flatMap(baseline) : [];
+    if (snapshots.length) attempt.baselines = snapshots;
     return [attempt];
   });
 }

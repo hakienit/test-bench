@@ -1,6 +1,6 @@
 # 0042: Accepting a baseline writes the actual image into the local working folder and downloads a zip on hosted
 
-Status: accepted
+Status: superseded by 0064
 Ticket: TB-059
 
 ## Context

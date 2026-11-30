@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { audit } from "./audit.ts";
 import { type AutomationLink, CASE_KEY, caseFields, caseInBaseline, caseInCycle, deleteCaseRow, getCase, linkRequirements, requirementFields, type TestCase } from "./cases.ts";
 import { type Db, getMeta, setMeta, transaction } from "./db.ts";
+import { notifyShare } from "./notifications.ts";
 import { createProject, getProject, NotFoundError, type Project } from "./projects.ts";
 import { deleteRequirementRow } from "./proposals.ts";
 import { InputError, text } from "./validate.ts";
@@ -891,10 +892,13 @@ async function syncFolder(db: Db, projectId: string, folder: string, result: Syn
   await each([...incoming].sort(), caseFile, syncId);
 }
 
+const conflictsOf = (db: Db, projectId: string): number =>
+  (db.prepare("SELECT count(*) AS n FROM share_state WHERE project_id = ? AND state = 'conflict'").get(projectId) as { n: number }).n;
+
 function finish(db: Db, projectId: string, result: SyncResult): SyncResult {
   result.ok = !result.error;
   result.at = now();
-  result.conflicts = (db.prepare("SELECT count(*) AS n FROM share_state WHERE project_id = ? AND state = 'conflict'").get(projectId) as { n: number }).n;
+  result.conflicts = conflictsOf(db, projectId);
   db.prepare("UPDATE share_folders SET last_sync = ? WHERE project_id = ?").run(JSON.stringify(result), projectId);
   return result;
 }
@@ -907,6 +911,7 @@ export async function syncProject(db: Db, projectId: string, options: { link?: b
   const folder = folderOf(db, projectId);
   if (!folder) throw new InputError("path", "share-folder-not-set");
   const result = emptyResult();
+  const before = conflictsOf(db, projectId);
   if (!getTesterName(db)) {
     finish(db, projectId, { ...result, error: "tester-name-required" });
     throw new InputError("tester", "tester-name-required");
@@ -923,7 +928,9 @@ export async function syncProject(db: Db, projectId: string, options: { link?: b
       else throw error;
     }
   if (!result.error) delete result.error;
-  return finish(db, projectId, result);
+  const ended = finish(db, projectId, result);
+  if (ended.conflicts > before) notifyShare(db, projectId, ended.conflicts, ended.at);
+  return ended;
 }
 
 /** The projects with a folder, for the sync at start. */

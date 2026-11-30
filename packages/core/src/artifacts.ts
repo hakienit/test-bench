@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
-import { audit } from "./audit.ts";
+import { audit, currentActor } from "./audit.ts";
 import { getProject, NotFoundError } from "./projects.ts";
 import { CASE_KEY } from "./cases.ts";
 import { InputError } from "./validate.ts";
@@ -58,6 +59,10 @@ export interface Artifact {
   createdBy: string | null;
   /** Lower-case hex of the stored bytes, taken when the row was registered (ADR 0063); null: not recorded. */
   sha256: string | null;
+  /** Visual-diff rows: the baseline's repository path ("/" separators, ADR 0064); null: not recorded. */
+  baselinePath: string | null;
+  /** Actual rows accepted as the new baseline: when and by whom (the actor's name, "" for an unnamed local tester). */
+  baselineAccepted: { at: string; by: string } | null;
 }
 
 export type RunArtifact = Artifact & { resultStatus: "passed" | "flaky" | "failed" | "skipped" | null };
@@ -102,6 +107,8 @@ export interface NewArtifact {
   createdBy?: string | null;
   /** 64 lower-case hex characters, or null/absent when not recorded. */
   sha256?: string | null;
+  /** Must pass `checkBaselinePath`, or null/absent when not recorded. */
+  baselinePath?: string | null;
 }
 
 const IMAGES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -140,6 +147,38 @@ export function cleanName(name: string): string {
   const segment = (name.split(/[/\\]/).pop() ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
   const cut = [...segment].slice(0, 120).join("").trim();
   return cut && cut !== "." && cut !== ".." ? cut : "file";
+}
+
+/** Invisible code points (format characters and the other default-ignorables) that could disguise a path, and lone surrogates. */
+const INVISIBLE = /[\p{Cf}\p{Cs}͏ᅟᅠ឴឵᠋-᠏ㅤﾠ]/u;
+/** Windows device names, reserved with any extension (`con.png`, `COM¹.x`). */
+const DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i;
+
+/**
+ * A baseline's repository path that is safe as a zip entry to unpack at a repository root on any system (ADR 0064):
+ * 1-255 UTF-8 bytes, well-formed and NFC, relative, normalized, "/" separators, no control or invisible character, none
+ * of `<>:"|?*\`, no empty, `.`, `..`, `.git` or 8.3 `git~N` segment, no Windows device name, no segment ending in a dot
+ * or a space, a folder ending `-snapshots` and a `.png` file. The rules of the server's `zipName` are a subset, repeated
+ * here because core cannot import it. Paths compare case-sensitively elsewhere (the artifacts_baseline index), so two
+ * case variants of one file are two baselines: a known limit on case-insensitive file systems.
+ */
+export function checkBaselinePath(path: unknown): path is string {
+  if (typeof path !== "string" || !path || Buffer.byteLength(path) > 255 || path.normalize("NFC") !== path) return false;
+  if (/[\u0000-\u001f\u007f-\u009f\\<>:"|?*]/.test(path) || INVISIBLE.test(path)) return false;
+  if (path.startsWith("/") || posix.normalize(path) !== path) return false;
+  const segments = path.split("/");
+  return (
+    segments.every(
+      (segment) =>
+        segment &&
+        !/[. ]$/.test(segment) &&
+        segment.toLowerCase() !== ".git" &&
+        !/^git~\d+$/i.test(segment) &&
+        !DEVICE.test(segment.split(".")[0]!.trimEnd()),
+    ) &&
+    segments.slice(0, -1).some((segment) => segment.endsWith("-snapshots")) &&
+    /\.png$/i.test(segments.at(-1)!)
+  );
 }
 
 const starts = (head: Buffer, bytes: number[], at = 0) => head.length >= at + bytes.length && bytes.every((byte, index) => head[at + index] === byte);
@@ -194,6 +233,8 @@ const toArtifact = (row: Row): Artifact => ({
   createdAt: row.created_at as string,
   createdBy: row.created_by as string | null,
   sha256: (row.sha256 ?? null) as string | null,
+  baselinePath: (row.baseline_path ?? null) as string | null,
+  baselineAccepted: row.accepted_at ? { at: row.accepted_at as string, by: (row.accepted_by ?? "") as string } : null,
 });
 
 /** A result's status as the run page shows it: a passed result with retries is flaky. */
@@ -211,6 +252,7 @@ export function addArtifact(db: Db, input: NewArtifact): Artifact {
   return transaction(db, () => {
     const row = { ...input, id: input.id ?? randomUUID(), createdAt: new Date().toISOString() };
     if (input.sha256 != null && !(typeof input.sha256 === "string" && /^[0-9a-f]{64}$/.test(input.sha256))) throw new InputError("sha256", "invalid");
+    if (input.baselinePath != null && !checkBaselinePath(input.baselinePath)) throw new InputError("baselinePath", "invalid");
     if (input.source === "run") {
       if (!input.runId) throw new InputError("run", "required");
       if (!(ARTIFACT_KINDS as readonly string[]).includes(input.kind)) throw new InputError("kind", "kind-invalid");
@@ -245,8 +287,8 @@ export function addArtifact(db: Db, input: NewArtifact): Artifact {
     } else throw new InputError("source", "invalid");
     db.prepare(
       `INSERT INTO artifacts (id, project_id, source, kind, run_id, result_seq, cycle_id, case_id, case_key, case_version, step, test_title, attempt,
-         environment, app_version, test_commit, group_key, variant, name, type, size, path, created_at, created_by, sha256)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         environment, app_version, test_commit, group_key, variant, name, type, size, path, created_at, created_by, sha256, baseline_path)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       row.id,
       row.projectId,
@@ -273,6 +315,7 @@ export function addArtifact(db: Db, input: NewArtifact): Artifact {
       row.createdAt,
       row.createdBy ?? null,
       row.sha256 ?? null,
+      row.baselinePath ?? null,
     );
     return getArtifact(db, row.id);
   });
@@ -343,6 +386,19 @@ const COLUMNS = `a.*, r.status AS result_status, r.flaky AS result_flaky, c.name
 /** Rows of a queued or running run are not evidence yet. */
 const FINISHED = "(a.run_id IS NULL OR u.status NOT IN ('queued', 'running'))";
 const UUID = /^[0-9a-f-]{36}$/;
+/**
+ * An accepted actual image for row `a`'s baseline path in the same project and repository (the runs' suites; a deleted
+ * suite or repository reads null and matches only null), from `a`'s run (`u`) or a later one (ADR 0064).
+ * `b.accepted_at IS NOT NULL` lets it use the partial index artifacts_baseline.
+ */
+const ACCEPTED_SINCE = `SELECT 1 FROM artifacts b JOIN runs bu ON bu.id = b.run_id
+  WHERE b.project_id = a.project_id AND b.baseline_path = a.baseline_path AND b.kind = 'visual-diff' AND b.variant = 'actual'
+    AND b.accepted_at IS NOT NULL AND bu.created_at >= u.created_at
+    AND (SELECT repository_id FROM suites WHERE id = bu.suite_id) IS (SELECT repository_id FROM suites WHERE id = u.suite_id)`;
+/** 1 when another accepted image for artifact `?`'s path with a different hash blocks its acceptance. */
+const BASELINE_CHANGED = `SELECT 1 FROM artifacts a JOIN runs u ON u.id = a.run_id
+  WHERE a.id = ? AND EXISTS (${ACCEPTED_SINCE} AND b.id <> a.id AND b.sha256 IS NOT a.sha256)`;
+const BASELINE_ACTUAL = "a.kind = 'visual-diff' AND a.variant = 'actual' AND a.baseline_path IS NOT NULL";
 
 function listed(db: Db, rows: Row[]): ListedArtifact[] {
   const defects = new Map<string, ListedArtifact["defects"]>();
@@ -405,13 +461,15 @@ function dayStart(value: string, days = 0): string {
 
 /**
  * A project's evidence gallery, newest first. Filters: `kind` (one of ARTIFACT_KINDS), `failed` ("1"), `environment`
- * (the stored name, 1-100 characters), `from` and `to` (`YYYY-MM-DD`, both days included). `environments` are the
- * filter choices, independent of the other filters. NotFoundError("project"); InputError(field, "invalid").
+ * (the stored name, 1-100 characters), `from` and `to` (`YYYY-MM-DD`, both days included), `review` (TB-059c):
+ * "pending" for actual images of failed results with a baseline path, not accepted and not superseded by an accepted
+ * image for the path from the same or a later run, "accepted" for accepted ones. `environments` are the filter choices,
+ * independent of the other filters. NotFoundError("project"); InputError(field, "invalid").
  */
 export function listProjectArtifacts(
   db: Db,
   projectId: string,
-  q: { kind?: string; failed?: string; environment?: string; from?: string; to?: string; limit?: number; offset?: number } = {},
+  q: { kind?: string; failed?: string; environment?: string; from?: string; to?: string; review?: string; limit?: number; offset?: number } = {},
 ): { total: number; items: ListedArtifact[]; environments: string[] } {
   getProject(db, projectId);
   const where = ["a.project_id = ?"];
@@ -428,6 +486,9 @@ export function listProjectArtifacts(
     if (!q.environment || [...q.environment].length > 100) throw new InputError("environment", "invalid");
     (where.push("a.environment = ?"), values.push(q.environment));
   }
+  if (q.review === "pending") where.push(`${BASELINE_ACTUAL} AND a.accepted_at IS NULL AND r.status IS 'failed' AND NOT EXISTS (${ACCEPTED_SINCE})`);
+  else if (q.review === "accepted") where.push(`${BASELINE_ACTUAL} AND a.accepted_at IS NOT NULL`);
+  else if (q.review !== undefined) throw new InputError("review", "invalid");
   const from = q.from === undefined ? undefined : dayStart(q.from);
   const to = q.to === undefined ? undefined : dayStart(q.to, 1);
   if (from !== undefined && to !== undefined && q.to! < q.from!) throw new InputError("range", "invalid");
@@ -474,6 +535,41 @@ export function attachArtifacts(db: Db, defectId: string, ids: unknown): { items
     if (n > LIMITS.defectLinks) throw tooMany;
     if (added.length) audit(db, "defect.attach", defectId, { projectId: defect.project_id as string, key: defect.key as string, added: added.length, artifactIds: added.join(",") });
     return listDefectArtifacts(db, defectId);
+  });
+}
+
+/**
+ * Records run `runId`'s actual images `ids` as accepted new baselines (TB-059c, ADR 0064), in one transaction and body
+ * order. Per id: the row must be that run's visual-diff `actual` row (NotFoundError("artifact")) with a valid baseline
+ * path (InputError("artifactIds", "baseline-path-invalid")); an accepted image of the project for the same path with
+ * another hash, from the same or a later run, refuses it (InputError("artifactIds", "baseline-changed")). The first
+ * accept sets accepted_at and accepted_by (the actor's name) and writes the `artifact.baseline` audit row; a repeat
+ * changes nothing. Any refusal records nothing; results and runs are never touched. The server checks the body, the
+ * result status and the file's hash before. Returns the rows with their paths, in body order.
+ */
+export function acceptBaselines(db: Db, runId: string, ids: string[]): Array<Artifact & { path: string }> {
+  return transaction(db, () => {
+    const find = db.prepare("SELECT * FROM artifacts WHERE id = ? AND run_id = ? AND kind = 'visual-diff' AND variant = 'actual'");
+    const changed = db.prepare(BASELINE_CHANGED);
+    const mark = db.prepare("UPDATE artifacts SET accepted_at = ?, accepted_by = ? WHERE id = ? AND accepted_at IS NULL");
+    const [now, actor] = [new Date().toISOString(), currentActor()];
+    for (const id of ids) {
+      const row = find.get(id, runId) as Row | undefined;
+      if (!row) throw new NotFoundError("artifact");
+      if (!checkBaselinePath(row.baseline_path)) throw new InputError("artifactIds", "baseline-path-invalid");
+      if (changed.get(id)) throw new InputError("artifactIds", "baseline-changed");
+      if (mark.run(now, actor.name, id).changes > 0)
+        audit(db, "artifact.baseline", id, {
+          projectId: row.project_id as string,
+          runId,
+          seq: row.result_seq as number | null,
+          caseKey: row.case_key as string | null,
+          test: row.test_title as string | null,
+          path: row.baseline_path,
+          sha256: row.sha256 as string | null,
+        });
+    }
+    return ids.map((id) => getArtifact(db, id));
   });
 }
 

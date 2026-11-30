@@ -27,6 +27,7 @@ import {
   listResults,
   type Scenario,
   multilineText,
+  notifyJob,
   text,
   toolIsolationAllowed,
   updateJob,
@@ -132,8 +133,11 @@ export class AgentManager {
       }
     }
     // Jobs cut off by a restart cannot resume; a cut-off rework keeps the reviewed change, as a failed rework does.
-    db.prepare("UPDATE agent_jobs SET status = 'review', error_code = 'server-restarted' WHERE status = 'running' AND worktree IS NOT NULL AND output IS NOT NULL").run();
-    db.prepare("UPDATE agent_jobs SET status = 'failed', error_code = 'server-restarted' WHERE status = 'running'").run();
+    // updated_at moves too: it is part of the job's notification key and the time the job shows.
+    const now = new Date().toISOString();
+    const kept = db.prepare("UPDATE agent_jobs SET status = 'review', error_code = 'server-restarted', updated_at = ? WHERE status = 'running' AND worktree IS NOT NULL AND output IS NOT NULL RETURNING id").all(now);
+    const lost = db.prepare("UPDATE agent_jobs SET status = 'failed', error_code = 'server-restarted', updated_at = ? WHERE status = 'running' RETURNING id").all(now);
+    for (const { id } of [...kept, ...lost] as Array<{ id: string }>) notifyJob(db, id);
   }
 
   async providers(refresh = false): Promise<Provider[]> {

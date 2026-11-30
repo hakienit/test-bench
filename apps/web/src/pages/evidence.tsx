@@ -2,18 +2,20 @@ import { useState } from "react";
 import { Activity, FileText, Image as ImageIcon, Video } from "lucide-react";
 import { Badge, Button, Checkbox, EmptyState, ErrorBlock, Loading, PageHeader, Select, TextField } from "@test-bench/ui";
 import { ApiError, artifactUrl, errorMessage, MESSAGES } from "../api";
-import { evidenceApi, type GalleryFilters, KINDS, type ListedArtifact } from "../api-evidence";
+import { evidenceApi, type GalleryFilters, KINDS, type ListedArtifact, REVIEW_STATES } from "../api-evidence";
 import { NoProject, formatTime } from "../components";
 import { altText, EvidencePreview, PAGE, stepLabel, usePagedEvidence } from "../evidence-preview";
 import { helpText } from "../help-texts";
 import { useMe } from "../me-context";
 import { useProject } from "../project-context";
-import { type Location, navigate } from "../router";
+import { href, type Location, navigate } from "../router";
+import { runTag } from "../run-ui";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const ALL = "all";
 const ENV = "env:";
 const KIND_ITEMS = [{ id: ALL, label: "All kinds" }, ...KINDS.map((kind) => ({ id: kind as string, label: kind }))];
+const REVIEW_ITEMS = [{ id: ALL, label: "Any" }, { id: "pending", label: "To review" }, { id: "accepted", label: "Accepted" }];
 
 /** The address is untrusted: a value the server would answer 400 for counts as no filter. */
 function readFilters(query: URLSearchParams): GalleryFilters {
@@ -27,6 +29,7 @@ function readFilters(query: URLSearchParams): GalleryFilters {
     environment: environment.length >= 1 && environment.length <= 100 ? environment : undefined,
     from: DAY.test(from) ? from : undefined,
     to: DAY.test(to) ? to : undefined,
+    review: REVIEW_STATES.includes(query.get("review") ?? "") ? query.get("review")! : undefined,
   };
 }
 
@@ -77,6 +80,14 @@ function Gallery({ projectId, location }: { projectId: string; location: Locatio
           onSelectionChange={(key) => set({ kind: key === ALL ? undefined : String(key) })}
         />
         <Select
+          label="Review"
+          help={helpText("evidence.review")}
+          className="w-40 max-w-full"
+          items={REVIEW_ITEMS}
+          selectedKey={filters.review ?? ALL}
+          onSelectionChange={(key) => set({ review: key === ALL ? undefined : String(key) })}
+        />
+        <Select
           label="Environment"
           help={false}
           className="w-48 max-w-full"
@@ -112,7 +123,7 @@ function Gallery({ projectId, location }: { projectId: string; location: Locatio
         <EmptyState
           action={
             filtered && (
-              <Button variant="secondary" size="sm" onPress={() => set({ kind: undefined, failed: undefined, environment: undefined, from: undefined, to: undefined })}>
+              <Button variant="secondary" size="sm" onPress={() => set({ kind: undefined, failed: undefined, environment: undefined, from: undefined, to: undefined, review: undefined })}>
                 Clear filters
               </Button>
             )
@@ -123,7 +134,7 @@ function Gallery({ projectId, location }: { projectId: string; location: Locatio
       ) : (
         <ul aria-label="Evidence" className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-3">
           {list.items.map((item, index) => (
-            <Card key={item.id} item={item} onOpen={() => setOpen(index)} />
+            <Card key={item.id} item={item} onOpen={() => setOpen(index)} review={Boolean(filters.review)} />
           ))}
         </ul>
       )}
@@ -144,10 +155,10 @@ function Gallery({ projectId, location }: { projectId: string; location: Locatio
   );
 }
 
-function Card({ item, onOpen }: { item: ListedArtifact; onOpen: () => void }) {
+function Card({ item, onOpen, review }: { item: ListedArtifact; onOpen: () => void; review: boolean }) {
   const Icon = ICONS[item.kind] ?? FileText;
   return (
-    <li className="min-w-0">
+    <li className="flex min-w-0 flex-col gap-1.5">
       <button
         type="button"
         onClick={onOpen}
@@ -173,6 +184,25 @@ function Card({ item, onOpen }: { item: ListedArtifact; onOpen: () => void }) {
         </span>
         <span className="text-fg-muted">{formatTime(item.createdAt)}</span>
       </button>
+      {review && (
+        <div className="flex flex-col gap-0.5 px-1 text-[11px] text-fg-muted [overflow-wrap:anywhere]">
+          <span className={item.baselinePath ? "font-mono" : undefined}>{item.baselinePath ? `Baseline: ${item.baselinePath}` : "Baseline path not recorded"}</span>
+          {item.baselineAccepted && (
+            <span className="text-fg">
+              {item.baselineAccepted.by ? `Accepted by ${item.baselineAccepted.by} on ${formatTime(item.baselineAccepted.at)}` : `Accepted on ${formatTime(item.baselineAccepted.at)}`}
+            </span>
+          )}
+          {item.runId && (
+            <a
+              href={href("runs/" + item.runId, { tab: "evidence" })}
+              aria-label={`Review in run ${runTag(item.runId)}: ${item.name}`}
+              className="w-fit rounded-sm font-bold text-accent-fg underline outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              Review in run
+            </a>
+          )}
+        </div>
+      )}
     </li>
   );
 }

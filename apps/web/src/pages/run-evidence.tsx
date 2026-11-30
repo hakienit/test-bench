@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Badge, type BadgeTone, Button, Checkbox, EmptyState, ErrorBlock, HelpTip, Loading, LinkButton, Panel } from "@test-bench/ui";
 import { ApiError, type Artifact, artifactUrl, errorMessage, runsApi, type RunArtifact } from "../api";
-import { bundleUrl } from "../api-evidence";
+import { acceptBaselines, bundleUrl } from "../api-evidence";
+import { ConfirmDialog, formatTime } from "../components";
 import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { LogViewer } from "../log-viewer";
@@ -129,7 +130,7 @@ export function Evidence({ runId, status }: { runId: string; status: string }) {
             </ul>
             {visual.length > 0 && (
               <div className="border-t border-border px-4 py-3">
-                <VisualDiffs items={visual} />
+                <VisualDiffs items={visual} accept={first.resultStatus === "failed" && seq !== null ? { runId, onAccepted: list.reload } : undefined} />
               </div>
             )}
           </Panel>
@@ -187,29 +188,52 @@ function Row({ item, traceViewer, onOpenTrace }: { item: RunArtifact; traceViewe
   );
 }
 
-/** Visual-diff images of one comparison share a `group`; each group shows expected against actual. */
-export function VisualDiffs({ items, max }: { items: Artifact[]; max?: number }) {
+type Variant = "expected" | "actual" | "diff";
+const VARIANTS: Variant[] = ["expected", "actual", "diff"];
+const VARIANT_LABEL: Record<Variant, string> = { expected: "Expected", actual: "Actual", diff: "Diff" };
+const ACCEPTED_NOTE = "Downloaded: unpack it at your repository root, then commit";
+
+/** Only the Evidence tab passes it, and only for a failed result: the group may then offer "Accept as new baseline". */
+export interface AcceptGroup {
+  runId: string;
+  onAccepted: () => void;
+}
+
+/** Visual-diff images of one comparison share a `group` and an attempt; each group shows expected, actual and diff. */
+export function VisualDiffs({ items, max, accept }: { items: Artifact[]; max?: number; accept?: AcceptGroup }) {
   const groups = new Map<string, Artifact[]>();
-  for (const item of items) groups.set(item.group ?? item.name, [...(groups.get(item.group ?? item.name) ?? []), item]);
+  const attempts = new Map<string, Set<number | null>>();
+  for (const item of items) {
+    const name = item.group ?? item.name;
+    const key = `${name}\u0000${item.attempt ?? ""}`;
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+    attempts.set(name, (attempts.get(name) ?? new Set()).add(item.attempt));
+  }
   return (
     <div className="flex flex-col gap-3">
-      {[...groups].slice(0, max).map(([key, group]) => (
-        <ImageGroup key={key} name={key} attempt={group[0]!.attempt} items={group} />
-      ))}
+      {[...groups].slice(0, max).map(([key, group]) => {
+        const name = group[0]!.group ?? group[0]!.name;
+        // Attempts of one test share a title: only then do the image alternatives carry the attempt.
+        return <ImageGroup key={key} name={name} items={group} accept={accept} multiAttempt={attempts.get(name)!.size > 1} />;
+      })}
     </div>
   );
 }
 
+const alt = (variant: Variant, title: string) => `${VARIANT_LABEL[variant]} image of ${title}`;
+const naturalSize = (image: HTMLImageElement) => `${image.naturalWidth}x${image.naturalHeight}`;
+
 /** Expected and actual stacked; the slider (or arrow keys) moves the edge between them (Draft 1). */
-function CompareImages({ name, expected, actual }: { name: string; expected: Artifact; actual: Artifact }) {
+function CompareImages({ title, who, expected, actual, onSize }: { title: string; who: string; expected: Artifact; actual: Artifact; onSize: (variant: Variant, size: string) => void }) {
   const [position, setPosition] = useState(50);
   return (
     <figure className="flex flex-col gap-1.5">
       <div className="relative overflow-hidden rounded-lg border border-border">
-        <img src={artifactUrl(actual.id)} alt={"Actual screenshot " + name} className="block h-auto w-full max-w-full" />
+        <img src={artifactUrl(actual.id)} alt={alt("actual", title)} onLoad={(event) => onSize("actual", naturalSize(event.currentTarget))} className="block h-auto w-full max-w-full" />
         <img
           src={artifactUrl(expected.id)}
-          alt={"Expected screenshot " + name}
+          alt={alt("expected", title)}
+          onLoad={(event) => onSize("expected", naturalSize(event.currentTarget))}
           className="absolute inset-0 block h-full w-full object-cover object-left-top"
           style={{ clipPath: `inset(0 ${100 - position}% 0 0)` }}
         />
@@ -223,6 +247,7 @@ function CompareImages({ name, expected, actual }: { name: string; expected: Art
           max={100}
           value={position}
           onChange={(event) => setPosition(Number(event.currentTarget.value))}
+          aria-label={`Compare expected and actual, ${who}`}
           aria-valuetext={`${position}% expected, ${100 - position}% actual`}
           className="flex-1 accent-[var(--tb-accent)]"
         />
@@ -232,33 +257,160 @@ function CompareImages({ name, expected, actual }: { name: string; expected: Art
   );
 }
 
-function ImageGroup({ name, attempt, items }: { name: string; attempt: number | null; items: Artifact[] }) {
+function ImageGroup({ name, items, accept, multiAttempt }: { name: string; items: Artifact[]; accept?: AcceptGroup; multiAttempt: boolean }) {
+  const { can, hosted } = useMe();
+  const [mode, setMode] = useState<"side" | "slider">("side");
+  const [sizes, setSizes] = useState<Partial<Record<Variant, string>>>({});
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [failure, setFailure] = useState("");
+  const id = useId();
+  const [first] = items;
   const expected = items.find((item) => item.variant === "expected");
   const actual = items.find((item) => item.variant === "actual");
-  const rest = expected && actual ? items.filter((item) => item !== expected && item !== actual) : items;
+  const byVariant: Record<Variant, Artifact | undefined> = { expected, actual, diff: items.find((item) => item.variant === "diff") };
+  const others = items.filter((item) => !VARIANTS.includes(item.variant as Variant));
+  const who = (first!.testTitle ?? name) + (first!.attempt !== null ? `, attempt ${first!.attempt}` : "");
+  const title = multiAttempt ? who : (first!.testTitle ?? name);
+  const baselinePath = items.find((item) => item.baselinePath)?.baselinePath ?? null;
+  const commit = items.find((item) => item.testCommit)?.testCommit ?? null;
+  const accepted = actual?.baselineAccepted ?? null;
+  // A group loaded by "Load more" is not refreshed by the reload, so a download made here counts as the acceptance.
+  const isAccepted = Boolean(accepted) || done;
+  const sizeNote = sizes.expected && sizes.actual && sizes.expected !== sizes.actual ? `Sizes differ: ${sizes.expected} and ${sizes.actual}` : "";
+  const mayAccept = Boolean(accept && actual && can(actual.projectId, "suites.manage"));
+  const onSize = (variant: Variant, size: string) => setSizes((previous) => (previous[variant] === size ? previous : { ...previous, [variant]: size }));
+
+  // The server records the decision once and answers the zip every time, so a repeat is a plain download.
+  const download = async () => {
+    setBusy(true);
+    setFailure("");
+    try {
+      await acceptBaselines(accept!.runId, [actual!.id]);
+      setDone(true);
+      accept!.onAccepted();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-2.5">
-      <span className="font-mono text-[11px] [overflow-wrap:anywhere] text-fg-muted">
-        {name} · attempt {attempt ?? "not recorded"}
-      </span>
-      {expected && actual && <CompareImages name={name} expected={expected} actual={actual} />}
-      {rest.length > 0 && (
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+        <span className="min-w-0 font-mono text-[11px] [overflow-wrap:anywhere] text-fg-muted">
+          {name} · attempt {first!.attempt ?? "not recorded"}
+        </span>
+        {expected && actual && (
+          <div role="radiogroup" aria-label={`View, ${who}`} className="flex items-center gap-3 text-xs text-fg">
+            <span className="font-bold text-fg-muted">
+              View
+            </span>
+            {(["side", "slider"] as const).map((value) => (
+              <label key={value} className="flex min-h-6 items-center gap-1.5 rounded-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus">
+                <input type="radio" name={id} value={value} checked={mode === value} onChange={() => setMode(value)} className="accent-[var(--tb-accent)]" />
+                {value === "side" ? "Side by side" : "Slider"}
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
+      {mode === "slider" && expected && actual ? (
+        <CompareImages title={title} who={who} expected={expected} actual={actual} onSize={onSize} />
+      ) : (
         <div className="grid gap-3 md:grid-cols-3">
-          {rest.map((item) => (
-            <figure key={item.id} className="flex flex-col gap-1">
-              <figcaption className="text-[11px] font-bold text-fg-muted capitalize">{item.variant ?? "image"}</figcaption>
-              <img src={artifactUrl(item.id)} alt={(item.variant ?? "image") + " screenshot " + name} loading="lazy" className="h-auto max-w-full rounded-lg border border-border" />
+          {VARIANTS.map((variant) => {
+            const item = byVariant[variant];
+            return (
+              <figure key={variant} className="flex min-w-0 flex-col gap-1">
+                <figcaption className="text-[11px] font-bold text-fg-muted">{VARIANT_LABEL[variant]}</figcaption>
+                {item ? (
+                  <img
+                    src={artifactUrl(item.id)}
+                    alt={alt(variant, title)}
+                    loading="lazy"
+                    onLoad={(event) => onSize(variant, naturalSize(event.currentTarget))}
+                    className="h-auto max-w-full rounded-lg border border-border"
+                  />
+                ) : (
+                  <div className="flex h-24 items-center justify-center rounded-lg border border-dashed border-border-strong text-xs text-fg-muted">not produced</div>
+                )}
+              </figure>
+            );
+          })}
+        </div>
+      )}
+      {others.length > 0 && (
+        <div className="grid gap-3 md:grid-cols-3">
+          {others.map((item) => (
+            <figure key={item.id} className="flex min-w-0 flex-col gap-1">
+              <figcaption className="text-[11px] font-bold text-fg-muted">Image</figcaption>
+              <img src={artifactUrl(item.id)} alt={"Image of " + title} loading="lazy" className="h-auto max-w-full rounded-lg border border-border" />
             </figure>
           ))}
         </div>
       )}
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-col gap-0.5 text-xs text-fg-muted [overflow-wrap:anywhere]">
+        <p className={baselinePath ? "font-mono" : undefined}>{baselinePath ? `Baseline: ${baselinePath}` : "Baseline path not recorded"}</p>
+        <p>{commit ? `Commit: ${commit}` : "Commit not recorded"}</p>
+        {accepted && (
+          <p className="flex flex-wrap items-center gap-1 text-fg">
+            {accepted.by ? `Accepted by ${accepted.by} on ${formatTime(accepted.at)}` : `Accepted on ${formatTime(accepted.at)}`}
+            <HelpTip subject="Why the test still fails">{helpText("evidence.gateRed")}</HelpTip>
+          </p>
+        )}
+        {mayAccept && !baselinePath && <p>Baseline path not recorded: accept is not available for this run</p>}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {mayAccept && baselinePath && (
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              isDisabled={busy}
+              onPress={() => {
+                if (!isAccepted) return setConfirming(true);
+                download().catch((error) => setFailure(errorMessage(error, hosted)));
+              }}
+            >
+              {isAccepted ? "Download accepted baseline" : "Accept as new baseline"}
+            </Button>
+            <HelpTip subject="Accept as new baseline">{helpText("evidence.baseline")}</HelpTip>
+          </>
+        )}
         {items.map((item) => (
           <LinkButton key={item.id} variant="ghost" size="sm" href={artifactUrl(item.id)} download={item.name} aria-label={"Download " + item.name}>
             Download {item.variant ?? "image"}
           </LinkButton>
         ))}
       </div>
+      <div aria-live="polite" className="flex flex-col gap-0.5 text-xs text-fg-muted">
+        {sizeNote && <p>{sizeNote}</p>}
+        {done && <p>{ACCEPTED_NOTE}</p>}
+      </div>
+      {failure && (
+        <p role="alert" className="text-xs text-danger-fg">
+          {failure}
+        </p>
+      )}
+      <ConfirmDialog
+        title="Accept as new baseline"
+        confirmLabel="Accept and download zip"
+        confirmVariant="primary"
+        isOpen={confirming}
+        onOpenChange={setConfirming}
+        isDisabled={busy}
+        onConfirm={download}
+        body={
+          <div className="flex flex-col gap-2 text-sm text-fg">
+            <p>
+              The new image will replace the baseline <code className="font-mono text-xs [overflow-wrap:anywhere]">{baselinePath}</code>.
+            </p>
+            <p>The test result stays failed. Unpack the zip at your repository root and commit it.</p>
+            <p>Commit the new baseline and run again; until then the failure counts (quarantine or a gate override can excuse it).</p>
+          </div>
+        }
+      />
     </div>
   );
 }

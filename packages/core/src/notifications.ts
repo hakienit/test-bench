@@ -1,0 +1,228 @@
+import type { Db } from "./db.ts";
+import { getMeta, setMeta } from "./db.ts";
+import { NotFoundError } from "./projects.ts";
+import { InputError } from "./validate.ts";
+
+// Notifications (TB-046, ADR 0023): one row per end of a run, clone or update, AI job or shared-folder sync, written by core
+// in local mode only. Text is built from names and validated codes, never from addresses, paths or output. Nothing here
+// may break the end write it follows: every notify function swallows its own failure.
+
+export const NOTIFICATION_KINDS = ["run.passed", "run.failed", "run.error", "repository.cloned", "repository.failed", "ai.review", "ai.failed", "share.conflict"] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+// Named NotificationItem, not Notification: the DOM and Electron globals carry that name.
+export interface NotificationItem {
+  id: number;
+  kind: NotificationKind;
+  projectId: string;
+  projectName: string;
+  text: string;
+  createdAt: string;
+  read: boolean;
+  link: string | null;
+}
+
+export interface NotificationSettings {
+  kinds: Record<NotificationKind, boolean>;
+}
+
+type Created = { id: number; kind: NotificationKind; link: string | null } | null;
+interface Options {
+  changed?: (created: Created) => void;
+}
+
+const MUTED = "notifications.muted";
+const KEEP = 200;
+const DAYS = 30;
+const PAGE = 50;
+const TEXT_MAX = 300;
+const CODE = /^[a-z0-9-]{1,40}$/;
+
+/** Only handles the server enabled write or call anything: tests, the CLI, the MCP server and hosted instances stay silent. */
+const enabled = new WeakMap<Db, Options>();
+
+export function enableNotifications(db: Db, options: Options = {}): void {
+  enabled.set(db, options);
+}
+
+/** Runs `work` on an enabled handle and swallows any failure (a throw would turn a finished run into `error`). */
+function attempt(db: Db, work: (options: Options) => void) {
+  const options = enabled.get(db);
+  if (!options) return;
+  try {
+    work(options);
+  } catch {
+    // Code only, never a value: the failure itself is not shown to anyone (a throw would break the end write).
+    process.stderr.write("notifications: write-failed\n");
+  }
+}
+
+const kinds = new Set<string>(NOTIFICATION_KINDS);
+
+function mutedKinds(db: Db): Set<string> {
+  try {
+    const list: unknown = JSON.parse(getMeta(db, MUTED) ?? "[]");
+    return new Set(Array.isArray(list) ? list.filter((item) => typeof item === "string" && kinds.has(item)) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** A code or reason goes into the text only when it looks like one. */
+const codeText = (value: unknown): string | null => (typeof value === "string" && CODE.test(value) ? value : null);
+
+const linkFor = (kind: NotificationKind, projectId: string, objectId: string): string => {
+  if (kind.startsWith("run.")) return "runs/" + objectId;
+  if (kind.startsWith("ai.")) return "ai/jobs/" + objectId;
+  return "projects/" + projectId + (kind === "share.conflict" ? "?tab=share" : "?tab=repositories");
+};
+
+function store(db: Db, options: Options, kind: NotificationKind, projectId: string, objectType: string, objectId: string, eventKey: string, body: string) {
+  if (mutedKinds(db).has(kind)) return;
+  const row = db
+    .prepare("INSERT OR IGNORE INTO notifications (kind, project_id, object_type, object_id, event_key, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id")
+    .get(kind, projectId, objectType, objectId, eventKey, body.slice(0, TEXT_MAX), new Date().toISOString()) as { id: number } | undefined;
+  if (!row) return;
+  db.prepare("DELETE FROM notifications WHERE created_at < ?").run(new Date(Date.now() - DAYS * 86_400_000).toISOString());
+  db.prepare("DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY id DESC LIMIT ?)").run(KEEP);
+  options.changed?.({ id: row.id, kind, link: linkFor(kind, projectId, objectId) });
+}
+
+/** A run that ended passed, failed or error; reads the run, so call it after its results and status are written. */
+export function notifyRun(db: Db, runId: string): void {
+  attempt(db, (options) => {
+    const run = db.prepare("SELECT project_id, label, status, failed, error_code FROM runs WHERE id = ?").get(runId) as
+      | { project_id: string; label: string; status: string; failed: number; error_code: string | null }
+      | undefined;
+    if (!run) return;
+    const code = codeText(run.error_code);
+    const [kind, body] =
+      run.status === "passed" ? (["run.passed", run.label + " passed"] as const)
+      : run.status === "failed" ? (["run.failed", run.label + ": " + run.failed + " failed"] as const)
+      : run.status === "error" ? (["run.error", code ? run.label + " stopped: " + code : run.label + " stopped with an error"] as const)
+      : [null, ""];
+    if (kind) store(db, options, kind, run.project_id, "run", runId, "run:" + runId, body);
+  });
+}
+
+/** An AI job that reached `review` (unless it was a cancelled rework) or `failed`. */
+export function notifyJob(db: Db, jobId: string): void {
+  attempt(db, (options) => {
+    const job = db.prepare("SELECT project_id, title, status, error_code, updated_at FROM agent_jobs WHERE id = ?").get(jobId) as
+      | { project_id: string; title: string; status: string; error_code: string | null; updated_at: string }
+      | undefined;
+    if (!job) return;
+    const key = "job:" + jobId + ":" + job.status + ":" + job.updated_at;
+    if (job.status === "review" && job.error_code !== "cancelled") store(db, options, "ai.review", job.project_id, "job", jobId, key, job.title + " finished");
+    else if (job.status === "failed") {
+      const code = codeText(job.error_code);
+      store(db, options, "ai.failed", job.project_id, "job", jobId, key, job.title + " failed" + (code ? " (" + code + ")" : ""));
+    }
+  });
+}
+
+/**
+ * A clone or update that ended `cloned`, `failed` or `update-failed` (the caller filters the state); a cut-off by a restart
+ * (`interrupted`) is not one. The same end again as this repository's newest notice (an offline laptop failing at every
+ * run and start) adds nothing, so it cannot push other notices out of the window.
+ */
+export function notifyClone(db: Db, repositoryId: string, state: string, reason: string | null): void {
+  if (reason === "interrupted") return;
+  attempt(db, (options) => {
+    const repository = db.prepare("SELECT project_id, name FROM repositories WHERE id = ?").get(repositoryId) as { project_id: string; name: string } | undefined;
+    if (!repository) return;
+    const code = codeText(reason);
+    const why = code ? " (" + code + ")" : "";
+    const key = "repository:" + repositoryId + ":" + state + ":" + new Date().toISOString();
+    const [kind, body] =
+      state === "cloned" ? (["repository.cloned", repository.name + " cloned"] as const)
+      : state === "failed" ? (["repository.failed", repository.name + ": clone failed" + why] as const)
+      : (["repository.failed", repository.name + ": update failed" + why] as const);
+    const last = db.prepare("SELECT text FROM notifications WHERE object_type = 'repository' AND object_id = ? ORDER BY id DESC LIMIT 1").get(repositoryId) as { text: string } | undefined;
+    if (last?.text === body.slice(0, TEXT_MAX)) return;
+    store(db, options, kind, repository.project_id, "repository", repositoryId, key, body);
+  });
+}
+
+/** A shared-folder sync that ended with `conflicts` items in conflict; the caller decides that there are more than before. */
+export function notifyShare(db: Db, projectId: string, conflicts: number, at: string): void {
+  if (!(conflicts >= 1)) return;
+  attempt(db, (options) =>
+    store(db, options, "share.conflict", projectId, "project", projectId, "share:" + projectId + ":" + at,
+      conflicts === 1 ? "1 conflict in the shared folder" : conflicts + " conflicts in the shared folder"),
+  );
+}
+
+/** Tells the enabled handle that rows went away (a project delete); the server pushes the new count on it. */
+export function notificationsChanged(db: Db): void {
+  attempt(db, (options) => options.changed?.(null));
+}
+
+export function unreadCount(db: Db): number {
+  return (db.prepare("SELECT count(*) AS n FROM notifications WHERE read_at IS NULL").get() as { n: number }).n;
+}
+
+/** Newest first (at most 50); with `after`, only newer ones, oldest first (at most 50). Links are null when the object is gone. */
+export function listNotifications(db: Db, options: { after?: number } = {}): { items: NotificationItem[]; unread: number } {
+  const after = options.after;
+  const rows = db
+    .prepare(
+      `SELECT n.id, n.kind, n.project_id, p.name AS project_name, n.text, n.created_at, n.read_at, n.object_id,
+        CASE n.object_type
+          WHEN 'run' THEN EXISTS (SELECT 1 FROM runs WHERE id = n.object_id)
+          WHEN 'job' THEN EXISTS (SELECT 1 FROM agent_jobs WHERE id = n.object_id)
+          WHEN 'repository' THEN EXISTS (SELECT 1 FROM repositories WHERE id = n.object_id)
+          ELSE 1 END AS alive
+       FROM notifications n JOIN projects p ON p.id = n.project_id
+       ${after === undefined ? "" : "WHERE n.id > ?"} ORDER BY n.id ${after === undefined ? "DESC" : "ASC"} LIMIT ${PAGE}`,
+    )
+    .all(...(after === undefined ? [] : [after])) as Array<{
+    id: number; kind: NotificationKind; project_id: string; project_name: string; text: string; created_at: string; read_at: string | null; object_id: string; alive: number;
+  }>;
+  return {
+    items: rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      projectId: row.project_id,
+      projectName: row.project_name,
+      text: row.text,
+      createdAt: row.created_at,
+      read: row.read_at !== null,
+      link: row.alive ? linkFor(row.kind, row.project_id, row.object_id) : null,
+    })),
+    unread: unreadCount(db),
+  };
+}
+
+/** Marks one notification read and returns the unread count; the same answer when it already was. */
+export function markNotificationRead(db: Db, id: number): number {
+  const result = db.prepare("UPDATE notifications SET read_at = ? WHERE id = ? AND read_at IS NULL").run(new Date().toISOString(), id);
+  if (!result.changes && !db.prepare("SELECT 1 FROM notifications WHERE id = ?").get(id)) throw new NotFoundError("notification");
+  notificationsChanged(db);
+  return unreadCount(db);
+}
+
+export function markAllNotificationsRead(db: Db): number {
+  db.prepare("UPDATE notifications SET read_at = ? WHERE read_at IS NULL").run(new Date().toISOString());
+  notificationsChanged(db);
+  return 0;
+}
+
+export function notificationSettings(db: Db): NotificationSettings {
+  const muted = mutedKinds(db);
+  return { kinds: Object.fromEntries(NOTIFICATION_KINDS.map((kind) => [kind, !muted.has(kind)])) as Record<NotificationKind, boolean> };
+}
+
+/** `{ kinds: { <kind>: boolean } }`, partial: kinds left out keep their value. Everything is checked before anything is stored. */
+export function setNotificationSettings(db: Db, input: unknown): NotificationSettings {
+  const given = typeof input === "object" && input !== null ? (input as { kinds?: unknown }).kinds : undefined;
+  if (typeof given !== "object" || given === null || Array.isArray(given)) throw new InputError("kinds", "invalid");
+  const entries = Object.entries(given);
+  if (entries.some(([kind]) => !kinds.has(kind))) throw new InputError("kinds", "unknown-kind");
+  if (entries.some(([, on]) => typeof on !== "boolean")) throw new InputError("kinds", "invalid");
+  const muted = mutedKinds(db);
+  for (const [kind, on] of entries) on ? muted.delete(kind) : muted.add(kind);
+  setMeta(db, MUTED, JSON.stringify([...muted]));
+  notificationsChanged(db);
+  return notificationSettings(db);
+}

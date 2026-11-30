@@ -191,7 +191,7 @@ test("AC1: the project route returns every case of the folder with the same shap
   assert.deepEqual(all.json.cases.map((item: Json) => item.checks.length), [16, 16]);
   assert.deepEqual((await hosted.send("GET", projectUrl(pid, "?folder=B"), "alice")).json.cases.map((item: Json) => item.caseId), [b.id]);
   assert.deepEqual((await hosted.send("GET", projectUrl(pid, "?requirement=FR-1"), "alice")).json.cases.map((item: Json) => item.caseId), [a.id, b.id]);
-  assert.deepEqual((await hosted.send("GET", projectUrl(pid, "?folder=Nowhere"), "alice")).json, { cases: [] });
+  assert.deepEqual((await hosted.send("GET", projectUrl(pid, "?folder=Nowhere"), "alice")).json, { cases: [], requirement: null }, "TB-061b adds the requirement block, null unless ?requirement= is given");
 });
 
 test("AC7: planted credentials in test data and step data appear nowhere in either response body", async () => {

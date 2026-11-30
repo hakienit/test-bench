@@ -47,6 +47,10 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", new RegExp(`^repositories/${ID}/clone/cancel$`), "user"],
   // TB-074: starter tests are local mode only; every account reaches the handler, which answers 404.
   ["POST", new RegExp(`^environments/${ID}/starter-tests$`), "user"],
+  // TB-046: notifications are local mode only; every account reaches the handler, which answers 404.
+  ["GET", /^notifications(\/settings)?$/, "user"],
+  ["PUT", /^notifications\/settings$/, "user"],
+  ["POST", /^notifications\/([0-9]{1,15}\/read|read-all)$/, "user"],
   ["DELETE", new RegExp(`^${P}$`), "admin"],
 
   // Project settings, secrets and integrations
@@ -98,6 +102,13 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   // TB-061: the automatic case review reads requirement text and other cases; internal members only, before the "view" rules below.
   ["GET", new RegExp(`^cases/${ID}/checks$`), "view-internal"],
   ["GET", new RegExp(`^${P}/checks$`), "view-internal"],
+  // TB-061b (ADR 0047): business flows and a case's step mapping; internal members read, before the "view" rules below.
+  ["GET", new RegExp(`^${P}/flows$`), "view-internal"],
+  ["POST", new RegExp(`^${P}/flows$`), "cases.write"],
+  ["GET", new RegExp(`^flows/${ID}$`), "view-internal"],
+  ["PUT DELETE", new RegExp(`^flows/${ID}$`), "cases.write"],
+  ["GET", new RegExp(`^cases/${ID}/flow-link$`), "view-internal"],
+  ["PUT DELETE", new RegExp(`^cases/${ID}/flow-link$`), "cases.write"],
   ["POST", new RegExp(`^${P}/(plans|cycles)$`), "manual.execute"],
   ["DELETE", new RegExp(`^(plans|cycles)/${ID}$`), "manual.execute"],
   ["PATCH", new RegExp(`^plans/${ID}$`), "manual.execute"], // TB-075: plan fields
@@ -128,6 +139,8 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["GET", new RegExp(`^defects/${ID}/artifacts$`), "view-internal"],
   // The answer lists evidence: external accounts never pass, as they are never admins and hold only the Viewer role, which has no permission (accounts.ts).
   ["POST", new RegExp(`^defects/${ID}/artifacts$`), "defects.write"],
+  // TB-059c (ADR 0064): accepting a visual baseline answers the image bytes; external accounts never pass, as above (Viewer role only).
+  ["POST", new RegExp(`^runs/${RUN}/baselines$`), "suites.manage"],
 
   // AI workbench
   ["POST", new RegExp(`^jobs/${ID}/(verify|commit|push|merge-request)$`), "ai.deliver"],
@@ -171,6 +184,7 @@ const TABLES: Record<string, string> = {
   jobs: "agent_jobs",
   artifacts: "artifacts",
   proposals: "case_proposals",
+  flows: "flows",
 };
 
 function projectOf(c: ApiContext, path: string): string | null {

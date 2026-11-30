@@ -58,6 +58,7 @@ import type { BrowserRelay } from "./browser.ts";
 import { browserRoutes } from "./routes-browser.ts";
 import { ownerIds, removeOwnerFolders } from "./artifacts.ts";
 import { managementRoutes } from "./routes-management.ts";
+import { notificationRoutes } from "./routes-notifications.ts";
 import {
   addRepository,
   connectRepository,
@@ -551,7 +552,7 @@ export function handleApi(context: ApiContext, request: IncomingMessage, respons
 
 async function dispatch(context: ApiContext, request: IncomingMessage, response: ServerResponse, path: string) {
   let pathMatched = false;
-  for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...documentRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...reviewRoutes, ...artifactRoutes, ...browserRoutes]) {
+  for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...documentRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...reviewRoutes, ...artifactRoutes, ...browserRoutes, ...notificationRoutes]) {
     const match = pattern.exec(path);
     if (!match) continue;
     pathMatched = true;

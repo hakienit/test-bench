@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
+import { notifyRun } from "./notifications.ts";
 import { NotFoundError } from "./projects.ts";
 import { InputError } from "./validate.ts";
 
@@ -261,6 +262,7 @@ export function updateRunStatus(db: Db, id: string, status: RunStatus, errorCode
     db.prepare(
       "UPDATE runs SET status = ?, error_code = ?, finished_at = ?, duration_ms = CASE WHEN started_at IS NULL THEN 0 ELSE CAST((julianday(?) - julianday(started_at)) * 86400000 AS INTEGER) END WHERE id = ?",
     ).run(status, errorCode, now, now, id);
+  if (status === "passed" || status === "failed" || status === "error") notifyRun(db, id);
 }
 
 /** Stores the final results and summary in one transaction. */

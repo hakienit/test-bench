@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { addArtifact, getArtifact, createPlan, listPlans, caseVersions, gateView, overrideGate, saveGateRules, updateRunStatus, confirmVersion, reviewFlags, createCase, createDocument, createJob, insertProposals, listProposals, titleHash, createRequirement, getRequirement, listDocuments, listRequirements, createCycle, createEnvironment, createProject, createRepository, createRun, createSuite, cycleItems, getCase, getCycleItem, getEnvironment, getRun, linkDefect, listAudit, listDefects, listResults, listRoles, MIGRATIONS, openDb, prepareDataDir, recordResults, saveResults, updateCase } from "./index.ts";
+import { caseChecks, projectChecks } from "./case-review.ts";
+import { checkCase } from "./case-checks.ts";
+import { listNotifications } from "./notifications.ts";
 
 // TB-050: the seven case columns a replay drops to step the schema back to an older version.
 const DROP_V15 =
@@ -22,6 +26,15 @@ const DROP_V18 = "ALTER TABLE environments DROP COLUMN manual_browser; ";
 
 // TB-051: the assignee column of step 19.
 const DROP_V19 = "ALTER TABLE cycle_items DROP COLUMN assignee_id; ";
+
+// TB-059c: the baseline path and acceptance columns of the step that adds baseline_path (found by its text, never by number).
+const DROP_BASELINE = "DROP INDEX IF EXISTS artifacts_baseline; ALTER TABLE artifacts DROP COLUMN accepted_by; ALTER TABLE artifacts DROP COLUMN accepted_at; ALTER TABLE artifacts DROP COLUMN baseline_path; ";
+
+// TB-046: the notifications table (its index goes with it); found by its text, so its number never matters.
+const DROP_NOTIFICATIONS = "DROP TABLE notifications; ";
+
+// TB-061b: the flow tables of the newest step (the mapping and requirement rows go before the flow they point at).
+const DROP_FLOWS = "DROP TABLE case_flow_links; DROP TABLE flow_requirements; DROP TABLE flows; ";
 
 // TB-059b: the artifact hash column, the defect links and the case evidence index of step 29 (the index and the links
 // go before the column and before any DROP TABLE artifacts).
@@ -71,7 +84,7 @@ test("v6 to v8 upgrade a v5 database: existing rows get the defaults and a backu
     const run = createRun(db, { projectId: project.id, suiteId: null, label: "Old run" });
     db.exec(
       "DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; DROP TABLE repository_folders; DROP TABLE repository_git; DROP TABLE project_members; DROP TABLE roles; DROP TABLE sessions; DROP TABLE users;" +
-        "ALTER TABLE cycle_items DROP COLUMN step_results; ALTER TABLE cases DROP COLUMN owner; ALTER TABLE runs DROP COLUMN options; ALTER TABLE runs DROP COLUMN code; " + DROP_V29 + "DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 5;",
+        "ALTER TABLE cycle_items DROP COLUMN step_results; ALTER TABLE cases DROP COLUMN owner; ALTER TABLE runs DROP COLUMN options; ALTER TABLE runs DROP COLUMN code; " + DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +"DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 5;",
     );
     db.close();
 
@@ -110,7 +123,7 @@ test("TB-003: a v8 database with repositories upgrades to the current version: r
     const project = createProject(db, { name: "Old" });
     const first = createRepository(db, project.id, { name: "web", location: "/data/repos/web" });
     const second = createRepository(db, project.id, { name: "api", location: "/srv/legacy/api" });
-    db.exec("DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; " + DROP_V29 + "DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 8;");
+    db.exec("DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; " + DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +"DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 8;");
     db.close();
 
     db = openDb(dataDir);
@@ -159,7 +172,7 @@ test("TB-004 AC70: a v9 database with runs upgrades to the current version: runs
     const project = createProject(db, { name: "Old" });
     const run = createRun(db, { projectId: project.id, suiteId: null, label: "Before TB-004" });
     const other = createRun(db, { projectId: project.id, suiteId: null, label: "Also before" });
-    db.exec("DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; ALTER TABLE runs DROP COLUMN code; " + DROP_V29 + "DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 9;");
+    db.exec("DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; ALTER TABLE runs DROP COLUMN code; " + DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +"DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 9;");
     db.close();
 
     db = openDb(dataDir);
@@ -204,7 +217,7 @@ test("TB-032 AC9: a v10 database with cases and versions upgrades with share_id 
     updateCase(db, item.id, { title: "Old case, edited" });
     const other = createCase(db, project.id, { key: "M02", title: "Other" });
     db.exec(
-      "DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; " + DROP_V29 + "DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 10;",
+      "DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; " + DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +"DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 10;",
     );
     const versions = db.prepare("SELECT case_id, version, data, created_at FROM case_versions ORDER BY case_id, version").all().map((row) => ({ ...row }));
     db.close();
@@ -232,7 +245,7 @@ test("TB-049: a v12 database gains cycle_items_case and the case lookup uses it,
   try {
     const dataDir = await prepareDataDir(join(base, "data"));
     let db = openDb(dataDir);
-    db.exec("DROP INDEX cycle_items_case; " + DROP_V29 + "DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 12;");
+    db.exec("DROP INDEX cycle_items_case; " + DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +"DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 12;");
     db.close();
 
     db = openDb(dataDir);
@@ -255,7 +268,7 @@ test("TB-042: a v11 database with repositories upgrades with an empty repository
     let db = openDb(dataDir);
     const project = createProject(db, { name: "Old" });
     const repository = createRepository(db, project.id, { name: "web", location: "/home/tester/web" });
-    db.exec("DROP TABLE repository_clones; " + DROP_V29 + "DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 11;");
+    db.exec("DROP TABLE repository_clones; " + DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +"DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 11;");
     db.close();
 
     db = openDb(dataDir);
@@ -282,7 +295,7 @@ test("TB-059: a v13 database keeps every row and gains an empty artifacts table 
     const kept = createCase(db, project.id, { key: "M01", title: "Kept" });
     const run = createRun(db, { projectId: project.id, suiteId: null, label: "Before TB-059" });
     const cycle = createCycle(db, project.id, { name: "Before", caseIds: [kept.id] });
-    db.exec("" + DROP_V29 + "DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 13;");
+    db.exec("" + DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +"DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 13;");
     const rows = (sql: string) => db.prepare(sql).all().map((row) => ({ ...row }));
     const before = [rows("SELECT * FROM projects"), rows("SELECT * FROM cases"), rows("SELECT * FROM case_versions"), rows("SELECT * FROM cycle_items"), rows("SELECT * FROM runs")];
     db.close();
@@ -306,7 +319,7 @@ test("TB-059: a v13 database keeps every row and gains an empty artifacts table 
     const columns = rows("PRAGMA table_info(artifacts)").map((column) => column.name);
     for (const name of ["id", "project_id", "source", "kind", "run_id", "result_seq", "cycle_id", "case_id", "case_key", "case_version", "step", "test_title", "attempt", "environment", "app_version", "test_commit", "group_key", "variant", "name", "type", "size", "path", "created_at", "created_by"])
       assert.ok(columns.includes(name), name);
-    assert.deepEqual(rows("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'artifacts' AND name LIKE 'artifacts_%' ORDER BY name").map((row) => row.name), ["artifacts_case", "artifacts_cycle", "artifacts_project", "artifacts_run"]);
+    assert.deepEqual(rows("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'artifacts' AND name LIKE 'artifacts_%' ORDER BY name").map((row) => row.name), ["artifacts_baseline", "artifacts_case", "artifacts_cycle", "artifacts_project", "artifacts_run"]);
     // Owners cascade: a run or a project that goes takes its artifacts rows along.
     db.prepare(
       "INSERT INTO artifacts (id, project_id, source, kind, run_id, name, type, size, path, created_at) VALUES ('a1', ?, 'run', 'screenshot', ?, 'x.png', 'image/png', 1, 'artifacts/x.png', '2026-11-07T00:00:00.000Z')",
@@ -342,7 +355,7 @@ test("TB-050 AC17: a v14 database keeps cases, versions, updatedAt and cycle res
       for (const key of ["objective", "testData", "postconditions", "riskKeys", "executionType", "estimateMinutes", "automation"]) delete data[key];
       db.prepare("UPDATE case_versions SET data = ? WHERE case_id = ? AND version = ?").run(JSON.stringify(data), row.case_id, row.version);
     }
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 14;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + DROP_V15 + "PRAGMA user_version = 14;");
     const rows = (sql: string) => db.prepare(sql).all().map((row) => ({ ...row }));
     const before = [rows("SELECT * FROM cases ORDER BY key"), rows("SELECT * FROM case_versions ORDER BY case_id, version"), rows("SELECT * FROM cycle_items ORDER BY seq"), rows("SELECT * FROM case_requirements")];
     db.close();
@@ -416,7 +429,7 @@ test("TB-052 AC5, AC44: a v15 database keeps environments, runs and results; the
     const environment = createEnvironment(db, project.id, { name: "staging", baseUrl: "https://staging.example.test" });
     const run = createRun(db, { projectId: project.id, suiteId: null, label: "Before TB-052", environmentId: environment.id });
     saveResults(db, run.id, [{ caseId: "M01", title: "M01 opens", file: null, status: "passed", durationMs: 5, retries: 0, flaky: false, errorCode: null, message: null }]);
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + "PRAGMA user_version = 15;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + DROP_V16 + "PRAGMA user_version = 15;");
     db.close();
 
     db = openDb(dataDir);
@@ -459,7 +472,7 @@ test("TB-051 AC31, AC42: a v16 database keeps its items (no executor, revision 0
     linkDefect(db, project.id, { key: "BUG-9", caseKey: "M03" });
     // The pinned version names the case: renamed after the cycle started, BUG-1 still links to M01.
     updateCase(db, first.id, { key: "M01-NEW" });
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + "PRAGMA user_version = 16;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + DROP_V17 + "PRAGMA user_version = 16;");
     // What the previous release stored: keys on items (one with spaces as an old client might send), no executor.
     const typed = db.prepare("UPDATE cycle_items SET status = 'failed', defect_key = ?, executed_at = ? WHERE cycle_id = ? AND case_id = ?");
     typed.run("BUG-1", "2026-10-02T10:00:00.000Z", cycles[0]!.id, first.id);
@@ -512,7 +525,7 @@ test("TB-053 AC2: a v17 database keeps its environments unchanged; each reads ma
     const project = createProject(db, { name: "Old" });
     const staging = createEnvironment(db, project.id, { name: "staging", baseUrl: "https://staging.example.test", allowedOrigins: ["https://sso.example.test"], versionUrl: "https://staging.example.test/version" });
     const production = createEnvironment(db, project.id, { name: "production", baseUrl: "https://app.example.test", production: true });
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + "PRAGMA user_version = 17;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + DROP_V18 + "PRAGMA user_version = 17;");
     const before = db.prepare("SELECT * FROM environments ORDER BY name").all().map((row) => ({ ...row }));
     db.close();
 
@@ -543,7 +556,7 @@ test("TB-051d: a v18 database keeps its items and reads assignee null; deleting 
     const second = createCase(db, project.id, { key: "A02", title: "Second" });
     const cycle = createCycle(db, project.id, { name: "One", caseIds: [first.id, second.id] });
     recordResults(db, cycle.id, [{ caseId: first.id, status: "passed" }]);
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + "PRAGMA user_version = 18;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + DROP_V19 + "PRAGMA user_version = 18;");
     const before = db.prepare("SELECT * FROM cycle_items ORDER BY seq").all().map((row) => ({ ...row }));
     db.close();
 
@@ -573,7 +586,7 @@ test("TB-058a: a v19 database keeps its requirements; each reads documentId null
     let db = openDb(dataDir);
     const project = createProject(db, { name: "Old" });
     const old = createRequirement(db, project.id, { key: "REQ-1", title: "Old requirement", url: "https://tracker.example.test/1" });
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + "PRAGMA user_version = 19;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + DROP_V20 + "PRAGMA user_version = 19;");
     const before = db.prepare("SELECT * FROM requirements").all().map((row) => ({ ...row }));
     db.close();
 
@@ -611,7 +624,7 @@ test("TB-058b: a v20 database gains case proposals; deleting a job or case keeps
     let db = openDb(dataDir);
     const project = createProject(db, { name: "Old" });
     const doc = createDocument(db, project.id, { name: "frd.md", format: "md", sha256: "b".repeat(64), size: 5, prefix: "FRD", rows: [{ key: "FR-1", title: "Login", anchor: "Login", text: "The user logs in." }] });
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + "PRAGMA user_version = 20;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +DROP_V21 + "PRAGMA user_version = 20;");
     const before = db.prepare("SELECT * FROM requirements").all().map((row) => ({ ...row }));
     db.close();
 
@@ -674,7 +687,7 @@ test("TB-058d: a v21 database keeps its documents, requirements and cases; versi
     ];
     const doc = createDocument(db, project.id, { name: "frd.docx", format: "docx", sha256: "c".repeat(64), size: 10, prefix: "FRD", rows });
     const item = createCase(db, project.id, { key: "C01", title: "Logs in", requirementKeys: ["FR-1", "FRD-2"] });
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +"PRAGMA user_version = 21;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +DROP_V22 +"PRAGMA user_version = 21;");
     const before = db.prepare("SELECT * FROM requirements ORDER BY key").all().map((row) => ({ ...row }));
     const documentsBefore = db.prepare("SELECT * FROM documents").all().map((row) => ({ ...row }));
     const casesBefore = db.prepare("SELECT * FROM cases").all().map((row) => ({ ...row }));
@@ -734,7 +747,7 @@ test("TB-072 AC6, AC12: a v22 database keeps every audit and history row; actor 
     const item = createCase(db, project.id, { key: "A01", title: "One", steps: [{ action: "a", expected: "b" }] });
     const cycle = createCycle(db, project.id, { name: "Old cycle", caseIds: [item.id] });
     recordResults(db, cycle.id, [{ caseId: item.id, status: "failed", note: "broken", defectKey: "BUG-1" }], { executedBy: "ann", executedByName: "Ann", mayLinkDefects: true });
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +"PRAGMA user_version = 22;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + DROP_V23 +"PRAGMA user_version = 22;");
     // Rows as v22 wrote them: one per backfill class, written raw because the new code adds a projectId to some details.
     const insert = db.prepare("INSERT INTO audit_log (at, action, target, detail) VALUES (?, ?, ?, ?)");
     const at = "2026-10-01T10:00:00.000Z";
@@ -819,7 +832,7 @@ test("TB-073 AC13, AC14: a v23 database keeps every row and its gate answer; the
     const run = createRun(db, { projectId: project.id, suiteId: null, label: "Before TB-073" });
     saveResults(db, run.id, [{ caseId: "A01", title: "A01", file: null, status: "failed", durationMs: 1, retries: 0, flaky: false, errorCode: "assertion-failed", message: "boom" }]);
     updateRunStatus(db, run.id, "failed");
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + "PRAGMA user_version = 23;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +DROP_V24 + "PRAGMA user_version = 23;");
     const tables = () => (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name);
     assert.ok(!tables().includes("gate_rules") && !tables().includes("gate_overrides"), "the rewind took the tables away");
     const rows = (sql: string) => db.prepare(sql).all().map((row) => ({ ...row }));
@@ -880,7 +893,7 @@ test("TB-075 AC2: a v24 database keeps every plan and cycle; its plans read the 
     const item = createCase(db, project.id, { key: "A01", title: "One", steps: [{ action: "a", expected: "b" }] });
     const plan = createPlan(db, project.id, { name: "Old plan", description: "Before TB-075" });
     const cycle = createCycle(db, project.id, { name: "Old cycle", caseIds: [item.id], planId: plan.id });
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +"PRAGMA user_version = 24;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + DROP_V25 +"PRAGMA user_version = 24;");
     const columns = () => (db.prepare("PRAGMA table_info(plans)").all() as Array<{ name: string }>).map((column) => column.name);
     assert.deepEqual(columns(), ["id", "project_id", "name", "description", "created_at"], "the rewind left the five old columns");
     const rows = (sql: string) => db.prepare(sql).all().map((row) => ({ ...row }));
@@ -922,7 +935,7 @@ test("TB-075b AC22: a v25 database keeps every plan and cycle; the baseline tabl
     const item = createCase(db, project.id, { key: "A01", title: "One", steps: [{ action: "a", expected: "b" }] });
     const plan = createPlan(db, project.id, { name: "Old plan", description: "Before 075b" });
     const cycle = createCycle(db, project.id, { name: "Old cycle", caseIds: [item.id], planId: plan.id });
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + DROP_V26 + "PRAGMA user_version = 25;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + DROP_V26 + "PRAGMA user_version = 25;");
     const columns = () => (db.prepare("PRAGMA table_info(plans)").all() as Array<{ name: string }>).map((column) => column.name);
     const tables = () => (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name);
     assert.ok(!columns().includes("revision_of"), "the rewind took the column away");
@@ -1000,7 +1013,7 @@ test("TB-075c AC48: a v26 database keeps every plan and baseline; plan_decisions
     const project = createProject(db, { name: "Old" });
     const item = createCase(db, project.id, { key: "A01", title: "One", steps: [{ action: "a", expected: "b" }] });
     const plan = createPlan(db, project.id, { name: "Old plan", description: "Before 075c" });
-    db.exec(DROP_V29 + DROP_V28 + DROP_V27 + "PRAGMA user_version = 26;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + DROP_V27 + "PRAGMA user_version = 26;");
     const tables = () => (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name);
     assert.ok(!tables().includes("plan_decisions"), "the rewind took the table away");
     const rows = (sql: string) => db.prepare(sql).all().map((row) => ({ ...row }));
@@ -1065,7 +1078,7 @@ test("TB-077 AC9c, AC15: a v27 database keeps every run, result and suite; run_m
     const suites = ["lighthouse", "vitest"].map((kind) => createSuite(db, project.id, { name: kind, kind }));
     const runs = suites.map((suite) => createRun(db, { projectId: project.id, suiteId: suite.id, label: "Old " + suite.kind, status: "passed" }));
     for (const run of runs) saveResults(db, run.id, [{ caseId: "LH-PERFORMANCE", title: "Performance score 90", file: null, status: "passed", durationMs: 0, retries: 0, flaky: false, errorCode: null, message: null }]);
-    db.exec(DROP_V29 + DROP_V28 + "PRAGMA user_version = 27;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +DROP_V28 + "PRAGMA user_version = 27;");
     const tables = () => (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name);
     assert.ok(!tables().includes("run_metrics"), "the rewind took the table away");
     const rows = (sql: string) => db.prepare(sql).all().map((row) => ({ ...row }));
@@ -1118,7 +1131,7 @@ test("TB-059b: a v28 database keeps every artifact with sha256 null; artifact_de
     const run = createRun(db, { projectId: project.id, suiteId: null, label: "Before 059b" });
     const shot = addArtifact(db, { projectId: project.id, source: "run", kind: "screenshot", runId: run.id, caseKey: "M01", name: "a.png", type: "image/png", size: 8, path: `artifacts/${run.id}/a.png` });
     const manual = addArtifact(db, { projectId: project.id, source: "manual", kind: "file", cycleId: cycle.id, caseId: kept.id, name: "b.png", type: "image/png", size: 9, path: `evidence/cycles/${cycle.id}/b` });
-    db.exec(DROP_V29 + "PRAGMA user_version = 28;");
+    db.exec(DROP_BASELINE + DROP_NOTIFICATIONS + DROP_FLOWS + DROP_V29 +"PRAGMA user_version = 28;");
     const names = () => (db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')").all() as Array<{ name: string }>).map((row) => row.name);
     assert.ok(!names().includes("artifact_defects") && !names().includes("artifacts_case"), "the rewind took the table and the index away");
     const rows = (sql: string) => db.prepare(sql).all().map((row) => ({ ...row }));
@@ -1131,7 +1144,7 @@ test("TB-059b: a v28 database keeps every artifact with sha256 null; artifact_de
     db = openDb(dataDir);
     assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
     assert.ok(MIGRATIONS.length >= 29);
-    assert.deepEqual(rows("SELECT * FROM artifacts ORDER BY id"), before.map((row) => ({ ...row, sha256: null })), "every older row is unchanged and reads sha256 null");
+    assert.deepEqual(rows("SELECT * FROM artifacts ORDER BY id"), before.map((row) => ({ ...row, sha256: null, baseline_path: null, accepted_at: null, accepted_by: null })), "every older row is unchanged and reads sha256 null");
     assert.deepEqual(["projects", "cases", "cycles", "cycle_items", "runs", "audit_log"].map((name) => rows(`SELECT * FROM ${name}`)), others, "no other table changed");
     assert.equal(getArtifact(db, shot.id).sha256, null);
     assert.equal(getArtifact(db, manual.id).sha256, null);
@@ -1168,6 +1181,214 @@ test("TB-059b: a v28 database keeps every artifact with sha256 null; artifact_de
     for (const name of ["artifacts", "defects", "artifact_defects"]) assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM ${name}`).get() as { n: number }).n, 0, name + " after the project is deleted");
     db.close();
     assert.ok((await readdir(join(dataDir, "backups"))).some((name) => /^bench\.db\.v28-\d{14}\.bak$/.test(name)));
+  } finally {
+    if (db?.isOpen) db.close();
+    await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("TB-061b AC46: a database from the step before the flow tables keeps every row and every case review; no flows exist, F1-F4 stay 'no flow linked', and the new rows go with their case, flow, requirement and project; a backup is kept", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-migrate-flows-"));
+  let db!: ReturnType<typeof openDb>;
+  try {
+    // The step is found by its own SQL, wherever it sits; the old database is built from the steps before it only, so later
+    // steps (other tickets') are applied by the upgrade itself and no rewind of theirs is needed.
+    const before = MIGRATIONS.findIndex((sql) => /CREATE TABLE flows\b/.test(sql));
+    assert.ok(before > 0, "a migration step creates the flows table");
+    const dataDir = await prepareDataDir(join(base, "data"));
+    const old = new DatabaseSync(join(dataDir, "bench.db"));
+    old.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
+    for (const sql of MIGRATIONS.slice(0, before)) old.exec(sql);
+    old.exec(`PRAGMA user_version = ${before}`);
+    const at = "2026-11-30T00:00:00.000Z";
+    const project = { id: "11111111-1111-4111-8111-111111111111" };
+    const kept = { id: "22222222-2222-4222-8222-222222222222" };
+    const bare = { id: "33333333-3333-4333-8333-333333333333" };
+    old.prepare("INSERT INTO projects (id, name, created_at, updated_at) VALUES (?, 'Old', ?, ?)").run(project.id, at, at);
+    old.prepare("INSERT INTO requirements (id, project_id, key, title, created_at) VALUES ('44444444-4444-4444-8444-444444444444', ?, 'FR-1', 'Locked accounts', ?)").run(project.id, at);
+    old.prepare("INSERT INTO cases (id, project_id, key, title, objective, preconditions, test_data, postconditions, steps, created_at, updated_at) VALUES (?, ?, 'M01', 'Locked user cannot sign in', 'Prove that a locked user is refused.', ?, ?, ?, ?, ?, ?)").run(
+      kept.id, project.id, JSON.stringify(["A locked user"]), JSON.stringify(["user: locked.user"]), JSON.stringify(["The account stays locked"]),
+      JSON.stringify([{ action: "Open the sign-in page", expected: "The form shows a user field" }, { action: "Submit the locked user", expected: 'The message "Account locked" shows' }]), at, at,
+    );
+    old.prepare("INSERT INTO cases (id, project_id, key, title, steps, created_at, updated_at) VALUES (?, ?, 'M02', 'Bare case', '[]', ?, ?)").run(bare.id, project.id, at, at);
+    old.prepare("INSERT INTO case_requirements (case_id, requirement_id) VALUES (?, '44444444-4444-4444-8444-444444444444')").run(kept.id);
+    const sqlRows = (handle: DatabaseSync, sql: string) => handle.prepare(sql).all().map((row) => ({ ...row }));
+    const tables = ["projects", "cases", "requirements", "case_requirements"];
+    const others = tables.map((name) => sqlRows(old, `SELECT * FROM ${name}`));
+    assert.equal(others[1]!.length, 2);
+    assert.equal(sqlRows(old, "SELECT name FROM sqlite_master WHERE name IN ('flows', 'flow_requirements', 'case_flow_links')").length, 0, "the old database has no flow table");
+    old.close();
+
+    db = openDb(dataDir);
+    const rows = (sql: string) => sqlRows(db as unknown as DatabaseSync, sql);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
+    assert.deepEqual(tables.map((name) => rows(`SELECT * FROM ${name}`)), others, "no existing row changed");
+    const reviews = () => ({ one: caseChecks(db, kept.id), two: caseChecks(db, bare.id), all: projectChecks(db, project.id) });
+    for (const result of [reviews().one, reviews().two])
+      for (const id of ["F1", "F2", "F3", "F4"]) assert.deepEqual([result.checks.find((check) => check.id === id)?.outcome, result.checks.find((check) => check.id === id)?.hint], ["not-applicable", "no flow linked"], id);
+    // The title's claim: the review of each old case is exactly what the checks give with no flow in the context.
+    const keys = new Set(["M01", "M02"]);
+    const noFlow = (item: ReturnType<typeof getCase>, linked: boolean) => checkCase(item, { requirementTexts: linked ? [] : null, otherCaseKeys: keys, similar: [], requirementChanged: null, flow: null });
+    assert.deepEqual(reviews().one.checks, noFlow(getCase(db, kept.id), true), "M01: the review equals the checks with flow null");
+    assert.deepEqual(reviews().two.checks, noFlow(getCase(db, bare.id), false), "M02: the review equals the checks with flow null");
+    assert.deepEqual(reviews().all.cases.map((entry) => entry.flow), [null, null], "no case reads a flow");
+    for (const name of ["flows", "flow_requirements", "case_flow_links"]) assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM ${name}`).get() as { n: number }).n, 0, name + " starts empty");
+    assert.deepEqual(rows("PRAGMA table_info(flows)").map((column) => column.name), ["id", "project_id", "name", "model", "revision", "created_at", "updated_at"]);
+    assert.deepEqual(rows("PRAGMA table_info(flow_requirements)").map((column) => column.name), ["flow_id", "requirement_id"]);
+    assert.deepEqual(rows("PRAGMA table_info(case_flow_links)").map((column) => column.name), ["case_id", "flow_id", "for_version", "steps", "updated_at"]);
+    assert.equal(reviews().all.cases.length, 2);
+
+    // The rows hang off their parents: a case, a flow, a requirement and a project each take what points at them.
+    const requirementId = (db.prepare("SELECT id FROM requirements WHERE project_id = ? AND key = 'FR-1'").get(project.id) as { id: string }).id;
+    const model = JSON.stringify({ states: [{ name: "Start", initial: true }], transitions: [] });
+    const flow = (id: string) => db.prepare("INSERT INTO flows (id, project_id, name, model, created_at, updated_at) VALUES (?, ?, 'Flow', ?, ?, ?)").run(id, project.id, model, at, at);
+    const attach = (flowId: string, caseId: string | null) => {
+      db.prepare("INSERT INTO flow_requirements (flow_id, requirement_id) VALUES (?, ?)").run(flowId, requirementId);
+      if (caseId) db.prepare("INSERT INTO case_flow_links (case_id, flow_id, for_version, steps, updated_at) VALUES (?, ?, 1, '[]', ?)").run(caseId, flowId, at);
+    };
+    const count = (name: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${name}`).get() as { n: number }).n;
+    flow("f-1");
+    assert.equal((db.prepare("SELECT revision FROM flows WHERE id = 'f-1'").get() as { revision: number }).revision, 1, "a new flow starts at revision 1");
+    attach("f-1", kept.id);
+    assert.throws(() => attach("f-1", null), /UNIQUE|constraint/i, "one requirement row per flow and requirement");
+    assert.throws(() => db.prepare("INSERT INTO case_flow_links (case_id, flow_id, for_version, steps, updated_at) VALUES (?, 'f-1', 1, '[]', ?)").run(kept.id, at), /UNIQUE|constraint/i, "one flow per case");
+    assert.throws(() => db.prepare("INSERT INTO case_flow_links (case_id, flow_id, for_version, steps, updated_at) VALUES (?, 'no-such-flow', 1, '[]', ?)").run(bare.id, at), /FOREIGN KEY|constraint/i);
+    assert.deepEqual([count("flows"), count("flow_requirements"), count("case_flow_links")], [1, 1, 1]);
+    db.prepare("DELETE FROM flows WHERE id = 'f-1'").run();
+    assert.deepEqual([count("flows"), count("flow_requirements"), count("case_flow_links"), count("cases"), count("requirements")], [0, 0, 0, 2, 1], "a flow takes its rows; no case or requirement goes");
+    flow("f-2");
+    attach("f-2", kept.id);
+    db.prepare("DELETE FROM cases WHERE id = ?").run(kept.id);
+    assert.deepEqual([count("flows"), count("flow_requirements"), count("case_flow_links")], [1, 1, 0], "a case takes its mapping; the flow stays");
+    db.prepare("DELETE FROM requirements WHERE id = ?").run(requirementId);
+    assert.deepEqual([count("flows"), count("flow_requirements")], [1, 0], "a requirement takes its flow rows; the flow stays");
+    db.prepare("INSERT INTO case_flow_links (case_id, flow_id, for_version, steps, updated_at) VALUES (?, 'f-2', 1, '[]', ?)").run(bare.id, at);
+    assert.equal(count("case_flow_links"), 1);
+    db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
+    assert.deepEqual([count("flows"), count("flow_requirements"), count("case_flow_links")], [0, 0, 0], "a project takes its flows and mappings");
+    db.close();
+    assert.ok((await readdir(join(dataDir, "backups"))).some((name) => new RegExp(`^bench\\.db\\.v${before}-\\d{14}\\.bak$`).test(name)));
+  } finally {
+    if (db?.isOpen) db.close();
+    await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("TB-046 AC35: a database from the step before the notifications table keeps every row, gets an empty table with its unique key, and a project delete takes its rows; a backup is kept", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-migrate-notifications-"));
+  let db: ReturnType<typeof openDb> | undefined;
+  try {
+    // The step is found by its text, and the old database is built from the steps before it only, so no later step (other
+    // tickets append in parallel) has to be taught to a rewind.
+    const at = MIGRATIONS.findIndex((step) => /CREATE TABLE notifications\b/.test(step));
+    assert.ok(at >= 0, "a migration step creates the notifications table");
+    const dataDir = await prepareDataDir(join(base, "data"));
+    const raw = new DatabaseSync(join(dataDir, "bench.db"));
+    raw.exec("PRAGMA foreign_keys = ON");
+    for (const step of MIGRATIONS.slice(0, at)) raw.exec(step);
+    raw.exec(`PRAGMA user_version = ${at}`);
+    const then = "2026-11-01T00:00:00.000Z";
+    raw.exec(`
+      INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p-old', 'Old', '${then}', '${then}');
+      INSERT INTO runs (id, project_id, label, status, error_code, created_at, failed, total) VALUES ('RUN-20261101T000000Z-AAAAAAAA', 'p-old', 'Before 046', 'failed', NULL, '${then}', 2, 3);
+      INSERT INTO runs (id, project_id, label, status, error_code, created_at) VALUES ('RUN-20261101T000100Z-BBBBBBBB', 'p-old', 'Refused before', 'error', 'secret-missing', '${then}');
+      INSERT INTO repositories (id, project_id, name, location, default_branch, protected_branches, created_at) VALUES ('r-old', 'p-old', 'web', '/data/repos/web', 'main', '[]', '${then}');
+      INSERT INTO repository_clones (repository_id, url, state, reason, created_at) VALUES ('r-old', 'git@example.test:g/web.git', 'failed', 'network-failed', '${then}');
+      INSERT INTO agent_jobs (id, project_id, scenario, title, status, provider, agent, input, error_code, created_at, updated_at) VALUES ('j-old', 'p-old', 'cases-from-requirements', 'Old job', 'failed', 'claude', 'text', '{}', 'agent-failed', '${then}', '${then}');
+    `);
+    const rows = (sql: string) => raw.prepare(sql).all().map((row) => ({ ...row }));
+    const tables = ["projects", "runs", "repositories", "repository_clones", "agent_jobs", "audit_log"];
+    const before = tables.map((name) => rows(`SELECT * FROM ${name}`));
+    assert.deepEqual(rows("SELECT name FROM sqlite_master WHERE name = 'notifications'"), [], "the old database has no notifications table");
+    raw.close();
+
+    db = openDb(dataDir);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
+    const now = (sql: string) => db!.prepare(sql).all().map((row) => ({ ...row }));
+    // Only columns later steps added may differ; every column the old row had keeps its value.
+    tables.forEach((name, index) => {
+      const after = now(`SELECT * FROM ${name}`);
+      assert.equal(after.length, before[index]!.length, name + " keeps its rows");
+      after.forEach((row, n) => assert.deepEqual(Object.fromEntries(Object.keys(before[index]![n]!).map((key) => [key, row[key]])), before[index]![n], name + " row " + n));
+    });
+    assert.deepEqual(now("PRAGMA table_info(notifications)").map((column) => column.name), ["id", "kind", "project_id", "object_type", "object_id", "event_key", "text", "created_at", "read_at"]);
+    assert.equal((now("SELECT COUNT(*) AS n FROM notifications")[0]!.n as number), 0, "no end made before the step gives a notification");
+    assert.deepEqual(listNotifications(db), { items: [], unread: 0 });
+
+    // The key is unique, a project's rows go with it, and ids never come back after a delete.
+    const insert = (key: string, project = "p-old") => db!.prepare("INSERT INTO notifications (kind, project_id, object_type, object_id, event_key, text, created_at) VALUES ('run.failed', ?, 'run', 'x', ?, 't', ?)").run(project, key, then);
+    insert("run:x");
+    assert.throws(() => insert("run:x"), /UNIQUE|constraint/i, "one row per end");
+    assert.throws(() => db!.prepare("INSERT INTO notifications (kind, project_id, object_type, object_id, event_key, text, created_at) VALUES ('run.failed', 'no-such-project', 'run', 'y', 'k', 't', ?)").run(then), /FOREIGN KEY|constraint/i);
+    const last = (db.prepare("SELECT MAX(id) AS id FROM notifications").get() as { id: number }).id;
+    db.prepare("DELETE FROM projects WHERE id = 'p-old'").run();
+    assert.equal((now("SELECT COUNT(*) AS n FROM notifications")[0]!.n as number), 0, "a project takes its notifications");
+    assert.equal(db.prepare("INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p-new', 'New', ?, ?)").run(then, then).changes, 1);
+    assert.ok(Number(insert("run:z", "p-new").lastInsertRowid) > last, "AUTOINCREMENT never reuses an id");
+    db.close();
+    assert.ok((await readdir(join(dataDir, "backups"))).some((name) => new RegExp(`^bench\\.db\\.v${at}-\\d{14}\\.bak$`).test(name)));
+  } finally {
+    if (db?.isOpen) db.close();
+    await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("TB-059c: a database from the step before the baseline columns keeps every artifact with baseline_path, accepted_at and accepted_by null; new rows take them; a backup is kept", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-migrate-baseline-"));
+  let db!: ReturnType<typeof openDb>;
+  try {
+    // The step is found by its text; the number is whatever it is when the test runs (other tickets append in parallel).
+    const at = MIGRATIONS.findIndex((step) => /ADD COLUMN baseline_path/.test(step));
+    assert.ok(at >= 0, "a migration step adds artifacts.baseline_path");
+    // The old database is built from the steps before it only, so later steps (other tickets') need no rewind.
+    const dataDir = await prepareDataDir(join(base, "data"));
+    const raw = new DatabaseSync(join(dataDir, "bench.db"));
+    raw.exec("PRAGMA foreign_keys = ON");
+    for (const step of MIGRATIONS.slice(0, at)) raw.exec(step);
+    raw.exec(`PRAGMA user_version = ${at}`);
+    const then = "2026-11-01T00:00:00.000Z";
+    const project = { id: "11111111-1111-4111-8111-111111111111" };
+    const run = { id: "RUN-20261101T000000Z-AAAAAAAA" };
+    raw.exec(`
+      INSERT INTO projects (id, name, created_at, updated_at) VALUES ('${project.id}', 'Old', '${then}', '${then}');
+      INSERT INTO runs (id, project_id, label, status, created_at) VALUES ('${run.id}', '${project.id}', 'Before 059c', 'failed', '${then}');
+      INSERT INTO artifacts (id, project_id, source, kind, run_id, name, type, size, path, created_at) VALUES ('a-shot', '${project.id}', 'run', 'screenshot', '${run.id}', 'a.png', 'image/png', 8, 'artifacts/${run.id}/a.png', '${then}');
+    `);
+    for (const variant of ["expected", "actual", "diff"])
+      raw.exec(`INSERT INTO artifacts (id, project_id, source, kind, run_id, result_seq, attempt, group_key, variant, name, type, size, path, created_at, sha256) VALUES ('a-${variant}', '${project.id}', 'run', 'visual-diff', '${run.id}', 0, 1, 'home', '${variant}', 'home-${variant}.png', 'image/png', 8, 'artifacts/${run.id}/home-${variant}.png', '${then}', '${"ab".repeat(32)}')`);
+    const rows = (sql: string) => (db ?? raw).prepare(sql).all().map((row) => ({ ...row }));
+    const columns = () => rows("PRAGMA table_info(artifacts)").map((column) => String(column.name));
+    for (const name of ["baseline_path", "accepted_at", "accepted_by"]) assert.ok(!columns().includes(name), "the old database has no " + name);
+    const before = rows("SELECT * FROM artifacts ORDER BY id");
+    const others = ["projects", "runs", "audit_log"].map((name) => rows(`SELECT * FROM ${name}`));
+    assert.equal(before.length, 4);
+    raw.close();
+
+    db = openDb(dataDir);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length);
+    for (const name of ["baseline_path", "accepted_at", "accepted_by"]) assert.ok(columns().includes(name), name + " is back");
+    assert.deepEqual(rows("SELECT * FROM artifacts ORDER BY id"), before.map((row) => ({ ...row, baseline_path: null, accepted_at: null, accepted_by: null })), "every older row is unchanged and the three columns read null");
+    // Only columns later steps added may differ in the other tables; every column the old row had keeps its value.
+    ["projects", "runs", "audit_log"].forEach((name, index) => rows(`SELECT * FROM ${name}`).forEach((row, n) => assert.deepEqual(Object.fromEntries(Object.keys(others[index]![n]!).map((key) => [key, row[key]])), others[index]![n], name + " row " + n)));
+    for (const id of ["a-shot", "a-expected", "a-actual", "a-diff"]) {
+      const read = getArtifact(db, id);
+      assert.equal(read.baselinePath, null, id);
+      assert.equal(read.baselineAccepted, null, id);
+      assert.equal(read.sha256, id === "a-shot" ? null : "ab".repeat(32), id + ": the hash of slice b is untouched");
+    }
+    // A new row stores a path that passes the rule and refuses one that does not; nothing is accepted on insert.
+    const kept = addArtifact(db, { projectId: project.id, source: "run", kind: "visual-diff", runId: run.id, resultSeq: 1, attempt: 1, group: "cart", variant: "actual", name: "cart-actual.png", type: "image/png", size: 8, path: `artifacts/${run.id}/cart-actual.png`, sha256: "cd".repeat(32), baselinePath: "tests/shop.check.mjs-snapshots/cart.png" });
+    assert.equal(getArtifact(db, kept.id).baselinePath, "tests/shop.check.mjs-snapshots/cart.png");
+    assert.equal(getArtifact(db, kept.id).baselineAccepted, null);
+    for (const baselinePath of ["../x-snapshots/a.png", "/abs/a-snapshots/b.png", "tests/a.png", ".git/x-snapshots/a.png", "a\\b-snapshots\\c.png"])
+      assert.throws(() => addArtifact(db, { projectId: project.id, source: "run", kind: "visual-diff", runId: run.id, name: "d.png", type: "image/png", size: 1, path: "x", baselinePath }), /baselinePath|invalid/i, JSON.stringify(baselinePath));
+    assert.equal(rows("SELECT * FROM artifacts").length, 5, "a refused row is not stored");
+
+    // The rows go with their project, as before.
+    db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM artifacts").get() as { n: number }).n, 0, "artifacts after the project is deleted");
+    db.close();
+    assert.ok((await readdir(join(dataDir, "backups"))).some((name) => new RegExp(`^bench\\.db\\.v${at}-\\d{14}\\.bak$`).test(name)));
   } finally {
     if (db?.isOpen) db.close();
     await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

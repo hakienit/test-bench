@@ -277,6 +277,11 @@ export const MESSAGES: Record<string, string> = {
   "cycle-quota-exceeded": "This cycle's evidence is full (100 MB).",
   "trace-viewer-unavailable": "The trace viewer of this project's Playwright was not found; the trace is downloaded instead.",
   "too-many-attachments": "A defect holds at most 20 files of evidence. Untick some, then try again.",
+  // Accepting a visual baseline (TB-059c).
+  "result-not-failed": "This test did not fail, so its image is not a new baseline.",
+  "baseline-path-invalid": "The baseline path of this image is not recorded or is not a Playwright snapshot path, so it cannot be accepted.",
+  "image-changed": "This image changed since the run was registered. Run the test again and review the new image.",
+  "baseline-changed": "A newer image for this baseline was already accepted. Review that one instead.",
   // Client-made: the gallery's 400 `invalid` on field `range`.
   "invalid-range": "Use dates like 2026-11-30, with the end on or after the start.",
   // The "Already on the VM" form: invalid-location reads differently where only /data/repos/<name> runs suites.
@@ -294,6 +299,8 @@ export const MESSAGES: Record<string, string> = {
   // Plans (TB-075).
   "plan-changed": "Someone else saved this plan. The latest version is loaded; check it, then make your change again.",
   "unknown-case": "A case key does not exist in this project. Check the keys, then save again.",
+  // Notifications (TB-046).
+  "unknown-kind": "This notification kind does not exist.",
   // Client-made: the server's `too-many` on field `scope` or `plans` (the plain `too-many` is the cycle's, api-testing.ts).
   "too-many-scope": "A plan holds at most 200 case keys and 50 folders.",
   "too-many-plans": "A project holds at most 200 plans.",
@@ -571,6 +578,10 @@ export interface Artifact {
   createdBy: string | null;
   /** SHA-256 of the stored bytes, 64 lower-case hex; null: not recorded (older files, failed hashing). */
   sha256: string | null;
+  /** Visual-diff rows: where the baseline lives in the repository (`/` separators); null: not recorded. */
+  baselinePath: string | null;
+  /** Actual rows accepted as the new baseline (TB-059c); `by` is "" when no tester name was set. */
+  baselineAccepted: { at: string; by: string } | null;
 }
 
 export interface RunArtifact extends Artifact {

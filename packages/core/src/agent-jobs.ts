@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { audit } from "./audit.ts";
 import type { Db } from "./db.ts";
 import { getMeta, setMeta } from "./db.ts";
+import { notifyJob } from "./notifications.ts";
 import { getProject, getRepository, NotFoundError } from "./projects.ts";
 import { httpUrl, InputError, secretName, text } from "./validate.ts";
 
@@ -198,6 +199,7 @@ export function updateJob(
     values.push(key === "output" ? JSON.stringify(value) : (value as string | number | null));
   }
   db.prepare("UPDATE agent_jobs SET " + [...sets, "updated_at = ?"].join(", ") + " WHERE id = ?").run(...values, new Date().toISOString(), id);
+  if (changes.status === "review" || changes.status === "failed") notifyJob(db, id);
   return getJob(db, id);
 }
 

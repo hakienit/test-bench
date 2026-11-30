@@ -20,6 +20,7 @@ import {
   InputError,
   listResults,
   markGitInterrupted,
+  notifyRun,
   repositoryShared,
   type Run,
   runCode,
@@ -193,9 +194,10 @@ export class RunManager {
     this.vault = vault;
     this.dataDir = dataDir;
     this.confinement = confinement;
-    db.prepare("UPDATE runs SET status = 'error', error_code = 'server-restarted', finished_at = ? WHERE status = 'running'").run(
+    const cut = db.prepare("UPDATE runs SET status = 'error', error_code = 'server-restarted', finished_at = ? WHERE status = 'running' RETURNING id").all(
       new Date().toISOString(),
-    );
+    ) as Array<{ id: string }>;
+    for (const { id } of cut) notifyRun(db, id);
     db.prepare("UPDATE runs SET status = 'cancelled', error_code = 'server-restarted' WHERE status = 'queued'").run();
     markGitInterrupted(db);
   }

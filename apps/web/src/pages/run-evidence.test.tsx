@@ -24,7 +24,7 @@ const reply = (status: number, body: unknown) => new Response(JSON.stringify(bod
 const artifact = (id: string, extra: Partial<RunArtifact> = {}): RunArtifact => ({
   id, projectId: P, source: "run", kind: "screenshot", runId: RUN_ID, resultSeq: 0, cycleId: null, caseId: null, caseKey: "TC-1", caseVersion: null, step: null, testTitle: "Login works",
   attempt: 1, environment: null, appVersion: null, testCommit: null, group: null, variant: null, name: id + ".png", type: "image/png", size: 2048, createdAt: "2026-10-01T09:01:00Z",
-  createdBy: null, sha256: null, resultStatus: "failed", ...extra,
+  createdBy: null, sha256: null, baselinePath: null, baselineAccepted: null, resultStatus: "failed", ...extra,
 });
 const list = (items: RunArtifact[], extra: Partial<RunArtifacts> = {}): RunArtifacts => ({ total: items.length, items, notStored: [], traceViewer: false, ...extra });
 
@@ -242,7 +242,8 @@ describe("Errors tab", () => {
       return undefined;
     });
     mount(<RunPage runId={RUN_ID} query={new URLSearchParams("tab=errors")} />);
-    expect(await screen.findByAltText("Expected screenshot home")).toBeTruthy();
-    expect(screen.getByAltText("Actual screenshot home").getAttribute("src")).toBe("/api/v1/artifacts/e2");
+    // TB-059c: side by side is the default; the text alternative names the test title (the group when there is none).
+    expect(await screen.findByAltText("Expected image of Login works")).toBeTruthy();
+    expect(screen.getByAltText("Actual image of Login works").getAttribute("src")).toBe("/api/v1/artifacts/e2");
   });
 });

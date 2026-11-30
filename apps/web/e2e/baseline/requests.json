@@ -4,22 +4,26 @@
       "GET /api/v1/agent/providers",
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "run": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "runs": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/runs"
     ],
     "runs/:id": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/runs/:id",
       "GET /api/v1/runs/:id/events"
@@ -27,58 +31,69 @@
     "manual": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "manual/:id": [
       "GET /api/v1/cycles/:id",
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "cases": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "import": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "ai/new": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "ai/drafts": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "ai/jobs/:id": [
       "GET /api/v1/jobs/:id",
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "history": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "reports": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "projects": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects"
     ],
     "projects/:id": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id",
       "GET /api/v1/projects/:id/environments",
@@ -91,6 +106,7 @@
       "GET /api/v1/health",
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/tester"
     ]
@@ -100,6 +116,7 @@
       "GET /api/v1/agent/providers",
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/cases",
       "GET /api/v1/projects/:id/cycles",
@@ -113,6 +130,7 @@
     "run": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/dashboard",
       "GET /api/v1/projects/:id/environments",
@@ -124,6 +142,7 @@
     "runs": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/summary",
       "GET /api/v1/runs"
@@ -131,6 +150,7 @@
     "runs/:id": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/environments",
       "GET /api/v1/projects/:id/summary",
@@ -143,6 +163,7 @@
     "manual": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/cases",
       "GET /api/v1/projects/:id/cycles",
@@ -155,12 +176,14 @@
       "GET /api/v1/cycles/:id/items/:id/artifacts",
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/summary"
     ],
     "cases": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/cases",
       "GET /api/v1/projects/:id/catalog",
@@ -180,6 +203,7 @@
     "import": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/summary"
     ],
@@ -188,6 +212,7 @@
       "GET /api/v1/agent/settings",
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/cases",
       "GET /api/v1/projects/:id/suites",
@@ -197,6 +222,7 @@
     "ai/drafts": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/jobs",
       "GET /api/v1/projects/:id/summary"
@@ -205,6 +231,7 @@
       "GET /api/v1/jobs/:id",
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/jobs",
       "GET /api/v1/projects/:id/summary"
@@ -212,6 +239,7 @@
     "history": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/environments",
       "GET /api/v1/projects/:id/suites",
@@ -222,6 +250,7 @@
     "reports": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/cycles",
       "GET /api/v1/projects/:id/documents",
@@ -232,12 +261,14 @@
     "projects": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/summary"
     ],
     "projects/:id": [
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id",
       "GET /api/v1/projects/:id/environments",
@@ -261,6 +292,7 @@
       "GET /api/v1/health",
       "GET /api/v1/live",
       "GET /api/v1/me",
+      "GET /api/v1/notifications",
       "GET /api/v1/projects",
       "GET /api/v1/projects/:id/summary",
       "GET /api/v1/tester"

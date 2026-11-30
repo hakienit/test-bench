@@ -144,7 +144,7 @@ directories of repositories connected to GitLab, ADR 0007; never edited by hand)
 
 ### Schema
 
-The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 29 steps). Each step runs
+The schema is versioned with `PRAGMA user_version` (`packages/core/src/db.ts`, 32 steps). Each step runs
 under `BEGIN IMMEDIATE` and is skipped if another process already applied it. `projects`, `users` and
 `roles` carry a `workspace_id` (default `local`); every other table hangs off a project, so a later
 multi-workspace mode can partition data from there. A hosted instance serves one customer organisation, so the
@@ -154,10 +154,11 @@ column stays `local` and new tables do not add it ([ADR 0058](adr/0058-a-hosted-
 | ---- | ------ |
 | Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE) |
-| Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter; v26: `revision_of`), `plan_baselines` and `plan_baseline_items` (v26, append-only), `plan_decisions` (v27, append-only), `run_metrics` (v28: one row per Lighthouse run and URL), `cycles`, `cycle_items`, `defects` |
-| Evidence | `artifacts` (v14: one row per file a run, a capture or a tester left, its path relative to the data directory; `runs.evidence` marks a run's files registered; v29: `sha256`), `artifact_defects` (v29) |
+| Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter; v26: `revision_of`), `plan_baselines` and `plan_baseline_items` (v26, append-only), `plan_decisions` (v27, append-only), `run_metrics` (v28: one row per Lighthouse run and URL), `cycles`, `cycle_items`, `defects`, `flows`, `flow_requirements` and `case_flow_links` (v30) |
+| Evidence | `artifacts` (v14: one row per file a run, a capture or a tester left, its path relative to the data directory; `runs.evidence` marks a run's files registered; v29: `sha256`; v32: `baseline_path`, `accepted_at`, `accepted_by`), `artifact_defects` (v29) |
 | AI | `agent_jobs`, `agent_events`, `case_proposals` (v21) |
 | Accounts (hosted, v8) | `users`, `sessions`, `roles`, `project_members` |
+| Notifications (local, v31) | `notifications` (meta key `notifications.muted` holds the muted kinds) |
 | System | `meta` (vault salt, wrapped data key, settings), `audit_log` (v23: `actor_kind`, `actor_id`, `actor_name`, `project_id`; triggers refuse UPDATE and DELETE with `audit-append-only`) |
 
 Migration 9 also creates `repository_folders` (`location`, `project_id`): the project that last created or connected
@@ -207,6 +208,29 @@ adds the nullable `artifacts.sha256` (lower-case hex of the stored bytes, set wh
 creates `artifact_defects` (defect, artifact and time, keyed by the pair, deleted with either side; at most 20 per defect,
 checked in code) and the index `artifacts_case` (project, case key, newest first) behind a case's evidence list. No
 existing row changes.
+
+Migration 30 (TB-061b, [ADR 0047](adr/0047-a-flow-is-one-project-row-with-states-and-transitions-as-json-and-a-case-maps-its-steps-in-its-own-table.md))
+creates `flows` (one business flow of a project: name, its states and transitions as JSON `model`, a `revision` for
+the conflict check), `flow_requirements` (flow and requirement, keyed by the pair, indexed by requirement) and
+`case_flow_links` (at most one per case: the flow, the case version the mapping was written for and the mapped steps
+as JSON; indexed by flow). The mapping sits outside the versioned case: saving it writes neither `cases` nor
+`case_versions`. Deleting a flow, a case, a requirement or a project removes the rows that hang off it. No existing row
+changes.
+
+Migration 31 (TB-046, [ADR 0023](adr/0023-notifications-are-rows-written-by-core-at-each-end-in-local-mode.md))
+creates `notifications`, written in local mode only: one row per end of a run, a clone or update, an AI job or a
+shared-folder sync, with its kind, project (deleted with it), object type and id, the text, `created_at` and
+`read_at`, and no recipient (the computer is the user). A unique `event_key` makes a repeated end a no-op, and
+`AUTOINCREMENT` ids never come back after a delete. Right after each insert, rows older than 30 days are deleted and
+then only the newest 200 kept. The muted kinds are the meta key `notifications.muted`; a muted kind stores nothing. No
+existing row changes.
+
+Migration 32 (TB-059c, [ADR 0064](adr/0064-accepting-a-visual-baseline-records-the-decision-on-the-artifact-and-downloads-a-zip-test-bench-writes-into-no-repository.md))
+adds three nullable `artifacts` columns: `baseline_path` (a visual-diff group's baseline file, repository-relative
+with `/` separators, set at registration on every row of the group; null when not recorded), and `accepted_at` and
+`accepted_by` (the actor's name), set once on the `actual` row whose image was accepted as the new baseline. The
+partial index `artifacts_baseline` (project, baseline path, only rows with `accepted_at` set) serves the stale check
+at accept and the gallery's review filter. No row is rewritten and nothing is backfilled.
 
 Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
 latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run
@@ -526,6 +550,42 @@ Heuristic checks answer `flag`, never block; hints name step and line numbers an
 values. Work per request is bounded: number tokens of requirement text are indexed once, and the
 duplicate check compares at most 50 same-requirement candidates per case.
 
+The flow checks F1-F4 read the case's flow mapping (TB-061b); without one they answer `not-applicable` "no flow linked".
+`case-review.ts` loads the links and flows of the whole scope in two more queries, and each answer names the linked flow
+(`flow`: id, name and the case version the mapping was written for), so the Review tab needs no extra request. F1 is
+not met when the mapping was written for another case version, names a removed transition or a step the case no longer
+has; an entry of the last two kinds is stale and counts as an unmapped step in F2-F4. Over the valid mapped steps in step order: F2 requires each
+mapped transition to start where the previous one ended (unmapped steps in between are allowed), F3 that the first one
+starts at the initial state or one reachable from it over any transition, F4 that the last one's end state appears as
+a whole word, ignoring case, in the postconditions. No valid mapped step: F2-F4 `not-applicable` "no step mapped";
+unmapped steps add "; N steps not mapped" to their hints. The checks stay 16, and `case-checks.ts` keeps its imports.
+`GET projects/:id/checks?requirement=KEY` also answers `requirement`: the flows naming the key with their coverage and
+C2, met when every transition of those flows is covered, `not-applicable` "no flow linked" when none names it (an
+unknown key answers the same) and "flow has no transitions" when they hold none; without the parameter `requirement`
+is null.
+
+### Business flows
+
+A business flow (TB-061b, [ADR 0047](adr/0047-a-flow-is-one-project-row-with-states-and-transitions-as-json-and-a-case-maps-its-steps-in-its-own-table.md),
+`packages/core/src/flows.ts`) is a project's states (1-50, names unique ignoring case, exactly one initial) and
+transitions (at most 200: from, action, to, kind `main`, `alternative` or `negative`, optional guard and requirement
+anchor), linked to up to 50 of the project's requirements; a project holds at most 100 flows. Transitions name states
+by name and keep a server-made id across saves. `PUT flows/:id` sends the whole flow and the `revision` it read; a
+flow saved since answers 409 `flow-changed` before the body is checked, and the UPDATE is conditional on the revision.
+`PUT cases/:id/flow-link` maps the case's steps to transitions of one flow of the case's project, for the case
+`version` the person saw (409 `case-changed` when the case changed since); an unknown flow and another project's flow
+both answer 400 `invalid` `flowId`. One link per case; a new one replaces it. Audit rows `flow.create`, `flow.update`,
+`flow.delete` and `case.flow-link` hold ids, keys, the flow name and counts, never guards, actions or anchors.
+A transition is covered when a non-deprecated case maps a step it still has to it, whatever version the mapping was
+written for (F1 shows that on the case). Flows and mappings stay in the installation: they are not in the shared
+folder, the case or project export or the sample project.
+
+The Library page "Flows" (`#/flows`, hidden from external accounts) lists the flows; a flow's page edits name,
+requirements, states and transitions and shows each transition's covering cases and "X of Y transitions covered" per
+kind and overall, read-only without `cases.write`. The case's Review tab shows the linked flow, says when the case
+changed since the mapping, and opens the mapping dialog ("Map steps to a flow" / "Edit mapping", with `cases.write`);
+after a save or a removal the checks reload. Every flow text renders as plain text.
+
 ### Shared folder (local mode)
 
 Testers on separate installs share cases and requirements through a folder they already share: a folder in the
@@ -542,6 +602,29 @@ quarantine or the audit log. The folder may not be, contain or lie inside the da
 tester name stored per install; names and times read from teammates' files are not verified. A sync reads at most
 20,000 entries per subfolder and 256 MiB, and refuses dates more than a day ahead. Hosted instances have no shared
 folder: the routes answer 404.
+
+### Notifications (local mode)
+
+The bell in the header tells the tester on this computer that something ended (TB-046,
+[ADR 0023](adr/0023-notifications-are-rows-written-by-core-at-each-end-in-local-mode.md)). Core writes a row at each end
+write: `updateRunStatus` (`run.passed`, `run.failed`, `run.error`; a cancelled run is not notified),
+`updateRepositoryClone` (`repository.cloned`, `repository.failed` for a failed clone or update; never one cut off by a
+restart, and not again when the text equals that repository's newest notice), `updateJob` (`ai.review`
+`<title> finished`, unless a cancelled rework; `ai.failed`) and the end of a shared-folder sync that left more conflicts than
+it found (`share.conflict`). The two restart recoveries in the server (running runs, active AI jobs) notify their
+rows too. Text is built once from names and codes; a code appears only when it matches `^[a-z0-9-]{1,40}$`, and the
+text is cut to 300 characters. Links are computed when listed and null once the run, job or repository is gone. Only
+a database handle the server enabled writes anything, and `main.ts` enables it only without `--public-origin`: tests,
+the CLI, the MCP server and hosted instances write no row. Every write sits in a try/catch that swallows, so a failed
+notice never changes the status write around it.
+
+The web polls `GET notifications` every 5 s while the tab is visible (as the header summary does); a failed poll keeps
+the last count. The bell's name carries the unread count ("Notifications, N unread"; the badge shows "99+" above 99).
+The drawer lists the newest 50 with "Mark read" and "Mark all read", and a settings view with one switch per kind
+(`PUT notifications/settings`, partial; 400 `unknown-kind` or `invalid` stores nothing). An always-mounted
+`role="status"` region announces items newer than the highest id seen (`New notification: <text>` or `N new
+notifications`); the first list only sets that id. Hosted instances show no bell, and every notification route
+answers 404 there.
 
 ### AI jobs
 
@@ -591,6 +674,37 @@ the cases of its requirement and earlier drafts of the job for duplicates, on re
 CSV) maps Test Bench fields to the ISO/IEC/IEEE 29119-3 test case items, and each document has a coverage matrix;
 every CSV cell is formula-neutralised and neither export carries test data or requirement text.
 
+### Visual review and new baselines
+
+A failed visual test leaves a `visual-diff` group (expected, actual, diff). The run's Evidence tab shows it side by side
+(default; a missing image reads "not produced") or as a slider over the two images, both keyboard-operable, with a
+"Sizes differ" note when the two images differ in size, the baseline path or "Baseline path not recorded", and the
+test commit. The gallery's filter "Review" (`review=pending|accepted`) lists actual images still to review or accepted.
+Pending means: a failed result, a recorded path, not accepted, and no image for the same path in the same project and
+repository accepted from the same run or a later one.
+
+The path is recorded at run end (TB-059c, [ADR 0064](adr/0064-accepting-a-visual-baseline-records-the-decision-on-the-artifact-and-downloads-a-zip-test-bench-writes-into-no-repository.md)):
+the reporter sends, per attempt, each `*-expected.png` attachment that lies outside the run's artifact folder, with
+its path relative to the working folder. The server joins it to the suite's working folder as strings, reads nothing
+in the repository, and keeps it only when `checkBaselinePath` passes: 1-255 UTF-8 bytes, NFC, relative and normalized,
+`/` separators, no control or invisible character, none of `<>:"|?*\`, no empty, `.`, `..`, `.git` or `git~N` segment,
+no Windows device name, no segment ending in a dot or a space, a folder ending `-snapshots` and a `.png` file. A run
+that verifies an AI job (`worktree`) or has no suite with a repository records none.
+
+"Accept as new baseline" (`POST runs/:runId/baselines`, `suites.manage`, up to 20 images) answers a stored zip whose
+entries are the actual images under their baseline paths; the person unpacks it at the repository root and commits.
+Test Bench writes into no repository, in either mode. Refusals, in order, before anything is recorded: 404 for an
+unfinished run; 400 `invalid` `artifactIds` for a body that is not 1-20 distinct ids; 404 for an id that is not this
+run's actual PNG image; 409 `result-not-failed` (flaky counts as passed); 400
+`baseline-path-invalid` (the path is checked again); 400 `invalid` for two images with one path; 409 `image-changed`
+when the stored bytes no longer hash to the recorded SHA-256 (or none was recorded); 409 `baseline-changed` when an
+image for the same path in the same project and repository, from the same run or a later one, was accepted with
+another hash. That last check and the mark (`accepted_at`, `accepted_by`, set once) run in one transaction with the
+audit row `artifact.baseline` (project, run, result, case key, test, path and SHA-256), so concurrent accepts are
+ordered and a repeat accept only downloads the zip again. The bytes sent are hashed again and a change cuts the
+archive. The result, the run and the gate stay as they were: the failure counts until a new run passes, or quarantine
+or a gate override excuses it.
+
 ### Reports
 
 Reports render to HTML (single offline file), PDF (printed by a Chromium-family browser found on the
@@ -612,7 +726,7 @@ items or cases) is refused before printing with `pdf-too-large`, and a print sti
 | Admin role | Possible | Never |
 | Project roles | Any role | Viewer only |
 | End date | None | Required; after it the account cannot sign in and its sessions stop working |
-| Hidden even when a member | — | Project members, repositories (except their state codes), secrets, CI tokens, tracker settings, AI jobs, users, roles, evidence (files, lists, bundles) |
+| Hidden even when a member | — | Project members, repositories (except their state codes), secrets, CI tokens, tracker settings, AI jobs, users, roles, evidence (files, lists, bundles), case checks, business flows and case flow mappings |
 
 - Usernames: 3-40 characters, lower case letters, digits, `.`, `_`, `-`. Names are optional.
 - Passwords: at least 12 characters, hashed with scrypt (N = 2^15, r = 8, p = 1, random salt).
@@ -652,12 +766,12 @@ once for the instance by admins and used in every project.
 
 | Permission | Allows |
 | ---------- | ------ |
-| `cases.write` | Create, edit, delete and import cases and requirements |
+| `cases.write` | Create, edit, delete and import cases and requirements; create, edit and delete business flows and map a case's steps to one |
 | `manual.execute` | Plans and cycles: create, edit a plan's scope, environment, days and exit criteria (`PATCH plans/:id`, optimistic `editCount`, 409 `plan-changed`), freeze a plan's baseline and create a revision, record results, close, delete |
 | `runs.start` | Start, cancel and rerun suite runs; retry a hosted repository's clone or install, update it now |
 | `defects.write` | Link and open defects, attach evidence to them |
 | `quarantine.manage` | Quarantine cases (affects the release gate), override a failed gate and record a plan's go/no-go decision |
-| `suites.manage` | Add, change and delete suites (their commands run with project secrets) |
+| `suites.manage` | Add, change and delete suites (their commands run with project secrets); accept a visual test's actual image as the new baseline (the zip download) |
 | `ai.use` | AI jobs: start, review, accept or reject proposals; accepting a proposal from a document job also needs `cases.write` |
 | `ai.deliver` | Verify, commit, push and open merge requests for AI code jobs |
 | `settings.manage` | Project details, environments, repositories and remotes (hosted: connect, change and disconnect GitLab, retry clone or install, update now), tracker, project export |
@@ -681,6 +795,16 @@ existence stays hidden. Every member, external accounts included, may read
 name, address or commit. The GitLab address, branch, commit and failure output reach members whose role is
 not Viewer, and admins.
 
+Rules sit before the generic project `view` rules wherever a path would otherwise match them. Business flows (TB-061b):
+`GET projects/:id/flows`, `GET flows/:id` and `GET cases/:id/flow-link` are `view-internal` (Viewers read, external
+accounts 403, non-members 404); `POST projects/:id/flows`, `PUT` and `DELETE flows/:id`, and `PUT` and `DELETE
+cases/:id/flow-link` need `cases.write`. The evidence gallery's `review` filter rides its existing `view-internal`
+rule; `POST runs/:runId/baselines` (TB-059c) needs `suites.manage`, which external accounts never hold (Viewer role
+only); an artifact's `baselinePath` (a repository-relative test file path) is not withheld from Viewers. The five
+notification routes (TB-046: `GET notifications`, `POST notifications/:id/read`, `POST notifications/read-all`, `GET`
+and `PUT notifications/settings`) are `user` rules, because on a hosted instance every handler answers 404
+(`localOnly`) and no row is ever written.
+
 The web app reads `GET /api/v1/me` (account, and each project with its permissions) to show only what
 the account may do; the server checks every call regardless.
 
@@ -699,8 +823,11 @@ the account may do; the server checks every call regardless.
 | GitLab tokens (hosted) | ADR 0007: sent only to hosts in `--git-hosts`; decrypted only for a fetch and handed over in the job's 0600 `run.env`; only the network git calls of the fetch container get it, as a host-scoped header; that container mounts no checkout and runs no project code. `/data/git/<folder>` is never mounted into run, install or browser containers, and only read-only into the checkout container, so a `.git` a run plants is never read. Output is redacted before it is stored |
 | GitLab clone (local) | ADR 0022: the user's own git, `~/.ssh` and agent; Test Bench reads, passes on and stores no credential. Only the clone's git children get the agent socket (`--ssh-auth-sock`), never suites or agents; `BatchMode=yes` and `GIT_TERMINAL_PROMPT=0`, stdin closed; hooks, fsmonitor, LFS filters, submodules, credential helpers, signature checks (`merge.verifySignatures=false`) and every transport but ssh off on the command line; never `push`. A `.git/config` of the same user can still name filter drivers, `core.sshCommand` or a `ProxyCommand` (accepted). Routes absent on hosted instances |
 | Uploaded files | Parsed in a permission-restricted worker with limits |
-| Evidence | TB-059, [ADR 0026](adr/0026-evidence-is-one-artifact-record-per-file-run-files-stay-where-the-run-wrote-them.md): files a run wrote stay in `artifacts/<runId>/` and are read only through the contained open above, with a size cap per kind; Test Bench's own files sit under `evidence/`, named by artifact id. Hosted: evidence lists, files and bundles are for internal members only. A case's evidence across runs and cycles and the project's Evidence gallery (filters: kind, failed, environment, days) leave out rows of queued and running runs; a run's own list answers empty and its bundles `404` until the run has also left its slot. Each row records the SHA-256 of its stored bytes when it is registered, after the caps and the redaction ([ADR 0063](adr/0063-every-artifact-records-the-sha-256-of-its-stored-bytes-when-it-is-registered.md)); rows made before migration 29, the rows an older run gets when its files are first listed, and a file that could not be read whole keep null, never filled in later. The hash shows that a file still matches its registration; it is not tamper evidence against someone who can write the data directory (TB-097). A defect holds at most 20 artifacts of its own project (`defects.write`; `too-many-attachments` over 20, `invalid` for an artifact id of another project or none, and a refusal attaches nothing); the links and their `defect.attach` audit row (defect key, count and artifact ids, only when something was added) share one transaction |
+| Evidence | TB-059, [ADR 0026](adr/0026-evidence-is-one-artifact-record-per-file-run-files-stay-where-the-run-wrote-them.md): files a run wrote stay in `artifacts/<runId>/` and are read only through the contained open above, with a size cap per kind; Test Bench's own files sit under `evidence/`, named by artifact id. Hosted: evidence lists, files and bundles are for internal members only. A case's evidence across runs and cycles and the project's Evidence gallery (filters: kind, failed, environment, days, review) leave out rows of queued and running runs; a run's own list answers empty and its bundles `404` until the run has also left its slot. Each row records the SHA-256 of its stored bytes when it is registered, after the caps and the redaction ([ADR 0063](adr/0063-every-artifact-records-the-sha-256-of-its-stored-bytes-when-it-is-registered.md)); rows made before migration 29, the rows an older run gets when its files are first listed, and a file that could not be read whole keep null, never filled in later. The hash shows that a file still matches its registration; it is not tamper evidence against someone who can write the data directory (TB-097). A defect holds at most 20 artifacts of its own project (`defects.write`; `too-many-attachments` over 20, `invalid` for an artifact id of another project or none, and a refusal attaches nothing); the links and their `defect.attach` audit row (defect key, count and artifact ids, only when something was added) share one transaction |
 | Evidence bundle | `GET runs/:id/results/:seq/bundle` ([ADR 0041](adr/0041-evidence-bundles-and-baseline-downloads-are-stored-zips-streamed-by-the-server.md)), one result of a finished run: a ZIP with stored entries, streamed with no length and one file chunk in memory at a time. It holds `summary.json` (run, result, each artifact's metadata with `sha256` and its entry name, and what was left out), `error.txt`, then the result's files of every attempt. Every file is opened through the contained open before the first byte; one refused is left out as `missing`. The files, not `summary.json` and `error.txt`, are capped at 200 MiB: above it videos are left out first, then traces, screenshots, visual diffs and the other kinds, the largest first within each, each listed as `size`. Entry names are `attempt-<n>/` (`run/` when the attempt is unknown), the stem of the cleaned name with every character but ASCII letters, digits, space and `_.()-` turned into `-`, and an extension taken from the stored type (`.bin` for an unknown one), never the name the run chose; a name already taken, compared without letter case, gets `-2`, `-3`. The writer refuses an empty name, a `..` or empty segment, a backslash or a control character. A file that changed size or fails to read after the start cuts the response, so the client never gets a shorter archive that looks whole. The `artifact.bundle` audit row (project, result, case key, file count and bytes, never content) is written before the first byte. The test commit is withheld from those who do not see the run's commit (section 6). There is no limit on concurrent bundles |
+| Visual baselines | TB-059c, [ADR 0064](adr/0064-accepting-a-visual-baseline-records-the-decision-on-the-artifact-and-downloads-a-zip-test-bench-writes-into-no-repository.md): the baseline path comes from the run's reporter, so it is untrusted: it is only joined as a string, never resolved on disk, and checked by `checkBaselinePath` at registration and again at accept; `zipStream` checks every entry name too, so an entry cannot be absolute, leave the repository root, name `.git` or fail to unpack on Windows. Accept opens only the stored actual image through the contained open (capped as a visual diff) and opens, stats and writes nothing in a repository or working copy. Runs that verify an AI job record no path, so AI-run output is never offered as a baseline. The mark, the stale check and the `artifact.baseline` audit row (actor from the request, path and SHA-256 kept, so the row stands alone after the artifact is deleted) share one transaction |
+| Notifications (local) | TB-046: text from names and validated codes only, never an address, path, branch, git or agent output; rendered as text. Only the local server's enabled handle writes; hosted instances write no row and answer 404 on every route |
+| Business flows | TB-061b: names, states, actions, guards and anchors are bounded user text with control characters refused, rendered as plain text. A link's flow must be of the case's project (an unknown and a foreign flow answer the same 400 `invalid`, no name), its transitions of that flow; a flow body's transition ids must be of that flow and its requirement keys of its project. Audit rows hold ids, keys, counts and the flow name only |
 | PDF printing (hosted) | Chromium sandbox on, in the separate `pdf` container: no network, data or secrets, no capability except `SYS_CHROOT` (unusable by uid 1000), read-only; `app` reaches its socket over a read-only mount; `app` keeps Docker's default seccomp |
 | AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates. A write provider's probe also fails when a write lands in the git directory its worktree's `.git` names (`cannot write the git directory`) or when a detached process it was asked to leave writes its file after the agent ended (`descendant processes ended with the job`, checked after a `settleMs` wait of 8 s for a write 5 s late; informational for a provider with no command tool; a failure with detail `containment-unavailable` on Windows). Records carry the probe revision (`PROBE_REVISION = 2`): a write provider verified before revision 2 is unverified until probed again, text providers keep their records, and a provider whose CLI version cannot be read is never verified. Document text goes to Claude Code only, redacted by default, after a confirmed notice; on hosted instances only when an admin allowed it; model output becomes review rows only |
 

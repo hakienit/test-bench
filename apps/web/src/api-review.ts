@@ -37,6 +37,15 @@ export interface CaseChecks {
   counts: { met: number; notMet: number; flag: number; notApplicable: number };
   /** Empty when skipped; filtered by the `group` of the request. */
   checks: Check[];
+  /** The flow the case's steps are mapped to (TB-061b); null without a mapping. Optional so older answers still type-check. */
+  flow?: null | { flowId: string; name: string; forVersion: number };
+}
+
+/** Requirement-level C2 (TB-061b), read with `projectChecks(projectId, { requirement })`; the screen for it is TB-061e. */
+export interface RequirementFlows {
+  key: string;
+  c2: { outcome: CheckOutcome; hint: string };
+  flows: Array<{ flowId: string; name: string; covered: number; total: number }>;
 }
 
 export interface ProjectChecksFilter {
@@ -52,5 +61,5 @@ const query = (params: Record<string, string | undefined>) => {
 
 export const reviewApi = {
   caseChecks: (caseId: string, group?: CheckGroup) => request<CaseChecks>("GET", `/cases/${caseId}/checks${query({ group })}`),
-  projectChecks: (projectId: string, filter: ProjectChecksFilter = {}) => request<{ cases: CaseChecks[] }>("GET", `/projects/${projectId}/checks${query({ ...filter })}`),
+  projectChecks: (projectId: string, filter: ProjectChecksFilter = {}) => request<{ cases: CaseChecks[]; requirement?: RequirementFlows | null }>("GET", `/projects/${projectId}/checks${query({ ...filter })}`),
 };

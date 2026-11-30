@@ -17,6 +17,7 @@ import {
   normaliseText,
 } from "./case-checks.ts";
 import { storedCaseBigrams } from "./case-similarity.ts";
+import { flowContexts, requirementFlows, type RequirementFlows } from "./flows.ts";
 import { InputError } from "./validate.ts";
 
 export interface CaseChecks {
@@ -34,6 +35,8 @@ export interface CaseChecks {
   counts: { met: number; notMet: number; flag: number; notApplicable: number };
   /** Empty when skipped; only the group asked for when `group` is given (score and verdict still cover every check). */
   checks: Check[];
+  /** The linked flow (TB-061b); null when the case has no link or is skipped. */
+  flow: null | { flowId: string; name: string; forVersion: number };
 }
 
 type Row = Record<string, string | number | null>;
@@ -93,11 +96,14 @@ function review(db: Db, projectId: string, scope: TestCase[], group: CheckGroup 
     .prepare("SELECT key, removed_at FROM requirements WHERE project_id = ? AND key IN (SELECT value FROM json_each(?)) AND document_id IS NOT NULL")
     .all(projectId, requirementKeys) as Row[])
     fromDocument.set(row.key as string, row.removed_at !== null);
+  const liveIds = live.map((item) => item.id);
   const flagged = new Set(
-    (db.prepare("SELECT DISTINCT case_id FROM case_review_flags WHERE case_id IN (SELECT value FROM json_each(?))").all(JSON.stringify(live.map((item) => item.id))) as Row[]).map(
+    (db.prepare("SELECT DISTINCT case_id FROM case_review_flags WHERE case_id IN (SELECT value FROM json_each(?))").all(JSON.stringify(liveIds)) as Row[]).map(
       (row) => row.case_id as string,
     ),
   );
+  // F1-F4 (TB-061b): the links of the scope and their flows, two queries.
+  const flows = flowContexts(db, liveIds);
   const changed = (item: TestCase): CheckContext["requirementChanged"] => {
     const linked = item.requirementKeys.filter((key) => fromDocument.has(key));
     if (!linked.length) return null;
@@ -116,7 +122,8 @@ function review(db: Db, projectId: string, scope: TestCase[], group: CheckGroup 
       executionType: item.executionType,
     };
     if (item.status === "deprecated")
-      return { ...head, skipped: "deprecated", score: null, verdict: null, groupScores: NO_SCORES, counts: { met: 0, notMet: 0, flag: 0, notApplicable: 0 }, checks: [] };
+      return { ...head, skipped: "deprecated", score: null, verdict: null, groupScores: NO_SCORES, counts: { met: 0, notMet: 0, flag: 0, notApplicable: 0 }, checks: [], flow: null };
+    const link = flows.get(item.id);
 
     const linked = item.requirementKeys.flatMap((key) => indexes.get(key) ?? []);
     const own = candidates.get(item.key)?.bigrams;
@@ -128,7 +135,7 @@ function review(db: Db, projectId: string, scope: TestCase[], group: CheckGroup 
       similar,
       ownBigrams: own,
       requirementChanged: changed(item),
-      flow: null, // TB-061b
+      flow: link?.context ?? null,
     };
     const results = checkCase(item, context);
     const count = (outcome: Check["outcome"]) => results.filter((result) => result.outcome === outcome).length;
@@ -140,6 +147,7 @@ function review(db: Db, projectId: string, scope: TestCase[], group: CheckGroup 
       groupScores: groupScores(results),
       counts: { met: count("met"), notMet: count("not-met"), flag: count("flag"), notApplicable: count("not-applicable") },
       checks: group ? results.filter((result) => result.group === group) : results,
+      flow: link ? { flowId: link.flowId, name: link.name, forVersion: link.context.forVersion } : null,
     };
   });
 }
@@ -150,10 +158,17 @@ export function caseChecks(db: Db, caseId: string, options: { group?: string } =
   return review(db, item.projectId, [item], group)[0]!;
 }
 
-/** Every case of the folder and requirement (deprecated ones answer `skipped`), ordered by folder and key. */
-export function projectChecks(db: Db, projectId: string, options: { folder?: string; requirement?: string; group?: string } = {}): { cases: CaseChecks[] } {
+/**
+ * Every case of the folder and requirement (deprecated ones answer `skipped`), ordered by folder and key; with a requirement,
+ * also its flows' coverage (C2, TB-061b), else `requirement` is null.
+ */
+export function projectChecks(
+  db: Db,
+  projectId: string,
+  options: { folder?: string; requirement?: string; group?: string } = {},
+): { cases: CaseChecks[]; requirement: RequirementFlows | null } {
   const group = groupOf(options.group);
   let scope = listCases(db, projectId, { folder: options.folder });
   if (options.requirement) scope = scope.filter((item) => item.requirementKeys.includes(options.requirement!));
-  return { cases: review(db, projectId, scope, group) };
+  return { cases: review(db, projectId, scope, group), requirement: options.requirement ? requirementFlows(db, projectId, options.requirement) : null };
 }

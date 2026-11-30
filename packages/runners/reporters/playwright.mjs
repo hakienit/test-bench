@@ -60,6 +60,23 @@ function attachments(list) {
     .slice(0, 20);
 }
 
+/**
+ * The snapshot files a failed screenshot comparison attached from outside $TEST_BENCH_ARTIFACTS (TB-059c, ADR 0064):
+ * `-expected.png` names with paths relative to the working folder, "/" separators; at most 20. Test Bench checks each again.
+ */
+function baselines(list) {
+  const root = process.env.TEST_BENCH_ARTIFACTS;
+  if (!root || !Array.isArray(list)) return [];
+  return list
+    .flatMap(({ name, path }) => {
+      if (typeof name !== "string" || typeof path !== "string" || !name.toLowerCase().endsWith("-expected.png")) return [];
+      const rel = relative(root, path);
+      if (!rel || (!rel.startsWith("..") && !isAbsolute(rel))) return [];
+      return [{ name, path: relative(process.cwd(), path).replaceAll("\\", "/") }];
+    })
+    .slice(0, 20);
+}
+
 /** A numbered test.step with no test.step around it; pw:api and expect calls inside it fail it through their error. */
 function numbered(step) {
   if (step.category !== "test.step") return null;
@@ -211,6 +228,8 @@ export default class TestBenchPlaywrightReporter {
     // The first numbered step that failed (a step still open counts, see onStepBegin); a passed attempt has none.
     const failedStep = attempt.status === "failed" ? this.steps.get(result)?.find((item) => item.status === "failed")?.number : undefined;
     if (failedStep) attempt.failedStep = failedStep;
+    const snapshots = baselines(result.attachments);
+    if (snapshots.length) attempt.baselines = snapshots;
     const error = attempt.status === "failed" ? errorText(result.error) : undefined;
     if (error && this.errorBytes + error.length <= MAX_ERRORS) {
       this.errorBytes += error.length;

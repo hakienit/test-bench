@@ -18,6 +18,7 @@ import {
   Shuffle,
   Sparkles,
   Upload,
+  Workflow,
   type LucideProps,
 } from "lucide-react";
 import type { Summary } from "../api";
@@ -80,6 +81,7 @@ export function navGroups(summary: Summary | undefined, run?: OpenRun): NavGroup
         { label: "Flaky", to: href("cases", { view: "flaky" }), icon: Shuffle, sub: true, count: summary?.views.flaky, current: view("flaky") },
         { label: "Import cases", to: href("import"), icon: Upload, need: "cases.write", current: at("import") },
         { label: "Requirement documents", to: href("documents"), icon: FileText, need: "cases.write", current: at("documents") },
+        { label: "Flows", to: href("flows"), icon: Workflow, internal: true, current: at("flows") },
       ],
     },
     {
@@ -145,6 +147,8 @@ export function crumbs(location: Location, run?: OpenRun): string[] {
       return ["Library", "Import cases"];
     case "documents":
       return sub === "coverage" ? ["Library", "Requirement documents", "Coverage"] : ["Library", "Requirement documents"];
+    case "flows":
+      return id ? ["Library", "Flows", id === "new" ? "New flow" : "Flow"] : ["Library", "Flows"];
     case "workbench":
       return id ? ["AI", "Jobs", "#" + id.slice(0, 8)] : ["AI", "AI workbench"];
     case "ai":

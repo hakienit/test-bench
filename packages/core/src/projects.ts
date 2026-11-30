@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { audit } from "./audit.ts";
 import { type Db, transaction } from "./db.ts";
+import { notificationsChanged } from "./notifications.ts";
 import { branch, branches, httpUrl, InputError, multilineText, origins, repositoryLocation, text } from "./validate.ts";
 
 export interface Project {
@@ -131,6 +132,7 @@ export function deleteProject(db: Db, id: string) {
     .get(id, id, id);
   if (busy) throw new InputError("project", "project-busy");
   db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+  notificationsChanged(db);
   audit(db, "project.delete", id, { name });
 }
 

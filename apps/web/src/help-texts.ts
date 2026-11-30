@@ -102,6 +102,9 @@ export const HELP_TEXTS = {
   "evidence.filters": "Every screenshot, video, trace and log of this project, newest first. Narrow it by kind, failures, environment or dates. Open one to see which case and step it belongs to.",
   "evidence.bundle": "Downloads a zip of this test's files from every attempt, a summary.json with where each came from, and an error.txt. Files over the size limit are listed as left out.",
   "evidence.sha256": "A fingerprint of the stored file, recorded when it was saved. It shows the file is the same one later; it is not proof against someone who can change the server's files.",
+  "evidence.review": "To review lists the new screenshots of failed visual tests that nobody has accepted yet. Accepted lists the ones someone accepted as the new baseline. Newer images for the same baseline replace older ones.",
+  "evidence.baseline": "Downloads a zip with the new image under its path in your repository and records who accepted it. Test Bench writes nothing into your repository: unpack the zip at the repository root and commit it.",
+  "evidence.gateRed": "Accepting does not change the test result. Commit the new baseline and run again; until then the failure counts in the gate. Quarantine or a gate override can excuse it.",
   "manual.includeDrafts": "Draft cases are still being written. Leave this off to run only cases that are ready; deprecated cases are never included.",
   "manual.markRemaining": "Gives this case and every untested case below it one result, for example Skipped or Blocked. Cases that already have a result are not changed.",
   "manual.removeCase": "Takes this case out of this cycle only; it stays in the project. Only a case with no result, history or evidence can be removed.",
@@ -127,6 +130,13 @@ export const HELP_TEXTS = {
   "workbench.provider.os": "The operating system itself keeps the agent inside its folder.",
   "workbench.provider.tool": "The agent program limits its own tools; the operating system does not enforce it. Fine for text drafts, which use no tools.",
   "workbench.provider.verify": "Runs one short test call to check the agent cannot write outside its folder, read files it was not given or reach the network. For Claude Code, no tools, it also checks that the agent made no tool call. It uses your account; may cost cents.",
+  "flows.page": "A business flow written as states and transitions, to check cases against. Exactly one state is the initial one. Name the requirements the flow belongs to.",
+  "flows.guard": "The condition that must hold for this transition to happen, for example \"balance is below the limit\". Plain text, up to 500 characters.",
+  "flows.anchor": "Where the requirement says this, for example \"§3.2.1\". Up to 60 characters.",
+  "flows.kind": "Main is the normal path, alternative is another valid path, negative is a refusal or an error path. Coverage is counted for each kind.",
+  "flows.coverage": "A transition is covered when a case that is not deprecated maps one of its steps to it. Counted from the current mappings when the page opens.",
+  "flows.revision": "Each save adds 1 to the revision. If someone saved first, your save is refused and your edits stay on screen until you reload.",
+  "flows.mapping": "Choose a flow, then the transition each step of this case walks. Steps left as Not mapped are skipped by the flow checks. Mapping a case does not change the case or its version.",
 } as const satisfies Record<string, string>;
 
 export type HelpKey = keyof typeof HELP_TEXTS;

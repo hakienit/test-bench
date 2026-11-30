@@ -79,8 +79,17 @@ export interface CheckContext {
    * linked requirement was removed from its document; null when no linked requirement has a document (changes not recorded).
    */
   requirementChanged: boolean | "removed" | null;
-  /** Flow model and mapping (TB-061b); null until a flow is linked. */
-  flow: null;
+  /** The linked flow's model and the case's mapping (TB-061b, ADR 0047); null when the case has no flow link. */
+  flow: FlowContext | null;
+}
+
+/** What F1-F4 read of a flow and a case's mapping: transitions name states, mapped steps name transitions. */
+export interface FlowContext {
+  states: Array<{ name: string; initial: boolean }>;
+  transitions: Array<{ id: string; from: string; to: string }>;
+  /** The case version the mapping was written for. */
+  forVersion: number;
+  steps: Array<{ step: number; transitionId: string }>;
 }
 
 export const NO_CONTEXT: CheckContext = { requirementTexts: null, otherCaseKeys: new Set(), similar: [], requirementChanged: null, flow: null };
@@ -371,8 +380,58 @@ export function checkCase(c: CheckCase, ctx: CheckContext = NO_CONTEXT): Check[]
     }
   }
 
-  // F1-F4 wait for TB-061b.
-  for (const id of ["F1", "F2", "F3", "F4"] as const) set(id, "not-applicable", "no flow linked");
+  // F1-F4 (TB-061b): a stale entry (step above the step count, transition no longer in the flow) fails F1 and counts as unmapped.
+  const flow = ctx.flow;
+  if (!flow) for (const id of ["F1", "F2", "F3", "F4"] as const) set(id, "not-applicable", "no flow linked");
+  else {
+    const byId = new Map(flow.transitions.map((item) => [item.id, item]));
+    const entries = [...flow.steps].sort((a, b) => a.step - b.step);
+    const removed = entries.filter((entry) => !byId.has(entry.transitionId)).map((entry) => entry.step);
+    const beyond = entries.filter((entry) => entry.step > steps.length).map((entry) => entry.step);
+    const stale: string[] = [];
+    if (flow.forVersion !== c.version) stale.push(`mapping written for v${flow.forVersion}, case is v${c.version}`);
+    if (removed.length) stale.push("mapping names a removed transition");
+    if (beyond.length) stale.push(`mapping names ${beyond.length === 1 ? "step " + beyond[0] : stepList(beyond)}, case has ${steps.length}`);
+    if (stale.length) set("F1", "not-met", stale.join("; "), { steps: [...new Set([...removed, ...beyond])].sort((a, b) => a - b) });
+    else set("F1", "met");
+
+    const mapped = entries.filter((entry) => entry.step <= steps.length && byId.has(entry.transitionId)).map((entry) => ({ step: entry.step, ...byId.get(entry.transitionId)! }));
+    const unmapped = steps.length - mapped.length;
+    const suffix = unmapped > 0 ? `; ${unmapped} step${unmapped === 1 ? "" : "s"} not mapped` : "";
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    if (!mapped.length) for (const id of ["F2", "F3", "F4"] as const) set(id, "not-applicable", "no step mapped");
+    else {
+      const first = mapped[0]!;
+      const last = mapped.at(-1)!;
+      const met = (id: CheckId) => set(id, "met", CHECKS.find((item) => item.id === id)!.title + suffix);
+
+      // F2: gaps of unmapped steps are allowed; each mapped transition starts where the previous mapped one ended.
+      const broken = mapped.slice(1).flatMap((entry, index) => (same(mapped[index]!.to, entry.from) ? [] : [[mapped[index]!.step, entry.step] as const]));
+      if (broken.length)
+        set("F2", "not-met", `steps ${broken.map(([a, b]) => `${a} and ${b}`).join(", ")} do not chain` + suffix, {
+          steps: [...new Set(broken.flat())].sort((a, b) => a - b),
+        });
+      else met("F2");
+
+      // F3: the initial state, or a state reached from it over any transition.
+      const initial = flow.states.find((state) => state.initial)?.name ?? "";
+      const reached = new Set([initial.toLowerCase()]);
+      for (const queue = [...reached]; queue.length; ) {
+        const state = queue.shift()!;
+        for (const item of flow.transitions) {
+          const to = item.to.toLowerCase();
+          if (item.from.toLowerCase() === state && !reached.has(to)) (reached.add(to), queue.push(to));
+        }
+      }
+      if (reached.has(first.from.toLowerCase())) met("F3");
+      else set("F3", "not-met", `step ${first.step} starts at "${first.from}", not reachable from "${initial}"` + suffix, { steps: [first.step] });
+
+      // F4: the end state as a whole word of the postconditions, ignoring case ("Locked" is not in "Unlocked").
+      const end = normaliseText(last.to).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`(?<![\\p{L}\\p{N}])${end}(?![\\p{L}\\p{N}])`, "u").test(normaliseText(c.postconditions.join("\n")))) met("F4");
+      else set("F4", "not-met", `ends in "${last.to}", not in the postconditions` + suffix, { steps: [last.step] });
+    }
+  }
 
   // C3
   if (unlinked) set("C3", "not-applicable", "no requirement linked");

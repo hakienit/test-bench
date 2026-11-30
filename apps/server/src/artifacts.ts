@@ -8,9 +8,11 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { Readable } from "node:stream";
 import {
+  acceptBaselines,
   addArtifact,
   type Artifact,
   audit,
+  checkBaselinePath,
   cleanName,
   caseAtRunStart,
   cycleItems,
@@ -25,6 +27,7 @@ import {
   InputError,
   LIMITS,
   type NewArtifact,
+  NotFoundError,
   resultEvidence,
   type Run,
   runCode,
@@ -55,6 +58,8 @@ export interface RunFiles {
       error?: string;
       failedStep?: number;
       attachments: Array<{ name: string; contentType: string; path: string }>;
+      /** Snapshot files of failed screenshot comparisons (TB-059c): relative to the run's working folder, untrusted. */
+      baselines?: Array<{ name: string; path: string }>;
     }>;
   }>;
   logs: { stdout: string; stderr: string };
@@ -147,19 +152,23 @@ function runMeta(db: Db, run: Run): Pick<Artifact, "environment" | "appVersion" 
 export async function sha256File(file: string, root: string, max: number): Promise<string | null> {
   try {
     const opened = await openContained(file, root, max);
-    if (!opened) return null;
-    const hash = createHash("sha256");
-    let read = 0;
-    if (opened.size)
-      for await (const chunk of opened.handle.createReadStream({ start: 0, end: opened.size - 1 }) as AsyncIterable<Buffer>) {
-        read += chunk.length;
-        hash.update(chunk);
-      }
-    else await opened.handle.close();
-    return read === opened.size ? hash.digest("hex") : null;
+    return opened && (await sha256Opened(opened));
   } catch {
     return null;
   }
+}
+
+/** The SHA-256 (hex) of an opened file's first `size` bytes, closing its handle; null when fewer could be read. */
+async function sha256Opened(opened: { handle: FileHandle; size: number }): Promise<string | null> {
+  const hash = createHash("sha256");
+  let read = 0;
+  if (opened.size)
+    for await (const chunk of opened.handle.createReadStream({ start: 0, end: opened.size - 1 }) as AsyncIterable<Buffer>) {
+      read += chunk.length;
+      hash.update(chunk);
+    }
+  else await opened.handle.close();
+  return read === opened.size ? hash.digest("hex") : null;
 }
 
 /** The attempt's first failed step as the reporter sent it (untrusted): an integer 1-500, else null. */
@@ -186,6 +195,52 @@ export async function listPng(root: string, skip: Set<string> = new Set(), budge
 }
 
 type Pending = NewArtifact & { file?: string; text?: string };
+
+const EXPECTED = "-expected.png";
+
+/**
+ * The repository path of each attempt's baselines (TB-059c, ADR 0064), set on every row of the one visual-diff group of
+ * that attempt it names (none when no group or several match): the reporter's path joined to the suite's working folder,
+ * kept only when checkBaselinePath passes. Nothing for a run that verifies an AI job (`worktree`) or has no suite with a
+ * repository. Strings only: nothing in the repository is read.
+ */
+export function setBaselines(db: Db, run: Run, results: RunFiles["results"], rows: Pending[]): void {
+  // Each attempt's visual-diff rows under every "/"-suffix of their group ("a/b/home": "a/b/home", "b/home", "home"), so
+  // a baseline is one lookup ("group is the stem or ends with /stem"), never a scan of the rows per entry.
+  const index = new Map<string, Pending[]>();
+  for (const row of rows) {
+    if (row.kind !== "visual-diff" || typeof row.group !== "string") continue;
+    const parts = row.group.split("/");
+    for (let at = 0; at < parts.length; at++) {
+      const key = `${row.resultSeq}/${row.attempt}/${parts.slice(at).join("/")}`;
+      const list = index.get(key) ?? [];
+      list.push(row);
+      index.set(key, list);
+    }
+  }
+  if (!index.size || run.worktree || !run.suiteId) return;
+  let folder: string;
+  try {
+    const suite = getSuite(db, run.suiteId);
+    if (!suite.repositoryId) return;
+    folder = suite.workingDir.replaceAll("\\", "/");
+  } catch {
+    return; // the suite was deleted
+  }
+  for (const [seq, result] of results.entries())
+    for (const attempt of result.attempts ?? [])
+      for (const { name, path } of attempt.baselines ?? []) {
+        if (!name.toLowerCase().endsWith(EXPECTED)) continue;
+        // Playwright joins an array snapshot name with the platform's separator (`sub\a-expected.png` on Windows).
+        const stem = name.slice(0, -EXPECTED.length).replaceAll("\\", "/");
+        const own = index.get(`${seq}/${attempt.attempt}/${stem}`);
+        if (!own || own.some((row) => row.group !== own[0]!.group)) continue;
+        // A root suite's folder is ".", which posix.join drops; never a concatenation.
+        const target = posix.normalize(posix.join(folder, path));
+        if (!checkBaselinePath(target)) continue;
+        for (const row of own) row.baselinePath = target;
+      }
+}
 
 /**
  * Registers a finished run's files (called before its final status is written). Attachments are classified and capped
@@ -256,6 +311,8 @@ export async function registerRun(c: Store, runId: string, outcome: RunFiles, se
       }
       rows.push({ ...base, ...folders.get(posix.dirname(name)), ...kind, name: basename(name), type: found.type!, size: found.size, path: `artifacts/${runId}/${name}`, file });
     }
+    // After the scan: the group's `-expected.png` copy is found by it, not by an attachment.
+    setBaselines(c.db, run, outcome.results, rows);
   }
   for (const [stream, text] of [["stdout", outcome.logs.stdout], ["stderr", outcome.logs.stderr]] as const)
     if (text) rows.push({ ...base, kind: "log", name: stream + ".log", type: TEXT, size: 0, path: "", text: textArtifact(text) });
@@ -351,7 +408,7 @@ export async function legacyScan(c: Store & { runs: { images(runId: string): Pro
 }
 
 /** Opens the artifact's file if it is a regular file inside its owner's folder (built from validated ids, never the path). */
-async function openFile(c: Store, artifact: StoredArtifact): Promise<{ handle: FileHandle; size: number; file: string } | null> {
+async function openFile(c: Store, artifact: StoredArtifact): Promise<{ handle: FileHandle; size: number; file: string; root: string } | null> {
   const owners = [
     ...(artifact.runId && RUN_ID.test(artifact.runId) ? [`artifacts/${artifact.runId}`, `evidence/runs/${artifact.runId}`] : []),
     ...(artifact.cycleId && UUID.test(artifact.cycleId) ? [`evidence/cycles/${artifact.cycleId}`] : []),
@@ -359,8 +416,9 @@ async function openFile(c: Store, artifact: StoredArtifact): Promise<{ handle: F
   const owner = owners.find((folder) => artifact.path.startsWith(folder + "/"));
   if (!owner) return null;
   const file = join(c.dataDir, artifact.path);
-  const opened = await openContained(file, join(c.dataDir, owner), CAPS[artifact.kind] ?? 0);
-  return opened && { ...opened, file };
+  const root = join(c.dataDir, owner);
+  const opened = await openContained(file, root, CAPS[artifact.kind] ?? 0);
+  return opened && { ...opened, file, root };
 }
 
 /** The file of `artifacts/:id`, streamed by handleApi. */
@@ -484,6 +542,76 @@ export async function resultBundle(c: Store, runId: string, seq: number, member:
   ]);
   audit(c.db, "artifact.bundle", runId, { projectId: run.projectId, seq, caseKey: result.caseKey, files: sent.length, size: sent.reduce((sum, item) => sum + item.size, 0) });
   return { stream, filename: `evidence-${runId}-${seq}.zip` };
+}
+
+/** The images one accept takes at most (ADR 0064). */
+const MAX_BASELINES = 20;
+
+/** `source` as read, failing at its end when its bytes do not hash to `sha256` (a same-size rewrite after the check): the archive is then cut. */
+function matching(source: Readable, sha256: string): Readable {
+  const hash = createHash("sha256");
+  async function* read() {
+    try {
+      for await (const chunk of source as AsyncIterable<Buffer>) {
+        hash.update(chunk);
+        yield chunk;
+      }
+    } finally {
+      source.destroy();
+    }
+    if (hash.digest("hex") !== sha256) throw new Error("baseline-file-changed");
+  }
+  return Readable.from(read(), { objectMode: false });
+}
+
+/**
+ * Accepts actual images of a finished run's visual-diff groups as new baselines (TB-059c, ADR 0064) and answers a zip of
+ * them named by their repository paths, to unpack at the repository root; nothing in a repository is opened or written.
+ * The contract's checks run in its order, each over every id before the next, all before anything is recorded: the body,
+ * the rows, the result, the path again, repeated paths, the bytes against the recorded SHA-256. Then core records the
+ * first acceptance with its audit entry in one transaction (`baseline-changed` there). The caller guards the run.
+ */
+export async function baselineZip(c: Store, runId: string, ids: unknown): Promise<{ stream: Readable; filename: string }> {
+  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BASELINES || !ids.every((id) => typeof id === "string" && UUID.test(id)) || new Set(ids).size !== ids.length)
+    throw new InputError("artifactIds", "invalid");
+  const known = (load: () => StoredArtifact | boolean) => {
+    try {
+      return load();
+    } catch (failure) {
+      if (failure instanceof NotFoundError) return false;
+      throw failure;
+    }
+  };
+  const rows = (ids as string[]).map((id) => {
+    const row = known(() => getArtifact(c.db, id));
+    // The entry name is the stored path, which ends ".png": only a PNG row may carry it.
+    if (typeof row === "object" && row.kind === "visual-diff" && row.variant === "actual" && row.runId === runId && row.type === "image/png") return row;
+    throw new HttpError(404, "not-found");
+  });
+  // Flaky counts as passed: a flaky attempt's image is not a baseline.
+  for (const row of rows)
+    if (row.resultSeq === null || !known(() => resultEvidence(c.db, runId, row.resultSeq!).result.status === "failed")) throw new HttpError(409, "result-not-failed");
+  if (!rows.every((row) => checkBaselinePath(row.baselinePath))) throw new InputError("artifactIds", "baseline-path-invalid");
+  if (new Set(rows.map((row) => row.baselinePath)).size !== rows.length) throw new InputError("artifactIds", "invalid");
+  const sizes: number[] = [];
+  for (const row of rows) {
+    // One open for the hash and the size (openFile caps it at the visual-diff size).
+    const opened = row.sha256 ? await openFile(c, row) : null;
+    if (!opened || (await sha256Opened(opened).catch(() => null)) !== row.sha256) throw new HttpError(409, "image-changed");
+    sizes.push(opened.size);
+  }
+  // Built (names checked) before the record; nothing is read until the response pulls. The bytes sent are hashed again.
+  const stream = zipStream(
+    rows.map((row, at) => ({ name: row.baselinePath!, size: sizes[at]!, open: async () => matching(await reopen(c, row, sizes[at]!), row.sha256!) })),
+  );
+  try {
+    acceptBaselines(c.db, runId, ids as string[]);
+  } catch (failure) {
+    stream.destroy();
+    if (failure instanceof InputError && failure.code === "baseline-changed") throw new HttpError(409, failure.code);
+    throw failure;
+  }
+  return { stream, filename: `baselines-${runId}.zip` };
 }
 
 /** Unlinks the artifact's file after the contained check; a link or a file out of its folder is left alone. */

@@ -1,6 +1,7 @@
 import { audit } from "./audit.ts";
 import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
+import { notifyClone } from "./notifications.ts";
 import { getRepository } from "./projects.ts";
 import { sshAddress } from "./validate.ts";
 
@@ -97,6 +98,7 @@ export function updateRepositoryClone(db: Db, repositoryId: string, patch: Patch
     ...keys.map((key) => patch[key] ?? null),
     repositoryId,
   );
+  if (patch.state === "cloned" || patch.state === "failed" || patch.state === "update-failed") notifyClone(db, repositoryId, patch.state, patch.reason ?? null);
 }
 
 /** Local: repository IDs whose clone ended with a commit, for the start-up update (TB-043). */

@@ -195,16 +195,16 @@ test("AC36-AC41: the gallery lists the chosen project's files, filters by failed
 
   // AC40: a range with files, one without, and an end before the start (the error is at the To field).
   const today = new Date().toISOString().slice(0, 10);
-  await page.getByLabel("From").fill(today);
-  await page.getByLabel("To").fill(today);
+  await page.getByLabel("From", { exact: true }).fill(today);
+  await page.getByLabel("To", { exact: true }).fill(today);
   await showing(page, 4, 4);
-  await page.getByLabel("From").fill("2000-01-01");
-  await page.getByLabel("To").fill("2000-01-02");
+  await page.getByLabel("From", { exact: true }).fill("2000-01-01");
+  await page.getByLabel("To", { exact: true }).fill("2000-01-02");
   await expect(page.getByText("No evidence matches these filters. Change or clear them.")).toBeVisible();
-  await page.getByLabel("From").fill("2030-01-02");
-  await page.getByLabel("To").fill("2030-01-01");
+  await page.getByLabel("From", { exact: true }).fill("2030-01-02");
+  await page.getByLabel("To", { exact: true }).fill("2030-01-01");
   await expect(page.getByText("Use dates like 2026-11-30, with the end on or after the start.")).toBeVisible();
-  await expect(page.getByLabel("To")).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByLabel("To", { exact: true })).toHaveAttribute("aria-invalid", "true");
   await page.goto("/#/evidence");
   await showing(page, 4, 4);
 

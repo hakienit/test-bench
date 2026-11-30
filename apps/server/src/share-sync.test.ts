@@ -716,6 +716,12 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
       seeded["OLD-01"] = { id: one.id, version: 3 };
       seeded["OLD-02"] = { id: two.id, version: 1 };
       for (const sql of [
+        // TB-061b: the flow tables of the flow migration (indexes go with them); the mapping and requirement rows go before the flow.
+        "DROP TABLE IF EXISTS case_flow_links",
+        "DROP TABLE IF EXISTS flow_requirements",
+        "DROP TABLE IF EXISTS flows",
+        // TB-046: the notifications table (its index goes with it).
+        "DROP TABLE IF EXISTS notifications",
         // TB-059b: the defect links of migration 29 (its column and index go with the artifacts table below).
         "DROP TABLE IF EXISTS artifact_defects",
         // TB-077: the run metrics table of migration 28 (its index goes with it).

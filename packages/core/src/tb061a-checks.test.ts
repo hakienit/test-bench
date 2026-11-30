@@ -577,7 +577,7 @@ test("AC20: group=business returns only B checks; score, verdict and group score
   }
 });
 
-test("F1-F4 are not applicable 'no flow linked' while no flow exists (TB-061b is not built); the score ignores them", async () => {
+test("F1-F4 are not applicable 'no flow linked' for a case without a flow link; the score ignores them", async () => {
   const { db, project, close } = await setup();
   try {
     requirement(db, project.id, "FR-1", REQUIREMENT_TEXT);

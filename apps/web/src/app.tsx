@@ -12,6 +12,7 @@ import { CasesPage } from "./pages/cases";
 import { CoveragePage } from "./pages/coverage";
 import { DocumentsPage } from "./pages/documents";
 import { EvidencePage } from "./pages/evidence";
+import { FlowsPage } from "./pages/flows";
 import { HelpPage } from "./pages/help";
 import { HistoryPage } from "./pages/history";
 import { ImportPage } from "./pages/import";
@@ -31,6 +32,7 @@ import { ProjectProvider, useProject } from "./project-context";
 import { href, type Location, navigate, useLocation } from "./router";
 import { usePolling } from "./run-ui";
 import { crumbs, navGroups, type NavGroup, type OpenRun, RunStatusContext } from "./shell/nav";
+import { NotificationBell } from "./shell/notifications";
 import { RunBar } from "./shell/run-bar";
 import { SearchPalette } from "./shell/search";
 import { ShortcutSheet, useGlobalShortcuts } from "./shell/shortcuts";
@@ -53,6 +55,8 @@ function PageContent({ location }: { location: Location }) {
       return <ImportPage />;
     case "documents":
       return id && sub === "coverage" ? <CoveragePage documentId={id} query={location.query} /> : <DocumentsPage />;
+    case "flows":
+      return <FlowsPage id={id} />;
     case "ai":
       return <WorkbenchPage view={id} jobId={id === "jobs" ? sub : undefined} />;
     case "workbench":
@@ -251,6 +255,7 @@ function Shell({ run }: { run: OpenRun | undefined }) {
             ]}
           </Menu>
         </MenuTrigger>
+        {!hosted && <NotificationBell />}
         <Button variant="secondary" size="icon" aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"} onPress={toggleTheme}>
           {theme === "dark" ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
         </Button>

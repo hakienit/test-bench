@@ -27,7 +27,7 @@ const reply = (status: number, body: unknown) => new Response(JSON.stringify(bod
 const listed = (id: string, extra: Partial<ListedArtifact> = {}): ListedArtifact => ({
   id, projectId: P, source: "run", kind: "screenshot", runId: RUN_ID, resultSeq: 0, cycleId: null, caseId: null, caseKey: "TC-1", caseVersion: 1, step: 2, testTitle: "Login works",
   attempt: 1, environment: "Staging", appVersion: null, testCommit: null, group: null, variant: null, name: id + ".png", type: "image/png", size: 2048, createdAt: "2026-10-01T09:01:00Z",
-  createdBy: null, sha256: null, resultStatus: "failed", failed: true, cycleName: null, defects: [], ...extra,
+  createdBy: null, sha256: null, baselinePath: null, baselineAccepted: null, resultStatus: "failed", failed: true, cycleName: null, defects: [], ...extra,
 });
 
 /** Answers `route` first (path with its query), then /me, /projects and an empty list. Every call is recorded as "METHOD path?query". */

@@ -15,7 +15,7 @@ import {
   runEvidence,
 } from "@test-bench/core";
 import { type ApiContext, FileStream, number, query, type Route, ZipReply } from "./api.ts";
-import { deleteArtifact, legacyScan, openArtifact, resultBundle, storeUpload, traceViewerDir, withholdCommit } from "./artifacts.ts";
+import { baselineZip, deleteArtifact, legacyScan, openArtifact, resultBundle, storeUpload, traceViewerDir, withholdCommit } from "./artifacts.ts";
 import { HttpError, readJson } from "./http.ts";
 import { isMember } from "./repositories.ts";
 
@@ -131,6 +131,7 @@ export const artifactRoutes: Route[] = [
         environment: text("environment"),
         from: text("from"),
         to: text("to"),
+        review: text("review"),
         limit: number(q.get("limit")),
         offset: number(q.get("offset")),
       });
@@ -144,6 +145,17 @@ export const artifactRoutes: Route[] = [
       const run = getRun(c.db, runId!);
       if (unfinished(c, run)) throw new HttpError(404, "not-found");
       const { stream, filename } = await resultBundle(c, runId!, Number(seq), isMember(c, run.projectId));
+      return new ZipReply(stream, filename);
+    },
+  ],
+  [
+    "POST",
+    new RegExp(`^/api/v1/runs/${RUN}/baselines$`),
+    // TB-059c (ADR 0064): records the acceptance and answers a zip in both modes; no repository is written.
+    async (c, [runId], r) => {
+      const run = getRun(c.db, runId!);
+      if (unfinished(c, run)) throw new HttpError(404, "not-found");
+      const { stream, filename } = await baselineZip(c, runId!, (await readJson(r)).artifactIds);
       return new ZipReply(stream, filename);
     },
   ],

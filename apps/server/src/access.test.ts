@@ -9,6 +9,7 @@ import { browserRoutes } from "./routes-browser.ts";
 import { dashboardRoutes } from "./routes-dashboard.ts";
 import { documentRoutes } from "./routes-documents.ts";
 import { managementRoutes } from "./routes-management.ts";
+import { notificationRoutes } from "./routes-notifications.ts";
 import { reportRoutes } from "./routes-reports.ts";
 import { reviewRoutes } from "./routes-review.ts";
 
@@ -21,6 +22,7 @@ function sample(pattern: RegExp): string {
     .replaceAll("([A-Za-z0-9-]{1,60})", "L01")
     .replaceAll("([0-9]{1,3})", "1")
     .replaceAll("([0-9]{1,5})", "1")
+    .replaceAll("([0-9]{1,15})", "1")
     .replaceAll("([a-z-]{1,40})", "claude-text")
     .replaceAll("([0-9a-z-]{1,36})", "member")
     .replace(/\(([a-z-]+)\|[^)]*\)/g, "$1")
@@ -88,6 +90,12 @@ const EXPECTED: Record<string, string> = {
   "POST repositories/:id/clone/cancel": "user",
   // TB-074 AC39: starter tests are local mode only; every account reaches the handler, which answers 404 on a hosted instance.
   "POST environments/:id/starter-tests": "user",
+  // TB-046: notifications are local mode only; every signed-in account reaches the handler, which answers 404 on a hosted instance.
+  "GET notifications": "user",
+  "GET notifications/settings": "user",
+  "PUT notifications/settings": "user",
+  "POST notifications/1/read": "user",
+  "POST notifications/read-all": "user",
   // TB-059 AC22: evidence reads are for internal members; writes follow manual.execute and runs.start.
   "GET runs/RUN/artifacts": "view-internal",
   "DELETE runs/RUN/artifacts/:id": "runs.start",
@@ -124,6 +132,15 @@ const EXPECTED: Record<string, string> = {
   // TB-061a: the automatic case review reads case text and requirement text, so it is internal only (the generic `view` rules would admit external accounts).
   "GET cases/:id/checks": "view-internal",
   "GET projects/:id/checks": "view-internal",
+  // TB-061b (ADR 0047): flows and a case's flow mapping name requirements and cases, so reads are internal only; writes follow cases.write.
+  "GET projects/:id/flows": "view-internal",
+  "POST projects/:id/flows": "cases.write",
+  "GET flows/:id": "view-internal",
+  "PUT flows/:id": "cases.write",
+  "DELETE flows/:id": "cases.write",
+  "GET cases/:id/flow-link": "view-internal",
+  "PUT cases/:id/flow-link": "cases.write",
+  "DELETE cases/:id/flow-link": "cases.write",
   // TB-058c (ADR 0050): accepting a draft writes a case, so it needs ai.use and cases.write (all of); rejecting and the report follow ai.use;
   // the matrix shows requirements and cases, so it is an internal read.
   "POST proposals/:id/accept": "all:ai.use,cases.write",
@@ -162,6 +179,8 @@ const EXPECTED: Record<string, string> = {
   "GET defects/:id/artifacts": "view-internal",
   "POST defects/:id/artifacts": "defects.write",
   "GET runs/RUN/results/1/bundle": "view-internal",
+  // TB-059c (ADR 0064): accepting a visual baseline answers evidence bytes and records a decision, so it needs suites.manage.
+  "POST runs/RUN/baselines": "suites.manage",
 };
 
 // A need that every permission must meet is `{ all: [...] }`; a list stays any-of.
@@ -170,7 +189,7 @@ const shown = (need: unknown): string =>
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {
   const seen: string[] = [];
-  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes, ...reviewRoutes]) {
+  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes, ...reviewRoutes, ...notificationRoutes]) {
     const path = sample(pattern);
     const name = method + " " + path.replaceAll("00000000-0000-4000-8000-000000000000", ":id").replace(/RUN-\w+-\w+/, "RUN");
     const need = needOf(method, path);
@@ -269,6 +288,18 @@ test("TB-077 AC24, AC24a: the performance read needs `view` and nothing weaker; 
   assert.equal(needOf("POST", `runs/${run}/cancel`), "runs.start");
 });
 
+test("TB-046: the notification routes have their own rules, open to every account (the handler answers 404 on hosted); other methods and paths fall to admin-only", () => {
+  assert.equal(needOf("GET", "notifications"), "user");
+  assert.equal(needOf("GET", "notifications/settings"), "user");
+  assert.equal(needOf("PUT", "notifications/settings"), "user");
+  assert.equal(needOf("POST", "notifications/12/read"), "user");
+  assert.equal(needOf("POST", "notifications/read-all"), "user");
+  // No way to create, delete or edit a notification by hand; ids are digits only and at most 15.
+  for (const [method, path] of [["POST", "notifications"], ["DELETE", "notifications"], ["DELETE", "notifications/1"], ["PUT", "notifications/1/read"], ["GET", "notifications/1/read"], ["POST", "notifications/settings"],
+    ["DELETE", "notifications/settings"], ["GET", "notifications/read-all"], ["PUT", "notifications/read-all"], ["POST", "notifications/x/read"], ["POST", "notifications/1234567890123456/read"], ["POST", "notifications/1/read/extra"]] as const)
+    assert.equal(needOf(method, path), "admin", method + " " + path);
+});
+
 test("TB-074 AC39: the starter-tests route has its own rule, open to every account (the handler answers 404 on hosted); other methods and paths fall to admin-only", () => {
   const id = "00000000-0000-4000-8000-000000000000";
   assert.equal(needOf("POST", `environments/${id}/starter-tests`), "user");
@@ -299,4 +330,45 @@ test("TB-059b AC22: the evidence list, gallery, defect and bundle routes are vie
   assert.equal(needOf("GET", `runs/${run}/results/x/bundle`), "admin");
   assert.equal(needOf("GET", `runs/${run}/results/1/bundle/extra`), "admin");
   assert.equal(needOf("GET", `cases/${id}/artifacts/extra`), "admin");
+});
+
+test("TB-061b AC47: the flow rules sit ahead of the generic reads (an external account must not read a flow); other methods and longer paths stay admin-only", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  // Without the rule order, GET projects/:id/flows would match the generic project read, which admits external accounts.
+  assert.equal(needOf("GET", `projects/${id}/flows`), "view-internal");
+  assert.equal(needOf("GET", `flows/${id}`), "view-internal");
+  assert.equal(needOf("GET", `cases/${id}/flow-link`), "view-internal");
+  assert.equal(needOf("POST", `projects/${id}/flows`), "cases.write");
+  for (const method of ["PUT", "DELETE"]) {
+    assert.equal(needOf(method, `flows/${id}`), "cases.write", method + " flow");
+    assert.equal(needOf(method, `cases/${id}/flow-link`), "cases.write", method + " link");
+  }
+  // The generic case read beside the new one stays `view`: the new rule is what makes the link internal.
+  assert.equal(needOf("GET", `cases/${id}`), "view");
+  assert.notEqual(needOf("GET", `cases/${id}/flow-link`), "admin");
+  // No other method and no longer path is opened.
+  for (const path of [`flows/${id}`, `cases/${id}/flow-link`, `projects/${id}/flows`]) {
+    assert.equal(needOf("PATCH", path), "admin", "PATCH " + path);
+  }
+  assert.equal(needOf("POST", `flows/${id}`), "admin");
+  assert.equal(needOf("POST", `cases/${id}/flow-link`), "admin");
+  assert.equal(needOf("PUT", `projects/${id}/flows`), "admin");
+  assert.equal(needOf("DELETE", `projects/${id}/flows`), "admin");
+  assert.equal(needOf("GET", `flows/${id}/x`), "admin");
+  assert.equal(needOf("GET", `cases/${id}/flow-link/x`), "admin");
+  assert.equal(needOf("GET", `projects/${id}/flows/${id}`), "admin");
+});
+
+test("TB-059c AC62: accepting a baseline needs suites.manage and nothing weaker; no other method or path is opened; the run reads keep their rules", () => {
+  const run = "RUN-20261021T000000Z-ABCDEF12";
+  assert.equal(needOf("POST", `runs/${run}/baselines`), "suites.manage");
+  // Not the run-start permission a Member holds, and not the evidence read.
+  assert.notEqual(needOf("POST", `runs/${run}/baselines`), "runs.start");
+  assert.notEqual(needOf("POST", `runs/${run}/baselines`), "view-internal");
+  // No read, change or removal of a baseline set: these fall to admin-only, so no role holds them.
+  for (const method of ["GET", "PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `runs/${run}/baselines`), "admin", method + " baselines");
+  assert.equal(needOf("POST", `runs/${run}/baselines/extra`), "admin");
+  assert.equal(needOf("POST", `runs/${run}/results/1/baselines`), "admin");
+  assert.equal(needOf("GET", `runs/${run}/artifacts`), "view-internal", "the run evidence read is unchanged");
+  assert.equal(needOf("POST", `runs/${run}/cancel`), "runs.start");
 });

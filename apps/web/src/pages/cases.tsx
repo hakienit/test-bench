@@ -715,7 +715,7 @@ function CaseDrawer({
           </TabPanel>
           {item && (
             <TabPanel id="review">
-              <CaseReview key={item.id + "-" + item.version} caseId={item.id} version={item.version} />
+              <CaseReview key={item.id + "-" + item.version} caseId={item.id} version={item.version} projectId={projectId} steps={item.steps} />
             </TabPanel>
           )}
           {item && internal && (

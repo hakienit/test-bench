@@ -707,6 +707,62 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX artifact_defects_artifact ON artifact_defects (artifact_id);
   CREATE INDEX artifacts_case ON artifacts (project_id, case_key, created_at DESC);
   `,
+  // Business flows (TB-061, ADR 0047): a flow is one row with its states and transitions as JSON (`model`) and a revision
+  // for the conflict check; it names requirements through flow_requirements; a case maps its steps to one flow's
+  // transitions in case_flow_links, outside the versioned case. Deleting a flow, a case, a requirement or a project
+  // removes the rows that hang off it. No existing row changes.
+  `
+  CREATE TABLE flows (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    model TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX flows_project ON flows (project_id);
+  CREATE TABLE flow_requirements (
+    flow_id TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    requirement_id TEXT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    PRIMARY KEY (flow_id, requirement_id)
+  );
+  CREATE INDEX flow_requirements_requirement ON flow_requirements (requirement_id);
+  CREATE TABLE case_flow_links (
+    case_id TEXT PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
+    flow_id TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    for_version INTEGER NOT NULL,
+    steps TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX case_flow_links_flow ON case_flow_links (flow_id);
+  `,
+  // Notifications (TB-046, ADR 0023): local mode only, one row per end of a run, clone or update, AI job or shared-folder
+  // sync; no recipient (this computer). event_key makes a repeated end a no-op. No existing row changes.
+  `
+  CREATE TABLE notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    object_type TEXT NOT NULL,
+    object_id TEXT NOT NULL,
+    event_key TEXT NOT NULL UNIQUE,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    read_at TEXT
+  );
+  CREATE INDEX notifications_project ON notifications (project_id);
+  `,
+  // Evidence slice c (TB-059, ADR 0064): the repository path of a visual-diff group's baseline (repository-relative, "/"
+  // separators; null: not recorded) and who accepted a run's actual image as the new baseline, and when (null: not
+  // accepted; set once). The partial index finds a path's accepted images (review queue, stale check). No existing row
+  // changes.
+  `
+  ALTER TABLE artifacts ADD COLUMN baseline_path TEXT;
+  ALTER TABLE artifacts ADD COLUMN accepted_at TEXT;
+  ALTER TABLE artifacts ADD COLUMN accepted_by TEXT;
+  CREATE INDEX artifacts_baseline ON artifacts (project_id, baseline_path) WHERE accepted_at IS NOT NULL;
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

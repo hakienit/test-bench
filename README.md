@@ -43,7 +43,13 @@ The hosted team instance (`deploy/`) is not part of 0.1.0.
   manual test with a SHA-256 of each file (files stored before that show "not recorded"); the Evidence
   page filters it by type, environment and dates, a case's Evidence tab groups it by step, "Download
   evidence" on a failed test saves one zip (at most 200 MiB, the largest videos left out first and listed in
-  its summary), and evidence can be attached to a defect created from the manual runner.
+  its summary), and evidence can be attached to a defect created from the manual runner. A failed visual
+  comparison shows expected, actual and diff side by side or with a slider; "Accept as new baseline" saves a
+  zip with the new image to unpack at the repository root (Test Bench never writes into your repository) and
+  records who accepted it. Flows (states and transitions of the application, linked to requirements) let a
+  case map its steps to transitions; the case Review tab checks the mapping and shows flow coverage. In
+  local mode a bell in the header lists finished runs, AI jobs, repository clones and shared-folder
+  conflicts, with per-kind switches.
 - M5: AI workbench ([`packages/agent`](packages/agent)). Text jobs (cases from a requirement file, cases
   by technique from a loaded requirements document, redacted, with an admin switch on hosted instances,
   reviewed one by one with duplicate and rule checks, a rules report and a coverage matrix per document,

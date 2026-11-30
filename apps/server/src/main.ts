@@ -12,6 +12,7 @@ import {
   DataDirError,
   InputError,
   defaultDataDir,
+  enableNotifications,
   gitHostList,
   isTemporaryDir,
   lockDataDir,
@@ -136,6 +137,8 @@ try {
     fail("This data directory was written by a newer Test Bench. Install that version or newer to open it: " + dataDir);
   throw error;
 }
+// Notifications exist in local mode only (ADR 0023); recovery in the managers below writes them, so enable first.
+if (publicOrigin === undefined) enableNotifications(db);
 
 // A hosted instance without accounts creates its first admin; the password must be changed at first sign-in.
 if (publicOrigin && countUsers(db) === 0) {

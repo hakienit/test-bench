@@ -57,7 +57,7 @@ const WINDOW_ROWS = 500;
  * Control, format (bidi, zero-width), surrogate, private-use and unassigned characters, line and paragraph separators, and
  * characters that render as nothing (Hangul fillers U+115F, U+1160, U+3164 and the like).
  */
-const UNSAFE = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+export const UNSAFE = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 const COLUMNS: Array<[keyof LoadValues, string]> = [
   ["requests", "requests"],
   ["errorRate", "error_rate"],
@@ -68,9 +68,9 @@ const COLUMNS: Array<[keyof LoadValues, string]> = [
 ];
 
 const invalid = () => new InputError("summary", "summary-invalid");
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 /** Own properties only: an inherited or `__proto__` lookup never reaches the prototype. */
-const own = (object: Record<string, unknown>, key: string): unknown => (Object.hasOwn(object, key) ? object[key] : undefined);
+export const own = (object: Record<string, unknown>, key: string): unknown => (Object.hasOwn(object, key) ? object[key] : undefined);
 
 function checkedName(value: unknown, max: number): string {
   if (typeof value !== "string") throw invalid();

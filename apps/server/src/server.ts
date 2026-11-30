@@ -6,6 +6,7 @@ import { type Actor, ConflictError, InputError, NotFoundError, SESSION_HOURS, se
 import { handleApi, type ApiContext } from "./api.ts";
 import { handleIngest } from "./ingest.ts";
 import { handleLoadIngest } from "./load.ts";
+import { handleFindingsIngest } from "./routes-findings.ts";
 import { cookies, error, guard, hasSession, HttpError, json, readJson, SESSION_COOKIE, sameToken, securityHeaders } from "./http.ts";
 
 export const HOST = "127.0.0.1";
@@ -37,6 +38,13 @@ export interface BenchServerOptions extends ApiContext {
 // Sign-in and sign-out act before any session exists; the account is the audit entry's target (ADR 0056).
 const ANONYMOUS: Actor = { kind: "anonymous", id: null, name: "" };
 
+// The token upload paths (ADR 0067, ADR 0068), matched exactly and for POST only.
+const TOKEN_PATHS = new Map([
+  ["/api/v1/ingest", handleIngest],
+  ["/api/v1/ingest/load", handleLoadIngest],
+  ["/api/v1/ingest/findings", handleFindingsIngest],
+]);
+
 // While a temporary password is in use, only these calls work: who am I, change it, sign out.
 const WHILE_CHANGING = new Set(["GET /api/v1/me", "PUT /api/v1/me/password", "POST /api/v1/auth/logout"]);
 
@@ -67,9 +75,11 @@ export function createBenchServer(options: BenchServerOptions): { server: Server
       securityHeaders(response);
       const url = new URL(request.url ?? "/", origin);
       const bearer = /^Bearer (tbi_[A-Za-z0-9_-]{32})$/.exec(request.headers.authorization ?? "")?.[1];
-      // Exactly two token paths: results (TB-071) and a load summary (TB-082); no other path skips the Origin check.
-      // A missing or malformed token reaches the handler too and answers 401 token-invalid (TB-083c); a foreign Origin is still refused.
-      const upload = request.method === "POST" && (url.pathname === "/api/v1/ingest" || url.pathname === "/api/v1/ingest/load");
+      // Exactly three token paths: results (TB-071), a load summary (TB-082) and security findings (TB-081); no other path
+      // skips the Origin check. A missing or malformed token reaches the handler too and answers 401 token-invalid (TB-083c);
+      // a foreign Origin is still refused.
+      const handler = request.method === "POST" ? TOKEN_PATHS.get(url.pathname) : undefined;
+      const upload = handler !== undefined;
       if (!guard(request, response, HOST, options.port, upload, options.publicOrigin)) return;
       // Container health checks: no session, no data beyond "the database answers".
       if (request.method === "GET" && url.pathname === "/healthz") {
@@ -78,7 +88,7 @@ export function createBenchServer(options: BenchServerOptions): { server: Server
       }
       if (upload) {
         try {
-          await (url.pathname === "/api/v1/ingest" ? handleIngest : handleLoadIngest)(options, request, response, url, bearer ?? "");
+          await handler(options, request, response, url, bearer ?? "");
         } catch (failure) {
           if (failure instanceof InputError) return error(response, 400, failure.code, failure.field);
           if (failure instanceof ConflictError) return error(response, 409, failure.message, failure.field);

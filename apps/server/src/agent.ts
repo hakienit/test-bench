@@ -329,7 +329,7 @@ export class AgentManager {
    * messages as sent, so the prompt masks them before they reach the provider. Each scope is resolved on its own (at most
    * two `secret.resolve` audit rows, none without secrets); the values live only in this call.
    */
-  // shortcut: same loop as RunManager.redactUrls and load.ts secretValues; share them in one helper when those files are free.
+  // shortcut: same loop as RunManager.redactUrls and secretValues in secret-values.ts; use that helper when this file is free.
   private runRedactor(run: Run): (text: string) => string {
     const secrets = this.vault.list(run.projectId);
     const environmentId = environmentKey(run);

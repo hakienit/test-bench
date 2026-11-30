@@ -58,6 +58,8 @@ const DROP_RECORD =
 const DROP_DOCUMENTS = "DROP INDEX audit_log_load_import; DROP TABLE load_scenarios;DROP TABLE case_flow_links;DROP TABLE flow_requirements; DROP TABLE flows; DROP TABLE notifications; DROP TABLE run_metrics; DROP TABLE plan_decisions; DROP TABLE plan_baseline_items; DROP TABLE plan_baselines; ALTER TABLE plans DROP COLUMN revision_of; ALTER TABLE plans DROP COLUMN scope; ALTER TABLE plans DROP COLUMN environment_id; ALTER TABLE plans DROP COLUMN environment_name; ALTER TABLE plans DROP COLUMN start_date; ALTER TABLE plans DROP COLUMN end_date; ALTER TABLE plans DROP COLUMN exit_rule_version; ALTER TABLE plans DROP COLUMN edit_count; DROP TABLE gate_overrides; DROP TABLE gate_rules; DROP TRIGGER audit_log_no_update; DROP TRIGGER audit_log_no_delete; DROP TRIGGER cycle_item_history_no_update; DROP INDEX audit_log_project; ALTER TABLE audit_log DROP COLUMN actor_kind; ALTER TABLE audit_log DROP COLUMN actor_id; ALTER TABLE audit_log DROP COLUMN actor_name; ALTER TABLE audit_log DROP COLUMN project_id; ALTER TABLE cycle_item_history DROP COLUMN note; ALTER TABLE cycle_item_history DROP COLUMN defect_key; ALTER TABLE cycle_item_history DROP COLUMN step_results; ALTER TABLE cycle_item_history DROP COLUMN revision; DROP TABLE case_review_flags; DROP TABLE requirement_revisions; ALTER TABLE requirements DROP COLUMN removed_at; ALTER TABLE requirements DROP COLUMN document_version; ALTER TABLE requirements DROP COLUMN section; DROP TABLE case_proposals; DROP INDEX requirements_document; ALTER TABLE requirements DROP COLUMN body; ALTER TABLE requirements DROP COLUMN anchor; ALTER TABLE requirements DROP COLUMN document_id; DROP TABLE documents; ";
 
 // Undoes the run key step (TB-083c): nothing refers to it, so it goes first; found by its text, never by number.
+// TB-081: the findings tables (nothing refers to them) go before everything else.
+const DROP_FINDINGS = "DROP INDEX IF EXISTS finding_history_finding; DROP TABLE IF EXISTS finding_history; DROP TABLE IF EXISTS findings; ";
 const DROP_RUN_KEYS = "DROP INDEX results_run_title; DROP TABLE run_keys; ";
 
 // Undoes the schedules step (TB-078): its triggers sit on suites and environments, so it goes first in every replay.
@@ -116,7 +118,7 @@ test("migration 9: a new database has repository_git; a v8 database with reposit
     createRepository(db, later.id, { name: "web", location: "/data/repos/web" });
     createRepository(db, later.id, { name: "api", location: "/data/repos/api" });
     createRepository(db, later.id, { name: "local", location: "/srv/local" });
-    db.exec(DROP_RUN_KEYS + DROP_SCHEDULES +"DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; DROP TABLE artifact_defects; DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_DOCUMENTS + DROP_ASSIGNEE + DROP_BROWSER + DROP_MANUAL + DROP_RECORD + DROP_TEMPLATE + "PRAGMA user_version = 8;");
+    db.exec(DROP_FINDINGS + DROP_RUN_KEYS + DROP_SCHEDULES +"DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; DROP TABLE artifact_defects; DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_DOCUMENTS + DROP_ASSIGNEE + DROP_BROWSER + DROP_MANUAL + DROP_RECORD + DROP_TEMPLATE + "PRAGMA user_version = 8;");
     db.close();
 
     const upgraded = openDb(dataDir);
@@ -401,7 +403,7 @@ test("TB-004 migration 10 and run code: a v9 database with runs upgrades with co
   await withDb(async (db, dataDir) => {
     const project = createProject(db, { name: "P" });
     const old = createRun(db, { projectId: project.id, suiteId: null, label: "Before" });
-    db.exec(DROP_RUN_KEYS + DROP_SCHEDULES +"DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; ALTER TABLE runs DROP COLUMN code; DROP TABLE artifact_defects; DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_DOCUMENTS + DROP_ASSIGNEE + DROP_BROWSER + DROP_MANUAL + DROP_RECORD + DROP_TEMPLATE + "PRAGMA user_version = 9;");
+    db.exec(DROP_FINDINGS + DROP_RUN_KEYS + DROP_SCHEDULES +"DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; ALTER TABLE runs DROP COLUMN code; DROP TABLE artifact_defects; DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_DOCUMENTS + DROP_ASSIGNEE + DROP_BROWSER + DROP_MANUAL + DROP_RECORD + DROP_TEMPLATE + "PRAGMA user_version = 9;");
     db.close();
     const upgraded = openDb(dataDir);
     try {

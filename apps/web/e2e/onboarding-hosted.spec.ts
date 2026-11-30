@@ -296,7 +296,7 @@ test("AC17, AC19: a Lead sees the hosted CI how-to and a command that starts fro
   await expect(panel).toContainText("TEST_BENCH_TOKEN");
   await expect(panel).toContainText("masked variable");
   await expect(panel.getByRole("listitem")).toHaveCount(4);
-  await expect(panel.getByLabel("Upload command")).toContainText(`"${ORIGIN}/api/v1/ingest?label=Pipeline"`);
+  await expect(panel.getByLabel("Upload command", { exact: true })).toContainText(`"${ORIGIN}/api/v1/ingest?label=Pipeline"`);
   await expect(panel).toContainText("suiteId");
   await page.context().close();
 });

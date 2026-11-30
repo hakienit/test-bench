@@ -214,6 +214,17 @@ busy, repository not ready), is listed as missed and never run late. A schedule 
 you to type the environment's name when you save it, and that confirmation is cancelled when the suite is pointed
 at another environment or the environment's production mark, base URL or allowed origins change.
 
+Security findings (**Insights → Security findings**, internal members only): upload a SARIF 2.1.0 file from a
+security scanner with **Upload SARIF** (needs permission to write defects), or from CI with
+`curl -X POST -H "Authorization: Bearer $TEST_BENCH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @results.sarif "<origin>/api/v1/ingest/findings"`
+using the project upload token. A file takes up to 20 MiB, 20 runs and 5,000 results; a result that is a pass or
+not applicable, or has no usable message or location, is skipped and counted. The same finding in a later file is
+recognised by its fingerprint and is not added twice; a fixed one that appears again is reopened. Each finding is
+open, fixed or a false positive (with a reason), or an **accepted risk** for 1 to 365 days (needs permission to
+manage quarantine); an accepted risk reads as open again once its period ends. A finding can have an owner and a due
+date. Titles, messages and paths come from the uploaded file: they are shown as plain text, never as links, and
+values of project secrets in them are masked.
+
 A release is a **plan** (Manual QC → Plans): choose its cases (keys and folders), one environment, start and end
 day and the gate rule version that counts as its exit criteria. **Freeze baseline** records the case versions
 once; its cycles then test exactly those versions, and a later change to a case is shown as "Not the baseline

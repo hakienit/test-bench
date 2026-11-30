@@ -840,6 +840,46 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX results_run_title ON results (run_id, title);
   `,
+  // Security findings (TB-081, ADR 0068): one row per project and identity (SHA-256 of tool, rule id and fingerprint, or of
+  // path and message; the raw fingerprint is never kept), with cleaned and redacted display text, severity, the stored
+  // status and its accepted-risk end, owner, due date and a version for optimistic writes; one history row per status
+  // change. Status and severity are checked in code. The project's deletion removes both. No existing row changes.
+  `
+  CREATE TABLE findings (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    identity TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    path TEXT,
+    line INTEGER,
+    severity TEXT NOT NULL,
+    status TEXT NOT NULL,
+    accepted_until TEXT,
+    owner TEXT,
+    due TEXT,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    UNIQUE (project_id, identity)
+  );
+  CREATE TABLE finding_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    finding_id TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    at TEXT NOT NULL,
+    event TEXT NOT NULL,
+    from_status TEXT,
+    to_status TEXT NOT NULL,
+    reason TEXT,
+    accepted_until TEXT,
+    actor_kind TEXT NOT NULL,
+    actor_id TEXT,
+    actor_name TEXT NOT NULL
+  );
+  CREATE INDEX finding_history_finding ON finding_history (finding_id, id);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

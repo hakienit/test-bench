@@ -365,7 +365,7 @@ missing folder. A failed update keeps the last good commit: runs start on it and
 | Sign-in says the name or password is wrong for a valid account | The account may be disabled or past its end date (external), which look the same on purpose; check Settings → Users |
 | `Account locked` | Five wrong passwords; wait 15 minutes or reset the password |
 | A user sees `forbidden` or does not see a project | Their role in that project lacks the permission, or they are no member; external accounts only view |
-| CI ingest (`/api/v1/ingest` or `/api/v1/ingest/load`) gets `401` | The upload token is missing, wrong or was deleted; ingest needs no account. A request with no `Authorization` header, or with a token that is not `tbi_` + 32 characters (`[A-Za-z0-9_-]`), gets the same `401` from the app: fix the token in the CI job, do not touch any proxy rule. A `403` `{"error":"same-origin-required"}` is different: the app refused a foreign `Origin` header (CI clients send none), not a token problem. Behind Cloudflare Access an Access login page, a redirect or an Access `403` HTML page (not that JSON) means the path has no bypass rule; test with no token or a well-formed dummy token, expect `401` `token-invalid` (section 8 step 5 of the Mac setup) |
+| CI ingest (`/api/v1/ingest`, `/api/v1/ingest/load` or `/api/v1/ingest/findings`) gets `401` | The upload token is missing, wrong or was deleted; ingest needs no account. A request with no `Authorization` header, or with a token that is not `tbi_` + 32 characters (`[A-Za-z0-9_-]`), gets the same `401` from the app: fix the token in the CI job, do not touch any proxy rule. A `403` `{"error":"same-origin-required"}` is different: the app refused a foreign `Origin` header (CI clients send none), not a token problem. Behind Cloudflare Access an Access login page, a redirect or an Access `403` HTML page (not that JSON) means the path has no bypass rule; test with no token or a well-formed dummy token, expect `401` `token-invalid` (section 8 step 5 of the Mac setup) |
 | Smoke job ends with `SMOKE FAILED: <check>` | `healthz`: the app or Caddy is down; read `deploy.sh` output and `logs app`. `page` or `asset`: the web build is missing from the image or the proxy does not serve it. `auth`: the sign-in gate is open (`/api/v1/projects` answered without a login), treat as an incident. Lines above it show `<check> <status or error code>` per attempt |
 | Deploy job ends with `DEPLOY_IMAGE is missing or invalid` | The job has no digest from `build-image` of its pipeline: an expired artifact (90 days), a failed `build-image` or a wrong `ACR_LOGIN_SERVER`. A pipeline from before ADR 0004 never shows this: a retry runs its stored job, which deploys by tag. Nothing was deployed. Retry `build-image`, run a newer pipeline, or roll back on the VM by digest (section 2) |
 | Deploy job ends with `DEPLOY CHECK FAILED: <reason>` | The last line of the script's stdout section was not exactly `DEPLOY OK <DEPLOY_IMAGE>`. Read the job log above it: a `DEPLOY FAILED` line (row above), an empty output (`az` failed: login, VM name, VM stopped) or a changed `az vm run-command` output format (no `[stdout]` section). The deploy may have half run; check `ps` on the VM |
@@ -854,7 +854,7 @@ curl -sI "http://$host/healthz" | head -1              # HTTP/1.1 301 or 308, no
 ```
 
 Without it a person who types the name without `https://` sends the password in clear text to the edge. Tell
-whoever sets up CI uploads (`/api/v1/ingest` and `/api/v1/ingest/load`) to use the `https://` URL: a bearer token sent over `http://` is
+whoever sets up CI uploads (`/api/v1/ingest`, `/api/v1/ingest/load` and `/api/v1/ingest/findings`) to use the `https://` URL: a bearer token sent over `http://` is
 exposed on that first request even if the answer is a redirect. The `Caddyfile` has a second, weaker check (it
 redirects when the tunnel sends `X-Forwarded-Proto: http`; whether `cloudflared` sends it is not verified).
 Check that it does not break the tunnel: `curl -s "https://$host/healthz"` must still print `{"status":"ok"}`, and
@@ -867,16 +867,17 @@ verified). It slows guessing and lock-out attempts from one address; it does not
 
 Optional second gate, not needed for the release: Cloudflare Access (Zero Trust Free plan) in front of the
 host asks for an email code before the app's own login, so strangers cannot even reach the sign-in page or lock
-accounts. It blocks the two CI upload endpoints, `POST /api/v1/ingest` and `POST /api/v1/ingest/load?runId=`,
-unless each gets a bypass rule (both carry their own `tbi_` bearer project token). Write two explicit bypass rules,
-one per path: a rule for `/api/v1/ingest` alone may not cover `/api/v1/ingest/load` (whether Access matches
-sub-paths is not verified), and a wildcard such as `/api/v1/*` would open every API path. No other API path gets a
+accounts. It blocks the three CI upload endpoints, `POST /api/v1/ingest`, `POST /api/v1/ingest/load?runId=` and
+`POST /api/v1/ingest/findings`, unless each gets a bypass rule (all three carry their own `tbi_` bearer project token).
+Write three explicit bypass rules, one per path: a rule for `/api/v1/ingest` alone may not cover `/api/v1/ingest/load`
+or `/api/v1/ingest/findings` (whether Access matches sub-paths is not verified), and a wildcard such as `/api/v1/*`
+would open every API path. No other API path gets a
 bypass; all of them need a session. After setting the rules, check from outside Access (no cookie). Send a
 well-formed dummy token, `tbi_` plus 32 characters from `[A-Za-z0-9_-]`, to each path:
 
 ```sh
 dummy="tbi_$(printf 'x%.0s' $(seq 32))"
-for p in /api/v1/ingest "/api/v1/ingest/load?runId=RUN-0-00000000"; do
+for p in /api/v1/ingest "/api/v1/ingest/load?runId=RUN-0-00000000" /api/v1/ingest/findings; do
   curl -s -X POST -H "Authorization: Bearer $dummy" -H 'Content-Type: application/octet-stream' \
     --data-binary x -w '  HTTP %{http_code}\n' "https://$host$p"
 done
@@ -1049,7 +1050,7 @@ monitor on `https://test-bench.<domain>/healthz` that mails the team (not set up
 - **Lock-out abuse.** Five wrong passwords lock an account for 15 minutes (section 3), whoever types them. A
   stranger who learns a colleague's user name (usually the email or first name) can keep that account locked,
   and the app has no per-address limit. The Cloudflare rate-limit rule (step 5) only slows one address. The
-  remedy is Cloudflare Access in front of the host, with bypass rules for `/api/v1/ingest` and `/api/v1/ingest/load` (step 5); it is
+  remedy is Cloudflare Access in front of the host, with bypass rules for `/api/v1/ingest`, `/api/v1/ingest/load` and `/api/v1/ingest/findings` (step 5); it is
   not set up, so this risk is open. Look at `tb logs caddy` for bursts of sign-in attempts.
 - **Trusted projects only.** Suite runs execute a project's own code. On this Mac the run containers run inside
   Docker Desktop's VM and can reach whatever the Mac reaches on the office network and the internet. The run

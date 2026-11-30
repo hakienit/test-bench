@@ -148,7 +148,13 @@ export const HELP_TEXTS = {
   "defect.url": "Optional. The address of that existing issue, so the key opens it.",
   "quarantine.reason": "Why the case is set aside, for example the known defect. Shown next to the case until the quarantine ends.",
   "quarantine.owner": "The person who fixes the case or decides to end the quarantine.",
-  "quarantine.days": "How long the quarantine lasts, 1 to 90 days. The case still runs; its failures stop failing the gate until then.",
+  "findings.page": "One row per finding from the SARIF 2.1.0 reports you upload (up to 20 MB) or CI sends. A finding seen again is the same row; a fixed one reopens. Test Bench never scans.",
+  "findings.status": "Open needs action. Fixed reopens if a later scan finds it again. False positive stays closed. Accepted risk ends on its date; after that the finding reads Open again.",
+  "findings.reason": "Why you decide this way, 10 to 500 characters. It stays in the finding's history with your name. Do not paste secrets.",
+  "findings.days": "How long the risk is accepted, 1 to 365 days. When the period ends the finding reads Open again.",
+  "findings.owner": "Who fixes this finding: free text, up to 80 characters. Clear the field to remove the owner.",
+  "findings.due": "The day the fix is due. A finding that is still Open after this day shows Overdue. Clear the field to remove it.",
+  "quarantine.days":"How long the quarantine lasts, 1 to 90 days. The case still runs; its failures stop failing the gate until then.",
 } as const satisfies Record<string, string>;
 
 export type HelpKey = keyof typeof HELP_TEXTS;

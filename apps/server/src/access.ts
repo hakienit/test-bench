@@ -166,6 +166,15 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["PUT", new RegExp(`^${P}/gate-rules$`), "settings.manage"],
   ["POST", new RegExp(`^runs/${RUN}/gate/override$`), "quarantine.manage"],
 
+  // Security findings (TB-081, ADR 0068): uploader text, internal members only, before the "view" rules below. Accepting a
+  // risk excuses a finding, like a gate override. The CI token path `ingest/findings` never reaches this policy.
+  ["GET", new RegExp(`^${P}/findings$`), "view-internal"],
+  ["POST", new RegExp(`^${P}/findings/import$`), "defects.write"],
+  ["GET", new RegExp(`^findings/${ID}$`), "view-internal"],
+  ["PATCH", new RegExp(`^findings/${ID}$`), "defects.write"],
+  ["POST", new RegExp(`^findings/${ID}/status$`), "defects.write"],
+  ["POST", new RegExp(`^findings/${ID}/accept-risk$`), "quarantine.manage"],
+
   // Everything else a member reads
   ["GET", new RegExp(`^${P}(/[a-z-]+(/[a-z-]+)?)?$`), "view"],
   ["GET", new RegExp(`^(environments|suites|cases|requirements|plans|cycles|defects)/${ID}(/[a-z]+)?$`), "view"],
@@ -189,6 +198,7 @@ const TABLES: Record<string, string> = {
   artifacts: "artifacts",
   proposals: "case_proposals",
   flows: "flows",
+  findings: "findings",
 };
 
 function projectOf(c: ApiContext, path: string): string | null {

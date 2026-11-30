@@ -324,6 +324,18 @@ export const MESSAGES: Record<string, string> = {
   "plan-decided": "This plan has a recorded decision, so it takes no new cycle and cannot be deleted. Create a revision for further work.",
   // Live view and headed runs (TB-052).
   "headed-not-available": "Showing the browser works only in the desktop or local app.",
+  // Security findings (TB-081a). `body-too-large` reads differently there (20 MB; findings.tsx).
+  "report-invalid": "This is not a SARIF 2.1.0 report. Export it from your scanner as SARIF and try again.",
+  "unsupported-version": "Only SARIF version 2.1.0 is supported. Export the report in that version.",
+  "too-many-findings": "A file may hold at most 20 runs and 5,000 results. Split it and upload the parts.",
+  "register-full": "This project holds the most findings it can (20,000), so nothing from this file was imported.",
+  changed: "This finding changed since you opened it. The latest version is loaded; check it, then try again.",
+  // Client-made: the server's `invalid` on one field of a finding form (api-findings.ts).
+  "finding-status": "Choose a status other than the current one.",
+  "finding-reason": "Enter a reason of 10 to 500 characters.",
+  "finding-days": "Enter a whole number of days from 1 to 365.",
+  "finding-owner": "Use 1 to 80 printable characters, or leave it empty.",
+  "finding-due": "Use a real date, or leave it empty.",
 };
 
 /** Hosted overrides of MESSAGES, read only when `errorMessage(error, true)` is called, as `HOSTED_RUN_ERRORS` overrides `RUN_ERRORS`. */

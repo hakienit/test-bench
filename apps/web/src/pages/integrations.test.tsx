@@ -102,6 +102,24 @@ describe("local CI uploads panel (AC22)", () => {
   });
 });
 
+// TB-081a: the second command sends a SARIF file to the findings path with the same token; the first one is pinned above.
+describe.each([
+  ["hosted", true],
+  ["local", false],
+])("TB-081a: %s findings upload command", (_mode, hosted) => {
+  it("is a second curl line to /api/v1/ingest/findings with the token in the header, as an octet-stream; the results command stays", async () => {
+    const section = await panel(hosted);
+    const command = flat(within(section).getByLabelText("Findings upload command").textContent);
+    expect(command).toBe(
+      `curl -X POST -H "Authorization: Bearer $TEST_BENCH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @results.sarif "${location.origin}/api/v1/ingest/findings"`,
+    );
+    expect(command).not.toMatch(/token=/i);
+    const results = flat(within(section).getByLabelText("Upload command").textContent);
+    expect(results).toContain(`"${location.origin}/api/v1/ingest?label=Pipeline"`);
+    expect(results).not.toContain("findings");
+  });
+});
+
 // TB-071 criterion 9: the example shows how to name an environment, in one line; the copied command is unchanged and stays valid.
 describe.each([
   ["hosted", true],

@@ -16,22 +16,7 @@ import {
 import { redactor } from "@test-bench/runners";
 import type { ApiContext } from "./api.ts";
 import { HttpError, json, readBuffer } from "./http.ts";
-
-/**
- * Every project-scope and environment-scope secret value of the run's project (ADR 0044, ADR 0061 decision 4). Each scope
- * is resolved on its own, so a project value the environment overrides is found too; at most two `secret.resolve` audit
- * rows, none without secrets.
- */
-// shortcut: same loop as RunManager.redactUrls; share it when a third caller comes.
-function secretValues(c: ApiContext, projectId: string, environmentId: string | null): string[] {
-  const secrets = c.vault.list(projectId);
-  const values: string[] = [];
-  for (const scope of environmentId ? [null, environmentId] : [null]) {
-    const names = [...new Set(secrets.filter((secret) => secret.environmentId === scope).map((secret) => secret.name))];
-    if (names.length) for (const secret of c.vault.resolve(projectId, scope, names).values()) values.push(secret.value);
-  }
-  return values;
-}
+import { secretValues } from "./secret-values.ts";
 
 /**
  * Imports a load-test summary onto a finished run (TB-082, ADR 0066). The run is checked before the body is read, the body
@@ -41,7 +26,9 @@ function secretValues(c: ApiContext, projectId: string, environmentId: string | 
 export async function importLoad(c: ApiContext, runId: string, request: IncomingMessage): Promise<LoadPanel> {
   const run = loadPrecheck(c.db, runId);
   const parsed = parseLoadSummary(await readBuffer(request, LOAD_MAX_BYTES));
-  const values = secretValues(c, run.projectId, environmentKey(run));
+  const environmentId = environmentKey(run);
+  // The project scope and the run's environment: at most two `secret.resolve` audit rows.
+  const values = secretValues(c, run.projectId, environmentId ? [null, environmentId] : [null]);
   const redact = redactor(values, "[redacted]");
   values.length = 0;
   const summary: LoadSummary = {

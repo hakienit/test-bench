@@ -8,6 +8,7 @@ import { artifactRoutes } from "./routes-artifacts.ts";
 import { browserRoutes } from "./routes-browser.ts";
 import { dashboardRoutes } from "./routes-dashboard.ts";
 import { documentRoutes } from "./routes-documents.ts";
+import { findingRoutes } from "./routes-findings.ts";
 import { managementRoutes } from "./routes-management.ts";
 import { notificationRoutes } from "./routes-notifications.ts";
 import { reportRoutes } from "./routes-reports.ts";
@@ -196,6 +197,13 @@ const EXPECTED: Record<string, string> = {
   // TB-083a AC20-22: the flaky rate reads are for every member, external accounts included; the generic project-read rule answers them.
   "GET projects/:id/flaky-rates": "view",
   "GET projects/:id/flaky-trend": "view",
+  // TB-081a AC40: findings are uploader text, so reads are internal-only (not the generic `view`, which external accounts pass).
+  "GET projects/:id/findings": "view-internal",
+  "POST projects/:id/findings/import": "defects.write",
+  "GET findings/:id": "view-internal",
+  "PATCH findings/:id": "defects.write",
+  "POST findings/:id/status": "defects.write",
+  "POST findings/:id/accept-risk": "quarantine.manage",
 };
 
 // A need that every permission must meet is `{ all: [...] }`; a list stays any-of.
@@ -204,7 +212,7 @@ const shown = (need: unknown): string =>
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {
   const seen: string[] = [];
-  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes, ...reviewRoutes, ...notificationRoutes, ...scheduleRoutes]) {
+  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes, ...reviewRoutes, ...notificationRoutes, ...scheduleRoutes, ...findingRoutes]) {
     const path = sample(pattern);
     const name = method + " " + path.replaceAll("00000000-0000-4000-8000-000000000000", ":id").replace(/RUN-\w+-\w+/, "RUN");
     const need = needOf(method, path);
@@ -317,6 +325,36 @@ test("TB-082 AC14, AC22, AC38: the load import needs runs.start and the read nee
   assert.equal(needOf("POST", "ingest/load"), "admin");
   // The gate-rule save keeps settings.manage (AC22): the new key adds no route and no rule.
   assert.equal(needOf("PUT", "projects/00000000-0000-4000-8000-000000000000/gate-rules"), "settings.manage");
+});
+
+test("TB-081a AC40: findings reads are view-internal (never the generic view), the writes need defects.write and quarantine.manage; no other method opens them; the token path stays admin-only", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  assert.equal(needOf("GET", `projects/${id}/findings`), "view-internal", "not the generic `view` that external accounts pass");
+  assert.equal(needOf("GET", `findings/${id}`), "view-internal");
+  assert.equal(needOf("POST", `projects/${id}/findings/import`), "defects.write");
+  assert.equal(needOf("PATCH", `findings/${id}`), "defects.write");
+  assert.equal(needOf("POST", `findings/${id}/status`), "defects.write");
+  assert.equal(needOf("POST", `findings/${id}/accept-risk`), "quarantine.manage");
+  assert.notEqual(needOf("POST", `findings/${id}/accept-risk`), "defects.write", "defects.write does not accept a risk");
+  // No way to delete, replace or create a finding by hand, and no other method on these paths: they fall to admin-only.
+  for (const method of ["PUT", "DELETE", "POST"]) assert.equal(needOf(method, `findings/${id}`), "admin", method + " finding");
+  for (const method of ["GET", "PUT", "PATCH", "DELETE"]) {
+    assert.equal(needOf(method, `findings/${id}/status`), "admin", method + " status");
+    assert.equal(needOf(method, `findings/${id}/accept-risk`), "admin", method + " accept-risk");
+  }
+  // (A GET of the import path matches the generic project read and has no handler: it answers 404, as for the plan decision.)
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `projects/${id}/findings/import`), "admin", method + " import");
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `projects/${id}/findings`), "admin", method + " list");
+  assert.equal(needOf("GET", `findings/${id}/history`), "admin");
+  assert.equal(needOf("POST", `findings/${id}/status/extra`), "admin");
+  assert.equal(needOf("GET", `findings`), "admin");
+  // The CI token path never reaches handleApi; a session asking for it falls to the admin-only rule.
+  assert.equal(needOf("POST", "ingest/findings"), "admin");
+  assert.equal(needOf("GET", "ingest/findings"), "admin");
+  assert.equal(needOf("POST", "ingest/load"), "admin");
+  // A neighbour keeps its rule: the generic reads still admit external accounts.
+  assert.equal(needOf("GET", `projects/${id}/gate-rules`), "view");
+  assert.equal(needOf("GET", `projects/${id}/flaky-rates`), "view");
 });
 
 test("TB-046: the notification routes have their own rules, open to every account (the handler answers 404 on hosted); other methods and paths fall to admin-only", () => {

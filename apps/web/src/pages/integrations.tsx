@@ -116,6 +116,13 @@ export function Integrations({ projectId }: { projectId: string }) {
             {runKeyHint}
           </>
         )}
+        <p className="text-sm text-fg-muted">
+          The same token can send a SARIF 2.1.0 security report to this project's Security findings register (up to 20 MB, 5,000 results):
+        </p>
+        <pre tabIndex={0} aria-label="Findings upload command" className="overflow-x-auto rounded-md bg-surface-muted p-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus">
+          curl -X POST -H "Authorization: Bearer $TEST_BENCH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @results.sarif
+          "{location.origin}/api/v1/ingest/findings"
+        </pre>
         {newToken && (
           <div role="status" className="rounded-md bg-warning-subtle p-3 text-sm text-warning-fg">
             Copy this token now; it is not shown again: <code className="font-mono break-all">{newToken}</code>

@@ -7,22 +7,34 @@ import test from "node:test";
 import {
   acceptFindingRisk,
   ConflictError,
+  countOpenHighFindings,
   createProject,
+  createRequirement,
+  createRun,
   cutFinding,
+  deleteRequirement,
+  evaluateGate,
   FINDING_LIMITS,
+  gateView,
   getFinding,
   importFindings,
+  importLoadSummary,
   InputError,
   listFindings,
   NotFoundError,
   openDb,
+  overrideGate,
+  parseGateRules,
   parseSarif,
   prepareDataDir,
+  saveGateRules,
   setFindingStatus,
   updateFinding,
   withActor,
   type Db,
+  type FindingSeverity,
   type ParsedFinding,
+  type RunStatus,
 } from "./index.ts";
 
 // TB-081a B1 (ADR 0068): the SARIF parser, identity, cleaning and cut, the upsert and the person writes. QA's
@@ -272,7 +284,7 @@ test("import: added, seen and skipped; seen rows take new text but keep owner, d
     );
     assert.ok((after.last_seen as string) >= (a.last_seen as string));
     const audits = db.prepare("SELECT detail, actor_kind, actor_name, project_id FROM audit_log WHERE action = 'finding.import' ORDER BY id").all() as Array<Record<string, string>>;
-    assert.deepEqual(JSON.parse(audits[1]!.detail!), { projectId, added: 0, seen: 1, reopened: 0, skipped: 0 });
+    assert.deepEqual(JSON.parse(audits[1]!.detail!), { projectId, added: 0, seen: 1, reopened: 0, skipped: 0, downgraded: 0 });
     assert.deepEqual([audits[1]!.actor_kind, audits[1]!.actor_name, audits[1]!.project_id], ["local", "Tess", projectId]);
     assert.throws(() => store(db, randomUUID(), [finding("c")]), NotFoundError);
   }));
@@ -399,4 +411,225 @@ test("the identity lookup and the list read through the unique index", () =>
     const plan = (sql: string) => (db.prepare("EXPLAIN QUERY PLAN " + sql).all("p", "[]") as Array<{ detail: string }>).map((row) => row.detail).join("; ");
     assert.match(plan("SELECT id FROM findings WHERE project_id = ? AND identity IN (SELECT value FROM json_each(?))"), /SEARCH findings USING INDEX sqlite_autoindex_findings_\d \(project_id=\? AND identity=\?\)/);
     assert.match(plan("SELECT COUNT(*) FROM findings WHERE project_id = ? AND ? IS NOT NULL"), /SEARCH findings USING COVERING INDEX sqlite_autoindex_findings_\d \(project_id=\?\)/);
+  }));
+
+// TB-081b B1 (ADR 0069): finding links, link filters, the gate rule noOpenHighFindings and the per-rule override reading.
+
+const code = (field: string, value: string) => (e: unknown) => e instanceof InputError && e.field === field && e.code === value;
+const FOUR = { maxFailed: 0, minPassRate: null, maxFlaky: null, requireEnvironment: false };
+const runOf = (db: Db, projectId: string, status: RunStatus = "passed") => createRun(db, { projectId, suiteId: null, label: "r", status }).id;
+const breached = { scenarios: [{ name: "a", requests: null, errorRate: null, avgMs: null, p95Ms: 100, p99Ms: null, requestsPerSecond: null, thresholds: [{ name: "t", ok: false }] }] };
+const strip = ({ evaluatedAt, ...rest }: ReturnType<typeof evaluateGate>) => rest;
+const high = (identity: string, severity: FindingSeverity = "high") => finding(identity, { severity });
+
+test("links: requirement and risk keys validated in order, deduped, replaced whole, version + 1, kept by uploads, audit names fields only", () =>
+  withDb((db, projectId) => {
+    store(db, projectId, [finding("a")]);
+    const id = rowOf(db, projectId, "a").id as string;
+    const keys = Array.from({ length: 11 }, (_, i) => "REQ-" + i);
+    for (const key of keys) createRequirement(db, projectId, { key, title: key });
+    const long = "R" + "x".repeat(59);
+    const longId = createRequirement(db, projectId, { key: long, title: "long" }).id;
+    createRequirement(db, createProject(db, { name: "Other" }).id, { key: "OTHER-1", title: "o" });
+    for (const bad of [null, "REQ-1", {}, keys, [5], ["REQ-1", 5], [""], ["  "], [long + "y"]])
+      assert.throws(() => updateFinding(db, id, { version: 1, requirementKeys: bad }), invalidField("requirementKeys"), JSON.stringify(bad));
+    for (const bad of [["NOPE"], ["REQ-1", "OTHER-1"], ["req-1"]]) assert.throws(() => updateFinding(db, id, { version: 1, requirementKeys: bad }), code("requirementKeys", "unknown-requirement"));
+    for (const bad of [null, "R", Array(11).fill("r"), [5], ["x".repeat(61)], ["a‮b"], ["ok", null], ["a,b"], [" , "]])
+      assert.throws(() => updateFinding(db, id, { version: 1, riskKeys: bad }), invalidField("riskKeys"), JSON.stringify(bad));
+    // Order: version, owner, due, requirementKeys (invalid, then unknown), riskKeys, then 409 changed.
+    assert.throws(() => updateFinding(db, id, { version: 0, owner: 5, requirementKeys: null }), invalidField("version"));
+    assert.throws(() => updateFinding(db, id, { version: 1, owner: 5, requirementKeys: null }), invalidField("owner"));
+    assert.throws(() => updateFinding(db, id, { version: 1, due: "bad", requirementKeys: null }), invalidField("due"));
+    assert.throws(() => updateFinding(db, id, { version: 1, requirementKeys: [5, "NOPE"] }), invalidField("requirementKeys"));
+    assert.throws(() => updateFinding(db, id, { version: 1, requirementKeys: ["NOPE"], riskKeys: null }), code("requirementKeys", "unknown-requirement"));
+    assert.throws(() => updateFinding(db, id, { version: 1, requirementKeys: ["REQ-1"], riskKeys: null }), invalidField("riskKeys"));
+    assert.throws(() => updateFinding(db, id, { version: 2, requirementKeys: ["NOPE"] }), code("requirementKeys", "unknown-requirement"));
+    assert.throws(() => updateFinding(db, id, { version: 2, requirementKeys: ["REQ-1"] }), changed);
+    assert.deepEqual([getFinding(db, id).version, getFinding(db, id).requirementKeys, getFinding(db, id).riskKeys], [1, [], []]);
+
+    // 10 raw items at 60 characters pass; duplicates dropped, read back sorted; only requirementKeys: an empty SET, version + 1.
+    const linked = updateFinding(db, id, { version: 1, requirementKeys: [" REQ-9 ", long, "REQ-1", "REQ-9", ...keys.slice(2, 8)] });
+    assert.deepEqual([linked.version, linked.requirementKeys, linked.riskKeys], [2, ["REQ-1", "REQ-2", "REQ-3", "REQ-4", "REQ-5", "REQ-6", "REQ-7", "REQ-9", long], []]);
+    const risked = updateFinding(db, id, { version: 2, riskKeys: [" R-1 ", "R-2", "", "R-1", "x".repeat(60), "r-2"] });
+    assert.deepEqual([risked.version, risked.riskKeys, risked.requirementKeys.length], [3, ["R-1", "R-2", "x".repeat(60), "r-2"], 9]);
+    // A stale version with valid links: 409 and the link rows unchanged.
+    assert.throws(() => updateFinding(db, id, { version: 2, requirementKeys: ["REQ-1"] }), changed);
+    assert.equal(getFinding(db, id).requirementKeys.length, 9);
+    const cleared = updateFinding(db, id, { version: 3, requirementKeys: [], riskKeys: [] });
+    assert.deepEqual([cleared.version, cleared.requirementKeys, cleared.riskKeys], [4, [], []]);
+    const all = updateFinding(db, id, { version: 4, owner: "Ann", due: "2027-01-01", requirementKeys: ["REQ-1", long], riskKeys: ["Pay"] });
+    assert.deepEqual([all.version, all.owner, all.requirementKeys, all.riskKeys], [5, "Ann", ["REQ-1", long], ["Pay"]]);
+    assert.equal(getFinding(db, id).historyTotal, 0);
+
+    // An upload with a new severity keeps the links and the version (criterion 24).
+    store(db, projectId, [finding("a", { severity: "critical" })]);
+    assert.deepEqual(((f) => [f.severity, f.version, f.requirementKeys, f.riskKeys])(getFinding(db, id)), ["critical", 5, ["REQ-1", long], ["Pay"]]);
+    // A deleted requirement drops its link; the finding stays, with its version (criterion 45).
+    deleteRequirement(db, longId);
+    assert.deepEqual(((f) => [f.version, f.requirementKeys])(getFinding(db, id)), [5, ["REQ-1"]]);
+    // Status writes read the links too.
+    assert.deepEqual(((f) => [f.status, f.requirementKeys, f.riskKeys])(setFindingStatus(db, id, { status: "fixed", reason, version: 5 })), ["fixed", ["REQ-1"], ["Pay"]]);
+
+    const details = (db.prepare("SELECT detail FROM audit_log WHERE action = 'finding.update' ORDER BY id").all() as Array<{ detail: string }>).map((a) => a.detail);
+    assert.deepEqual(details.map((d) => JSON.parse(d).fields), ["requirementKeys", "riskKeys", "requirementKeys,riskKeys", "owner,due,requirementKeys,riskKeys"]);
+    assert.ok(details.every((d) => !/REQ|R-1|Pay|Ann/.test(d)), "no key or owner text in the audit");
+  }));
+
+test("link filters: requirement and risk exact, combined with status; page lists ignore the filters; bad values refused", () =>
+  withDb((db, projectId) => {
+    store(db, projectId, [finding("a"), finding("b"), finding("c")]);
+    const [a, b, c] = ["a", "b", "c"].map((identity) => rowOf(db, projectId, identity).id as string);
+    for (const key of ["REQ-1", "REQ-2", "REQ-3"]) createRequirement(db, projectId, { key, title: key });
+    updateFinding(db, a!, { version: 1, requirementKeys: ["REQ-2", "REQ-1"], riskKeys: ["Pay", "Login"] });
+    updateFinding(db, b!, { version: 1, requirementKeys: ["REQ-1"], riskKeys: ["Pay"] });
+    setFindingStatus(db, b!, { status: "fixed", reason, version: 2 });
+    // Another project's links never show here.
+    const other = createProject(db, { name: "Other" }).id;
+    store(db, other, [finding("x")]);
+    createRequirement(db, other, { key: "REQ-9", title: "o" });
+    updateFinding(db, rowOf(db, other, "x").id as string, { version: 1, requirementKeys: ["REQ-9"], riskKeys: ["Elsewhere"] });
+    const ids = (q: Parameters<typeof listFindings>[2]) => listFindings(db, projectId, q).items.map((f) => f.id).sort();
+    assert.deepEqual(ids({ requirement: "REQ-1" }), [a, b].sort());
+    assert.deepEqual(ids({ requirement: " REQ-1 ", status: "open" }), [a]);
+    assert.deepEqual(ids({ risk: "Pay" }), [a, b].sort());
+    assert.deepEqual(ids({ risk: "Pay", status: "fixed" }), [b]);
+    assert.deepEqual(ids({ requirement: "REQ-2", risk: "Pay", severity: "medium" }), [a]);
+    for (const q of [{ requirement: "REQ-3" }, { requirement: "REQ-9" }, { risk: "pay" }, { risk: "Elsewhere" }]) assert.equal(listFindings(db, projectId, q).total, 0, JSON.stringify(q));
+    const page = listFindings(db, projectId, { risk: "Login" });
+    assert.deepEqual([page.total, page.requirements, page.risks], [1, ["REQ-1", "REQ-2"], ["Login", "Pay"]]);
+    assert.deepEqual(((f) => [f.requirementKeys, f.riskKeys])(page.items[0]!), [["REQ-1", "REQ-2"], ["Pay", "Login"]]);
+    assert.deepEqual(listFindings(db, projectId).items.map((f) => [f.id, f.requirementKeys.length]).sort(), [[a, 2], [b, 1], [c, 0]].sort());
+    for (const field of ["requirement", "risk"] as const)
+      for (const bad of ["", "   ", "x".repeat(61), "a‮b"]) assert.throws(() => listFindings(db, projectId, { [field]: bad }), invalidField(field), field + JSON.stringify(bad));
+    assert.equal(listFindings(db, projectId, { risk: "x".repeat(60) }).total, 0);
+  }));
+
+test("import audit: downgraded counts high and critical rows the file lowered; the answer keeps its shape", () =>
+  withDb((db, projectId) => {
+    store(db, projectId, [high("c1", "critical"), high("c2", "critical"), high("h1"), high("h2"), high("m1", "medium"), high("l1", "low")]);
+    const answer = store(db, projectId, [high("c1", "high"), high("c2", "critical"), high("h1", "info"), high("h2", "critical"), high("m1", "low"), high("l1", "info"), high("new", "info")]);
+    assert.deepEqual(answer, { added: 1, seen: 6, reopened: 0, skipped: 0 });
+    const rows = db.prepare("SELECT detail FROM audit_log WHERE action = 'finding.import' ORDER BY id").all() as Array<{ detail: string }>;
+    // critical to high and high to info count; a raise, the same severity, medium to low and a new row do not.
+    assert.deepEqual(rows.map((row) => JSON.parse(row.detail)), [
+      { projectId, added: 6, seen: 0, reopened: 0, skipped: 0, downgraded: 0 },
+      { projectId, added: 1, seen: 6, reopened: 0, skipped: 0, downgraded: 2 },
+    ]);
+  }));
+
+test("countOpenHighFindings: high and critical whose effective status is open; an expired accepted risk counts; per project", () =>
+  withDb((db, projectId) => {
+    assert.equal(countOpenHighFindings(db, projectId), 0);
+    const severities: FindingSeverity[] = ["critical", "high", "medium", "low", "info"];
+    store(db, projectId, [...severities.map((s) => high("o-" + s, s)), high("fixed"), high("fp", "critical"), high("accepted"), high("expired", "critical")]);
+    const idOf = (identity: string) => rowOf(db, projectId, identity).id as string;
+    setFindingStatus(db, idOf("fixed"), { status: "fixed", reason, version: 1 });
+    setFindingStatus(db, idOf("fp"), { status: "false-positive", reason, version: 1 });
+    acceptFindingRisk(db, idOf("accepted"), { reason, days: 30, version: 1 });
+    acceptFindingRisk(db, idOf("expired"), { reason, days: 30, version: 1 });
+    assert.equal(countOpenHighFindings(db, projectId), 2);
+    db.prepare("UPDATE findings SET accepted_until = '2020-01-01T00:00:00.000Z' WHERE id = ?").run(idOf("expired"));
+    assert.equal(countOpenHighFindings(db, projectId), 3);
+    const other = createProject(db, { name: "Other" }).id;
+    store(db, other, [high("x", "critical")]);
+    assert.deepEqual([countOpenHighFindings(db, projectId), countOpenHighFindings(db, other)], [3, 1]);
+  }));
+
+test("rules: noOpenHighFindings stored last and only when true; any other value is invalid", () =>
+  withDb((db, projectId) => {
+    for (const off of [false, null, undefined]) assert.deepEqual(parseGateRules({ ...FOUR, noOpenHighFindings: off }), FOUR);
+    for (const bad of [1, 0, "true", {}, []]) assert.throws(() => parseGateRules({ ...FOUR, noOpenHighFindings: bad }), invalidField("rules.noOpenHighFindings"), JSON.stringify(bad));
+    saveGateRules(db, projectId, { baseVersion: 0, rules: { noOpenHighFindings: true, loadThresholds: true, maxLcpMs: 2500, ...FOUR } });
+    saveGateRules(db, projectId, { baseVersion: 1, rules: { ...FOUR, noOpenHighFindings: false } });
+    saveGateRules(db, projectId, { baseVersion: 2, rules: { noOpenHighFindings: true, ...FOUR } });
+    assert.deepEqual((db.prepare("SELECT rules FROM gate_rules WHERE project_id = ? ORDER BY version").all(projectId) as Array<{ rules: string }>).map((r) => r.rules), [
+      '{"maxFailed":0,"minPassRate":null,"maxFlaky":null,"requireEnvironment":false,"maxLcpMs":2500,"loadThresholds":true,"noOpenHighFindings":true}',
+      '{"maxFailed":0,"minPassRate":null,"maxFlaky":null,"requireEnvironment":false}',
+      '{"maxFailed":0,"minPassRate":null,"maxFlaky":null,"requireEnvironment":false,"noOpenHighFindings":true}',
+    ]);
+  }));
+
+test("gate: the findings check follows the load check on finished runs only; with the rule off nothing changes", () =>
+  withDb((db, projectId) => {
+    const run = runOf(db, projectId);
+    saveGateRules(db, projectId, { baseVersion: 0, rules: { ...FOUR, loadThresholds: true } });
+    importLoadSummary(db, run, breached);
+    const empty = strip(evaluateGate(db, run));
+    store(db, projectId, [high("h"), high("c", "critical")]);
+    assert.deepEqual(strip(evaluateGate(db, run)), empty, "rule off: checks, passed and fingerprint as with an empty register");
+    saveGateRules(db, projectId, { baseVersion: 1, rules: { ...FOUR, loadThresholds: true, noOpenHighFindings: true } });
+    const on = evaluateGate(db, run);
+    assert.deepEqual(on.checks.map((c) => c.rule).slice(-2), ["loadThresholds", "noOpenHighFindings"]);
+    assert.deepEqual([on.checks.at(-1), on.passed], [{ rule: "noOpenHighFindings", limit: 0, actual: 2, met: false }, false]);
+    assert.notEqual(on.fingerprint, empty.fingerprint);
+    assert.deepEqual(strip(evaluateGate(db, run, 1)), empty, "pinned to the version without the rule");
+    for (const status of ["queued", "running", "cancelled", "error"] as const) assert.deepEqual(evaluateGate(db, runOf(db, projectId, status)).checks.map((c) => c.rule), ["completed"], status);
+    for (const identity of ["h", "c"]) setFindingStatus(db, rowOf(db, projectId, identity).id as string, { status: "fixed", reason, version: 1 });
+    assert.deepEqual(evaluateGate(db, run).checks.at(-1), { rule: "noOpenHighFindings", limit: 0, actual: 0, met: true });
+    // Only the findings check: an empty register passes.
+    const clean = createProject(db, { name: "Clean" }).id;
+    saveGateRules(db, clean, { baseVersion: 0, rules: { ...FOUR, noOpenHighFindings: true } });
+    const gate = evaluateGate(db, runOf(db, clean));
+    assert.deepEqual([gate.passed, gate.checks.at(-1)], [true, { rule: "noOpenHighFindings", limit: 0, actual: 0, met: true }]);
+  }));
+
+test("override: covers open high findings up to the count it froze, per rule; the stored evaluation never changes", () =>
+  withDb((db, projectId) => {
+    saveGateRules(db, projectId, { baseVersion: 0, rules: { ...FOUR, noOpenHighFindings: true } });
+    store(db, projectId, [high("h1")]);
+    const run = runOf(db, projectId);
+    assert.equal(overrideGate(db, run, { reason }).decision, "overridden");
+    const stored = () => (db.prepare("SELECT evaluation FROM gate_overrides WHERE run_id = ?").get(run) as { evaluation: string }).evaluation;
+    const frozen = stored();
+    assert.deepEqual(JSON.parse(frozen).checks.at(-1), { rule: "noOpenHighFindings", limit: 0, actual: 1, met: false });
+    setFindingStatus(db, rowOf(db, projectId, "h1").id as string, { status: "fixed", reason, version: 1 });
+    assert.equal(gateView(db, run).decision, "passed");
+    // By count, not by finding: another one opens, still 1.
+    store(db, projectId, [high("h2")]);
+    assert.equal(gateView(db, run).decision, "overridden");
+    store(db, projectId, [high("h3", "critical")]);
+    assert.equal(gateView(db, run).decision, "failed");
+    assert.throws(() => overrideGate(db, run, { reason }), (e: unknown) => e instanceof ConflictError && e.message === "already-overridden");
+    assert.equal(stored(), frozen);
+
+    // Made with the rule off (another rule failing), then the rule on with one open: failed.
+    const off = createProject(db, { name: "Off" }).id;
+    saveGateRules(db, off, { baseVersion: 0, rules: { ...FOUR, requireEnvironment: true } });
+    const offRun = runOf(db, off);
+    store(db, off, [high("x")]);
+    assert.equal(overrideGate(db, offRun, { reason }).decision, "overridden");
+    saveGateRules(db, off, { baseVersion: 1, rules: { ...FOUR, requireEnvironment: true, noOpenHighFindings: true } });
+    assert.equal(gateView(db, offRun).decision, "failed");
+
+    // Per rule: an override that froze only a failing load check keeps that reading, and never covers a failing findings check.
+    const load = createProject(db, { name: "Load" }).id;
+    saveGateRules(db, load, { baseVersion: 0, rules: { ...FOUR, loadThresholds: true, noOpenHighFindings: true } });
+    const loadRun = runOf(db, load);
+    importLoadSummary(db, loadRun, breached);
+    assert.equal(overrideGate(db, loadRun, { reason }).decision, "overridden");
+    assert.equal(gateView(db, loadRun).decision, "overridden");
+    store(db, load, [high("y")]);
+    assert.equal(gateView(db, loadRun).decision, "failed");
+    // Load only: a failing load check the override never saw reads failed, as before (TB-082).
+    const unseen = createProject(db, { name: "Unseen" }).id;
+    saveGateRules(db, unseen, { baseVersion: 0, rules: { ...FOUR, requireEnvironment: true, loadThresholds: true } });
+    const unseenRun = runOf(db, unseen);
+    assert.equal(overrideGate(db, unseenRun, { reason }).decision, "overridden");
+    importLoadSummary(db, unseenRun, breached);
+    assert.equal(gateView(db, unseenRun).decision, "failed");
+  }));
+
+test("the link reads, filters, page lists and the gate count search through indexes", () =>
+  withDb((db) => {
+    const plan = (sql: string, ...args: string[]) => (db.prepare("EXPLAIN QUERY PLAN " + sql).all(...args) as Array<{ detail: string }>).map((row) => row.detail).join("; ");
+    const effective = "CASE WHEN f.status = 'accepted-risk' AND f.accepted_until <= ? THEN 'open' ELSE f.status END";
+    assert.match(plan(`SELECT COUNT(*) FROM findings f WHERE f.project_id = ? AND f.severity IN ('high', 'critical') AND ${effective} = 'open'`, "p", "n"), /SEARCH f USING INDEX sqlite_autoindex_findings_\d \(project_id=\?\)/);
+    assert.match(
+      plan("SELECT fr.finding_id, r.key FROM finding_requirements fr JOIN requirements r ON r.id = fr.requirement_id WHERE fr.finding_id IN (SELECT value FROM json_each(?)) ORDER BY r.key", "[]"),
+      /SEARCH fr USING COVERING INDEX sqlite_autoindex_finding_requirements_1 \(finding_id=\?\).*SEARCH r USING INDEX sqlite_autoindex_requirements_1 \(id=\?\)/,
+    );
+    assert.match(
+      plan("SELECT r.key FROM requirements r WHERE r.project_id = ? AND EXISTS (SELECT 1 FROM finding_requirements fr WHERE fr.requirement_id = r.id) ORDER BY r.key LIMIT 100", "p"),
+      /SEARCH r USING INDEX sqlite_autoindex_requirements_\d \(project_id=\?\); SEARCH fr EXISTS USING COVERING INDEX finding_requirements_requirement \(requirement_id=\?\)/,
+    );
   }));

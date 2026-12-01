@@ -7,6 +7,8 @@ import { MeProvider, useMe } from "../me-context";
 import { ProjectProvider } from "../project-context";
 import { crumbs, navGroups } from "../shell/nav";
 import { FindingsPage } from "./findings";
+import { afterOverrideText } from "./run-gate";
+import type { GateCheck } from "../api-testing";
 
 // TB-081a, web: the register, the finding dialog with its three forms, the upload and the nav item (criteria 13, 16, 28-30, 32-38, 40, 42).
 
@@ -17,7 +19,7 @@ const reply = (status: number, body: unknown) => new Response(JSON.stringify(bod
 
 const finding = (id: string, extra: Partial<Finding> = {}): Finding => ({
   id, projectId: P, tool: "Scanner", ruleId: "R1", title: "Title " + id, message: "Message " + id, path: "src/app.ts", line: 12, severity: "high", status: "open", expired: false,
-  acceptedUntil: null, owner: null, due: null, firstSeen: "2026-11-01T09:00:00Z", lastSeen: "2026-11-30T09:00:00Z", version: 1, ...extra,
+  acceptedUntil: null, owner: null, due: null, requirementKeys: [], riskKeys: [], firstSeen: "2026-11-01T09:00:00Z", lastSeen: "2026-11-30T09:00:00Z", version: 1, ...extra,
 });
 const detail = (item: Finding, extra: Partial<FindingDetail> = {}): FindingDetail => ({ ...item, history: [], historyTotal: 0, ...extra });
 
@@ -36,7 +38,7 @@ function stub(route: (call: string, init?: RequestInit) => unknown = () => undef
       const routed = route(call, init);
       if (routed instanceof Response) return routed;
       if (routed !== undefined) return reply(200, routed);
-      return reply(200, { total: 0, items: [], owners: [] });
+      return reply(200, { total: 0, items: [], owners: [], requirements: [], risks: [] });
     }),
   );
   return calls;
@@ -55,7 +57,7 @@ const register = (query = "") =>
       </AfterMe>
     </MeProvider>,
   );
-const page = (items: Finding[], total = items.length, owners: string[] = []) => ({ total, items, owners });
+const page = (items: Finding[], total = items.length, owners: string[] = [], requirements: string[] = [], risks: string[] = []) => ({ total, items, owners, requirements, risks });
 const listCalls = (calls: string[]) => calls.filter((call) => call.startsWith(`GET /projects/${P}/findings`));
 
 afterEach(() => {
@@ -115,6 +117,36 @@ describe("register list", () => {
     register("status=done&severity=urgent");
     await screen.findByText(/No findings yet/);
     expect(Object.fromEntries(new URL(listCalls(second)[0]!.split(" ")[1]!, "http://localhost").searchParams)).toEqual({ limit: "50", offset: "0" });
+  });
+
+  it("29 (TB-081b): requirement and risk go to the query string, a value missing from the lists is still offered, and a value over 60 characters is dropped", async () => {
+    const calls = stub((call) => (call.startsWith(`GET /projects/${P}/findings`) ? page([], 0, [], ["REQ-1"], ["R-9"]) : undefined));
+    register("requirement=REQ-2&risk=R-9");
+    await screen.findByText(/No findings match/);
+    expect(Object.fromEntries(new URL(listCalls(calls)[0]!.split(" ")[1]!, "http://localhost").searchParams)).toEqual({ requirement: "REQ-2", risk: "R-9", limit: "50", offset: "0" });
+    await userEvent.click(screen.getByRole("button", { name: /REQ-2/ }));
+    const options = within(await screen.findByRole("listbox")).getAllByRole("option").map((option) => option.textContent);
+    expect(options).toEqual(["All requirements", "REQ-1", "REQ-2"]);
+    cleanup();
+    const second = stub();
+    register("requirement=" + "x".repeat(61));
+    await screen.findByText(/No findings yet/);
+    expect(Object.fromEntries(new URL(listCalls(second)[0]!.split(" ")[1]!, "http://localhost").searchParams)).toEqual({ limit: "50", offset: "0" });
+  });
+
+  it("29 (TB-081b): a requirement or risk in the address is trimmed and an empty one is dropped", async () => {
+    const calls = stub();
+    register("requirement=%20REQ-1%20&risk=%20%20");
+    await screen.findByText(/No findings match/);
+    expect(Object.fromEntries(new URL(listCalls(calls)[0]!.split(" ")[1]!, "http://localhost").searchParams)).toEqual({ requirement: "REQ-1", limit: "50", offset: "0" });
+  });
+
+  it("29 (TB-081b): choosing a requirement and a risk writes them to the address", async () => {
+    stub((call) => (call.startsWith(`GET /projects/${P}/findings`) ? page([finding("a")], 1, [], ["REQ-1"], ["R-9"]) : undefined));
+    register();
+    await userEvent.click(await screen.findByRole("button", { name: /All requirements/ }));
+    await userEvent.click(within(await screen.findByRole("listbox")).getByRole("option", { name: "REQ-1" }));
+    expect(location.hash).toBe("#/findings?requirement=REQ-1");
   });
 
   it("29: choosing a status writes it to the address", async () => {
@@ -221,6 +253,20 @@ describe("register list", () => {
   });
 });
 
+describe("an overridden run that fails again (TB-081b)", () => {
+  const load = (met: boolean): GateCheck => ({ rule: "loadThresholds", limit: 0, actual: met ? 0 : 2, met });
+  const high = (actual: number): GateCheck => ({ rule: "noOpenHighFindings", limit: 0, actual, met: actual === 0 });
+  const LOAD_TEXT = "A failing load check came after this override; start a new run.";
+  const FINDINGS_TEXT = "More open high findings than when it was overridden; start a new run.";
+
+  it("names the cause: the load text only when the load check was not failing at the override", () => {
+    expect(afterOverrideText({ checks: [load(false)] }, [])).toBe(LOAD_TEXT);
+    expect(afterOverrideText({ checks: [load(false)] }, [load(true)])).toBe(LOAD_TEXT);
+    expect(afterOverrideText({ checks: [high(2)] }, [high(1)])).toBe(FINDINGS_TEXT);
+    expect(afterOverrideText({ checks: [load(false), high(2)] }, [load(false), high(1)])).toBe(FINDINGS_TEXT);
+  });
+});
+
 describe("upload", () => {
   const file = () => new File(["{}"], "scan.sarif", { type: "application/json" });
 
@@ -296,17 +342,19 @@ describe("finding dialog", () => {
     expect(items[1]!.textContent).toMatch(/^Open to Fixed: Patched in 4\.2Lee/);
   });
 
-  it("40: local mode has all three forms; defects.write alone has two; no permission has none", async () => {
+  it("40: local mode has all four forms; defects.write alone has three; no permission has none", async () => {
     const local = await open();
-    for (const name of ["Change status", "Accept risk", "Owner and due date"]) expect(await within(local.dialog).findByRole("form", { name })).toBeTruthy();
+    for (const name of ["Change status", "Accept risk", "Owner and due date", "Requirement and risk links"]) expect(await within(local.dialog).findByRole("form", { name })).toBeTruthy();
     cleanup();
     const write = await open({}, ["defects.write"]);
     expect(await within(write.dialog).findByRole("form", { name: "Change status" })).toBeTruthy();
     expect(within(write.dialog).queryByRole("form", { name: "Accept risk" })).toBeNull();
+    expect(await within(write.dialog).findByRole("form", { name: "Requirement and risk links" })).toBeTruthy();
     cleanup();
     const accept = await open({}, ["quarantine.manage"]);
     expect(await within(accept.dialog).findByRole("form", { name: "Accept risk" })).toBeTruthy();
     expect(within(accept.dialog).queryByRole("form", { name: "Change status" })).toBeNull();
+    expect(within(accept.dialog).queryByRole("form", { name: "Requirement and risk links" })).toBeNull();
     cleanup();
     const none = await open({}, []);
     await within(none.dialog).findByText(/second line/);
@@ -400,6 +448,48 @@ describe("finding dialog", () => {
     await userEvent.click(within(form).getByRole("button", { name: "Save owner and due date" }));
     expect(await within(dialog).findByText("Owner and due date saved.")).toBeTruthy();
     expect(body).toEqual({ version: 1, owner: "", due: "2026-12-24" });
+  });
+
+  it("43, 44: the facts show the keys as text, or a dash", async () => {
+    const { dialog } = await open({ requirementKeys: ["REQ-1", "REQ-2"], riskKeys: ["<b>R-1</b>"] });
+    const fact = async (name: string) => (await within(dialog).findByText(name)).nextElementSibling!.textContent;
+    expect(await fact("Requirements")).toBe("REQ-1, REQ-2");
+    expect(await fact("Risks")).toBe("<b>R-1</b>");
+    expect(dialog.querySelector("b")).toBeNull();
+    cleanup();
+    const none = await open();
+    expect(await (await within(none.dialog).findByText("Requirements")).nextElementSibling!.textContent).toBe("—");
+  });
+
+  it("43, 44: the links form sends both arrays, split and trimmed; an empty field sends []", async () => {
+    let body: unknown;
+    const { dialog } = await open({ requirementKeys: ["REQ-1"], riskKeys: ["R-1", "R-2"] }, undefined, (call, init) => {
+      if (call !== "PATCH /findings/a") return undefined;
+      body = JSON.parse(String(init?.body));
+      return finding("a", { version: 2 });
+    });
+    const form = await within(dialog).findByRole("form", { name: "Requirement and risk links" });
+    expect((within(form).getByLabelText("Requirement keys") as HTMLInputElement).value).toBe("REQ-1");
+    expect((within(form).getByLabelText("Risk keys") as HTMLInputElement).value).toBe("R-1, R-2");
+    await userEvent.type(within(form).getByLabelText("Requirement keys"), " , REQ-3,,");
+    await userEvent.clear(within(form).getByLabelText("Risk keys"));
+    await userEvent.click(within(form).getByRole("button", { name: "Save links" }));
+    expect(await within(dialog).findByText("Links saved.")).toBeTruthy();
+    expect(body).toEqual({ version: 1, requirementKeys: ["REQ-1", "REQ-3"], riskKeys: [] });
+  });
+
+  it("43: unknown-requirement reads at the Requirement keys field; an invalid risk key at Risk keys", async () => {
+    let answer = reply(400, { error: "unknown-requirement", field: "requirementKeys" });
+    const { dialog } = await open({}, undefined, (call) => (call === "PATCH /findings/a" ? answer : undefined));
+    const form = await within(dialog).findByRole("form", { name: "Requirement and risk links" });
+    await userEvent.type(within(form).getByLabelText("Requirement keys"), "NOPE");
+    await userEvent.click(within(form).getByRole("button", { name: "Save links" }));
+    expect(await within(form).findByText("A key is not a requirement of this project.")).toBeTruthy();
+    expect(within(form).getByLabelText("Requirement keys").getAttribute("aria-invalid")).toBe("true");
+    answer = reply(400, { error: "invalid", field: "riskKeys" });
+    await userEvent.click(within(form).getByRole("button", { name: "Save links" }));
+    expect(await within(form).findByText(/at most 10 keys of 1 to 60 printable characters/)).toBeTruthy();
+    expect(within(form).getByLabelText("Risk keys").getAttribute("aria-invalid")).toBe("true");
   });
 
   it("39: a 409 says the finding changed and reads it again", async () => {

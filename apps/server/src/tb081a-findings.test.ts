@@ -701,8 +701,8 @@ test("AC21: one finding.import audit row per import with the project and the cou
     assert.equal((await browser(mode, body)).status, 201);
     const rows = auditRows(mode.inst.db, "finding.import", mode.project);
     assert.equal(rows.length, 2, mode.name);
-    assert.deepEqual(JSON.parse(rows[0]!.detail!), { projectId: mode.project, ...COUNTS(2) });
-    assert.deepEqual(JSON.parse(rows[1]!.detail!), { projectId: mode.project, ...COUNTS(0, 2) });
+    assert.deepEqual(JSON.parse(rows[0]!.detail!), { projectId: mode.project, ...COUNTS(2), downgraded: 0 });
+    assert.deepEqual(JSON.parse(rows[1]!.detail!), { projectId: mode.project, ...COUNTS(0, 2), downgraded: 0 });
     assert.deepEqual([rows[0]!.actor_kind, rows[0]!.actor_name], ["token", "CI"], "the token path: the token");
     assert.equal(rows[1]!.actor_kind, mode.name === "local" ? "local" : "account", mode.name + ": the browser route");
     if (mode.name !== "local") assert.equal(rows[1]!.actor_name, "lena");
@@ -832,7 +832,7 @@ test("AC28: 120 findings show 50 first, critical first then last seen newest, wi
   assert.deepEqual((await list(mode, "?offset=-5&limit=10")).json.items.map((item: Json) => item.id), expected.slice(0, 10), "a negative offset is clamped to 0");
   assert.equal((await list(mode, "?limit=7")).json.items.length, 7);
   const item = first.items[0];
-  assert.deepEqual(Object.keys(item).sort(), ["acceptedUntil", "due", "expired", "firstSeen", "id", "lastSeen", "line", "message", "owner", "path", "projectId", "ruleId", "severity", "status", "title", "tool", "version"]);
+  assert.deepEqual(Object.keys(item).sort(), ["acceptedUntil", "due", "expired", "firstSeen", "id", "lastSeen", "line", "message", "owner", "path", "projectId", "requirementKeys", "riskKeys", "ruleId", "severity", "status", "title", "tool", "version"]);
 });
 
 test("AC29: filters on effective status, severity and owner (ignoring case) combine with AND; status=open includes an expired accepted risk; owners lists every owner; a bad value is 400 invalid with its field", async () => {
@@ -1233,7 +1233,7 @@ test("FIX3: a file whose every result is skipped writes no secret.resolve row, a
     assert.equal(auditRows(mode.inst.db, "secret.resolve").length, resolves, mode.name + ": nothing to mask, nothing decrypted");
     const imports = auditRows(mode.inst.db, "finding.import", mode.project);
     assert.equal(imports.length, 1, mode.name);
-    assert.deepEqual(JSON.parse(imports[0]!.detail!), { projectId: mode.project, ...COUNTS(0, 0, 0, 2) });
+    assert.deepEqual(JSON.parse(imports[0]!.detail!), { projectId: mode.project, ...COUNTS(0, 0, 0, 2), downgraded: 0 });
   }
 });
 

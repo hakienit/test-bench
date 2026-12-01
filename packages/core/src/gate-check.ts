@@ -20,10 +20,12 @@ export interface GateRules {
   minPerformanceScore?: number;
   /** Load thresholds (TB-082, ADR 0066): present only when on; a run with a load summary breaches none of them. */
   loadThresholds?: true;
+  /** Open high findings (TB-081, ADR 0069): present only when on; the project's register holds no open high or critical finding. */
+  noOpenHighFindings?: true;
 }
 
 export interface GateCheck {
-  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore" | "loadThresholds";
+  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore" | "loadThresholds" | "noOpenHighFindings";
   limit: number | boolean | null;
   actual: number | string | null;
   met: boolean;

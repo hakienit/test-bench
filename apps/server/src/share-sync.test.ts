@@ -717,7 +717,7 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
       seeded["OLD-02"] = { id: two.id, version: 1 };
       for (const sql of [
         // TB-081: the findings tables (nothing refers to them).
-        "DROP INDEX IF EXISTS finding_history_finding", "DROP TABLE IF EXISTS finding_history", "DROP TABLE IF EXISTS findings",
+        "DROP INDEX IF EXISTS finding_requirements_requirement", "DROP TABLE IF EXISTS finding_requirements", "DROP INDEX IF EXISTS finding_history_finding", "DROP TABLE IF EXISTS finding_history", "DROP TABLE IF EXISTS findings",
         // TB-083c: the run key table (nothing refers to it).
         "DROP INDEX IF EXISTS results_run_title", "DROP TABLE IF EXISTS run_keys",
         // TB-078: the schedule triggers sit on suites and environments, so they and their tables go first.

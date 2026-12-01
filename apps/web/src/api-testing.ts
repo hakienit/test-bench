@@ -316,10 +316,12 @@ export interface GateRules {
   minPerformanceScore?: number;
   /** TB-082: present only when on. */
   loadThresholds?: true;
+  /** TB-081b: present only when on. */
+  noOpenHighFindings?: true;
 }
 
 export interface GateCheck {
-  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore" | "loadThresholds";
+  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore" | "loadThresholds" | "noOpenHighFindings";
   limit: number | boolean | null;
   actual: number | string | null;
   met: boolean;

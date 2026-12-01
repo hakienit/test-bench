@@ -880,6 +880,18 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX finding_history_finding ON finding_history (finding_id, id);
   `,
+  // Finding links (TB-081, ADR 0069): requirement links in finding_requirements, which deleting the finding or the
+  // requirement removes (the finding stays), and free-text risk keys as a JSON list on the finding, as on cases. No
+  // existing row changes; every finding starts with no link.
+  `
+  ALTER TABLE findings ADD COLUMN risk_keys TEXT NOT NULL DEFAULT '[]';
+  CREATE TABLE finding_requirements (
+    finding_id TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    requirement_id TEXT NOT NULL REFERENCES requirements(id) ON DELETE CASCADE,
+    PRIMARY KEY (finding_id, requirement_id)
+  );
+  CREATE INDEX finding_requirements_requirement ON finding_requirements (requirement_id);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

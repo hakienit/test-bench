@@ -25,6 +25,7 @@ const RULE: Record<GateCheck["rule"], string> = {
   maxCls: "CLS",
   minPerformanceScore: "Performance score",
   loadThresholds: "Load thresholds",
+  noOpenHighFindings: "No open high findings",
 };
 
 /** Lighthouse budgets (TB-077b): LCP and TBT are in ms, CLS and the score have no unit. */
@@ -38,6 +39,7 @@ export const budgetLines = (rules: GateRules) => [
     return limit === undefined || limit === null ? [] : [`${RULE[rule]} ${limitText({ rule, limit, actual: null, met: true })}`];
   }),
   ...(rules.loadThresholds ? ["Load thresholds met"] : []),
+  ...(rules.noOpenHighFindings ? [RULE.noOpenHighFindings] : []),
 ];
 
 function limitText({ rule, limit }: GateCheck) {
@@ -45,6 +47,7 @@ function limitText({ rule, limit }: GateCheck) {
   if (rule === "requireEnvironment") return limit ? "Required" : "Not required";
   if (limit === null) return "Not checked";
   if (rule === "loadThresholds") return "0 breached";
+  if (rule === "noOpenHighFindings") return "0";
   if (isBudget(rule)) return `${rule === "minPerformanceScore" ? "at least" : "at most"} ${budgetValue(rule, limit as number)}`;
   return rule === "minPassRate" ? `at least ${limit}%` : `at most ${limit}`;
 }
@@ -81,6 +84,12 @@ function ChecksTable({ label, checks }: { label: string; checks: GateCheck[] }) 
       </TableBody>
     </Table>
   );
+}
+
+/** Why an overridden run reads failed again: the load check only when it failed now and was not failing then; otherwise more open high findings. */
+export function afterOverrideText(gate: Pick<Gate, "checks">, overridden: GateCheck[]) {
+  const failing = (checks: GateCheck[]) => checks.some((check) => check.rule === "loadThresholds" && !check.met);
+  return failing(gate.checks) && !failing(overridden) ? "A failing load check came after this override; start a new run." : "More open high findings than when it was overridden; start a new run.";
 }
 
 /** Draft 1 run page: the gate of a finished run with each check, the override and the checks it overrode. */
@@ -130,7 +139,7 @@ export function GatePanel({
                   Overridden{override.byName ? ` by ${override.byName}` : ""} · {formatTime(override.at)}
                 </p>
                 {gate.decision === "passed" && <p className="mt-1">The gate passes now; the override stays on record.</p>}
-                {gate.decision === "failed" && <p className="mt-1">A failing load check came after this override; start a new run.</p>}
+                {gate.decision === "failed" && <p className="mt-1">{afterOverrideText(gate, override.evaluation.checks)}</p>}
                 <p className="mt-1.5 font-semibold">Reason</p>
                 <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{override.reason}</p>
               </div>

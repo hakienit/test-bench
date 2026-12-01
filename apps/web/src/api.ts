@@ -336,6 +336,9 @@ export const MESSAGES: Record<string, string> = {
   "finding-days": "Enter a whole number of days from 1 to 365.",
   "finding-owner": "Use 1 to 80 printable characters, or leave it empty.",
   "finding-due": "Use a real date, or leave it empty.",
+  "finding-requirement-keys": "Enter at most 10 keys of 1 to 60 characters, separated by commas, or leave it empty.",
+  "finding-risk-keys": "Enter at most 10 keys of 1 to 60 printable characters, separated by commas, or leave it empty.",
+  "finding-unknown-requirement": "A key is not a requirement of this project.",
 };
 
 /** Hosted overrides of MESSAGES, read only when `errorMessage(error, true)` is called, as `HOSTED_RUN_ERRORS` overrides `RUN_ERRORS`. */

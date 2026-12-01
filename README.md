@@ -222,8 +222,12 @@ not applicable, or has no usable message or location, is skipped and counted. Th
 recognised by its fingerprint and is not added twice; a fixed one that appears again is reopened. Each finding is
 open, fixed or a false positive (with a reason), or an **accepted risk** for 1 to 365 days (needs permission to
 manage quarantine); an accepted risk reads as open again once its period ends. A finding can have an owner and a due
-date. Titles, messages and paths come from the uploaded file: they are shown as plain text, never as links, and
-values of project secrets in them are masked.
+date. A finding can also be linked to up to 10 requirements of the project and carry up to 10 risk keys; deleting a
+requirement removes its links. Titles, messages and paths come from the uploaded file: they are shown as plain text,
+never as links, and values of project secrets in them are masked. The release gate rule **No open high findings**
+(Integrations → Release gate, off by default) fails a finished run while the project has an open high or critical
+finding; an accepted risk counts as open again once its period ends. An override of that check covers only the
+findings open when it was given: if more open later the run reads failed again and needs a new run.
 
 A release is a **plan** (Manual QC → Plans): choose its cases (keys and folders), one environment, start and end
 day and the gate rule version that counts as its exit criteria. **Freeze baseline** records the case versions

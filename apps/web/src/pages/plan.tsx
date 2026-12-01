@@ -417,6 +417,7 @@ const RULE_TEXT: Record<GateCheck["rule"], string> = {
   maxCls: "CLS",
   minPerformanceScore: "Performance score",
   loadThresholds: "Load thresholds",
+  noOpenHighFindings: "No open high findings",
 };
 const COUNT_COLUMNS: Array<[ItemStatus, string]> = [
   ["passed", "Passed"],

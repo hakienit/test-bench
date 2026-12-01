@@ -14,7 +14,7 @@ import {
   STATUS_LABEL,
   statusText,
 } from "../api-findings";
-import { type FieldErrors, formatTime, LoadState, useFormSubmit } from "../components";
+import { type FieldErrors, formatTime, list, LoadState, useFormSubmit } from "../components";
 import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 import { useMe } from "../me-context";
@@ -179,6 +179,38 @@ export function FindingDialog({ findingId, projectId, onClose, onChanged }: { fi
             )}
           </ChangeForm>
         )}
+        {finding && mayTriage && (
+          <ChangeForm
+            key={"links" + finding.version}
+            focusHeading={saved === "links"}
+            title="Requirement and risk links"
+            submitLabel="Save links"
+            onSubmit={(values) => write("links", "Links saved.", (version) => findingsApi.update(finding.id, { version, requirementKeys: list(values.requirementKeys), riskKeys: list(values.riskKeys) }))}
+          >
+            {(errors) => (
+              <>
+                <TextField
+                  name="requirementKeys"
+                  label="Requirement keys"
+                  help={helpText("findings.requirementKeys")}
+                  defaultValue={finding.requirementKeys.join(", ")}
+                  placeholder="REQ-12, REQ-14"
+                  isInvalid={!!errors.requirementKeys}
+                  errorMessage={errors.requirementKeys}
+                />
+                <TextField
+                  name="riskKeys"
+                  label="Risk keys"
+                  help={helpText("findings.riskKeys")}
+                  defaultValue={finding.riskKeys.join(", ")}
+                  placeholder="RISK-3, data-leak"
+                  isInvalid={!!errors.riskKeys}
+                  errorMessage={errors.riskKeys}
+                />
+              </>
+            )}
+          </ChangeForm>
+        )}
       </div>
     </Dialog>
   );
@@ -195,6 +227,8 @@ function Body({ finding }: { finding: FindingDetail }) {
     ["Tool", finding.tool],
     ["Owner", finding.owner ?? "—"],
     ["Due", finding.due ? formatDay(finding.due) + (overdue(finding) ? " (overdue)" : "") : "—"],
+    ["Requirements", finding.requirementKeys.join(", ") || "—"],
+    ["Risks", finding.riskKeys.join(", ") || "—"],
     ["First seen", formatTime(finding.firstSeen)],
     ["Last seen", formatTime(finding.lastSeen)],
   ];

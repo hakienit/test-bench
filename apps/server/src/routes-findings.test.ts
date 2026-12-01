@@ -107,7 +107,7 @@ test("token path: project and environment secrets masked in message and path, a 
   const { items } = (await call("GET", `/projects/${p.id}/findings`)).body;
   assert.deepEqual([items[0].message, items[0].path], ["leak [redacted] and [redacted] and abc", "src/[redacted]/[redacted].ts"]);
   const row = db.prepare("SELECT actor_kind, actor_name, detail FROM audit_log WHERE action = 'finding.import' AND target = ?").get(p.id) as Record<string, string>;
-  assert.deepEqual([row.actor_kind, row.actor_name, JSON.parse(row.detail!)], ["token", "CI", { projectId: p.id, added: 1, seen: 0, reopened: 0, skipped: 0 }]);
+  assert.deepEqual([row.actor_kind, row.actor_name, JSON.parse(row.detail!)], ["token", "CI", { projectId: p.id, added: 1, seen: 0, reopened: 0, skipped: 0, downgraded: 0 }]);
 });
 
 test("a secret with a line break is masked in single-line fields when the file writes the break as CRLF or beside a zero-width character", async () => {
@@ -186,4 +186,21 @@ test("browser import: 201 with the same counts and the local actor; an unknown p
   const detail = (await call("GET", `/findings/${id}`)).body;
   assert.deepEqual([detail.historyTotal, detail.history[0].actor, "identity" in detail], [1, { kind: "local", name: "" }, false]);
   assert.equal((await call("GET", `/findings/${randomUUID()}`)).status, 404);
+});
+
+test("TB-081b links over HTTP: PATCH saves keys, the list route passes the requirement and risk filters, a bad filter is 400", async () => {
+  const p = await project("Links");
+  assert.equal((await call("POST", `/projects/${p.id}/findings/import`, { binary: sarif([{ message: "one" }, { message: "two" }]) })).status, 201);
+  assert.equal((await call("POST", `/projects/${p.id}/requirements`, { json: { key: "REQ-1", title: "Login" } })).status, 201);
+  const [first] = (await call("GET", `/projects/${p.id}/findings`)).body.items;
+  const unknown = await call("PATCH", `/findings/${first.id}`, { json: { version: 1, requirementKeys: ["REQ-2"] } });
+  assert.deepEqual([unknown.status, unknown.body], [400, { error: "unknown-requirement", field: "requirementKeys" }]);
+  const linked = await call("PATCH", `/findings/${first.id}`, { json: { version: 1, requirementKeys: ["REQ-1"], riskKeys: ["Pay"] } });
+  assert.deepEqual([linked.status, linked.body.requirementKeys, linked.body.riskKeys, linked.body.version], [200, ["REQ-1"], ["Pay"], 2]);
+  for (const filter of ["requirement=REQ-1", "risk=Pay", "requirement=REQ-1&risk=Pay&status=open"]) {
+    const page = (await call("GET", `/projects/${p.id}/findings?${filter}`)).body;
+    assert.deepEqual([page.total, page.items[0].id, page.requirements, page.risks], [1, first.id, ["REQ-1"], ["Pay"]], filter);
+  }
+  assert.equal((await call("GET", `/projects/${p.id}/findings?risk=Other`)).body.total, 0);
+  for (const field of ["requirement", "risk"]) assert.deepEqual((await call("GET", `/projects/${p.id}/findings?${field}=${"x".repeat(61)}`)).body, { error: "invalid", field });
 });

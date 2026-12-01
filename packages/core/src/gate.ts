@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { audit, currentActor } from "./audit.ts";
 import { type Db, transaction } from "./db.ts";
+import { countOpenHighFindings } from "./findings.ts";
 import { getProject } from "./projects.ts";
 import { listQuarantine } from "./quality.ts";
 import { getRun } from "./runs.ts";
@@ -89,12 +90,17 @@ const BUDGETS = [
   ["minPerformanceScore", (v: unknown) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 100],
 ] as const;
 
-/** The four keys required, the budget keys and loadThresholds optional, no other key: a later rule kind comes with code and a default, not with stored data. */
+/** Optional on-or-off keys in stored order (TB-082, TB-081): stored last and only when true. */
+const SWITCHES = ["loadThresholds", "noOpenHighFindings"] as const;
+
+/** The four keys required, the budget keys and the switches optional, no other key: a later rule kind comes with code and a default, not with stored data. */
 export function parseGateRules(value: unknown): GateRules {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new InputError("rules", "invalid");
   const input = value as Record<string, unknown>;
   // The field names the key only when it looks like one, so no arbitrary input comes back.
-  const unknown = Object.keys(input).find((key) => !(KEYS as readonly string[]).includes(key) && !BUDGETS.some(([name]) => name === key) && key !== "loadThresholds");
+  const unknown = Object.keys(input).find(
+    (key) => !(KEYS as readonly string[]).includes(key) && !BUDGETS.some(([name]) => name === key) && !(SWITCHES as readonly string[]).includes(key),
+  );
   if (unknown !== undefined) throw new InputError(/^[A-Za-z]{1,40}$/.test(unknown) ? `rules.${unknown}` : "rules", "invalid");
   const rate = input.minPassRate;
   const checks: Record<(typeof KEYS)[number], boolean> = {
@@ -112,10 +118,12 @@ export function parseGateRules(value: unknown): GateRules {
     if (!valid(budget)) throw new InputError(`rules.${name}`, "invalid");
     (rules as unknown as Record<string, number>)[name] = budget as number;
   }
-  // TB-082: stored last and only when true, so a save without it stores today's exact JSON.
-  const load = input.loadThresholds;
-  if (load !== undefined && load !== null && typeof load !== "boolean") throw new InputError("rules.loadThresholds", "invalid");
-  if (load === true) rules.loadThresholds = true;
+  // Stored last and only when true, so a save without them stores today's exact JSON.
+  for (const name of SWITCHES) {
+    const on = input[name];
+    if (on !== undefined && on !== null && typeof on !== "boolean") throw new InputError(`rules.${name}`, "invalid");
+    if (on === true) rules[name] = true;
+  }
   return rules;
 }
 
@@ -205,6 +213,17 @@ function loadCheck(db: Db, runId: string, rules: GateRules): GateCheck[] {
 }
 
 /**
+ * The findings check (TB-081, ADR 0069) of a finished run, after the load check: the project's live register, limit 0
+ * open high or critical findings. Empty when the rule is off (no query, so older versions stay byte-identical).
+ * shortcut: counted once per gate read, so readiness counts once per suite; pass it through GateContext if a PERF test nears its limit.
+ */
+function findingsCheck(db: Db, projectId: string, rules: GateRules): GateCheck[] {
+  if (rules.noOpenHighFindings !== true) return [];
+  const n = countOpenHighFindings(db, projectId);
+  return [{ rule: "noOpenHighFindings", limit: 0, actual: n, met: n === 0 }];
+}
+
+/**
  * The gate of a run now: the project's current rules (or the given version), the quarantine active now, the run's failed case
  * ids and one aggregate of its results (passed rows are not loaded). Writes nothing. An unfinished (or errored, cancelled)
  * run has one check, `completed`, not met. `fingerprint` names the answer without its time, for an override's precondition.
@@ -234,7 +253,7 @@ export function evaluateGate(db: Db, runId: string, ruleVersion?: number, contex
       { rule: "maxFlaky", limit: rules.maxFlaky, actual: flaky, met: rules.maxFlaky === null || flaky <= rules.maxFlaky },
       { rule: "requireEnvironment", limit: rules.requireEnvironment, actual: environment, met: !rules.requireEnvironment || environment !== null },
     ];
-    checks.push(...budgetChecks(db, run, rules), ...loadCheck(db, runId, rules));
+    checks.push(...budgetChecks(db, run, rules), ...loadCheck(db, runId, rules), ...findingsCheck(db, run.projectId, rules));
   }
   const frozen = { ruleVersion: version, checks, quarantined: [...quarantined] };
   return {
@@ -263,8 +282,9 @@ export interface GateOverride {
 export type GateView = GateEvaluation & { decision: "passed" | "failed" | "overridden"; override: GateOverride | null };
 
 /**
- * The live gate plus the override, if any: an override never reads as passed, and a later live pass wins. A failing load
- * check the override never saw failing (a summary imported after it, TB-082) reads failed; every other check keeps TB-073.
+ * The live gate plus the override, if any: an override never reads as passed, and a later live pass wins. It reads failed
+ * when a failing load check was not failing in the override (a summary imported after it, TB-082), or when the failing
+ * findings check counts more than the override froze failing, 0 if none (ADR 0069). Every other check keeps TB-073.
  */
 export function gateView(db: Db, runId: string, options: Options & { ruleVersion?: number; context?: GateContext } = {}): GateView {
   const live = evaluateGate(db, runId, options.ruleVersion, options.context);
@@ -272,9 +292,13 @@ export function gateView(db: Db, runId: string, options: Options & { ruleVersion
   const override: GateOverride | null = row
     ? { reason: row.reason as string, byName: options.external ? null : (row.by_name as string) || null, at: row.at as string, evaluation: JSON.parse(row.evaluation as string) }
     : null;
-  const failing = (checks: GateCheck[]) => checks.some((check) => check.rule === "loadThresholds" && !check.met);
-  const unseenLoad = override !== null && failing(live.checks) && !failing(override.evaluation.checks);
-  return { ...live, decision: live.passed ? "passed" : override && !unseenLoad ? "overridden" : "failed", override };
+  const failing = (checks: GateCheck[], rule: GateCheck["rule"]) => checks.find((check) => check.rule === rule && !check.met);
+  const openHigh = (checks: GateCheck[]) => (failing(checks, "noOpenHighFindings")?.actual as number | undefined) ?? 0;
+  const unseen =
+    override !== null &&
+    ((failing(live.checks, "loadThresholds") !== undefined && failing(override.evaluation.checks, "loadThresholds") === undefined) ||
+      openHigh(live.checks) > openHigh(override.evaluation.checks));
+  return { ...live, decision: live.passed ? "passed" : override && !unseen ? "overridden" : "failed", override };
 }
 
 /**

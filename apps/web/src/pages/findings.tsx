@@ -29,6 +29,8 @@ const PAGE = 50;
 const MAX_BYTES = 20 * 1024 * 1024;
 const ALL = "all";
 const OWNER = "owner:";
+// Keys carry a prefix too, so a requirement or risk called "all" never meets the All item's key.
+const KEY = "key:";
 const TOO_LARGE = "The file is larger than 20 MB. Split it and upload the parts.";
 const SEVERITY_TONE: Record<Finding["severity"], BadgeTone> = { critical: "danger", high: "danger", medium: "warning", low: "info", info: "neutral" };
 const STATUS_ITEMS = [{ id: ALL, label: "All statuses" }, ...STATUSES.map((status) => ({ id: status as string, label: STATUS_LABEL[status] }))];
@@ -39,10 +41,14 @@ function readFilters(query: URLSearchParams): FindingFilters {
   const status = query.get("status") ?? "";
   const severity = query.get("severity") ?? "";
   const owner = query.get("owner") ?? "";
+  const requirement = (query.get("requirement") ?? "").trim();
+  const risk = (query.get("risk") ?? "").trim();
   return {
     status: STATUSES.includes(status as never) ? status : undefined,
     severity: SEVERITIES.includes(severity as never) ? severity : undefined,
     owner: owner.length >= 1 && owner.length <= 80 ? owner : undefined,
+    requirement: requirement.length >= 1 && requirement.length <= 60 ? requirement : undefined,
+    risk: risk.length >= 1 && risk.length <= 60 ? risk : undefined,
   };
 }
 
@@ -106,6 +112,15 @@ function Register({ projectId, location }: { projectId: string; location: Locati
   const fromServer = list.page?.owners;
   if (fromServer && fromServer.join("\n") !== known.join("\n")) setKnown(fromServer);
   const owners = filters.owner && !known.includes(filters.owner) ? [...known, filters.owner] : known;
+  // Same for the requirement and risk choices, which also ignore the other filters.
+  const [knownRequirements, setKnownRequirements] = useState<string[]>([]);
+  const [knownRisks, setKnownRisks] = useState<string[]>([]);
+  const requirementsFromServer = list.page?.requirements;
+  if (requirementsFromServer && requirementsFromServer.join("\n") !== knownRequirements.join("\n")) setKnownRequirements(requirementsFromServer);
+  const risksFromServer = list.page?.risks;
+  if (risksFromServer && risksFromServer.join("\n") !== knownRisks.join("\n")) setKnownRisks(risksFromServer);
+  const requirements = filters.requirement && !knownRequirements.includes(filters.requirement) ? [...knownRequirements, filters.requirement] : knownRequirements;
+  const risks = filters.risk && !knownRisks.includes(filters.risk) ? [...knownRisks, filters.risk] : knownRisks;
   const today = new Date();
 
   const [pending, setPending] = useState(false);
@@ -192,6 +207,22 @@ function Register({ projectId, location }: { projectId: string; location: Locati
           selectedKey={filters.owner ? OWNER + filters.owner : ALL}
           onSelectionChange={(key) => set({ owner: key === ALL ? undefined : String(key).slice(OWNER.length) })}
         />
+        <Select
+          label="Requirement"
+          help={false}
+          className="w-48 max-w-full"
+          items={[{ id: ALL, label: "All requirements" }, ...requirements.map((name) => ({ id: KEY + name, label: name }))]}
+          selectedKey={filters.requirement ? KEY + filters.requirement : ALL}
+          onSelectionChange={(key) => set({ requirement: key === ALL ? undefined : String(key).slice(KEY.length) })}
+        />
+        <Select
+          label="Risk"
+          help={false}
+          className="w-48 max-w-full"
+          items={[{ id: ALL, label: "All risks" }, ...risks.map((name) => ({ id: KEY + name, label: name }))]}
+          selectedKey={filters.risk ? KEY + filters.risk : ALL}
+          onSelectionChange={(key) => set({ risk: key === ALL ? undefined : String(key).slice(KEY.length) })}
+        />
       </div>
       {/* Always mounted so an upload's result and the count are announced and nothing jumps. */}
       <p role="status" className={"min-h-4 text-xs " + (message?.ok === false ? "text-danger-fg" : "text-success-fg")}>
@@ -208,7 +239,7 @@ function Register({ projectId, location }: { projectId: string; location: Locati
         emptyText={filtered ? "No findings match these filters. Change or clear them." : "No findings yet. Upload a SARIF file or send one from CI."}
         emptyAction={
           filtered && (
-            <Button variant="secondary" size="sm" onPress={() => set({ status: undefined, severity: undefined, owner: undefined })}>
+            <Button variant="secondary" size="sm" onPress={() => set({ status: undefined, severity: undefined, owner: undefined, requirement: undefined, risk: undefined })}>
               Clear filters
             </Button>
           )

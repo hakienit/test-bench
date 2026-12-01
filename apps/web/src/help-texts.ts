@@ -79,6 +79,7 @@ export const HELP_TEXTS = {
   "integrations.gate.minPerformanceScore": "The lowest Lighthouse Performance score, from 0 to 100, every page must reach. Leave it empty to skip this check.",
   "integrations.gate.requireEnvironment": "Fails the gate for a run that does not record which environment it ran on, such as an upload without an environment name.",
   "integrations.gate.loadThresholds": "A run with an imported load summary fails the gate when any threshold in it is breached, or when it lists no thresholds. Runs without a summary are not checked.",
+  "integrations.gate.noOpenHighFindings": "Every finished run fails while the project has a high or critical finding that is open or whose accepted risk ended. Fixed, false positive and accepted risks still in force do not count.",
   "integrations.gate.note": "Optional. Why the rules changed. It is listed with this version.",
   "run.gate": "The release check of this finished run, against the project's current gate rules. It can change when rules or quarantines change. An override keeps the checks as they were.",
   "run.performance": "Per URL: this run's median beside the suite's last 20 runs. A drop is worse than the run before in the same environment: a score over 10 points lower, LCP over 20% and 300 ms slower, TBT over 20% and 100 ms slower, or CLS over 0.05 higher.",
@@ -154,6 +155,8 @@ export const HELP_TEXTS = {
   "findings.days": "How long the risk is accepted, 1 to 365 days. When the period ends the finding reads Open again.",
   "findings.owner": "Who fixes this finding: free text, up to 80 characters. Clear the field to remove the owner.",
   "findings.due": "The day the fix is due. A finding that is still Open after this day shows Overdue. Clear the field to remove it.",
+  "findings.requirementKeys": "Keys of requirements of this project, separated by commas, at most 10. Each key must exist on the Requirements tab. Clear the field to remove the links.",
+  "findings.riskKeys": "Free-text risk keys, separated by commas, at most 10, each up to 60 characters, as on test cases. Clear the field to remove them.",
   "quarantine.days":"How long the quarantine lasts, 1 to 90 days. The case still runs; its failures stop failing the gate until then.",
 } as const satisfies Record<string, string>;
 

@@ -276,6 +276,7 @@ const GATE_RULE: Record<string, string> = {
   maxCls: "CLS at most",
   minPerformanceScore: "Performance score at least",
   loadThresholds: "Load thresholds breached at most",
+  noOpenHighFindings: "No open high findings",
 };
 const BUDGET_RULES = new Set(["maxLcpMs", "maxTbtMs", "maxCls", "minPerformanceScore"]);
 const valueText = (rule: string, value: number) =>

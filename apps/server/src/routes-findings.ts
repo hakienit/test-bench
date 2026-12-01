@@ -77,7 +77,15 @@ export const findingRoutes: Route[] = [
     (c, [id], r) => {
       const q = query(r);
       const filter = (name: string) => q.get(name) ?? undefined;
-      return listFindings(c.db, id!, { status: filter("status"), severity: filter("severity"), owner: filter("owner"), limit: number(q.get("limit")), offset: number(q.get("offset")) });
+      return listFindings(c.db, id!, {
+        status: filter("status"),
+        severity: filter("severity"),
+        owner: filter("owner"),
+        requirement: filter("requirement"),
+        risk: filter("risk"),
+        limit: number(q.get("limit")),
+        offset: number(q.get("offset")),
+      });
     },
   ],
   ["POST", new RegExp(`^/api/v1/projects/${ID}/findings/import$`), (c, [id], r) => importFindingsFile(c, id!, r), 201],

@@ -59,7 +59,8 @@ const DROP_DOCUMENTS = "DROP INDEX audit_log_load_import; DROP TABLE load_scenar
 
 // Undoes the run key step (TB-083c): nothing refers to it, so it goes first; found by its text, never by number.
 // TB-081: the findings tables (nothing refers to them) go before everything else.
-const DROP_FINDINGS = "DROP INDEX IF EXISTS finding_history_finding; DROP TABLE IF EXISTS finding_history; DROP TABLE IF EXISTS findings; ";
+// TB-081b: the finding link table of step 37 goes before the findings it refers to; risk_keys leaves with the findings table.
+const DROP_FINDINGS = "DROP INDEX IF EXISTS finding_requirements_requirement; DROP TABLE IF EXISTS finding_requirements; DROP INDEX IF EXISTS finding_history_finding; DROP TABLE IF EXISTS finding_history; DROP TABLE IF EXISTS findings; ";
 const DROP_RUN_KEYS = "DROP INDEX results_run_title; DROP TABLE run_keys; ";
 
 // Undoes the schedules step (TB-078): its triggers sit on suites and environments, so it goes first in every replay.

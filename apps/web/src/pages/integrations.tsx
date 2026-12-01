@@ -324,6 +324,7 @@ function readRules(values: Record<string, string>): GateRules {
     ...budget("minPerformanceScore", "gate-min-score", whole(100, 0)),
     // Unchecked leaves the key out, as the budgets do.
     ...(values.loadThresholds === "yes" ? { loadThresholds: true as const } : {}),
+    ...(values.noOpenHighFindings === "yes" ? { noOpenHighFindings: true as const } : {}),
   };
 }
 
@@ -357,6 +358,7 @@ function ReleaseGate({ projectId }: { projectId: string }) {
               <li>CLS at most: {current.rules.maxCls === undefined ? "not checked" : current.rules.maxCls}</li>
               <li>Performance score at least: {current.rules.minPerformanceScore === undefined ? "not checked" : current.rules.minPerformanceScore}</li>
               <li>Load thresholds: {current.rules.loadThresholds ? "checked" : "not checked"}</li>
+              <li>No open high findings: {current.rules.noOpenHighFindings ? "checked" : "not checked"}</li>
             </ul>
           </>
         )}
@@ -500,6 +502,9 @@ function ReleaseGate({ projectId }: { projectId: string }) {
               </Checkbox>
               <Checkbox name="loadThresholds" value="yes" defaultSelected={base?.rules.loadThresholds} help={helpText("integrations.gate.loadThresholds")}>
                 Load thresholds met
+              </Checkbox>
+              <Checkbox name="noOpenHighFindings" value="yes" defaultSelected={base?.rules.noOpenHighFindings} help={helpText("integrations.gate.noOpenHighFindings")}>
+                No open high findings
               </Checkbox>
               <TextField name="note" label="Note" help={helpText("integrations.gate.note")} description="Optional, up to 500 characters." multiline rows={2} isInvalid={!!errors.note} errorMessage={errors.note} />
             </>

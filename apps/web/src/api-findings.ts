@@ -28,6 +28,10 @@ export interface Finding {
   owner: string | null;
   /** YYYY-MM-DD */
   due: string | null;
+  /** TB-081b: keys of requirements of the same project, sorted. */
+  requirementKeys: string[];
+  /** TB-081b: free-text risk keys, in the order saved. */
+  riskKeys: string[];
   firstSeen: string;
   lastSeen: string;
   /** Sent back on every write. */
@@ -53,6 +57,9 @@ export interface FindingsPage {
   total: number;
   items: Finding[];
   owners: string[];
+  /** Distinct requirement and risk keys of the project (at most 100 each), whatever the filters. */
+  requirements: string[];
+  risks: string[];
 }
 
 export interface FindingImport {
@@ -86,7 +93,7 @@ export function overdue(finding: Pick<Finding, "status" | "due">, now = new Date
 /** `path:line` as plain text; a URI stays text. */
 export const locationText = (finding: Pick<Finding, "path" | "line">) => (finding.path === null ? "" : finding.line === null ? finding.path : `${finding.path}:${finding.line}`);
 
-export type FindingFilters ={ status?: string; severity?: string; owner?: string };
+export type FindingFilters = { status?: string; severity?: string; owner?: string; requirement?: string; risk?: string };
 
 /** The server answers `invalid` with a field; each field reads in its own words (keys in MESSAGES). */
 const FIELD_CODES: Record<string, string> = {
@@ -95,10 +102,14 @@ const FIELD_CODES: Record<string, string> = {
   days: "finding-days",
   owner: "finding-owner",
   due: "finding-due",
+  requirementKeys: "finding-requirement-keys",
+  riskKeys: "finding-risk-keys",
 };
 
 function named<T>(call: Promise<T>): Promise<T> {
   return call.catch((error) => {
+    // `unknown-requirement` is the server's own code for a key that is not a requirement of the project.
+    if (error instanceof ApiError && error.message === "unknown-requirement" && error.field === "requirementKeys") throw new ApiError(error.status, "finding-unknown-requirement", error.field);
     const code = error instanceof ApiError && error.message === "invalid" && error.field ? FIELD_CODES[error.field] : undefined;
     throw code ? new ApiError(error.status, code, error.field) : error;
   });
@@ -111,6 +122,6 @@ export const findingsApi = {
   importFile: (projectId: string, file: File) => upload<FindingImport>(`/projects/${projectId}/findings/import`, file),
   setStatus: (id: string, input: { status: string; reason: string; version: number }) => named(request<Finding>("POST", `/findings/${id}/status`, input)),
   acceptRisk: (id: string, input: { reason: string; days: number | undefined; version: number }) => named(request<Finding>("POST", `/findings/${id}/accept-risk`, input)),
-  /** An empty string clears the owner or the due date. */
-  update: (id: string, input: { version: number; owner?: string; due?: string }) => named(request<Finding>("PATCH", `/findings/${id}`, input)),
+  /** An empty string clears the owner or the due date; a present key list replaces the whole list, `[]` clears it. */
+  update: (id: string, input: { version: number; owner?: string; due?: string; requirementKeys?: string[]; riskKeys?: string[] }) => named(request<Finding>("PATCH", `/findings/${id}`, input)),
 };

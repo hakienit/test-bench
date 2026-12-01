@@ -19,6 +19,8 @@ export const FINDING_LIMITS = {
   message: 1000,
   path: 500,
   owner: 80,
+  links: 10,
+  linkKey: 60,
   reasonMin: 10,
   reasonMax: 500,
   daysMax: 365,
@@ -51,6 +53,10 @@ export interface Finding {
   firstSeen: string;
   lastSeen: string;
   version: number;
+  /** Requirement keys of the same project, sorted (ADR 0069). */
+  requirementKeys: string[];
+  /** Free text, as typed (trimmed), in order. */
+  riskKeys: string[];
 }
 export interface FindingEvent {
   at: string;
@@ -319,8 +325,8 @@ export function importFindings(db: Db, projectId: string, parsed: { findings: Pa
       const stored = new Map(
         (
           db
-            .prepare("SELECT id, identity, status FROM findings WHERE project_id = ? AND identity IN (SELECT value FROM json_each(?))")
-            .all(projectId, JSON.stringify(parsed.findings.map((f) => f.identity))) as Array<{ id: string; identity: string; status: string }>
+            .prepare("SELECT id, identity, status, severity FROM findings WHERE project_id = ? AND identity IN (SELECT value FROM json_each(?))")
+            .all(projectId, JSON.stringify(parsed.findings.map((f) => f.identity))) as Array<{ id: string; identity: string; status: string; severity: string }>
         ).map((row) => [row.identity, row]),
       );
       const added = parsed.findings.length - stored.size;
@@ -344,6 +350,7 @@ export function importFindings(db: Db, projectId: string, parsed: { findings: Pa
          VALUES (?, ?, 'reopened', 'fixed', 'open', NULL, NULL, ?, ?, ?)`,
       );
       let reopened = 0;
+      let downgraded = 0;
       try {
         for (const f of parsed.findings) {
           const row = stored.get(f.identity);
@@ -351,6 +358,8 @@ export function importFindings(db: Db, projectId: string, parsed: { findings: Pa
             insert.run(randomUUID(), projectId, f.identity, f.tool, f.ruleId, f.title, f.message, f.path, f.line, f.severity, now, now);
             continue;
           }
+          // SEVERITIES runs from critical down: a high or critical row lowered by the file (ADR 0069 trust residual).
+          if (SEVERITIES.indexOf(row.severity) <= 1 && SEVERITIES.indexOf(f.severity) > SEVERITIES.indexOf(row.severity)) downgraded++;
           update.run(f.tool, f.ruleId, f.title, f.message, f.path, f.line, f.severity, now, row.id);
           if (row.status === "fixed") {
             history.run(row.id, now, actor.kind, actor.id, actor.name);
@@ -363,7 +372,8 @@ export function importFindings(db: Db, projectId: string, parsed: { findings: Pa
         throw error;
       }
       const counts = { added, seen: stored.size, reopened, skipped: parsed.skipped };
-      audit(db, "finding.import", projectId, { projectId, ...counts });
+      // The audit row also counts high and critical findings the file lowered; the answer keeps its shape.
+      audit(db, "finding.import", projectId, { projectId, ...counts, downgraded });
       return counts;
     },
     true,
@@ -374,9 +384,34 @@ export function importFindings(db: Db, projectId: string, parsed: { findings: Pa
 export const effectiveStatusSql = (alias: string): string =>
   `CASE WHEN ${alias}.status = 'accepted-risk' AND ${alias}.accepted_until <= ? THEN 'open' ELSE ${alias}.status END`;
 
+/**
+ * Open high findings of the project now (TB-081 gate rule, ADR 0069): severity high or critical and effective status open,
+ * so an accepted risk whose end has passed counts.
+ */
+export function countOpenHighFindings(db: Db, projectId: string): number {
+  const { n } = db
+    .prepare(`SELECT COUNT(*) AS n FROM findings f WHERE f.project_id = ? AND f.severity IN ('high', 'critical') AND ${effectiveStatusSql("f")} = 'open'`)
+    .get(projectId, new Date().toISOString()) as { n: number };
+  return n;
+}
+
 type Row = Record<string, string | number | null>;
 
-const toFinding = (row: Row): Finding => ({
+/** The requirement keys of the given findings, sorted by key, in one query. */
+function requirementKeysOf(db: Db, ids: string[]): Map<string, string[]> {
+  const keys = new Map<string, string[]>(ids.map((id) => [id, []]));
+  if (!ids.length) return keys;
+  const rows = db
+    .prepare(
+      `SELECT fr.finding_id AS id, r.key FROM finding_requirements fr JOIN requirements r ON r.id = fr.requirement_id
+       WHERE fr.finding_id IN (SELECT value FROM json_each(?)) ORDER BY r.key`,
+    )
+    .all(JSON.stringify(ids)) as Array<{ id: string; key: string }>;
+  for (const row of rows) keys.get(row.id)!.push(row.key);
+  return keys;
+}
+
+const toFinding = (row: Row, requirementKeys: string[]): Finding => ({
   id: row.id as string,
   projectId: row.project_id as string,
   tool: row.tool as string,
@@ -394,6 +429,8 @@ const toFinding = (row: Row): Finding => ({
   firstSeen: row.first_seen as string,
   lastSeen: row.last_seen as string,
   version: row.version as number,
+  requirementKeys,
+  riskKeys: JSON.parse(row.risk_keys as string) as string[],
 });
 
 function findingRow(db: Db, id: string, now: string): Row {
@@ -402,19 +439,32 @@ function findingRow(db: Db, id: string, now: string): Row {
   return row;
 }
 
+const readFinding = (db: Db, id: string, now: string): Finding => toFinding(findingRow(db, id, now), requirementKeysOf(db, [id]).get(id)!);
+
+/** A filter value: trimmed, 1-60 characters, no unsafe character. */
+function linkFilter(value: string | undefined, field: string): string | undefined {
+  if (value === undefined) return undefined;
+  const key = value.trim();
+  if (!key || key.length > FINDING_LIMITS.linkKey || UNSAFE.test(key)) throw invalid(field);
+  return key;
+}
+
 /**
- * The register page (criteria 28, 29): effective status, severity and owner filters (owner exact, ignoring case), ordered
- * by severity, then last seen newest first, then id; the total matching and the project's owners (at most 100).
+ * The register page (criteria 28, 29): effective status, severity, owner (exact, ignoring case), requirement and risk key
+ * (exact) filters, ordered by severity, then last seen newest first, then id; the total matching and, whatever the filters,
+ * the project's owners, linked requirement keys and risk keys (at most 100 each).
  */
 export function listFindings(
   db: Db,
   projectId: string,
-  q: { status?: string; severity?: string; owner?: string; limit?: number; offset?: number } = {},
-): { total: number; items: Finding[]; owners: string[] } {
+  q: { status?: string; severity?: string; owner?: string; requirement?: string; risk?: string; limit?: number; offset?: number } = {},
+): { total: number; items: Finding[]; owners: string[]; requirements: string[]; risks: string[] } {
   if (q.status !== undefined && !STATUSES.includes(q.status)) throw invalid("status");
   if (q.severity !== undefined && !SEVERITIES.includes(q.severity)) throw invalid("severity");
   const owner = q.owner?.trim();
   if (q.owner !== undefined && (!owner || owner.length > FINDING_LIMITS.owner)) throw invalid("owner");
+  const requirement = linkFilter(q.requirement, "requirement");
+  const risk = linkFilter(q.risk, "risk");
   getProject(db, projectId);
   const now = new Date().toISOString();
   const where = ["f.project_id = ?"];
@@ -423,6 +473,10 @@ export function listFindings(
   if (q.severity !== undefined) where.push("f.severity = ?"), values.push(q.severity);
   // shortcut: NOCASE folds ASCII letters only; use a lower-cased column if owners in other scripts need it.
   if (owner) where.push("f.owner = ? COLLATE NOCASE"), values.push(owner);
+  if (requirement !== undefined)
+    where.push("EXISTS (SELECT 1 FROM finding_requirements fr JOIN requirements r ON r.id = fr.requirement_id WHERE fr.finding_id = f.id AND r.key = ?)"),
+      values.push(requirement);
+  if (risk !== undefined) where.push("EXISTS (SELECT 1 FROM json_each(f.risk_keys) WHERE value = ?)"), values.push(risk);
   const filter = where.join(" AND ");
   const { total } = db.prepare(`SELECT COUNT(*) AS total FROM findings f WHERE ${filter}`).get(...values) as { total: number };
   const rows = db
@@ -435,12 +489,26 @@ export function listFindings(
   const owners = db
     .prepare("SELECT DISTINCT owner FROM findings WHERE project_id = ? AND owner IS NOT NULL ORDER BY owner COLLATE NOCASE, owner LIMIT 100")
     .all(projectId) as Array<{ owner: string }>;
-  return { total, items: rows.map(toFinding), owners: owners.map((row) => row.owner) };
+  const keys = requirementKeysOf(db, rows.map((row) => row.id as string));
+  // Links only join requirements of the finding's project, so the project's requirements are the place to start.
+  const requirements = db
+    .prepare("SELECT r.key FROM requirements r WHERE r.project_id = ? AND EXISTS (SELECT 1 FROM finding_requirements fr WHERE fr.requirement_id = r.id) ORDER BY r.key LIMIT 100")
+    .all(projectId) as Array<{ key: string }>;
+  const risks = db
+    .prepare("SELECT DISTINCT j.value AS key FROM findings f, json_each(f.risk_keys) j WHERE f.project_id = ? AND f.risk_keys <> '[]' ORDER BY j.value LIMIT 100")
+    .all(projectId) as Array<{ key: string }>;
+  return {
+    total,
+    items: rows.map((row) => toFinding(row, keys.get(row.id as string)!)),
+    owners: owners.map((row) => row.owner),
+    requirements: requirements.map((row) => row.key),
+    risks: risks.map((row) => row.key),
+  };
 }
 
 /** One finding with its newest 100 history events and their total. */
 export function getFinding(db: Db, id: string): Finding & { history: FindingEvent[]; historyTotal: number } {
-  const finding = toFinding(findingRow(db, id, new Date().toISOString()));
+  const finding = readFinding(db, id, new Date().toISOString());
   const events = db.prepare("SELECT * FROM finding_history WHERE finding_id = ? ORDER BY id DESC LIMIT 100").all(id) as Row[];
   const { n } = db.prepare("SELECT COUNT(*) AS n FROM finding_history WHERE finding_id = ?").get(id) as { n: number };
   return {
@@ -477,13 +545,17 @@ function reasonOf(input: Record<string, unknown>): string {
 
 /**
  * A person's write (decisions 9, 10): the row (404), the checks, the version (409), then the UPDATE guarded by the same
- * version, its history row and audit in one transaction. `change` validates and returns the SET clause and its values.
+ * version, its history row, `after` and audit in one transaction. `change` validates and returns the SET clause (may be
+ * empty) and its values.
  */
 function personWrite(
   db: Db,
   id: string,
   input: Record<string, unknown>,
-  change: (row: Row, now: string) => { set: string; values: Array<string | null>; history?: { to: FindingStatus; reason: string; acceptedUntil: string | null }; audit: [string, Record<string, string | number>] },
+  change: (
+    row: Row,
+    now: string,
+  ) => { set: string; values: Array<string | null>; history?: { to: FindingStatus; reason: string; acceptedUntil: string | null }; after?: () => void; audit: [string, Record<string, string | number>] },
 ): Finding {
   return transaction(
     db,
@@ -491,10 +563,11 @@ function personWrite(
       const now = new Date().toISOString();
       const row = findingRow(db, id, now);
       const version = versionOf(input);
-      const { set, values, history, audit: [action, detail] } = change(row, now);
+      const { set, values, history, after, audit: [action, detail] } = change(row, now);
       if (row.version !== version) throw new ConflictError("changed");
-      const { changes } = db.prepare(`UPDATE findings SET ${set}, version = version + 1 WHERE id = ? AND version = ?`).run(...values, id, version);
+      const { changes } = db.prepare(`UPDATE findings SET ${set ? set + ", " : ""}version = version + 1 WHERE id = ? AND version = ?`).run(...values, id, version);
       if (!changes) throw new ConflictError("changed");
+      after?.();
       if (history) {
         const actor = currentActor();
         db.prepare(
@@ -503,7 +576,7 @@ function personWrite(
         ).run(id, now, row.effective as string, history.to, history.reason, history.acceptedUntil, actor.kind, actor.id, actor.name);
       }
       audit(db, action, id, { projectId: row.project_id as string, ...detail });
-      return toFinding(findingRow(db, id, now));
+      return readFinding(db, id, now);
     },
     true,
   );
@@ -537,12 +610,42 @@ export function acceptFindingRisk(db: Db, id: string, input: Record<string, unkn
   });
 }
 
-/** Owner (1-80 printable characters) and due date (a real YYYY-MM-DD); "" or null clears. No history row. */
+/** A list of at most 10 strings, each trimmed; `[]` clears and `null` is refused (ADR 0069). */
+function keyList(value: unknown, field: string): string[] {
+  if (!Array.isArray(value) || value.length > FINDING_LIMITS.links || value.some((item) => typeof item !== "string")) throw invalid(field);
+  return (value as string[]).map((item) => item.trim());
+}
+
+/** The ids of requirement keys of the finding's project (1-60 characters each, duplicates dropped). */
+function requirementIds(db: Db, projectId: string, value: unknown): string[] {
+  const keys = [...new Set(keyList(value, "requirementKeys"))];
+  if (keys.some((key) => !key || key.length > FINDING_LIMITS.linkKey)) throw invalid("requirementKeys");
+  if (!keys.length) return [];
+  const ids = db.prepare("SELECT id FROM requirements WHERE project_id = ? AND key IN (SELECT value FROM json_each(?))").all(projectId, JSON.stringify(keys)) as Array<{ id: string }>;
+  if (ids.length !== keys.length) throw new InputError("requirementKeys", "unknown-requirement");
+  return ids.map((row) => row.id);
+}
+
+/**
+ * Free-text risk keys as on cases: empty items dropped, each 1-60 printable characters without a comma (the dialog splits
+ * on commas), first of each kept.
+ */
+function riskKeys(value: unknown): string[] {
+  const keys = [...new Set(keyList(value, "riskKeys").filter(Boolean))];
+  if (keys.some((key) => key.length > FINDING_LIMITS.linkKey || UNSAFE.test(key) || key.includes(","))) throw invalid("riskKeys");
+  return keys;
+}
+
+/**
+ * Owner (1-80 printable characters) and due date (a real YYYY-MM-DD), "" or null clears; requirement and risk keys, each
+ * list replaced whole. No history row; the audit names the fields only.
+ */
 export function updateFinding(db: Db, id: string, input: Record<string, unknown>): Finding {
-  return personWrite(db, id, input, () => {
-    const fields = (["owner", "due"] as const).filter((field) => Object.hasOwn(input, field));
-    if (!fields.length) throw invalid("owner");
-    const values = fields.map((field) => {
+  return personWrite(db, id, input, (row) => {
+    const present = (["owner", "due", "requirementKeys", "riskKeys"] as const).filter((field) => Object.hasOwn(input, field));
+    if (!present.length) throw invalid("owner");
+    const fields = present.filter((field) => field === "owner" || field === "due");
+    const values: Array<string | null> = fields.map((field) => {
       const value = input[field];
       if (value === null || value === "") return null;
       if (typeof value !== "string") throw invalid(field);
@@ -555,6 +658,17 @@ export function updateFinding(db: Db, id: string, input: Record<string, unknown>
       if (!date || new Date(Date.UTC(+date[1]!, +date[2]! - 1, +date[3]!)).toISOString().slice(0, 10) !== value) throw invalid(field);
       return value;
     });
-    return { set: fields.map((field) => `${field} = ?`).join(", "), values, audit: ["finding.update", { fields: fields.join(",") }] };
+    const set = fields.map((field) => `${field} = ?`);
+    const linked = present.includes("requirementKeys") ? requirementIds(db, row.project_id as string, input.requirementKeys) : undefined;
+    if (present.includes("riskKeys")) set.push("risk_keys = ?"), values.push(JSON.stringify(riskKeys(input.riskKeys)));
+    // The whole list is replaced after the guarded UPDATE, in its transaction.
+    const after = linked
+      ? () => {
+          db.prepare("DELETE FROM finding_requirements WHERE finding_id = ?").run(id);
+          const insert = db.prepare("INSERT INTO finding_requirements (finding_id, requirement_id) VALUES (?, ?)");
+          for (const requirementId of linked) insert.run(id, requirementId);
+        }
+      : undefined;
+    return { set: set.join(", "), values, after, audit: ["finding.update", { fields: present.join(",") }] };
   });
 }

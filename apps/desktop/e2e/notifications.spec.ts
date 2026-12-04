@@ -178,8 +178,11 @@ test("AC4, AC27, AC32: switched off, an eligible end gives no notice and no badg
   await api(page, "PUT", "/notifications/settings", { desktop: true });
   await expectBadge(app, 1);
   expect(await shown(app), "off: nothing was shown for the end").toEqual([]);
-  // One badge call per message, in order: the switch off, the end while off (still 0), the switch on.
-  expect(await badgeLog(app), "AC27: no badge for a count while off").toEqual([badgeFor(0), badgeFor(0), badgeFor(1)]);
+  // The shell redraws only when the icon would change (shownBadge in main.ts), so the switch off and the end while off leave
+  // no call at all, and the badge log is what the switch on drew. Whether a zero is redrawn or not, a count never shows while off.
+  const log = await badgeLog(app);
+  expect(log.at(-1), "AC27: the switch on shows the count").toBe(badgeFor(1));
+  expect(log.slice(0, -1).filter((drawn) => drawn !== badgeFor(0)), "AC27: no badge for a count while off").toEqual([]);
 
   await uploadFailed(page, token, "On " + unique());
   await expectShown(app, 1, "on again: the next end is shown");
@@ -197,12 +200,15 @@ test("AC29, AC31, AC32: the settings show the Desktop notifications switch, on a
     const dialog = page.getByRole("dialog");
     const toggle = dialog.getByRole("switch", { name: "Desktop notifications" });
     await expect(toggle).toBeVisible();
-    return { dialog, toggle };
+    // The switch's input is visually hidden: the click goes to its label. `has` is matched inside the label, so the inner
+    // locator must not start at the dialog (a locator through `dialog` never matches inside the label and the click timed out).
+    const label = dialog.locator("label").filter({ has: page.getByRole("switch", { name: "Desktop notifications" }) });
+    return { dialog, toggle, label };
   };
-  let { dialog, toggle } = await open();
+  let { dialog, toggle, label } = await open();
   await expect(toggle, "AC29: on at first start").toBeChecked();
   await expect(dialog.getByText("Your operating system can also block these in its own settings.")).toBeVisible();
-  await dialog.locator("label", { has: toggle }).click();
+  await label.click();
   await expect(toggle).not.toBeChecked();
   await expect.poll(async () => (await api(page, "GET", "/notifications/settings")).body.desktop.on, { message: "the switch is saved", timeout: 30_000 }).toBe(false);
 
@@ -212,11 +218,11 @@ test("AC29, AC31, AC32: the settings show the Desktop notifications switch, on a
   const again = await launch(scratch, { passphrase: true });
   await enterPassphrase(await launcher(again.app), PASSPHRASE);
   page = await dashboard(again.app);
-  ({ dialog, toggle } = await open());
+  ({ dialog, toggle, label } = await open());
   await expect(toggle, "AC31: still off after the restart").not.toBeChecked();
   // AC32 in the window: on again, no restart; the next end is shown.
   await stubNotices(again.app);
-  await dialog.locator("label", { has: toggle }).click();
+  await label.click();
   await expect(toggle).toBeChecked();
   await expect.poll(async () => (await api(page, "GET", "/notifications/settings")).body.desktop.on, { timeout: 30_000 }).toBe(true);
   const { token } = await ingestSetup(page);
@@ -397,7 +403,10 @@ test("TB-047: a click while a manual cycle has unsaved marks asks the page's own
   expect(await unreadOf(page), "Stay: the entry is still unread").toBe(1);
   expect((await badgeLog(app)).at(-1), "Stay: the badge still counts it").toBe(badgeFor(1));
   expect(app.process().exitCode).toBeNull();
-  expect((await dialogs(app)).length, "the shell raised no box of its own").toBe(0);
+  // Electron routes the page's own confirm() through the same message box call (buttons OK / Cancel, answered Cancel = Stay by
+  // the stub): that one box is the page's leave question. The shell's own Leave / Stay box (quit flow) would be a second one.
+  const shell = (await dialogs(app)).filter((box) => !/unsaved marks in this cycle/.test(JSON.stringify(box)));
+  expect(shell, "the shell raised no box of its own").toEqual([]);
 });
 
 test("AC24, AC25, AC26: the badge follows the unread count, and reading everything removes it, also while the dashboard has focus", async () => {

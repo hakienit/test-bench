@@ -1478,12 +1478,17 @@ test("AC56: every control is reachable by keyboard in a sensible order and focus
   await win.locator("details#settings > summary").focus();
   await win.keyboard.press("Enter");
   await expect(win.locator("details#settings")).toHaveAttribute("open", "");
+  // Without an OS keystore (the Linux CI job; AC54 skips for the same reason) the token field is disabled, so it is no tab stop
+  // and its callout says why.
+  const keystore = await win.locator("#token-input").isEnabled();
+  if (!keystore) await expect(win.locator("#token-unavailable"), "a disabled token field says why").toBeVisible();
+  const expected = ["Check for updates automatically", "Include pre-release versions", ...(keystore ? ["GitLab access token"] : [])];
   const inside: string[] = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < expected.length; i++) {
     await win.keyboard.press("Tab");
     inside.push(await win.evaluate(() => (document.activeElement as HTMLInputElement).labels?.[0]?.textContent ?? ""));
   }
-  expect(inside).toEqual(["Check for updates automatically", "Include pre-release versions", "GitLab access token"]);
+  expect(inside).toEqual(expected);
   await win.locator("details#settings > summary").focus();
   await win.keyboard.press("Enter");
   // Focus follows each state change.

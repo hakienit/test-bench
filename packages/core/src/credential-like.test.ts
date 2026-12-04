@@ -75,12 +75,15 @@ test("S4 follows credentialLike: described values are met, literals stay secret-
 test("secretLike and credentialLike stay linear on hostile runs (security review M2)", () => {
   for (const unit of ["eyJ-", "password: stored in vault ", "a (", "password:"]) {
     const text = unit.repeat(Math.ceil(100_000 / unit.length)).slice(0, 100_000);
-    const started = performance.now();
+    // CPU time, not wall time: pnpm check runs other packages' tests at the same time, and a wall-clock read took 213 ms of
+    // a loaded runner's queue for work that needs about 3 to 10 ms of CPU (both calls, alone). The bound is 20x that; the
+    // quadratic "eyJ" pattern took 6.5 s.
+    const started = process.cpuUsage();
     secretLike(text);
     credentialLike(text);
-    const ms = performance.now() - started;
-    // About 11 ms each on a quiet machine; the quadratic "eyJ" pattern took 6.5 s.
-    assert.ok(ms < 200, `${JSON.stringify(unit)} x 100,000 took ${Math.round(ms)} ms`);
+    const used = process.cpuUsage(started);
+    const ms = (used.user + used.system) / 1000;
+    assert.ok(ms < 200, `${JSON.stringify(unit)} x 100,000 took ${Math.round(ms)} ms of CPU`);
   }
 });
 

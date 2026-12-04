@@ -59,10 +59,35 @@ test("AC32: Open trace opens the project's trace viewer in its own window on 127
   const probe = (url: string, mode: "cors" | "no-cors") =>
     trace.evaluate(async ([target, requestMode]) => fetch(target!, { mode: requestMode as RequestMode }).then((reply) => reply.status, () => "blocked"), [url, mode] as const);
   expect(await probe(prefix + "trace.zip", "cors")).toBe(200);
+  // The viewer's service worker, once it controls the window, answers every request outside its scope with a 404 of its own. A
+  // probe from the window then met the shell's filter ("blocked") or that worker (404) depending on when the worker took over: the
+  // flake of this test. A frame with an opaque origin should never be controlled by it, so its request reaches the filter:
+  // cancelled ("blocked"), or answered by the network (an opaque answer, status 0). The control below proves that the frame
+  // can reach the network at all: without it, a frame that fails for any other reason would pass every "blocked" check.
+  const outside = (target: string) =>
+    trace.evaluate(
+      (url) =>
+        new Promise<string | number>((resolve) => {
+          const frame = document.createElement("iframe");
+          frame.setAttribute("sandbox", "allow-scripts");
+          const answered = (event: MessageEvent) => {
+            if (event.source !== frame.contentWindow) return;
+            removeEventListener("message", answered);
+            frame.remove();
+            resolve(event.data);
+          };
+          addEventListener("message", answered);
+          setTimeout(() => resolve("no answer from the probe frame"), 20_000);
+          frame.srcdoc = `<script>fetch(${JSON.stringify(url)}, { mode: "no-cors" }).then((reply) => parent.postMessage(reply.status, "*"), () => parent.postMessage("blocked", "*"));<\/script>`;
+          document.body.append(frame);
+        }),
+      target,
+    );
+  expect(await outside(prefix + "trace.zip"), "control: the frame's request inside the prefix is answered, not cancelled").toBe(0);
   const origin = new URL(prefix).origin;
-  expect(await probe(origin + "/", "no-cors"), "the same listener outside the prefix").toBe("blocked");
-  expect(await probe(new URL(page.url()).origin + "/api/v1/projects", "no-cors"), "the Test Bench server").toBe("blocked");
-  expect(await probe("https://example.com/", "no-cors"), "the internet").toBe("blocked");
+  expect(await outside(origin + "/"), "the same listener outside the prefix").toBe("blocked");
+  expect(await outside(new URL(page.url()).origin + "/api/v1/projects"), "the Test Bench server").toBe("blocked");
+  expect(await outside("https://example.com/"), "the internet").toBe("blocked");
   // The window cannot be navigated away either.
   await trace.evaluate(() => void (location.href = "https://example.com/")).catch(() => undefined);
   await expect.poll(() => trace.url(), { message: "still on the prefix" }).toContain(prefix);

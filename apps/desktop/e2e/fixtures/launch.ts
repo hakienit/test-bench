@@ -235,14 +235,18 @@ export async function sessionToken(app: ElectronApplication): Promise<string> {
   return token;
 }
 
-/** Replaces the native message boxes: records their options and answers by button label. */
-export async function stubDialogs(app: ElectronApplication, mode: "confirm" | "decline") {
-  await app.evaluate(({ dialog }, mode) => {
+/**
+ * Replaces the native message boxes: records their options and answers by button label. With `file`, every box is also
+ * appended there as one JSON line (read it with `dialogsIn`): a quit the test confirms ends the app, and its memory with it.
+ */
+export async function stubDialogs(app: ElectronApplication, mode: "confirm" | "decline", file?: string) {
+  await app.evaluate(({ dialog }, { mode, file }) => {
     const g = globalThis as any;
     g.__dialogs ??= [];
     g.__mode = mode;
     const pick = (options: any) => {
       g.__dialogs.push(options);
+      if (file) process.getBuiltinModule("node:fs").appendFileSync(file, JSON.stringify(options) + "\n");
       const buttons: string[] = options?.buttons ?? [];
       const cancel = typeof options?.cancelId === "number" ? options.cancelId : buttons.findIndex((label) => !/quit|stop/i.test(label));
       const confirm = buttons.findIndex((label, index) => index !== cancel && /quit|stop/i.test(label));
@@ -250,11 +254,15 @@ export async function stubDialogs(app: ElectronApplication, mode: "confirm" | "d
     };
     (dialog as any).showMessageBox = async (...args: any[]) => ({ response: pick(args[args.length - 1]), checkboxChecked: false });
     (dialog as any).showMessageBoxSync = (...args: any[]) => pick(args[args.length - 1]);
-  }, mode);
+  }, { mode, file });
 }
 
 /** The options of every message box shown since `stubDialogs`. */
 export const dialogs = (app: ElectronApplication): Promise<any[]> => app.evaluate(() => (globalThis as any).__dialogs ?? []);
+
+/** The boxes `stubDialogs(app, mode, file)` wrote to `file`; works after the app has exited. */
+export const dialogsIn = async (file: string): Promise<any[]> =>
+  (await readFile(file, "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line));
 
 /** Starts a quit the way a person does: the application quit (menu, Cmd+Q, Ctrl+Q) or closing the window. */
 export async function requestQuit(app: ElectronApplication, how: "app" | "window" = "app") {

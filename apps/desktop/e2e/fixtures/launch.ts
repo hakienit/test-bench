@@ -71,7 +71,12 @@ export interface Session {
   scratch: string;
   /** Everything the Electron process wrote to stdout and stderr. */
   output: { text: string };
+  /** Resolves when Playwright reports the app closed (`whenClosed`); read by `endSession`. */
+  closed: Promise<true>;
 }
+
+/** Playwright's `close` event of the app: its process has ended and every pipe it gave the app is closed (not only `exit`). */
+export const whenClosed = (app: ElectronApplication) => new Promise<true>((done) => app.once("close", () => done(true)));
 
 const sessions: Session[] = [];
 const extraPids = new Set<number>();
@@ -91,6 +96,7 @@ export async function launch(scratch: string, options: Options = {}): Promise<Se
     userData: options.userData ?? join(scratch, "user-data"),
     scratch,
     output,
+    closed: whenClosed(app),
   };
   sessions.push(session);
   return session;
@@ -128,13 +134,60 @@ export async function exitWithin(app: ElectronApplication, ms = 60_000): Promise
 
 /** Ends the app tree, every server on the used data directories and every tracked process; removes the scratch folder. */
 export async function cleanup(scratch: string) {
-  for (const session of sessions.splice(0)) {
-    killTree(session.pid);
-    for (const server of await serverProcesses(session.dataDir).catch(() => [])) killTree(server.pid);
-  }
+  const stuck: Error[] = [];
+  // First: a tracked process that already lost its parent would keep the app's pipes open past `endSession`'s wait.
   for (const pid of extraPids) killTree(pid);
   extraPids.clear();
+  for (const session of sessions.splice(0)) await endSession(session).catch((error: Error) => stuck.push(error));
   await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  if (stuck[0]) throw stuck[0];
+}
+
+/** The pids that descend from `pid`, by parent links; read while the app still lives, because orphans lose the link. */
+async function descendantsOf(pid: number): Promise<number[]> {
+  if (WINDOWS) return [];
+  const rows = await new Promise<string>((done) => execFile("ps", ["-axo", "pid=,ppid="], { maxBuffer: 16 * 1024 * 1024 }, (_error, out) => done(out ?? "")));
+  const children = new Map<number, number[]>();
+  for (const [child, parent] of rows.split("\n").map((line) => line.trim().split(/\s+/).map(Number))) if (child && parent) children.set(parent, [...(children.get(parent) ?? []), child]);
+  const found: number[] = [];
+  const pending = [pid];
+  while (pending.length) for (const child of children.get(pending.pop()!) ?? []) (found.push(child), pending.push(child));
+  return found;
+}
+
+/**
+ * Ends one app session completely: the app, its Chromium helpers, its server and whatever those started. Playwright reports an
+ * app closed only when its process has ended and every pipe it gave the app is closed; a survivor that inherited one (a Chromium
+ * helper, the server or what it started: assumed, not seen on CI) keeps the app "open", and the worker teardown, which has no
+ * deadline of its own, waits for it until "Worker teardown timeout of 180000ms".
+ * The app is a process group leader (Playwright starts it detached), so its whole group goes at once, then the processes that
+ * descend from it (some start their own group) and the ones whose command line names the session's folders. Then it waits,
+ * bounded, for Playwright's report; if that does not come, the error names the processes of the session that are left. It
+ * does not release the teardown wait: it only says which process to look at.
+ */
+export async function endSession(session: Session, waitMs = 20_000) {
+  // Test-owned temporary folders; an empty string would match every process.
+  const folders = [session.scratch, session.userData, session.dataDir].filter((folder) => folder.length > 0);
+  const tree = await descendantsOf(session.pid).catch((): number[] => []);
+  killTree(session.pid);
+  if (!WINDOWS)
+    try {
+      process.kill(-session.pid, "SIGKILL");
+    } catch {
+      // Nothing of the group is left.
+    }
+  for (const item of await processes().catch(() => [])) if (item.pid !== process.pid && folders.some((folder) => same(item.command, folder))) killTree(item.pid);
+  for (const pid of tree) killProcess(pid);
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<false>((done) => (timer = setTimeout(() => done(false), waitMs)));
+  const closed = await Promise.race([session.closed, late]);
+  clearTimeout(timer);
+  if (closed) return;
+  const left = (await processes().catch(() => [])).filter((item) => tree.includes(item.pid) || folders.some((folder) => same(item.command, folder)));
+  throw new Error(
+    `Playwright still sees the app (pid ${session.pid}) as open ${waitMs} ms after it was killed. Processes of it left: ` +
+      (left.length ? left.map((item) => `${item.pid} ${item.command.slice(0, 120)}`).join("; ") : "none that name it or descend from it (something else holds its pipes)"),
+  );
 }
 
 export function killTree(pid: number) {

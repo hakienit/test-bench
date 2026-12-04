@@ -25,7 +25,7 @@ import {
   type Outcome,
 } from "@test-bench/ui";
 import { api, errorMessage, HOSTED_RUN_ERRORS, type Result, RUN_ERRORS, type Run, type RunArtifact, type RunEvent, runsApi } from "../api";
-import { agentApi } from "../api-agent";
+import { agentApi, textProviderReady } from "../api-agent";
 import { type Gate, testApi } from "../api-testing";
 import { ExportDialog } from "../export-dialog";
 import { RunStatusContext } from "../shell/nav";
@@ -478,7 +478,7 @@ function TriageStart({ run, onFailure }: { run: Run; onFailure: (message: string
         Open AI triage
       </LinkButton>
     );
-  const ready = providers.data.some((provider) => provider.capability === "text" && provider.verified);
+  const ready = textProviderReady(providers.data);
   const start = () => {
     if (pending.current) return;
     pending.current = true;

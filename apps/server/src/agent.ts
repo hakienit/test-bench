@@ -93,6 +93,31 @@ function caseKeys(db: Db, projectId: string, ids: unknown): Array<AutomateCase &
   });
 }
 
+/** The run's failed results whose case ID is one of `caseIds` (exact match), in run order: the fix-tests check and prompt. */
+function failedResults(db: Db, runId: string, caseIds: string[]) {
+  return db
+    .prepare("SELECT case_id AS caseId, title, message FROM results WHERE run_id = ? AND status = 'failed' AND case_id IN (SELECT value FROM json_each(?)) ORDER BY seq")
+    .all(runId, JSON.stringify(caseIds)) as Array<{ caseId: string; title: string; message: string | null }>;
+}
+
+/**
+ * The run and chosen failures of a fix-tests start. Only a run of the job's project, and only case IDs of its failed
+ * results: a missing and another project's run (or case) answer the same code, so no ID is confirmed.
+ */
+function fixTarget(db: Db, projectId: string, input: Record<string, unknown>): { runId: string; caseIds?: string[] } {
+  const runId = input.runId;
+  if (typeof runId !== "string" || !runId) throw new InputError("runId", "invalid");
+  const run = db.prepare("SELECT project_id AS projectId FROM runs WHERE id = ?").get(runId) as { projectId: string } | undefined;
+  if (run?.projectId !== projectId) throw new InputError("runId", "invalid");
+  if (input.caseIds === undefined) return { runId };
+  if (!Array.isArray(input.caseIds) || !input.caseIds.every((id) => typeof id === "string")) throw new InputError("caseIds", "invalid");
+  const caseIds = [...new Set(input.caseIds as string[])];
+  if (!caseIds.length || caseIds.length > 100) throw new InputError("caseIds", "invalid");
+  const failed = new Set(failedResults(db, runId, caseIds).map((item) => item.caseId));
+  if (!caseIds.every((id) => failed.has(id))) throw new InputError("caseIds", "invalid");
+  return { runId, caseIds };
+}
+
 /**
  * Agent jobs: text jobs return proposals for a person to accept; write jobs work in their own
  * worktree, and only a person moves them on (verify, commit, push, merge request).
@@ -253,12 +278,14 @@ export class AgentManager {
     let suiteId: string | null = null;
     let repositoryId: string | null = null;
     let baseBranch: string | null = null;
+    let fix: { runId: string; caseIds?: string[] } | null = null;
     if (definition.capability === "write") {
       const suite = getSuite(this.db, String(input.suiteId));
       if (suite.projectId !== projectId || !suite.repositoryId) throw new InputError("suiteId", "suite-needs-repository");
       if (scenario === "automate-cases") caseKeys(this.db, projectId, input.caseIds);
       // The worktree is added at once, below: not while a clone, update or job of the repository writes in its folder (TB-044).
       if (this.runs.repositoryBusy(suite.repositoryId)) throw new HttpError(409, "repository-busy");
+      if (scenario === "fix-tests") fix = fixTarget(this.db, projectId, input);
       suiteId = suite.id;
       repositoryId = suite.repositoryId;
       baseBranch = typeof input.baseBranch === "string" && input.baseBranch ? text(input.baseBranch, "baseBranch", 200) : getRepository(this.db, repositoryId).defaultBranch;
@@ -274,7 +301,7 @@ export class AgentManager {
       provider: provider.id,
       agent: provider.agent,
       model,
-      input: { ...input, budgetUsd },
+      input: { ...input, ...fix, budgetUsd },
       repositoryId,
       suiteId,
       baseBranch,
@@ -402,14 +429,13 @@ export class AgentManager {
         const suite = getSuite(db, job.suiteId!);
         const run = getRun(db, String(input.runId));
         if (run.projectId !== job.projectId) throw new InputError("runId", "invalid");
-        const wanted = Array.isArray(input.caseIds) ? new Set(input.caseIds.map(String)) : null;
+        // Chosen failures come through the start check's lookup, so a case past the first 100 failures still reaches the prompt.
+        const failures = Array.isArray(input.caseIds) ? failedResults(db, run.id, input.caseIds.slice(0, 100).map(String)) : listResults(db, run.id, { status: "failed", limit: 100 }).items;
         const redact = this.runRedactor(run);
         return fixPrompt({
           tool: suite.kind === "playwright" ? "Playwright" : "Vitest",
           workingDir: suite.workingDir,
-          failures: listResults(db, run.id, { status: "failed", limit: 100 })
-            .items.filter((item) => !wanted || wanted.has(item.caseId))
-            .map(({ caseId, title, message }) => ({ caseId, title: redact(title), message: message === null ? null : redact(message) })),
+          failures: failures.map(({ caseId, title, message }) => ({ caseId, title: redact(title), message: message === null ? null : redact(message) })),
           instructions: typeof input.instructions === "string" ? input.instructions.slice(0, 4000) : "",
         });
       }

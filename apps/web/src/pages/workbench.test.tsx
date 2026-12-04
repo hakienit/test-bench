@@ -13,7 +13,7 @@ const reply = (status: number, body: unknown) => new Response(JSON.stringify(bod
 const OFF = "Code jobs are off. An admin can turn them on in AI settings.";
 
 /** `account`: null is a local instance; otherwise a hosted one with that user. */
-function stubServer(settings: { codeJobs: boolean }, account: { admin: boolean } | null = null) {
+function stubServer(settings: { codeJobs: boolean }, account: { admin: boolean } | null = null, extra: { providers?: unknown[]; runs?: unknown[]; start?: Response } = {}) {
   const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -26,8 +26,9 @@ function stubServer(settings: { codeJobs: boolean }, account: { admin: boolean }
           : reply(200, { mode: "local", user: null, projects: null, permissions: [] });
       if (path === "/projects") return reply(200, [PROJECT]);
       if (path === "/agent/settings") return reply(200, { enabled: true, allowToolIsolation: false, ...settings });
-      if (path === "/agent/providers") return reply(200, []);
-      if (path === "/runs") return reply(200, { items: [], total: 0 });
+      if (path === "/agent/providers") return reply(200, extra.providers ?? []);
+      if (path === "/runs") return reply(200, { items: extra.runs ?? [], total: extra.runs?.length ?? 0 });
+      if (path === `/projects/${P}/jobs` && init?.method === "POST" && extra.start) return extra.start;
       return reply(200, []);
     }),
   );
@@ -121,5 +122,44 @@ describe("Allow AI code jobs", () => {
     expect(screen.queryAllByRole("switch")).toHaveLength(0);
     // the reason still reaches the member, who cannot change it
     expect((await screen.findByRole("radio", { name: /Automate approved cases/ }) as HTMLInputElement).disabled).toBe(true);
+  });
+});
+
+// TB-079b: the write-ready rule is the server's (a provider must also be available), and a refused run shows on the run Select.
+const WRITE = { id: "claude-code", label: "Claude Code", agent: "claude", capability: "write", isolation: "os", available: true, version: "2", verified: true, detail: "" };
+const NOT_READY = "No code-changing provider is ready";
+const FAILED_RUN = { id: "RUN-20261001T090100Z-BBBBBBB2", projectId: P, suiteId: "s1", label: "Unit", status: "failed", createdAt: "2026-10-01T09:01:00Z", failed: 2 };
+
+describe("TB-079b: fix-tests in the workbench", () => {
+  it("AC19: a write provider that is verified but not available does not count as ready; an available one does", async () => {
+    stubServer({ codeJobs: true }, null, { providers: [{ ...WRITE, available: false }] });
+    renderPage();
+    await userEvent.click(await screen.findByRole("radio", { name: /Fix failing or flaky tests/ }));
+    expect(await screen.findByText(new RegExp(NOT_READY))).toBeTruthy();
+    cleanup();
+    stubServer({ codeJobs: true }, null, { providers: [WRITE] });
+    renderPage();
+    await userEvent.click(await screen.findByRole("radio", { name: /Fix failing or flaky tests/ }));
+    await screen.findByRole("button", { name: "Start agent" });
+    await waitFor(() => expect(screen.queryByText(new RegExp(NOT_READY))).toBeNull());
+  });
+
+  it("AC10: a fix-tests start answered 400 invalid on runId shows the error on the run Select, not as a form error", async () => {
+    const calls = stubServer({ codeJobs: true }, null, { providers: [WRITE], runs: [FAILED_RUN], start: reply(400, { error: "invalid", field: "runId" }) });
+    renderPage();
+    await userEvent.click(await screen.findByRole("radio", { name: /Fix failing or flaky tests/ }));
+    const select = await screen.findByRole("button", { name: /Run with the failures/ });
+    await userEvent.click(screen.getByRole("button", { name: "Start agent" }));
+    await waitFor(() => expect(calls.some((call) => call.startsWith(`POST /projects/${P}/jobs`))).toBe(true));
+    const post = calls.find((call) => call.startsWith(`POST /projects/${P}/jobs`))!;
+    expect(JSON.parse(post.slice(post.indexOf("{")))).toMatchObject({ scenario: "fix-tests" });
+    const described = await waitFor(() => {
+      const ids = (select.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean);
+      const message = ids.map((id) => document.getElementById(id)).find((element) => element?.textContent === "Not valid.");
+      expect(message, "the run Select is described by the error").toBeTruthy();
+      return message!;
+    });
+    expect(described.textContent).toBe("Not valid.");
+    expect(screen.getAllByText("Not valid.")).toHaveLength(1);
   });
 });

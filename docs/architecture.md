@@ -1070,7 +1070,13 @@ leads to an action, and a person decides it.
   person presses Save. It is never a key, an id, a URL, a title or a quarantine reason. The default holds one line per AI
   field, with control and bidirectional-formatting characters removed and a length cap.
 - Project scope: the triage history query reads only the run's project, and `automate-cases` and `verify` refuse case
-  ids of another project.
+  ids of another project. `fix-tests` refuses a `runId` that is missing or belongs to another project, and `caseIds`
+  that are not failed results of that run, with the same `invalid` answer so it does not show which run ids exist.
+- Fix this test (TB-079b). A triage row whose case ID is a failed result of the job's run gets "Fix this test"
+  (permission `ai.use`, AI on). It starts the existing `fix-tests` code job for that case only, and the job stops at
+  the same review gate, verification and delivery as any code job; there is no second path. The button is disabled,
+  with the reason, while code jobs are off or no write provider is verified and available. For a run with no suite
+  (an imported CI run) the person picks a suite that has a repository.
 
 ### Visual review and new baselines
 

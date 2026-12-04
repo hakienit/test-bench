@@ -159,7 +159,8 @@ describe("Run page: the Load test panel and the gate (AC34, AC39)", () => {
       }),
     );
     fireEvent.change(screen.getByLabelText("Load summary file"), { target: { files: [new File(["{}"], "load.json", { type: "application/json" })] } });
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Already imported"));
+    // The run page also holds the Accessibility panel's status line (TB-080a): read the Load test panel's own.
+    await waitFor(() => expect(loadStatus().textContent).toBe("Already imported"));
     expect(screen.getByRole("grid", { name: "checkout" })).toBeTruthy();
   });
 

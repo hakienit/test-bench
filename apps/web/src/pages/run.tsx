@@ -37,6 +37,7 @@ import { CaseActions, caseKey, CaseMarks, type CaseTarget, DefectDialog, type De
 import { Evidence, openTrace, VisualDiffs } from "./run-evidence";
 import { GatePanel, gateBadge } from "./run-gate";
 import { LivePanel } from "./run-live";
+import { AccessibilityPanel } from "./run-accessibility";
 import { LoadPanel } from "./run-load";
 import { PerformancePanel } from "./run-performance";
 import { RunRecordPanel, StepList } from "./run-record";
@@ -238,6 +239,7 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
       {gated && (gate || gateState.loading || !!gateState.error) && <GatePanel runId={runId} projectId={data.projectId} gate={gate} loading={gateState.loading} error={gateState.error} reload={gateState.reload} />}
       {!live && data.suiteKind === "lighthouse" && <PerformancePanel runId={runId} />}
       {!live && <LoadPanel key={runId} runId={runId} projectId={data.projectId} status={data.status} onImported={gateState.reload} />}
+      {!live && <AccessibilityPanel key={runId + "-accessibility"} runId={runId} projectId={data.projectId} status={data.status} onImported={gateState.reload} />}
 
       {view === "overview" &&
         (live ? (

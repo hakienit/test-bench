@@ -173,6 +173,9 @@ const EXPECTED: Record<string, string> = {
   // TB-082 AC14, AC38: importing a load summary follows runs.start (no new permission); the panel read is `view`.
   "POST runs/RUN/load": "runs.start",
   "GET runs/RUN/load": "view",
+  // TB-080a AC18, AC29: importing an accessibility scan follows runs.start too; the panel read is `view`.
+  "POST runs/RUN/accessibility": "runs.start",
+  "GET runs/RUN/accessibility": "view",
   // TB-075 AC61: editing plan fields follows manual.execute, like creating and deleting a plan; reading one plan stays `view`.
   "PATCH plans/:id": "manual.execute",
   "GET plans/:id": "view",
@@ -324,6 +327,24 @@ test("TB-082 AC14, AC22, AC38: the load import needs runs.start and the read nee
   // The token path never reaches handleApi; a session asking for it falls to the admin-only rule, so no member permission opens it.
   assert.equal(needOf("POST", "ingest/load"), "admin");
   // The gate-rule save keeps settings.manage (AC22): the new key adds no route and no rule.
+  assert.equal(needOf("PUT", "projects/00000000-0000-4000-8000-000000000000/gate-rules"), "settings.manage");
+});
+
+test("TB-080a AC18, AC29: the accessibility import needs runs.start and the read needs view, nothing weaker; no other method opens them; the neighbours and the fourth token path keep their rules", () => {
+  const run = "RUN-20261021T000000Z-ABCDEF12";
+  assert.equal(needOf("POST", `runs/${run}/accessibility`), "runs.start");
+  assert.equal(needOf("GET", `runs/${run}/accessibility`), "view");
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `runs/${run}/accessibility`), "admin", method + " accessibility");
+  assert.equal(needOf("GET", `runs/${run}/accessibility/extra`), "admin");
+  assert.equal(needOf("POST", `runs/${run}/accessibilities`), "admin");
+  assert.equal(needOf("POST", `runs/${run}/load`), "runs.start");
+  assert.equal(needOf("GET", `runs/${run}/load`), "view");
+  assert.equal(needOf("POST", `runs/${run}/cancel`), "runs.start");
+  // The token path never reaches handleApi; a session asking for it falls to the admin-only rule, so no member permission opens it.
+  assert.equal(needOf("POST", "ingest/accessibility"), "admin");
+  assert.equal(needOf("GET", "ingest/accessibility"), "admin");
+  for (const path of ["ingest", "ingest/load", "ingest/findings"]) assert.equal(needOf("POST", path), "admin", path);
+  // The gate-rule save keeps settings.manage: the new key adds no route and no rule.
   assert.equal(needOf("PUT", "projects/00000000-0000-4000-8000-000000000000/gate-rules"), "settings.manage");
 });
 

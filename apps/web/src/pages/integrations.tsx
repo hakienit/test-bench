@@ -123,6 +123,13 @@ export function Integrations({ projectId }: { projectId: string }) {
           curl -X POST -H "Authorization: Bearer $TEST_BENCH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @results.sarif
           "{location.origin}/api/v1/ingest/findings"
         </pre>
+        <p className="text-sm text-fg-muted">
+          The same token can send an accessibility result (one result or an array, up to 10 MB, 50 pages) to a finished run; use the run id the results upload answered:
+        </p>
+        <pre tabIndex={0} aria-label="Accessibility upload command" className="overflow-x-auto rounded-md bg-surface-muted p-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus">
+          curl -X POST -H "Authorization: Bearer $TEST_BENCH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary @accessibility.json
+          "{location.origin}/api/v1/ingest/accessibility?runId=$RUN_ID"
+        </pre>
         {newToken && (
           <div role="status" className="rounded-md bg-warning-subtle p-3 text-sm text-warning-fg">
             Copy this token now; it is not shown again: <code className="font-mono break-all">{newToken}</code>
@@ -325,6 +332,8 @@ function readRules(values: Record<string, string>): GateRules {
     // Unchecked leaves the key out, as the budgets do.
     ...(values.loadThresholds === "yes" ? { loadThresholds: true as const } : {}),
     ...(values.noOpenHighFindings === "yes" ? { noOpenHighFindings: true as const } : {}),
+    // Last, as the server stores it; "0" is on, so the key is sent for it.
+    ...budget("maxNewSerious", "gate-max-new-serious", whole(100000, 0)),
   };
 }
 
@@ -359,6 +368,7 @@ function ReleaseGate({ projectId }: { projectId: string }) {
               <li>Performance score at least: {current.rules.minPerformanceScore === undefined ? "not checked" : current.rules.minPerformanceScore}</li>
               <li>Load thresholds: {current.rules.loadThresholds ? "checked" : "not checked"}</li>
               <li>No open high findings: {current.rules.noOpenHighFindings ? "checked" : "not checked"}</li>
+              <li>New serious accessibility violations at most: {current.rules.maxNewSerious === undefined ? "not checked" : current.rules.maxNewSerious}</li>
             </ul>
           </>
         )}
@@ -496,6 +506,17 @@ function ReleaseGate({ projectId }: { projectId: string }) {
                 defaultValue={base?.rules.minPerformanceScore?.toString() ?? ""}
                 isInvalid={!!errors.minPerformanceScore}
                 errorMessage={errors.minPerformanceScore}
+              />
+              <TextField
+                name="maxNewSerious"
+                label="New serious accessibility violations at most"
+                help={helpText("integrations.gate.maxNewSerious")}
+                inputMode="numeric"
+                placeholder="0"
+                description="Leave empty to skip this check."
+                defaultValue={base?.rules.maxNewSerious?.toString() ?? ""}
+                isInvalid={!!errors.maxNewSerious}
+                errorMessage={errors.maxNewSerious}
               />
               <Checkbox name="requireEnvironment" value="yes" defaultSelected={base?.rules.requireEnvironment} help={helpText("integrations.gate.requireEnvironment")}>
                 Require a recorded environment

@@ -318,10 +318,12 @@ export interface GateRules {
   loadThresholds?: true;
   /** TB-081b: present only when on. */
   noOpenHighFindings?: true;
+  /** TB-080: 0 to 100000, present only when on; 0 means "no new serious violation". */
+  maxNewSerious?: number;
 }
 
 export interface GateCheck {
-  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore" | "loadThresholds" | "noOpenHighFindings";
+  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore" | "loadThresholds" | "noOpenHighFindings" | "maxNewSerious";
   limit: number | boolean | null;
   actual: number | string | null;
   met: boolean;
@@ -428,6 +430,29 @@ export interface LoadRow {
 /** `scenarios` is empty for a run without a summary. Rows are newest first, at most 20; rows[0] is this run. */
 export interface LoadPanel {
   scenarios: Array<{ name: string; occurrence: number; thresholds: LoadThreshold[]; rows: LoadRow[] }>;
+}
+
+/** Accessibility scan of one URL in one run (TB-080); `newSerious` is null for the first scan of the URL in its group. */
+export interface AccessibilityCounts {
+  critical: number;
+  serious: number;
+  moderate: number;
+  minor: number;
+  notRated: number;
+  elements: number;
+}
+
+export interface AccessibilityRow {
+  runId: string;
+  createdAt: string;
+  environmentName: string | null;
+  counts: AccessibilityCounts;
+  newSerious: number | null;
+}
+
+/** `urls` is empty for a run without a scan. Rows are newest first, at most 20; rows[0] is this run. */
+export interface AccessibilityPanel {
+  urls: Array<{ url: string; rows: AccessibilityRow[] }>;
 }
 
 /** Version 0 is the default (nothing saved): `createdAt` and `createdByName` are null; `createdByName` is null for external accounts too. */
@@ -558,6 +583,8 @@ export const testApi = {
   performance: (runId: string) => request<Performance>("GET", `/runs/${runId}/performance`),
   load: (runId: string) => request<LoadPanel>("GET", `/runs/${runId}/load`),
   importLoad: (runId: string, file: File) => upload<LoadPanel>(`/runs/${runId}/load`, file),
+  accessibility: (runId: string) => request<AccessibilityPanel>("GET", `/runs/${runId}/accessibility`),
+  importAccessibility: (runId: string, file: File) => upload<AccessibilityPanel>(`/runs/${runId}/accessibility`, file),
   gateRules: (projectId: string) => request<GateRulesVersion>("GET", `/projects/${projectId}/gate-rules`),
   gateRuleHistory: (projectId: string) => request<GateRulesVersion[]>("GET", `/projects/${projectId}/gate-rules/history`),
   /** `baseVersion` is the version the form was read from; a newer one answers 409 version-changed. */
@@ -615,6 +642,7 @@ Object.assign(MESSAGES, {
   "gate-max-tbt": "Leave empty, or enter a whole number of milliseconds from 1 to 600,000.",
   "gate-max-cls": "Leave empty, or enter a number from 0 to 10 with at most three decimals.",
   "gate-min-score": "Leave empty, or enter a whole number from 0 to 100.",
+  "gate-max-new-serious": "Leave empty, or enter a whole number from 0 to 100,000.",
   "gate-note-length": "Use at most 500 characters.",
   "tracker-not-configured": "Set up the issue tracker on the project's Integrations tab.",
   "tracker-unreachable": "The issue tracker could not be reached.",

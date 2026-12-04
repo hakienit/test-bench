@@ -100,9 +100,19 @@ ADR 0068 called `/api/v1/ingest/findings` the third and last token path. CI need
     - a value inside a rule id makes that rule read as new, a false fail at limit 0.
 
     ADR 0068 hashes before redaction instead. Here the redaction is kept, because no stored text may hold a secret.
+    Accepted residual: after a secret that appears in page URLs is added, the next scan of each such page reads as a
+    first scan and counts 0 in the gate. The later fix is a comparison key taken before redaction as an HMAC under a
+    server-held key, so no stored text holds the value.
   - Stored URLs show masked secrets back to readers, and imports are not limited in number. Someone who can import and
     read can therefore test guesses of a weak secret value, as in ADR 0068. Values under 4 characters are never masked
     (ADR 0044).
+  - A holder of only an upload token and one finished run id, with no read access, learns from the answer whether a
+    guessed value of 4 or more characters is a project or environment secret. A file with one result whose URL holds
+    the guess and one whose URL holds `[redacted]` at the same place answers `400 duplicate-url` exactly when the guess
+    is masked. The 50-URL cap leaks the same way, since it counts stored, redacted URLs, and a URL equal to a stored one
+    replaces it instead of adding one. The duplicate check must run after redaction and the cap counts stored keys, so
+    the code cannot close this. Accepted residual: each attempt writes `secret.resolve` audit rows, so a run of guesses
+    shows. The later fix is a per-token import rate limit.
 - Migration and rollback: the step adds one table and changes no existing row. Older code refuses a newer database,
   so a rollback restores the backup taken before the step (`docs/architecture.md`, section 9.7). Dropping the table
   loses imported scans, which are primary data.

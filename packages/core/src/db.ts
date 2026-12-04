@@ -892,6 +892,25 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX finding_requirements_requirement ON finding_requirements (requirement_id);
   `,
+  // Accessibility scans (TB-080, ADR 0070): one row per run and stored URL (redacted by the run-output rule), with the
+  // violated-rule counts by impact, the element count and the violations as a JSON list of {id, impact, nodes}; nothing
+  // else of the file. A re-import of a URL replaces its row. The run's or the project's deletion removes them; a suite's
+  // deletion keeps its runs and their scans. No existing row changes.
+  `
+  CREATE TABLE accessibility_scans (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    critical INTEGER NOT NULL,
+    serious INTEGER NOT NULL,
+    moderate INTEGER NOT NULL,
+    minor INTEGER NOT NULL,
+    not_rated INTEGER NOT NULL,
+    elements INTEGER NOT NULL,
+    violations TEXT NOT NULL,
+    imported_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, url)
+  );
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

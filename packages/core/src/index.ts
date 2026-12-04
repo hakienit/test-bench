@@ -23,6 +23,7 @@ export * from "./gate.ts";
 export * from "./metrics.ts";
 export * from "./load.ts";
 export * from "./findings.ts";
+export * from "./accessibility.ts";
 export * from "./releases.ts";
 export * from "./agent-jobs.ts";
 export * from "./dashboard.ts";

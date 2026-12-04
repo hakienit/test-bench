@@ -83,7 +83,8 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", new RegExp(`^${P}/suites$`), "suites.manage"],
   ["PATCH DELETE", new RegExp(`^suites/${ID}$`), "suites.manage"],
   ["POST", new RegExp(`^suites/${ID}/runs$`), "runs.start"],
-  ["POST", new RegExp(`^runs/${RUN}/(cancel|rerun-failed|load)$`), "runs.start"],
+  // TB-080, ADR 0070: accessibility imports and reads sit with the load ones.
+  ["POST", new RegExp(`^runs/${RUN}/(cancel|rerun-failed|load|accessibility)$`), "runs.start"],
   ["PUT", new RegExp(`^${P}/quarantine$`), "quarantine.manage"],
   ["DELETE", new RegExp(`^${P}/quarantine/[^/]+$`), "quarantine.manage"],
   // TB-079a: the lists carry quarantine owners and reasons and tracker URLs; internal members only, before the "view" rules below.
@@ -178,7 +179,7 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   // Everything else a member reads
   ["GET", new RegExp(`^${P}(/[a-z-]+(/[a-z-]+)?)?$`), "view"],
   ["GET", new RegExp(`^(environments|suites|cases|requirements|plans|cycles|defects)/${ID}(/[a-z]+)?$`), "view"],
-  ["GET", new RegExp(`^runs/${RUN}(/(results|events|compare|gate|report|performance|load))?$`), "view"],
+  ["GET", new RegExp(`^runs/${RUN}(/(results|events|compare|gate|report|performance|load|accessibility))?$`), "view"],
 ];
 
 // The table that tells which project a resource belongs to, by the first path segment.

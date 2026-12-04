@@ -104,7 +104,7 @@ const invalid = (field: string) => new InputError(field, "invalid");
  * Nesting deeper than the limit, read on the raw bytes before `JSON.parse` (which has no depth limit). A `"` outside a
  * string opens one; inside, `\` skips the next byte and `"` closes it. UTF-8 continuation bytes are never `"` or `\`.
  */
-function tooDeep(bytes: Uint8Array): boolean {
+export function tooDeep(bytes: Uint8Array): boolean {
   let depth = 0;
   let inString = false;
   for (let i = 0; i < bytes.length; i++) {

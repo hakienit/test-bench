@@ -26,6 +26,7 @@ const RULE: Record<GateCheck["rule"], string> = {
   minPerformanceScore: "Performance score",
   loadThresholds: "Load thresholds",
   noOpenHighFindings: "No open high findings",
+  maxNewSerious: "New serious accessibility violations",
 };
 
 /** Lighthouse budgets (TB-077b): LCP and TBT are in ms, CLS and the score have no unit. */
@@ -40,6 +41,8 @@ export const budgetLines = (rules: GateRules) => [
   }),
   ...(rules.loadThresholds ? ["Load thresholds met"] : []),
   ...(rules.noOpenHighFindings ? [RULE.noOpenHighFindings] : []),
+  // 0 is on: test presence, never truthiness.
+  ...(rules.maxNewSerious !== undefined ? [`${RULE.maxNewSerious} at most ${rules.maxNewSerious}`] : []),
 ];
 
 function limitText({ rule, limit }: GateCheck) {

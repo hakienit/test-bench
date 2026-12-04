@@ -22,10 +22,12 @@ export interface GateRules {
   loadThresholds?: true;
   /** Open high findings (TB-081, ADR 0069): present only when on; the project's register holds no open high or critical finding. */
   noOpenHighFindings?: true;
+  /** New serious accessibility violations (TB-080, ADR 0070): present only when on, 0 included; 0-100,000 over a run's scans. */
+  maxNewSerious?: number;
 }
 
 export interface GateCheck {
-  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore" | "loadThresholds" | "noOpenHighFindings";
+  rule: "completed" | "maxFailed" | "minPassRate" | "maxFlaky" | "requireEnvironment" | "maxLcpMs" | "maxTbtMs" | "maxCls" | "minPerformanceScore" | "loadThresholds" | "noOpenHighFindings" | "maxNewSerious";
   limit: number | boolean | null;
   actual: number | string | null;
   met: boolean;

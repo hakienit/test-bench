@@ -50,6 +50,7 @@ import {
   planReadiness,
   recordDecision,
   revisePlan,
+  runAccessibility,
   runLoad,
   runPerformance,
   saveGateRules,
@@ -81,6 +82,7 @@ import {
 import { createIssue } from "./trackers.ts";
 import { ownerIds, removeOwnerFolders } from "./artifacts.ts";
 import { importLoad } from "./load.ts";
+import { importAccessibilityFile } from "./accessibility.ts";
 
 const ID = "([0-9a-f-]{36})";
 const RUN = "(RUN-[0-9TZ]+-[A-F0-9]{8})";
@@ -344,6 +346,9 @@ export const managementRoutes: Route[] = [
   // Load-test summary (TB-082, ADR 0066): numbers and redacted names only, no person field; written once per finished run.
   ["GET", new RegExp(`^/api/v1/runs/${RUN}/load$`), (c, [id]) => runLoad(c.db, id!)],
   ["POST", new RegExp(`^/api/v1/runs/${RUN}/load$`), (c, [id], r) => importLoad(c, id!, r), 201],
+  // Accessibility scans (TB-080, ADR 0070); `url` names the page of a single result without one.
+  ["GET", new RegExp(`^/api/v1/runs/${RUN}/accessibility$`), (c, [id]) => runAccessibility(c.db, id!)],
+  ["POST", new RegExp(`^/api/v1/runs/${RUN}/accessibility$`), (c, [id], r) => importAccessibilityFile(c, id!, r, query(r).get("url")), 201],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/gate-rules$`), (c, [id]) => gateRules(c.db, id!, { external: c.user?.kind === "external" })],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/gate-rules/history$`), (c, [id]) => gateRuleHistory(c.db, id!, { external: c.user?.kind === "external" })],
   ["PUT", new RegExp(`^/api/v1/projects/${ID}/gate-rules$`), async (c, [id], r) => saveGateRules(c.db, id!, await readJson(r))],

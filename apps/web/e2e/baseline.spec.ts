@@ -51,6 +51,7 @@ const ALLOWED_ADDITIONS: string[] = [
   "Flows", // TB-061b: the Library nav item (internal accounts) to the business flows page
   "Actions for L02", // TB-079a: the History flaky row menu (accounts with defects.write or quarantine.manage)
   "Import load summary", // TB-082: the run page's Load test panel on a finished run (accounts with runs.start)
+  "Import accessibility result", // TB-080a: run page's Accessibility panel on a finished run (accounts with runs.start)
   "Security findings", // TB-081a: the Insights nav item (internal accounts) to the findings register
 ];
 

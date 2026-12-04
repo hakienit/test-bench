@@ -208,6 +208,17 @@ The release gate rule **Load thresholds met** (Integrations → Release gate, of
 has a breached threshold or no thresholds; a run without a summary is not checked. Scenario and threshold names
 are visible to every member, and values of project secrets in them are masked.
 
+Accessibility scans: Test Bench does not scan pages, it imports the result of your scanner. On a finished run page
+choose **Import accessibility result** (needs permission to start runs), or from CI send the JSON result of a page, or
+an array of results, to `POST /api/v1/ingest/accessibility?runId=<run id>` with the project upload token
+(`Authorization: Bearer tbi_...`, `Content-Type: application/octet-stream`; add `&url=<page url>` when a single result
+carries no URL). A file takes up to 10 MiB, 500 violations per result and 50 URLs per run; importing a URL again into
+the same run replaces its scan. Only the page URL, the rule ids and counts per impact are kept, not the file. The
+**Accessibility** panel shows each URL's last 20 scans by impact and how many serious or critical rules are new
+since the previous scan of that URL. The release gate rule **New serious accessibility violations** (Integrations →
+Release gate, off by default) fails a run that adds more than the limit; a run without a scan is not checked, and a
+first scan of a URL counts as no new violation. Values of project secrets inside a URL or rule id are masked.
+
 Scheduled runs (local mode only, while the app or `pnpm start` is running): in **Edit suite** choose **Run every day**
 and a time in the computer's local time. A night the app was not running, or could not start (queue full, suite
 busy, repository not ready), is listed as missed and never run late. A schedule on a production environment needs

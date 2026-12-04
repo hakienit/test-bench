@@ -155,6 +155,7 @@
       "GET /api/v1/projects/:id/environments",
       "GET /api/v1/projects/:id/summary",
       "GET /api/v1/runs/:id",
+      "GET /api/v1/runs/:id/accessibility",
       "GET /api/v1/runs/:id/compare",
       "GET /api/v1/runs/:id/events",
       "GET /api/v1/runs/:id/gate",

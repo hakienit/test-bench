@@ -367,7 +367,7 @@ export function listItemArtifacts(db: Db, cycleId: string, caseId?: string): Art
   const rows = db
     .prepare(
       `SELECT * FROM artifacts WHERE cycle_id = ? AND source IN ('manual', 'auto')${caseId === undefined ? "" : " AND case_id = ?"}
-        ORDER BY case_id, step IS NULL, step, created_at, id`,
+        ORDER BY case_id, step IS NULL, step, created_at, rowid`,
     )
     .all(...(caseId === undefined ? [cycleId] : [cycleId, caseId])) as Row[];
   return rows.map(toArtifact);

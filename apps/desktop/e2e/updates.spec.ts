@@ -1081,7 +1081,12 @@ test("AC43-AC46: Install with nothing active opens the installer file with the s
   const exited = OS_NAME === "linux" ? undefined : exitWithin(session.app, 60_000);
   await install(win).click();
   if (OS_NAME === "linux") {
-    await expectHeading(win, "Finish the install in a terminal");
+    // On a rare CI stall the heading stays `Ready to install`; the failure then says whether the shell asked a box (the stub
+    // answered it) or its main process did not answer at all, which tells a declined question from a stuck stop.
+    await expectHeading(win, "Finish the install in a terminal").catch(async (error: Error) => {
+      const boxes = await Promise.race([dialogs(session.app), new Promise((done) => setTimeout(() => done("the main process does not answer"), 5_000))]);
+      throw new Error(`${error.message}\nshell boxes: ${JSON.stringify(boxes)}; installer opened: ${opener.opened().length}`);
+    });
     expect(opener.opened()).toHaveLength(1);
     const command = `sudo apt install '${installerPath(session)}'`;
     await expect(win.locator("#command")).toHaveText(command);

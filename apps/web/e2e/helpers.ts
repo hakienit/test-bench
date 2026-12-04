@@ -235,6 +235,7 @@ export function routes(f: Fixture): Array<[string, string]> {
     ["Drafts inbox", "ai/drafts"],
     ["Run history", "history"],
     ["Evidence", "evidence"],
+  ["Accessibility", "accessibility"], // TB-080b: the criterion matrix (no target in the sweep project: the empty state)
     ["Reports & exports", "reports"],
     ["Projects", "projects"],
     ["Project", "projects/" + f.project],

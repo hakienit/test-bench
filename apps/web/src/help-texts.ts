@@ -18,6 +18,7 @@ export const HELP_TEXTS = {
   "settings.user.password": "A one-time password for the next sign-in. Share it safely; the person is asked to choose their own right away.",
   "settings.user.admin": "An admin manages users, roles and every project. Give it to very few people. External accounts cannot be admins.",
   "settings.role.name": "A short name that shows when you pick a role for a person, for example Tester.",
+  "accessibility.page": "Pin one accessibility target, then record the team's own result and evidence for each criterion. Each save is kept in the criterion's history; the latest is the current result.",
   "projects.page": "Each project keeps its own test setup. Open a project to see or change its details.",
   "projects.new.name": "A short name your team will recognise. It shows in the project menu at the top of every page.",
   "projects.new.description": "Optional. A line or two about what this project tests. It shows under the project's title.",

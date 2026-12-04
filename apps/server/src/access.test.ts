@@ -3,6 +3,7 @@ import test from "node:test";
 import { needOf } from "./access.ts";
 import { routes } from "./api.ts";
 import { accountRoutes } from "./routes-accounts.ts";
+import { accessibilityRoutes } from "./routes-accessibility.ts";
 import { agentRoutes } from "./routes-agent.ts";
 import { artifactRoutes } from "./routes-artifacts.ts";
 import { browserRoutes } from "./routes-browser.ts";
@@ -207,6 +208,16 @@ const EXPECTED: Record<string, string> = {
   "PATCH findings/:id": "defects.write",
   "POST findings/:id/status": "defects.write",
   "POST findings/:id/accept-risk": "quarantine.manage",
+  // TB-080b (ADR 0071): the matrix, its detail and the evidence file are internal reads (the generic `view` rules would admit external
+  // accounts); the pin follows settings.manage, results and evidence follow manual.execute; the report is `view` (the handler withholds names).
+  "GET projects/:id/accessibility": "view-internal",
+  "GET projects/:id/accessibility/detail": "view-internal",
+  "GET projects/:id/accessibility/evidence/:id": "view-internal",
+  "PUT projects/:id/accessibility/target": "settings.manage",
+  "POST projects/:id/accessibility/results": "manual.execute",
+  "POST projects/:id/accessibility/evidence": "manual.execute",
+  "DELETE projects/:id/accessibility/evidence/:id": "manual.execute",
+  "GET projects/:id/accessibility/report": "view",
 };
 
 // A need that every permission must meet is `{ all: [...] }`; a list stays any-of.
@@ -215,7 +226,7 @@ const shown = (need: unknown): string =>
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {
   const seen: string[] = [];
-  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes, ...reviewRoutes, ...notificationRoutes, ...scheduleRoutes, ...findingRoutes]) {
+  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes, ...reviewRoutes, ...notificationRoutes, ...scheduleRoutes, ...findingRoutes, ...accessibilityRoutes]) {
     const path = sample(pattern);
     const name = method + " " + path.replaceAll("00000000-0000-4000-8000-000000000000", ":id").replace(/RUN-\w+-\w+/, "RUN");
     const need = needOf(method, path);
@@ -376,6 +387,36 @@ test("TB-081a AC40: findings reads are view-internal (never the generic view), t
   // A neighbour keeps its rule: the generic reads still admit external accounts.
   assert.equal(needOf("GET", `projects/${id}/gate-rules`), "view");
   assert.equal(needOf("GET", `projects/${id}/flaky-rates`), "view");
+});
+
+test("TB-080b B4, B10, B15, B25: the matrix rules come before the generic project reads; the report stays `view`; no other method opens a matrix path", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  const base = `projects/${id}/accessibility`;
+  // The generic `GET projects/:id/<word>/<word>` rule would answer `view` and open the matrix to external accounts.
+  assert.equal(needOf("GET", base), "view-internal", "matrix");
+  assert.equal(needOf("GET", `${base}/detail`), "view-internal", "detail");
+  assert.equal(needOf("GET", `${base}/evidence/${id}`), "view-internal", "evidence file");
+  assert.notEqual(needOf("GET", base), needOf("GET", `projects/${id}/gate-rules`), "the matrix is not the generic project read");
+  assert.equal(needOf("GET", `${base}/report`), "view", "the report is the one matrix read an external account has");
+  assert.equal(needOf("PUT", `${base}/target`), "settings.manage");
+  assert.equal(needOf("POST", `${base}/results`), "manual.execute");
+  assert.equal(needOf("POST", `${base}/evidence`), "manual.execute");
+  assert.equal(needOf("DELETE", `${base}/evidence/${id}`), "manual.execute");
+  // The matrix path takes no write; other methods on the sub paths are not opened (they fall to admin-only, so no role holds them).
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, base), "admin", method + " matrix");
+  for (const method of ["POST", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/target`), "admin", method + " target");
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/results`), "admin", method + " results");
+  // (A GET of the target, results or upload path matches the generic project read and has no handler: it answers 404, as for the findings import.)
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/evidence`), "admin", method + " evidence upload path");
+  for (const method of ["POST", "PUT", "PATCH"]) assert.equal(needOf(method, `${base}/evidence/${id}`), "admin", method + " evidence file");
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+    assert.equal(needOf(method, `${base}/report`), "admin", method + " report");
+    assert.equal(needOf(method, `${base}/detail`), "admin", method + " detail");
+  }
+  // No weaker permission opens the writes, and the neighbours keep their rules.
+  assert.notEqual(needOf("PUT", `${base}/target`), "manual.execute", "recording does not pin");
+  assert.equal(needOf("GET", `projects/${id}/gate-rules`), "view");
+  assert.equal(needOf("GET", `projects/${id}/findings`), "view-internal");
 });
 
 test("TB-046: the notification routes have their own rules, open to every account (the handler answers 404 on hosted); other methods and paths fall to admin-only", () => {

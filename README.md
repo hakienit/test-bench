@@ -219,6 +219,16 @@ since the previous scan of that URL. The release gate rule **New serious accessi
 Release gate, off by default) fails a run that adds more than the limit; a run without a scan is not checked, and a
 first scan of a URL counts as no new violation. Values of project secrets inside a URL or rule id are masked.
 
+Accessibility matrix (**Insights → Accessibility**, internal members only): pin the standard your product is measured
+against (WCAG 2.1 AA, WCAG 2.2 AA, or the web clause of EN 301 549 V3.2.1 or V4.1.1; needs permission to manage
+settings), then record for each criterion a result (supports, partially supports, does not support, not applicable;
+a criterion nobody recorded reads not evaluated), a note (required for the two negative results) and screenshots or
+files as evidence (needs permission to execute manual tests). Every save is kept in the criterion's history. Changing
+the target keeps the old results and shows an empty list for the new one. **Reports → Accessibility conformance
+report** exports the current results as HTML, PDF or Word; it states what the team recorded and is not a legal
+statement, and an external account gets it without the names of the people and files. Criterion numbers, levels and
+short titles come from the standards' own published lists.
+
 Scheduled runs (local mode only, while the app or `pnpm start` is running): in **Edit suite** choose **Run every day**
 and a time in the computer's local time. A night the app was not running, or could not start (queue full, suite
 busy, repository not ready), is listed as missed and never run late. A schedule on a production environment needs

@@ -9,15 +9,20 @@ import { basename, dirname, join, posix, resolve } from "node:path";
 import { Readable } from "node:stream";
 import {
   acceptBaselines,
+  addA11yEvidence,
   addArtifact,
+  type A11yEvidence,
   type Artifact,
   audit,
+  checkA11yEvidence,
   checkBaselinePath,
   cleanName,
   caseAtRunStart,
   cycleItems,
   type Db,
+  deleteA11yEvidence,
   deleteArtifactRow,
+  getA11yEvidence,
   getArtifact,
   getCycle,
   getEnvironment,
@@ -33,6 +38,7 @@ import {
   runCode,
   setRunEvidence,
   sniffType,
+  type StoredA11yEvidence,
   textArtifact,
   transaction,
 } from "@test-bench/core";
@@ -687,12 +693,88 @@ export async function storeUpload(c: Store & { user?: { username: string } }, cy
   }
 }
 
+/** A project's criterion evidence folder (TB-080b, ADR 0071), relative to the data directory; from the validated project id only. */
+const a11yFolder = (projectId: string) => {
+  if (!UUID.test(projectId)) throw new HttpError(404, "not-found");
+  return `evidence/a11y/${projectId}`;
+};
+
+/**
+ * A criterion evidence file (TB-080b, ADR 0071), with the rules of a manual `file` on a cycle item (TB-059): the checks
+ * that need no body first (the contract's order), then the body (10 MiB), the cleaned name and the sniffed type. The file
+ * is written under the evidence id first; core checks the pinned target and the cap of 20 again with the insert and its
+ * audit entry in one transaction, and a refusal there removes the file.
+ */
+export async function storeA11yEvidence(c: Store & { user?: { username: string } }, projectId: string, request: IncomingMessage): Promise<A11yEvidence> {
+  const q = new URL(request.url ?? "", "http://local").searchParams;
+  const { target, criterion } = checkA11yEvidence(c.db, projectId, q.get("target"), q.get("criterion"));
+  const folder = a11yFolder(projectId);
+  const name = cleanName(q.get("name") ?? "");
+  const body = await readBuffer(request, LIMITS.manualFile);
+  if (!body.length) throw new InputError("file", "empty-file");
+  const type = sniffType(body, name);
+  if (!type || !EXTENSIONS[type]) throw new HttpError(415, "unsupported-type");
+
+  const id = randomUUID();
+  const path = `${folder}/${id}.${EXTENSIONS[type]}`;
+  const file = join(c.dataDir, path);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, body, { flag: "wx" });
+  try {
+    return addA11yEvidence(c.db, {
+      id,
+      projectId,
+      target,
+      criterion,
+      name,
+      type,
+      size: body.length,
+      sha256: createHash("sha256").update(body).digest("hex"),
+      path,
+      createdBy: c.user?.username ?? null,
+    });
+  } catch (failure) {
+    await unlink(file).catch(() => undefined);
+    const status = failure instanceof InputError ? QUOTA_CODES.get(failure.code) : undefined;
+    throw status ? new HttpError(status, (failure as InputError).code) : failure;
+  }
+}
+
+/** Opens a criterion evidence file if it is a regular file in its project's folder, at most 10 MiB; null otherwise. */
+async function openA11yFile(c: Store, row: StoredA11yEvidence): Promise<{ handle: FileHandle; size: number; file: string } | null> {
+  const folder = a11yFolder(row.projectId);
+  if (!row.path.startsWith(folder + "/")) return null;
+  const file = join(c.dataDir, row.path);
+  const opened = await openContained(file, join(c.dataDir, folder), LIMITS.manualFile);
+  return opened && { ...opened, file };
+}
+
+/** The criterion evidence file of the path's project: 404 for a row of another project or a file the contained open refuses. */
+export async function openA11yEvidence(c: Store, projectId: string, id: string): Promise<{ row: StoredA11yEvidence; handle: FileHandle; size: number }> {
+  const row = getA11yEvidence(c.db, projectId, id);
+  const opened = await openA11yFile(c, row);
+  if (!opened) throw new HttpError(404, "not-found");
+  return { row, handle: opened.handle, size: opened.size };
+}
+
+/** Deletes a criterion evidence file of the path's project: the row and its audit entry in one transaction, then the file (contained check first). */
+export async function removeA11yEvidence(c: Store, projectId: string, id: string): Promise<void> {
+  const row = deleteA11yEvidence(c.db, projectId, id);
+  const opened = await openA11yFile(c, row);
+  if (!opened) return;
+  await opened.handle.close();
+  await unlink(opened.file).catch(() => undefined);
+}
+
 /**
  * The runs and cycles whose folders go with a project, a plan or a cycle; read before the rows are deleted. A run whose
  * container was never confirmed gone is `keptRunIds`: its own folder under `artifacts/` may still be written by the run,
  * so it is neither unlocked nor removed here (an operator's sweep, slice d); Test Bench's own `evidence/runs/` folder goes.
  */
-export function ownerIds(db: Db, scope: { projectId: string } | { planId: string } | { cycleId: string }): { runIds: string[]; keptRunIds: string[]; cycleIds: string[] } {
+export function ownerIds(
+  db: Db,
+  scope: { projectId: string } | { planId: string } | { cycleId: string },
+): { runIds: string[]; keptRunIds: string[]; cycleIds: string[]; projectIds?: string[] } {
   const ids = (sql: string, value: string) => (db.prepare(sql).all(value) as Array<{ id: string }>).map((row) => row.id);
   if ("cycleId" in scope) return { runIds: [], keptRunIds: [], cycleIds: [scope.cycleId] };
   if ("planId" in scope) return { runIds: [], keptRunIds: [], cycleIds: ids("SELECT id FROM cycles WHERE plan_id = ?", scope.planId) };
@@ -700,6 +782,8 @@ export function ownerIds(db: Db, scope: { projectId: string } | { planId: string
     runIds: ids("SELECT id FROM runs WHERE project_id = ?", scope.projectId),
     keptRunIds: ids("SELECT id FROM runs WHERE project_id = ? AND json_extract(evidence, '$.kept') = 1", scope.projectId),
     cycleIds: ids("SELECT id FROM cycles WHERE project_id = ?", scope.projectId),
+    // The project's criterion evidence (TB-080b) under evidence/a11y/.
+    projectIds: [scope.projectId],
   };
 }
 
@@ -712,15 +796,19 @@ async function unlock(root: string): Promise<void> {
 }
 
 /**
- * Removes the folders of deleted runs and cycles. Folder names come from validated ids, never from stored paths; `rm`
+ * Removes the folders of deleted runs, cycles and projects (criterion evidence). Folder names come from validated ids, never from stored paths; `rm`
  * removes links without following them. A failure is logged by id only and leaves the files for slice d's sweep.
  */
-export async function removeOwnerFolders(c: { dataDir: string; runs: { confined: boolean } }, owners: { runIds: string[]; keptRunIds?: string[]; cycleIds: string[] }): Promise<void> {
+export async function removeOwnerFolders(
+  c: { dataDir: string; runs: { confined: boolean } },
+  owners: { runIds: string[]; keptRunIds?: string[]; cycleIds: string[]; projectIds?: string[] },
+): Promise<void> {
   const kept = new Set(owners.keptRunIds);
   for (const id of kept) process.stderr.write(`artifacts: left-in-place ${id}\n`);
   const folders = [
     ...owners.runIds.filter((id) => RUN_ID.test(id)).flatMap((id) => [...(kept.has(id) ? [] : [artifactsDir(c.dataDir, id)]), join(c.dataDir, "evidence", "runs", id)]),
     ...owners.cycleIds.filter((id) => UUID.test(id)).map((id) => join(c.dataDir, "evidence", "cycles", id)),
+    ...(owners.projectIds ?? []).filter((id) => UUID.test(id)).map((id) => join(c.dataDir, "evidence", "a11y", id)),
   ];
   for (const folder of folders) {
     try {

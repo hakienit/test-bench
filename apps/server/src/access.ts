@@ -176,6 +176,14 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", new RegExp(`^findings/${ID}/status$`), "defects.write"],
   ["POST", new RegExp(`^findings/${ID}/accept-risk$`), "quarantine.manage"],
 
+  // Accessibility matrix (TB-080b, ADR 0071): the matrix, a criterion's detail and its evidence files are internal, before
+  // the "view" rules below; the conformance report goes to every member, external accounts without names.
+  ["GET", new RegExp(`^${P}/accessibility(/(detail|evidence/${ID}))?$`), "view-internal"],
+  ["PUT", new RegExp(`^${P}/accessibility/target$`), "settings.manage"],
+  ["POST", new RegExp(`^${P}/accessibility/(results|evidence)$`), "manual.execute"],
+  ["DELETE", new RegExp(`^${P}/accessibility/evidence/${ID}$`), "manual.execute"],
+  ["GET", new RegExp(`^${P}/accessibility/report$`), "view"],
+
   // Everything else a member reads
   ["GET", new RegExp(`^${P}(/[a-z-]+(/[a-z-]+)?)?$`), "view"],
   ["GET", new RegExp(`^(environments|suites|cases|requirements|plans|cycles|defects)/${ID}(/[a-z]+)?$`), "view"],

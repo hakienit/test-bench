@@ -1,15 +1,17 @@
 // Word version of the formal layout: same sections and tables, charts as data tables, A4, page X of Y.
 import { facts } from "./facts.ts";
-import { type Block, type FormalCell, formalDocument } from "./formal.ts";
+import { type Block, type FormalCell, type FormalDocument, formalDocument } from "./formal.ts";
 import { statusWord } from "./html.ts";
 import type { ReportData, ReportKind } from "./model.ts";
 
 const cellText = (value: FormalCell) =>
   typeof value === "object" ? ("status" in value ? (value.word ?? statusWord(value.status)) : `${[...value.strip].filter((c) => c === "P").length} of ${value.strip.length} passed`) : String(value);
 
-export async function renderDocx(kind: ReportKind, data: ReportData): Promise<Buffer> {
+export const renderDocx = (kind: ReportKind, data: ReportData): Promise<Buffer> => formalDocx(formalDocument(kind, data, facts(data)));
+
+/** The Word file of any formal document; reports and the conformance report share it. */
+export async function formalDocx(doc: FormalDocument): Promise<Buffer> {
   const d = await import("docx");
-  const doc = formalDocument(kind, data, facts(data));
   const border = { style: d.BorderStyle.SINGLE, size: 4, color: "DCE5ED" };
   const borders = { top: border, bottom: border, left: border, right: border };
   let tables = 0;

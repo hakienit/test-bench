@@ -911,6 +911,41 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (run_id, url)
   );
   `,
+  // Accessibility matrix (TB-080b, ADR 0071): the project's pinned catalogue target (null or an unknown id reads as no
+  // target), one append-only result row per save (the newest per criterion and target is the current one) and one row
+  // per criterion evidence file under evidence/a11y/<project id>/. The project's deletion removes them. No existing row
+  // changes; every project starts with no target.
+  `
+  ALTER TABLE projects ADD COLUMN a11y_target TEXT;
+  CREATE TABLE a11y_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    target TEXT NOT NULL,
+    criterion TEXT NOT NULL,
+    value TEXT NOT NULL,
+    note TEXT NOT NULL,
+    at TEXT NOT NULL,
+    actor_kind TEXT NOT NULL,
+    actor_id TEXT,
+    actor_name TEXT NOT NULL
+  );
+  CREATE INDEX a11y_results_criterion ON a11y_results (project_id, target, criterion, id);
+  CREATE TRIGGER a11y_results_no_update BEFORE UPDATE ON a11y_results BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  CREATE TABLE a11y_evidence (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    target TEXT NOT NULL,
+    criterion TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    path TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    created_by TEXT
+  );
+  CREATE INDEX a11y_evidence_criterion ON a11y_evidence (project_id, target, criterion);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

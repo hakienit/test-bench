@@ -24,6 +24,8 @@ export * from "./metrics.ts";
 export * from "./load.ts";
 export * from "./findings.ts";
 export * from "./accessibility.ts";
+export * from "./a11y-catalogue.ts";
+export * from "./a11y-matrix.ts";
 export * from "./releases.ts";
 export * from "./agent-jobs.ts";
 export * from "./dashboard.ts";

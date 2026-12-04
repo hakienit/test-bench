@@ -53,6 +53,10 @@ const ALLOWED_ADDITIONS: string[] = [
   "Import load summary", // TB-082: the run page's Load test panel on a finished run (accounts with runs.start)
   "Import accessibility result", // TB-080a: run page's Accessibility panel on a finished run (accounts with runs.start)
   "Security findings", // TB-081a: the Insights nav item (internal accounts) to the findings register
+  "Accessibility", // TB-080b: the Insights nav item (internal accounts) to the criterion matrix
+  "HTML", // TB-080b: the Reports page's Accessibility conformance report panel, three buttons for every account (external included)
+  "PDF",
+  "DOCX",
 ];
 
 /** Criterion 44: each "Export…" button now names its report; the old name stands in the baseline. */

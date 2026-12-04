@@ -1,5 +1,6 @@
 import { createContext, type ComponentType } from "react";
 import {
+  Accessibility,
   Bot,
   CircleDashed,
   CircleX,
@@ -110,6 +111,7 @@ export function navGroups(summary: Summary | undefined, run?: OpenRun): NavGroup
         { label: "Run history", to: href("history"), icon: History, current: (l) => at("history")(l) || (Boolean(run?.final) && at("runs")(l) && Boolean(l.path[1])) },
         { label: "Evidence", to: href("evidence"), icon: Images, internal: true, current: at("evidence") },
         { label: "Security findings", to: href("findings"), icon: ShieldAlert, internal: true, current: at("findings") },
+        { label: "Accessibility", to: href("accessibility"), icon: Accessibility, internal: true, current: at("accessibility") },
         { label: "Reports & exports", to: href("reports"), icon: FileBarChart, current: at("reports") },
       ],
     },
@@ -166,6 +168,8 @@ export function crumbs(location: Location, run?: OpenRun): string[] {
       return ["Insights", "Evidence"];
     case "findings":
       return ["Insights", "Security findings"];
+    case "accessibility":
+      return ["Insights", "Accessibility"];
     case "projects":
       return id ? ["System", "Projects", "Project"] : ["System", "Projects"];
     case "settings":

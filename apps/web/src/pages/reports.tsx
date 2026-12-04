@@ -12,6 +12,7 @@ import { useMe } from "../me-context";
 import { useProject } from "../project-context";
 import { href } from "../router";
 import { ago, runTag } from "../run-ui";
+import { ReportExport } from "./accessibility";
 
 function download(url: string) {
   Object.assign(document.createElement("a"), { href: url, download: "" }).click();
@@ -163,6 +164,10 @@ export function ReportsPage() {
             )}
           </Panel>
         )}
+        <Panel title="Accessibility conformance report" aside="HTML · PDF · DOCX">
+          <p className="-mt-1 text-xs text-fg-muted">The results the team recorded against the project's accessibility target, one row per criterion. Names are left out for external accounts.</p>
+          <ReportExport projectId={projectId} />
+        </Panel>
         <Panel title="Empty import templates" aside="XLSX · CSV · JSON">
           <p className="-mt-1 text-xs text-fg-muted">Start an import from one of these.</p>
           <div className="flex flex-wrap gap-1.5">

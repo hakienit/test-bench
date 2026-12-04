@@ -3,8 +3,11 @@
 // or in the hosted `pdf` container (ADR 0002).
 import { join } from "node:path";
 import { exportCases, runReport } from "@test-bench/cases";
-import { allResults, canonicalCases, getCycle, getProject, getRun, InputError, listCases, text } from "@test-bench/core";
+import { a11yReportData, allResults, audit, canonicalCases, getCycle, getProject, getRun, InputError, listCases, text } from "@test-bench/core";
 import {
+  type ConformanceData,
+  conformanceDocx,
+  conformanceHtml,
   DEFAULT_STYLE,
   htmlToPdf,
   PDF_ROW_LIMIT,
@@ -100,6 +103,36 @@ async function exportReport(c: ApiContext, target: Target, params: URLSearchPara
 
 const stamp = () => new Date().toISOString().slice(0, 10);
 
+/**
+ * The accessibility conformance report (TB-080b, ADR 0071), built on request and never stored. The format is checked
+ * first (`format-invalid`, not the `invalid` of the other reports); an external account gets it without the recorder
+ * and evidence names, blanked here before rendering. The audit entry is written once the file is built.
+ */
+async function conformanceReport(c: ApiContext, projectId: string, params: URLSearchParams): Promise<Download> {
+  const format = params.get("format");
+  if (format !== "html" && format !== "pdf" && format !== "docx") throw new InputError("format", "format-invalid");
+  const report = a11yReportData(c.db, projectId);
+  // Every account that is not internal; local mode (no user) keeps the names.
+  const external = Boolean(c.user) && c.user!.kind !== "internal";
+  const data: ConformanceData = {
+    ...report,
+    generatedAt: new Date().toISOString(),
+    rows: external ? report.rows.map((row) => ({ ...row, by: null, evidence: [] })) : report.rows,
+  };
+  let buffer: Buffer;
+  if (format === "html") buffer = Buffer.from(conformanceHtml(data), "utf8");
+  else if (format === "docx") buffer = await conformanceDocx(data);
+  else
+    try {
+      buffer = await htmlToPdf(conformanceHtml(data, { print: true }), join(c.dataDir, "tmp"), process.env, { socket: c.pdfSocket });
+    } catch (error) {
+      if (error instanceof ReportError) throw new HttpError(503, error.message);
+      throw error;
+    }
+  audit(c.db, "a11y.report", projectId, { projectId, target: data.target.id, format });
+  return new Download(buffer, TYPES[format], `${data.project}-accessibility-${data.target.id}-${stamp()}.${format}`);
+}
+
 export const reportRoutes: Route[] = [
   [
     "GET",
@@ -128,4 +161,5 @@ export const reportRoutes: Route[] = [
     async (c, [id, kind], r) =>
       exportReport(c, { kind: kind as ReportKind, projectId: id!, name: `${getProject(c.db, id!).name}-${kind === "gate" ? "release-gate" : "test-summary"}-${stamp()}` }, query(r)),
   ],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/accessibility/report$`), (c, [id], r) => conformanceReport(c, id!, query(r))],
 ];

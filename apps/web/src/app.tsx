@@ -12,6 +12,7 @@ import { CasesPage } from "./pages/cases";
 import { CoveragePage } from "./pages/coverage";
 import { DocumentsPage } from "./pages/documents";
 import { EvidencePage } from "./pages/evidence";
+import { AccessibilityPage } from "./pages/accessibility";
 import { FindingsPage } from "./pages/findings";
 import { FlowsPage } from "./pages/flows";
 import { HelpPage } from "./pages/help";
@@ -70,6 +71,8 @@ function PageContent({ location }: { location: Location }) {
       return <EvidencePage location={location} />;
     case "findings":
       return <FindingsPage location={location} />;
+    case "accessibility":
+      return <AccessibilityPage location={location} />;
     case "projects":
       // The tab is part of the key so a link that changes only `?tab=` opens that tab on an already open project.
       return id ? <ProjectPage key={location.query.get("tab") ?? ""} projectId={id} /> : <ProjectsPage />;

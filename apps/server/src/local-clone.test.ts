@@ -2362,6 +2362,11 @@ ac("TB-044 B1: the status the shell reads counts a running clone and a running o
   try {
     await r.start();
     await until("the merge to be held", () => exists(join(logs, "held-merge")));
+    // The start also updates the first repository, side by side with the merge, and the status counts the work of every
+    // repository. That update has no hold, but a loaded runner can still be in its git calls when the merge is held (CI read
+    // [2, true] here). The row leaves `updating` in the same step that ends the queue entry, and it entered it when the
+    // start queued the update, so this waits for exactly that one.
+    await until("the update of the other repository at start to end", () => r.sqlite((db) => (db.prepare("SELECT state FROM repository_clones WHERE repository_id = ?").get(slow.id) as { state: string }).state !== "updating"));
     const merging = await r.status();
     assert.deepEqual([merging.localGit, merging.merging], [1, true], "a merge runs");
     const child = r.child!;

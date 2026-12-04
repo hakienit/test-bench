@@ -16,9 +16,9 @@ import {
   dashboard,
   dialogs,
   ELECTRON,
+  endSession,
   exitWithin,
   freePort,
-  killTree,
   logFiles,
   newScratch,
   query,
@@ -27,6 +27,7 @@ import {
   seedActiveRun,
   serverProcesses,
   stubDialogs,
+  whenClosed,
   type Options,
   type Session,
 } from "./fixtures/launch";
@@ -57,13 +58,12 @@ test.beforeEach(async () => {
   restarts = 0;
 });
 test.afterEach(async () => {
-  for (const session of sessions.splice(0)) {
-    killTree(session.pid);
-    for (const server of await serverProcesses(session.dataDir).catch(() => [])) killTree(server.pid);
-  }
+  const stuck: Error[] = [];
+  for (const session of sessions.splice(0)) await endSession(session).catch((error: Error) => stuck.push(error));
   await host.close();
   await other.close();
   await cleanup(scratch);
+  if (stuck[0]) throw stuck[0];
 });
 
 const tick = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -89,6 +89,7 @@ async function start(options: StartOptions = {}): Promise<Session> {
     userData: options.userData ?? join(scratch, "user-data"),
     scratch,
     output,
+    closed: whenClosed(app),
   };
   sessions.push(session);
   await stubDialogs(app, "decline");

@@ -18,7 +18,7 @@ import {
   TextField,
 } from "@test-bench/ui";
 import { ApiError, errorMessage, MESSAGES, runsApi } from "../api";
-import { agentApi, CODE_JOBS_OFF, type JobStatus, type Scenario, SCENARIOS } from "../api-agent";
+import { agentApi, CODE_JOBS_OFF, type JobStatus, type Scenario, SCENARIOS, textProviderReady, writeProviderReady } from "../api-agent";
 import { testApi } from "../api-testing";
 import { ConfirmDialog, list, LoadState, NoProject } from "../components";
 import { helpText } from "../help-texts";
@@ -171,14 +171,12 @@ function FeedIdea({ projectId }: { projectId: string }) {
   const failedRuns = useResource(() => runsApi.runs({ projectId, status: "failed", limit: 30 }), projectId + "-failed");
   const runItems = (failedRuns.data?.items ?? []).map((run) => ({ id: run.id, label: `${run.label} · ${run.failed} failed · ${ago(run.createdAt)}` }));
   const suiteItems = (suites.data ?? []).filter((suite) => suite.repositoryId && suite.kind !== "lighthouse").map((suite) => ({ id: suite.id, label: suite.name }));
-  const writeReady = Boolean(
-    settings.data?.codeJobs && providers.data?.some((p) => p.capability === "write" && p.verified && (p.isolation === "os" || settings.data?.allowToolIsolation)),
-  );
+  const writeReady = Boolean(settings.data?.codeJobs && providers.data && writeProviderReady(providers.data, settings.data.allowToolIsolation));
   const codeOff = Boolean(settings.data && !settings.data.codeJobs);
   const { hosted, user } = useMe();
   const canChangeAi = !hosted || Boolean(user?.admin);
   const [confirmCode, setConfirmCode] = useState(false);
-  const textReady = Boolean(providers.data?.some((p) => p.capability === "text" && p.verified));
+  const textReady = Boolean(providers.data && textProviderReady(providers.data));
   const [results, setResults] = useState<Record<string, VerifyResult>>({});
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -346,7 +344,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
                 <TextField name="baseBranch" label="Base branch" description="Empty: the repository's default branch." />
               </div>
             )}
-            {scenario === "fix-tests" && <Select name="runId" label="Run with the failures" items={runItems} />}
+            {scenario === "fix-tests" && <Select name="runId" label="Run with the failures" items={runItems} isInvalid={!!errors.runId} errorMessage={errors.runId} />}
             {scenario === "automate-cases" && (
               <fieldset className="flex max-h-56 flex-col gap-2 overflow-auto rounded-lg border border-border-strong p-3">
                 <legend className="px-1 text-xs font-semibold">Cases to automate ({chosen.length} chosen)</legend>

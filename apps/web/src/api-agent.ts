@@ -29,6 +29,16 @@ export interface Provider {
   detail: string;
 }
 
+/** Same rule as the server's `chooseProvider`: a code job can start only with an available, verified write provider. */
+export function writeProviderReady(providers: Provider[], allowToolIsolation: boolean): boolean {
+  return providers.some((p) => p.capability === "write" && p.available && p.verified && (p.isolation === "os" || allowToolIsolation));
+}
+
+/** Same rule as the server's `chooseProvider` for text jobs: an available, verified text provider. */
+export function textProviderReady(providers: Provider[]): boolean {
+  return providers.some((p) => p.capability === "text" && p.available && p.verified);
+}
+
 export interface ProposedCase {
   key: string;
   title: string;

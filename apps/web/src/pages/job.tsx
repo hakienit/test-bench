@@ -9,6 +9,7 @@ import { href, navigate } from "../router";
 import { runTag, StatusBadge, usePolling } from "../run-ui";
 import { CaseActions, CaseMarks, DefectDialog, type DefectSource, QuarantineDialog, useCaseMarks } from "./case-actions";
 import { CaseChecklist } from "./case-checklist";
+import { FixTestControl, FixTestDialog, FixTestReason, useFixTests } from "./fix-test";
 import { ProposalQueue, RulesReport } from "./proposal-queue";
 import { JOB_STATUS } from "./workbench";
 
@@ -97,7 +98,7 @@ function stages(job: Job, verify: Run | null | undefined, reviewed: boolean): St
 export function JobPage({ jobId }: { jobId: string }) {
   const job = useResource(() => agentApi.job(jobId), jobId);
   usePolling(job.data?.status === "running", job.reload, 1500);
-  const jobs = useResource(() => (job.data ? agentApi.jobs(job.data.projectId) : Promise.resolve([])), "jobs:" + job.data?.projectId);
+  const jobs = useResource(() => (job.data ? agentApi.jobs(job.data.projectId) : Promise.resolve(undefined)), "jobs:" + job.data?.projectId);
   const verify = useResource(() => (job.data?.verifyRunId ? runsApi.run(job.data.verifyRunId) : Promise.resolve(null)), job.data?.verifyRunId ?? "none");
   usePolling(verify.data?.status === "queued" || verify.data?.status === "running", verify.reload, 1500);
   // Per hunk: approve or reject; "*all" is set while every hunk is approved (the review gate).
@@ -223,7 +224,7 @@ export function JobPage({ jobId }: { jobId: string }) {
         <WriteJob job={data} verify={verify.data ?? null} reviewed={reviewed} setReviewed={setReviewed} act={act} />
       ) : data.scenario === "triage-failures" ? (
         <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3 xl:grid-cols-[minmax(0,1fr)_280px]">
-          <Triage job={data} act={act} />
+          <Triage job={data} jobs={jobs.data} act={act} />
           <AgentLog job={data} />
         </div>
       ) : data.scenario === "cases-from-documents" ? (
@@ -265,7 +266,7 @@ const RUN_ID = /^RUN-[0-9TZ]+-[A-F0-9]{8}$/;
  * equals a failed result of the job's run, and the dialogs take that result; the AI call and rationale go only into
  * the defect description's default.
  */
-function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) => void }) {
+function Triage({ job, jobs, act }: { job: Job; jobs: Job[] | undefined; act: (work: () => Promise<unknown>) => void }) {
   const items = job.output?.items ?? [];
   // Stored as sent by the member who started the job, so it reaches a path or link only in the shape of a run ID.
   const runId = typeof job.input.runId === "string" && RUN_ID.test(job.input.runId) ? job.input.runId : null;
@@ -276,6 +277,8 @@ function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) =>
   const marks = useCaseMarks(job.projectId, runId ?? "", byCase.size > 0);
   const [defect, setDefect] = useState<DefectSource | null>(null);
   const [quarantine, setQuarantine] = useState<{ caseId: string; flaky: boolean } | null>(null);
+  const fix = useFixTests(job.projectId, jobs);
+  const [fixing, setFixing] = useState<string | null>(null);
   const total = failed.data?.total ?? 0;
   return (
     <Panel
@@ -297,6 +300,7 @@ function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) =>
           {errorMessage(failed.error)}
         </p>
       ) : null}
+      {byCase.size > 0 && items.some((item) => byCase.has(item.caseId)) && <FixTestReason fix={fix} />}
       <ScrollArea label="Triage">
         <table aria-label="Triage" className="w-full text-xs">
           <thead>
@@ -332,14 +336,17 @@ function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) =>
                   <td className="border-b border-border px-2.5 py-2 text-fg-muted">{item.nextStep}</td>
                   <td className="border-b border-border px-2.5 py-1 text-right">
                     {result && (
-                      <CaseActions
-                        projectId={job.projectId}
-                        caseId={result.caseId}
-                        onDefect={() =>
-                          setDefect({ kind: "triage", target: { caseId: result.caseId, title: result.title, message: result.message }, ai: { category: String(item.category), rationale: String(item.rationale) } })
-                        }
-                        onQuarantine={() => setQuarantine({ caseId: result.caseId, flaky: false })}
-                      />
+                      <div className="flex items-center justify-end gap-1">
+                        {runId && <FixTestControl fix={fix} runId={runId} caseId={result.caseId} onStart={() => setFixing(result.caseId)} />}
+                        <CaseActions
+                          projectId={job.projectId}
+                          caseId={result.caseId}
+                          onDefect={() =>
+                            setDefect({ kind: "triage", target: { caseId: result.caseId, title: result.title, message: result.message }, ai: { category: String(item.category), rationale: String(item.rationale) } })
+                          }
+                          onQuarantine={() => setQuarantine({ caseId: result.caseId, flaky: false })}
+                        />
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -349,6 +356,7 @@ function Triage({ job, act }: { job: Job; act: (work: () => Promise<unknown>) =>
         </table>
       </ScrollArea>
       <DefectDialog projectId={job.projectId} runId={runId} source={defect} linked={defect ? marks.defectsOf(defect.target.caseId) : []} onClose={() => setDefect(null)} onSaved={marks.reload} />
+      {runId && <FixTestDialog projectId={job.projectId} runId={runId} caseId={fixing} onClose={() => setFixing(null)} />}
       <QuarantineDialog projectId={job.projectId} target={quarantine} onClose={() => setQuarantine(null)} onSaved={marks.reload} />
       {job.status === "review" && (
         <div className="px-3.5 py-2.5">

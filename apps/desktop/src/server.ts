@@ -2,6 +2,10 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { isAbsolute, join } from "node:path";
 import { browserCommand, type BrowserCommand } from "./browser.ts";
+import { SHUTDOWN_LINE } from "./logic.ts";
+
+// TB-084: the desktop's own stderr may be a closed pipe (a terminal that went away); unhandled, Electron shows an error dialog.
+process.stderr.on("error", () => undefined);
 
 export interface Ready {
   /** `http://127.0.0.1:<port>`, no path. */
@@ -61,6 +65,10 @@ export class Server {
   private isReady = false;
   private ended = false;
   private stderr = "";
+  /** The server's stderr after its last newline, not yet forwarded (TB-084). */
+  private pending = "";
+  /** A stop killed the tree; read by every stop's `[stop]` line, also one that overlapped it (TB-084). */
+  private killed = false;
   private readonly gone: Promise<void>;
   /** The newest `notifications` message: the one sent right after `ready` can arrive before anyone subscribes. */
   private notices: unknown;
@@ -73,7 +81,16 @@ export class Server {
       stdio: [options.passphrase === undefined ? "ignore" : "pipe", "ignore", "pipe", "ipc"],
       windowsHide: true,
     });
-    this.child.stderr?.on("data", (chunk) => (this.stderr = (this.stderr + chunk).slice(-8000)));
+    this.child.stderr?.on("data", (chunk) => {
+      this.stderr = (this.stderr + chunk).slice(-8000);
+      // TB-084: only whole lines that are shutdown stages reach the desktop's stderr; the partial last line waits, capped.
+      const lines = (this.pending + chunk).split("\n");
+      this.pending = lines.pop()!.slice(-100);
+      for (const piece of lines) {
+        const line = piece.replace(/\r$/, "");
+        if (SHUTDOWN_LINE.test(line)) process.stderr.write(line + "\n");
+      }
+    });
     this.child.stdin?.on("error", () => undefined);
     this.child.stdin?.end(options.passphrase === undefined ? undefined : options.passphrase + "\n");
     this.gone = new Promise((done) => this.child.once("exit", () => ((this.ended = true), done())));
@@ -193,11 +210,17 @@ export class Server {
     const began = Date.now();
     // Before it is ready there is no work to cancel and nothing listens for the message.
     if (this.isReady && this.child.connected) this.child.send({ type: "shutdown" }, () => undefined);
-    else killTree(this.child);
+    else {
+      killTree(this.child);
+      this.killed = true;
+    }
     if (!(await this.endsWithin(graceMs)) && (await this.status())?.merging) await this.endsWithin(mergeMs - (Date.now() - began));
     if (!this.ended) {
       killTree(this.child);
+      this.killed = true;
       await this.gone;
     }
+    // TB-084: how long the stop took and whether it had to kill; the desktop-e2e job log shows it.
+    process.stderr.write(`[stop] ${this.killed ? "killed" : "ended"} ${Date.now() - began} ms\n`);
   }
 }

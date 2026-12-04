@@ -64,6 +64,15 @@ test.afterEach(async () => {
 /** The dashboard's port. */
 const portOf = (url: string) => Number(new URL(url).port);
 
+/**
+ * TB-084: the `[shutdown]` and `[stop]` lines of an app session. `[stop]` is the last thing written before `app.quit()`, so its
+ * chunk can arrive after the process exited: wait for it, or a loop over these lines would pass on none.
+ */
+async function stopLines(output: { text: string }): Promise<string[]> {
+  await expect.poll(() => /^\[stop\] (ended|killed) \d+ ms\r?$/m.test(output.text), { message: "the [stop] line in the app's output", timeout: 30_000 }).toBe(true);
+  return output.text.split(/\r?\n/).filter((line) => /^\[(shutdown|stop)\] /.test(line));
+}
+
 /** The error screen of the launcher: plain cause, no stack, a Quit button that ends the app. */
 /** `others`: servers of other programs on this data directory that stay (the app left none of its own). */
 async function expectErrorScreen(session: Session, cause: RegExp, others = 0, advice: RegExp = /Try again\. If this keeps happening|Check that the data folder|Close the programs/) {
@@ -141,6 +150,11 @@ test("AC4: no log file or process output holds the token or the sign-in link", a
   const done = exitWithin(app);
   await requestQuit(app);
   await done;
+  // TB-084 AC7: the server's first stage line is forwarded and the stop's own line is written; `killed` is allowed, it is the
+  // 45 s fallback this ticket makes visible. `closed` and `exit` can still be in the pipe when the app quits, so they are not required.
+  const lines = await stopLines(output);
+  expect(lines.filter((line) => /^\[stop\] (ended|killed) \d+ ms$/.test(line)), "one [stop] line").toHaveLength(1);
+  expect(lines).toContain("[shutdown] begin 0 ms");
   const texts = [output.text];
   for (const file of await logFiles(userData, dataDir)) texts.push(await readFile(file, "latin1"));
   for (const text of texts) {
@@ -507,6 +521,7 @@ test("AC19: the passphrase is in no command line, environment or file", async ()
   const { app, dataDir, userData, output } = await launch(scratch, { passphrase: true });
   await enterPassphrase(await launcher(app), unique);
   await dashboard(app);
+  const token = await sessionToken(app);
   const servers = await serverProcesses(dataDir);
   expect(servers.length).toBeGreaterThan(0);
   for (const server of servers) {
@@ -522,6 +537,13 @@ test("AC19: the passphrase is in no command line, environment or file", async ()
   const done = exitWithin(app);
   await requestQuit(app);
   await done;
+  // TB-084 AC9: the shutdown and stop lines hold stage names and milliseconds only, never the folder, the passphrase or the token.
+  const lines = await stopLines(output);
+  expect(lines.some((line) => line.startsWith("[stop] ")), "a [stop] line").toBe(true);
+  for (const line of lines) {
+    expect(line).toMatch(/^\[(shutdown|stop)\] [a-z]+( [a-z]+)? \d+ ms$/);
+    for (const secret of [dataDir, unique, token]) expect(line, "a secret in a shutdown or stop line").not.toContain(secret);
+  }
   // No file under the profile or the data directory holds it (the vault stores a key check, never the passphrase).
   for (const file of await allFiles(userData, dataDir)) {
     if (statSync(file).size > 64 * 1024 * 1024) continue;

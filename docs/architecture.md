@@ -610,6 +610,11 @@ after an update. Audit: `repository.update` with the outcome. Hand-made folders 
 status reply to the desktop shell counts this local git work and reports a running merge: the quit dialog lists it, and
 the shell waits for a merge (up to its 5-minute limit plus 30 seconds) instead of killing it after 45 seconds (TB-044).
 An AI write job on a repository with local git work is refused `409 repository-busy`.
+Stop timing (TB-084): the server writes `[shutdown] <stage> <n> ms` to stderr for `begin`, `runs`, `agents`, `closed`
+and `exit` (`n` counts milliseconds since the shutdown began), and the shell writes `[stop] ended|killed <n> ms` when a
+stop ends. The shell forwards only whole `[shutdown]` lines of that exact shape from the server's stderr to its own, so
+a path or a stack never leaves the server's tail. `killed` is the 45-second fallback; `ended` without a
+`[shutdown] exit` line means the last lines were lost on a fast quit, not a hang. Nothing else about the stop changes.
 
 ### Starter tests (local mode)
 
@@ -1494,7 +1499,7 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | Topic | MVP practice |
 | ----- | ------------ |
 | Health | Container `HEALTHCHECK` on `/healthz`; external uptime check on `https://<hostname>/healthz` (no sign-in) |
-| Logs | `docker compose logs` (json-file driver, rotate at 10 MB x 5 through `/etc/docker/daemon.json`); ship to Log Analytics with the Azure Monitor agent if needed. Logs hold codes, never secret values or passwords |
+| Logs | `docker compose logs` (json-file driver, rotate at 10 MB x 5 through `/etc/docker/daemon.json`); ship to Log Analytics with the Azure Monitor agent if needed. Logs hold codes, never secret values or passwords. On stop the server also logs five `[shutdown] <stage> <n> ms` lines (stage names and milliseconds only, TB-084) |
 | Audit log | `audit_log` records every audited action with the acting account (`account`, `local` with the tester name, `anonymous` for sign-in and lockouts, `token` for CI uploads, `cli`, `system` outside any request), taken from the request context (`withActor`, never from request input) and captured when a run or repository job is queued; rows are append-only; admins read, filter (project, action prefix, who, kind, dates) and download it (CSV, JSON Lines, newest 10,000 per download) on the Settings page ([ADR 0056](adr/0056-the-audit-log-is-append-only-and-names-the-acting-account-from-the-request-and-every-manual-result-save-is-kept-whole.md)). Rows from before v23 show "not recorded". Not tamper-evident: a person with the database file can still change it |
 | Metrics and alerts | Azure Monitor VM metrics and alerts: CPU, memory, data disk above 80 %, VM availability; uptime alert on `/healthz` |
 | Backup | Azure Backup daily snapshot of the VM (WAL makes a crash-consistent copy safe); migration backups in `backups/` |
@@ -1525,6 +1530,8 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 - Merge requests: `policy` (Conventional Commits without AI attribution, branch names, MR description)
   and `check` (coupling guard, licence allowlist, third-party notices, typecheck, unit and integration
   tests, build); hooks run the same checks locally. Merge requests also run `desktop-e2e`, which no hook runs.
+- Desktop tests print the `[shutdown]` and `[stop]` lines of each session to the test's console when the session ends, so
+  the `desktop-e2e` job log shows how long a stop took (TB-084).
 - Desktop tests: the default `pnpm test:e2e` skips the Electron suite and prints a `desktop e2e:` line, so no window opens
   on a developer's computer. `pnpm test:e2e:desktop` runs it natively on request; every merge request runs it in the
   `desktop-e2e` job on Linux under xvfb. What only a person on each OS can check is in `apps/desktop/e2e/MANUAL.md`.

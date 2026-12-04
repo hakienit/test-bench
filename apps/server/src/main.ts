@@ -323,13 +323,23 @@ if (process.send) {
 function shutdown() {
   if (stopping) return;
   stopping = true;
+  // TB-084: each stage of the stop on stderr with the milliseconds since it began; stage names and numbers only.
+  // A shell that is gone (disconnect) closed the pipe: the write error must not end the stop early.
+  process.stderr.on("error", () => undefined);
+  const began = performance.now();
+  const stage = (name: string, done?: () => void) => process.stderr.write(`[shutdown] ${name} ${Math.floor(performance.now() - began)} ms\n`, done);
+  process.stderr.write("[shutdown] begin 0 ms\n");
   // Final: nothing scheduled may be queued once the runs stop, even when the listen callback comes later.
   scheduler?.stop();
   // Cancel the active run and every agent first so their process trees end before Test Bench does.
-  void Promise.all([runs.stop(), agent.stop()]).then(() =>
+  void Promise.all([runs.stop().then(() => stage("runs")), agent.stop().then(() => stage("agents"))]).then(() =>
     server.close(() => {
-      db.close();
-      process.exit(0);
+      stage("closed");
+      // A reader that never drains a full pipe would hold the write callback, and the server, forever: exit anyway.
+      setTimeout(() => process.exit(0), 2000).unref();
+      // Exits once the line is handed to the pipe, or the write failed: the last line is not lost on any platform.
+      // The database closes there too: a `status` message handled while the write waits still reads it.
+      stage("exit", () => (db.close(), process.exit(0)));
     }),
   );
 }

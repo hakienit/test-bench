@@ -121,12 +121,15 @@ const GENERIC = "Test Bench could not start. Close it and open it again. If this
 /** Lines that Node prints around a plain message and that say nothing to a tester. */
 const NOISE = /^\(node:\d+\)|^\(Use `node|ExperimentalWarning/;
 
+/** TB-084: a stage line of the server's shutdown, the only server stderr the desktop forwards; never on the error screen. */
+export const SHUTDOWN_LINE = /^\[shutdown\] (begin|runs|agents|closed|exit) \d{1,10} ms$/;
+
 /**
  * The error screen for a server that ended before it was ready. The server's own refusals are one plain line on
  * stderr; anything else (a stack, nothing) gets a generic sentence with the text as details.
  */
 export function startFailure(code: number | null, stderr: string): Extract<LauncherState, { screen: "error" }> {
-  const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !NOISE.test(line));
+  const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !NOISE.test(line) && !SHUTDOWN_LINE.test(line));
   const line = lines[0];
   // Only a key mismatch without a passphrase reaches here (with one, the launcher asks again).
   const kind = code === EXIT.portBusy ? "port" : code === EXIT.dataDirBusy ? "data-dir" : code === EXIT.keyMismatch ? "keystore" : "generic";

@@ -168,6 +168,13 @@ const expectHeading = (page: Page, text: string | RegExp, timeout?: number) => e
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 /** The primary button of `Ready to install`; its label depends on the system (Close and install, Open disk image, Open installer). */
 const install = (page: Page) => page.locator("#install:visible");
+/**
+ * Install stops the server before it opens the installer. `Server.stop` (src/server.ts) gives the server 45 s to end after
+ * `shutdown`, asks its status for up to 5 s more, then kills it. On CI the server sometimes does not end within that grace
+ * (cause unknown; quit tests such as AC23, AC24, AC32, AC37 then take 46 to 52 s), and the heading appears only after the
+ * stop. A wait across that stop covers the status check, the grace and the kill, like the 90 s waits of the stop-and-install test.
+ */
+const STOP_WAIT_MS = 90_000;
 
 /** Settings is a closed <details>: its controls cannot be used before the summary is opened. */
 async function openSettings(page: Page) {
@@ -1081,9 +1088,9 @@ test("AC43-AC46: Install with nothing active opens the installer file with the s
   const exited = OS_NAME === "linux" ? undefined : exitWithin(session.app, 60_000);
   await install(win).click();
   if (OS_NAME === "linux") {
-    // On a rare CI stall the heading stays `Ready to install`; the failure then says whether the shell asked a box (the stub
-    // answered it) or its main process did not answer at all, which tells a declined question from a stuck stop.
-    await expectHeading(win, "Finish the install in a terminal").catch(async (error: Error) => {
+    // If the heading still stays `Ready to install`, the failure says whether the shell asked a box (the stub answered it)
+    // or its main process did not answer at all, which tells a declined question from a stuck stop.
+    await expectHeading(win, "Finish the install in a terminal", STOP_WAIT_MS).catch(async (error: Error) => {
       const boxes = await Promise.race([dialogs(session.app), new Promise((done) => setTimeout(() => done("the main process does not answer"), 5_000))]);
       throw new Error(`${error.message}\nshell boxes: ${JSON.stringify(boxes)}; installer opened: ${opener.opened().length}`);
     });
@@ -1170,7 +1177,7 @@ test("AC43: when the system cannot open the installer, an error box says the app
   const exited = OS_NAME === "linux" ? undefined : exitWithin(session.app, 60_000);
   await install(win).click();
   if (OS_NAME === "linux") {
-    await expectHeading(win, "Finish the install in a terminal");
+    await expectHeading(win, "Finish the install in a terminal", STOP_WAIT_MS);
     expect(boxes.shown(), "no error box on Linux: the command is the install").toEqual([]);
     expect(session.app.process().exitCode).toBeNull();
     await quit(session);

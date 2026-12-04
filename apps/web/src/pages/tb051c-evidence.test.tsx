@@ -166,6 +166,9 @@ describe("evidence panel", () => {
     await userEvent.keyboard("{Enter}");
     const dialog = await screen.findByRole("dialog", { name: "login.png" });
     expect(within(dialog).getByRole("img", { name: "login.png" })).toBeTruthy();
+    // Enter on a button makes an emulated click, so React Aria moves focus into the dialog after a frame, not at once;
+    // an Escape sent while focus is still on the thumbnail is outside the dialog and ignored.
+    await waitFor(() => expect(dialog.contains(document.activeElement), "focus moves into the dialog").toBe(true));
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 

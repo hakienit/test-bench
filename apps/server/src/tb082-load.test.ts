@@ -233,7 +233,9 @@ test("AC1, AC2, AC13: a 2-scenario summary is 201 with rounded values; GET reads
     const rows = auditRows(mode.inst.db, "load.import", run);
     assert.equal(rows.length, 1, mode.name);
     assert.deepEqual(JSON.parse(rows[0]!.detail!), { projectId: mode.project, runId: run, scenarios: 2 });
-    for (const secret of ["checkout", "search", "431", "p95", "errors"]) assert.ok(!rows[0]!.detail!.includes(secret), "no name or value in detail: " + secret);
+    // The two ids are random, so "431" can occur inside one by chance; look for names and values in what is left.
+    const rest = rows[0]!.detail!.replaceAll(mode.project, "").replaceAll(run, "");
+    for (const secret of ["checkout", "search", "431", "p95", "errors"]) assert.ok(!rest.includes(secret), "no name or value in detail: " + secret);
     if (mode.name === "local") assert.equal(rows[0]!.actor_kind, "local");
     else assert.deepEqual([rows[0]!.actor_kind, rows[0]!.actor_name], ["account", "lena"], "the account is the actor");
   }

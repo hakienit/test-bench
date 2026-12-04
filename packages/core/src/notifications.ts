@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Db } from "./db.ts";
 import { getMeta, setMeta, transaction } from "./db.ts";
 import { NotFoundError } from "./projects.ts";
@@ -142,7 +143,8 @@ export function notifyClone(db: Db, repositoryId: string, state: string, reason:
     if (!repository) return;
     const code = codeText(reason);
     const why = code ? " (" + code + ")" : "";
-    const key = "repository:" + repositoryId + ":" + state + ":" + new Date().toISOString();
+    // Random, not the clock: two ends in one millisecond (a frozen clock, a fast retry) are two notices. The repeat check below, not this key, is what drops a repeat.
+    const key = "repository:" + repositoryId + ":" + state + ":" + randomUUID();
     const [kind, body] =
       state === "cloned" ? (["repository.cloned", repository.name + " cloned"] as const)
       : state === "failed" ? (["repository.failed", repository.name + ": clone failed" + why] as const)

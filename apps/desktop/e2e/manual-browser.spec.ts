@@ -259,8 +259,11 @@ test("AC10, AC12, AC20: permissions are denied, the page sees no Node or Electro
   const answers = await out<{ notification: string; geolocation: string; media: string }>(app, 30_000);
   expect(answers.notification).toBe("denied");
   expect(answers.geolocation).toBe("denied");
-  expect(answers.media).toBe("NotAllowedError");
-  expect(await inPage(app, "navigator.permissions.query({ name: 'notifications' }).then((s) => s.state)")).toBe("denied");
+  // Without a camera or microphone (CI) the page gets NotFoundError before any permission check, so the error name
+  // cannot prove the denial; the permission states in the page do.
+  expect(["NotAllowedError", "NotFoundError"]).toContain(answers.media);
+  for (const name of ["notifications", "geolocation", "camera", "microphone"])
+    expect(await inPage(app, `navigator.permissions.query({ name: '${name}' }).then((s) => s.state)`), `permission ${name}`).toBe("denied");
 
   await goTo(page, site.a + "/node");
   const globals = await out<{ types: Record<string, string>; processType: string }>(app);

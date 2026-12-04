@@ -748,7 +748,15 @@ test("refs/replace: review, checkout and commit read the real objects; a replace
 });
 
 test("case collision: a staged A/.gitattributes naming a file of a/ is refused where the file system ignores case", async (t) => {
-  if (git(repo, ["config", "--get", "core.ignorecase"]).trim() !== "true") return t.skip("core.ignorecase is off here (case-sensitive file system): A/ and a/ stay two folders");
+  // `git init` leaves core.ignorecase unset on a case-sensitive file system, and `config --get` then exits 1.
+  const ignoreCase = (() => {
+    try {
+      return git(repo, ["config", "--bool", "core.ignorecase"]).trim() === "true";
+    } catch {
+      return false;
+    }
+  })();
+  if (!ignoreCase) return t.skip("core.ignorecase is off here (case-sensitive file system): A/ and a/ stay two folders");
   // Built with mktree: a case-insensitive file system cannot hold both folders.
   const folders: Entries = { ...BASE_FILES, "A/x.txt": ["100644", "x\n"], "a/y.txt": ["100644", "y\n"] };
   const baseCommit = commitOf(makeTree(folders));

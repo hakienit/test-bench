@@ -418,19 +418,31 @@ test("TB-045 A4: a server that ends by itself shows the stopped screen with a Re
 });
 
 test("TB-045 A4: quitting shows the stopping screen while the server ends, and never the error screen", async () => {
-  test.setTimeout(240_000);
-  const { app } = await launch(scratch);
-  const dash = await dashboard(app);
+  test.skip(WINDOWS, "a held stop needs SIGSTOP, which Windows has no equivalent of in a test");
+  const { app, dataDir } = await launch(scratch);
+  await dashboard(app);
   await stubDialogs(app, "confirm");
-  const seed = await seedActiveRun(dash, scratch, "Stopping screen");
-  await activeTree(seed);
-  // The launcher window made for the quit; the active run makes the stop take a moment.
-  const opened = app.waitForEvent("window");
+  // The quit ends so fast that the launcher window of the stopping screen opened and closed before the test could attach (the
+  // heading was never seen, or `waitForEvent` never fired). A frozen server cannot answer the shutdown message, so the screen
+  // stays until the server is released. The status question to it times out first (5 s), so the quit asks as in TB-030 F5;
+  // the stub confirms.
+  const [server] = await serverProcesses(dataDir);
+  expect(server, "the server process").toBeDefined();
+  process.kill(server!.pid, "SIGSTOP");
+  const opened = app.waitForEvent("window", { timeout: 60_000 });
   const done = exitWithin(app, 120_000);
-  await requestQuit(app);
-  const page = await opened;
-  await expect(page.getByRole("heading", { name: "Stopping Test Bench…" })).toBeVisible({ timeout: 20_000 });
-  await expect(page.locator("#error")).toBeHidden();
+  try {
+    await requestQuit(app);
+    const page = await opened;
+    await expect(page.getByRole("heading", { name: "Stopping Test Bench…" })).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator("#error")).toBeHidden();
+  } finally {
+    try {
+      process.kill(server!.pid, "SIGCONT");
+    } catch {
+      // The shell's own stop ended it first (its grace has passed).
+    }
+  }
   await done;
 });
 

@@ -1081,7 +1081,12 @@ test("AC43-AC46: Install with nothing active opens the installer file with the s
   const exited = OS_NAME === "linux" ? undefined : exitWithin(session.app, 60_000);
   await install(win).click();
   if (OS_NAME === "linux") {
-    await expectHeading(win, "Finish the install in a terminal");
+    // On a rare CI stall the heading stays `Ready to install`; the failure then says whether the shell asked a box (the stub
+    // answered it) or its main process did not answer at all, which tells a declined question from a stuck stop.
+    await expectHeading(win, "Finish the install in a terminal").catch(async (error: Error) => {
+      const boxes = await Promise.race([dialogs(session.app), new Promise((done) => setTimeout(() => done("the main process does not answer"), 5_000))]);
+      throw new Error(`${error.message}\nshell boxes: ${JSON.stringify(boxes)}; installer opened: ${opener.opened().length}`);
+    });
     expect(opener.opened()).toHaveLength(1);
     const command = `sudo apt install '${installerPath(session)}'`;
     await expect(win.locator("#command")).toHaveText(command);
@@ -1478,12 +1483,17 @@ test("AC56: every control is reachable by keyboard in a sensible order and focus
   await win.locator("details#settings > summary").focus();
   await win.keyboard.press("Enter");
   await expect(win.locator("details#settings")).toHaveAttribute("open", "");
+  // Without an OS keystore (the Linux CI job; AC54 skips for the same reason) the token field is disabled, so it is no tab stop
+  // and its callout says why.
+  const keystore = await win.locator("#token-input").isEnabled();
+  if (!keystore) await expect(win.locator("#token-unavailable"), "a disabled token field says why").toBeVisible();
+  const expected = ["Check for updates automatically", "Include pre-release versions", ...(keystore ? ["GitLab access token"] : [])];
   const inside: string[] = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < expected.length; i++) {
     await win.keyboard.press("Tab");
     inside.push(await win.evaluate(() => (document.activeElement as HTMLInputElement).labels?.[0]?.textContent ?? ""));
   }
-  expect(inside).toEqual(["Check for updates automatically", "Include pre-release versions", "GitLab access token"]);
+  expect(inside).toEqual(expected);
   await win.locator("details#settings > summary").focus();
   await win.keyboard.press("Enter");
   // Focus follows each state change.

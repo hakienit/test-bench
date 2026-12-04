@@ -100,6 +100,9 @@ async function folder(name: string) {
   return path;
 }
 
+/** A data directory path that does not exist yet: prepareDataDir makes it mode 700, and refuses a 755 one that `folder` would make. */
+const dataDir = (name: string) => join(base, `${name}-${++counter}`);
+
 /** A descendant: records its pid, then writes `marker` after `delay` ms (and lives until then). */
 async function descendant() {
   return script(
@@ -485,7 +488,7 @@ async function fakeClis() {
     if (win) await writeFile(join(bin, name + ".cmd"), `@ECHO off\r\n"%dp0%\\fake-cli.mjs" %*\r\n`);
     else await writeFile(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`, { mode: 0o755 });
   }
-  const db = openDb(await prepareDataDir(await folder("data")));
+  const db = openDb(await prepareDataDir(dataDir("data")));
   return { bin, db };
 }
 
@@ -571,7 +574,7 @@ async function fakeClisWithoutVersion() {
     if (win) await writeFile(join(bin, name + ".cmd"), `@ECHO off\r\n"%dp0%\\fake-cli.mjs" %*\r\n`);
     else await writeFile(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${join(bin, "fake-cli.mjs")}" "$@"\n`, { mode: 0o755 });
   }
-  return { bin, db: openDb(await prepareDataDir(await folder("data-noversion"))) };
+  return { bin, db: openDb(await prepareDataDir(dataDir("data-noversion"))) };
 }
 
 test("a CLI whose --version fails is never verified, even with a failure record whose version is null", async () => {

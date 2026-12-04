@@ -457,8 +457,9 @@ test("worktree git refuses links out, nested repositories and new submodules; ne
   run(repo, "config", "diff.conv.textconv", `echo ran > '${marker.replace(/\\/g, "/")}' #`);
   await writeFile(join(path, ".gitattributes"), "*.txt diff=conv\n");
   await writeFile(join(path, "notes.txt"), "two\n");
-  // A link inside the worktree to one of its files is fine.
-  await symlink(join(path, "notes.txt"), join(path, "alias.txt")).catch(() => undefined);
+  // A link inside the worktree to one of its files is fine. The target is relative: an absolute one is refused when the
+  // reviewed tree is checked out elsewhere (checkoutTree below), where it would lead back into this worktree.
+  await symlink("notes.txt", join(path, "alias.txt")).catch(() => undefined);
   const diff = await worktreeDiff(repo, path, "main");
   assert.ok(diff.files.some((file) => file.path === "notes.txt"));
   assert.match(diff.patch, /\+two/);

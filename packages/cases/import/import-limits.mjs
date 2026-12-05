@@ -4,8 +4,8 @@ function reject(code) {
   throw new ImportError(code);
 }
 
-export function assertUploadBytes(bytes) {
-  if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > LIMITS.uploadBytes)
+export function assertUploadBytes(bytes, max = LIMITS.uploadBytes) {
+  if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > max)
     reject("UPLOAD_TOO_LARGE");
 }
 

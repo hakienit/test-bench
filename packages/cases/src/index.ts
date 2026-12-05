@@ -23,6 +23,8 @@ export {
   xlsxCandidates,
 } from "../import/document-model.mjs";
 export type { CandidateError, DocumentBlock, DocumentCandidate, DocumentFormat, DocumentSheet, SheetColumns } from "../import/document-model.mjs";
+export { readWorkbook } from "./workbook.ts";
+export type { WorkbookCode, WorkbookLimit, WorkbookRead, WorkbookRequest, WorkbookResult, WorkbookWarning } from "./workbook.ts";
 
 export type { CanonicalCase };
 export const IMPORT_FORMATS = ["json", "csv", "xlsx", "pdf", "docx"] as const;

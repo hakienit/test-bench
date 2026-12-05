@@ -19,6 +19,15 @@ export const LIMITS = Object.freeze({
   documentParagraphsAndRows: 20_000,
   documentDeadlineMs: 15_000,
   documentOutputBytes: 4 * 1024 * 1024,
+  // Workbook mode (TB-055, ADR 0072): a team workbook read through a private copy. Rows, reach and columns count on
+  // the chosen sheet only; text is the cell text that leaves the worker, counted before JSON.
+  workbookBytes: 25 * 1024 * 1024,
+  workbookRows: 5_000,
+  workbookRowReach: 20_000,
+  workbookColumns: 256,
+  workbookTextBytes: 16 * 1024 * 1024,
+  workbookOutputBytes: 24 * 1024 * 1024,
+  workbookDeadlineMs: 15_000,
 });
 
 // Template v1 columns: a table with exactly these still imports (ADR 0030).

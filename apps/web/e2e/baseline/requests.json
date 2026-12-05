@@ -289,6 +289,9 @@
       "GET /api/v1/projects/:id/tracker"
     ],
     "projects/:id#Shared folder": [],
+    "projects/:id#Workbook": [
+      "GET /api/v1/projects/:id/workbook"
+    ],
     "settings": [
       "GET /api/v1/audit",
       "GET /api/v1/health",

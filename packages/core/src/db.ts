@@ -946,6 +946,22 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX a11y_evidence_criterion ON a11y_evidence (project_id, target, criterion);
   `,
+  // Workbook source (TB-055a, ADR 0072), local mode only: at most one row per project, holding the real path of the team's
+  // .xlsx, the chosen sheet (null until a mapping is saved), the header row, the steps layout, and the mapping (case field
+  // to header text) and the value map as JSON. The project's deletion removes it. No existing row changes; every project
+  // starts with no source. The primary key is the only lookup, so there is no further index.
+  `
+  CREATE TABLE workbook_sources (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    sheet TEXT,
+    header_row INTEGER NOT NULL DEFAULT 1,
+    layout TEXT NOT NULL DEFAULT 'one-cell',
+    mapping TEXT NOT NULL DEFAULT '{}',
+    value_map TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+  );
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

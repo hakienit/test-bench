@@ -36,6 +36,7 @@ import { StarterTestsDialog } from "./starter-tests";
 import { Members } from "./members";
 import { AddRepositoryDialog, ExternalRepositories, HostedRepositories } from "./repositories";
 import { OfflineBanner, SharePanel, useShareStatus } from "./share";
+import { WorkbookPanel } from "./workbook";
 
 type Pending =
   | { kind: "environment"; item: Environment }
@@ -62,8 +63,10 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   const showMembers = hosted && user?.kind === "internal";
   // Sharing through a folder exists on local instances only.
   const showShare = !hosted;
+  // The workbook source (TB-055a) reads a file on this computer: local instances only.
+  const showWorkbook = !hosted;
   const share = useShareStatus(projectId);
-  const shown = ["environments", "repositories", showSecrets && "secrets", showIntegrations && "integrations", showMembers && "members", showShare && "share"];
+  const shown = ["environments", "repositories", showSecrets && "secrets", showIntegrations && "integrations", showMembers && "members", showShare && "share", showWorkbook && "workbook"];
   const requestedTab = readLocation().query.get("tab");
   const defaultTab = shown.find((key) => key && key === requestedTab) || undefined;
   const [dialog, setDialog] = useState<"environment" | "repository" | "clone" | "secret" | null>(null);
@@ -143,6 +146,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
           {showIntegrations && <Tab id="integrations">Integrations</Tab>}
           {showMembers && <Tab id="members">Members</Tab>}
           {showShare && <Tab id="share">Shared folder</Tab>}
+          {showWorkbook && <Tab id="workbook">Workbook</Tab>}
         </TabList>
 
         <TabPanel id="environments" className="flex flex-col gap-4">
@@ -389,6 +393,11 @@ export function ProjectPage({ projectId }: { projectId: string }) {
         {showShare && (
           <TabPanel id="share">
             <SharePanel projectId={projectId} share={share} />
+          </TabPanel>
+        )}
+        {showWorkbook && (
+          <TabPanel id="workbook">
+            <WorkbookPanel key={projectId} projectId={projectId} />
           </TabPanel>
         )}
       </Tabs>

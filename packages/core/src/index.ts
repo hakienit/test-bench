@@ -37,3 +37,4 @@ export * from "./artifacts.ts";
 export * from "./sample.ts";
 export * from "./notifications.ts";
 export * from "./schedules.ts";
+export * from "./workbook.ts";

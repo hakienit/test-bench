@@ -716,6 +716,8 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
       seeded["OLD-01"] = { id: one.id, version: 3 };
       seeded["OLD-02"] = { id: two.id, version: 1 };
       for (const sql of [
+        // TB-055a: the workbook source table (it refers to projects, nothing refers to it).
+        "DROP TABLE IF EXISTS workbook_sources",
         // TB-080b: the accessibility matrix tables and the target column (nothing refers to them).
         "DROP TABLE IF EXISTS a11y_evidence", "DROP TABLE IF EXISTS a11y_results", "ALTER TABLE projects DROP COLUMN a11y_target",
         // TB-080a: the accessibility scan table (it refers to runs, nothing refers to it).

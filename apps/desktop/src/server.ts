@@ -128,6 +128,20 @@ export class Server {
   }
 
   /**
+   * Answers the server's `pick-workbook` requests (TB-055a) with `{ type: "picked-workbook", id, path }`, the path from
+   * `pick` or null. `folder` is the folder to start in, null or a string; any other value ignores the message.
+   */
+  onPickWorkbook(pick: (folder: string | null) => Promise<string | null>) {
+    this.child.on("message", (message) => {
+      const m = message as { type?: unknown; id?: unknown; folder?: unknown };
+      if (m?.type !== "pick-workbook" || !Number.isSafeInteger(m.id) || (m.folder !== null && typeof m.folder !== "string")) return;
+      void pick(m.folder)
+        .catch(() => null)
+        .then((path) => this.child.connected && this.child.send({ type: "picked-workbook", id: m.id, path }, () => undefined));
+    });
+  }
+
+  /**
    * Answers the server's `open-trace` messages (ADR 0027): `viewer` is the viewer folder, `trace` the trace file, both
    * absolute paths. `open` checks the files itself; nothing is sent back.
    */

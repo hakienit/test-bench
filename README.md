@@ -229,6 +229,15 @@ report** exports the current results as HTML, PDF or Word; it states what the te
 statement, and an external account gets it without the names of the people and files. Criterion numbers, levels and
 short titles come from the standards' own published lists.
 
+Workbook source (local mode only, project tab **Workbook**): point the project at your team's `.xlsx` file, for
+example one a OneDrive client keeps current in a synced folder, choose the sheet, the header row and the key column,
+map the columns to case fields (steps in one cell, or one row per step) and press **Check workbook** to see which
+rows are new, already known, clash with a case that has the same key, or are invalid and why. Checking only reads:
+Test Bench never writes to your file and in this version does not change any case. The file is copied to a private
+temporary file and read from the copy; formulas use the value the file last saved and are never evaluated, and a file
+with macros, external links or data connections is refused. A file takes up to 5,000 rows, 256 columns and 25 MiB,
+and a read stops after 15 seconds. On Linux, download the file and point the source at it again after each download.
+
 Scheduled runs (local mode only, while the app or `pnpm start` is running): in **Edit suite** choose **Run every day**
 and a time in the computer's local time. A night the app was not running, or could not start (queue full, suite
 busy, repository not ready), is listed as missed and never run late. A schedule on a production environment needs

@@ -141,6 +141,48 @@ process.on("message", (m) => {
   await server.stop();
 });
 
+test("a pick-workbook request is answered with the picked path or null, for its own id, and a bad folder is ignored", async () => {
+  const script = join(mkdtempSync(join(tmpdir(), "tb-server-")), "server.mjs");
+  writeFileSync(script, `
+process.send({ type: "ready", origin: "http://127.0.0.1:1", token: "t", version: "0.1.0" });
+process.on("message", (m) => {
+  if (m.type === "shutdown") process.exit(0);
+  if (m.type === "go") {
+    process.send({ type: "pick-workbook", id: 1, folder: "/work" });
+    process.send({ type: "pick-workbook", id: "2", folder: null });
+    process.send({ type: "pick-workbook", id: 3, folder: 5 });
+    process.send({ type: "pick-workbook", id: 4, folder: null });
+    process.send({ type: "pick-workbook", id: 5 });
+    process.send({ type: "pick-workbook", id: 6, folder: null });
+  }
+  if (m.type === "picked-workbook") process.send({ type: "echo", answer: m });
+});
+`);
+  const server = new Server({ node: process.execPath, nodeArgs: [], script, args: [], env: {}, cwd: tmpdir() });
+  await server.outcome;
+  const answers: unknown[] = [];
+  const all = new Promise<void>((done) =>
+    server.child.on("message", (m: { type?: string; answer?: unknown }) => m.type === "echo" && answers.push(m.answer) === 3 && done()),
+  );
+  const asked: Array<string | null> = [];
+  const picks = ["/work/team.xlsx", null];
+  server.onPickWorkbook(async (folder) => {
+    asked.push(folder);
+    if (picks.length === 0) throw new Error("dialog failed");
+    return picks.shift()!;
+  });
+  server.child.send({ type: "go" });
+  await all;
+  // The id that is not a number, a folder that is neither null nor a string and a missing folder get no answer; a failing dialog answers null.
+  assert.deepEqual(answers, [
+    { type: "picked-workbook", id: 1, path: "/work/team.xlsx" },
+    { type: "picked-workbook", id: 4, path: null },
+    { type: "picked-workbook", id: 6, path: null },
+  ]);
+  assert.deepEqual(asked, ["/work", null, null]);
+  await server.stop();
+});
+
 test("TB-053: only checked browser messages reach the handler, and browser answers reach the server", async () => {
   const script = join(mkdtempSync(join(tmpdir(), "tb-server-")), "server.mjs");
   const session = "0b4c8f8e-2f4a-4c55-9a43-5d1c8e0f6a11";

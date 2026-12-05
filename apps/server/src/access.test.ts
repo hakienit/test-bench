@@ -15,6 +15,7 @@ import { notificationRoutes } from "./routes-notifications.ts";
 import { reportRoutes } from "./routes-reports.ts";
 import { reviewRoutes } from "./routes-review.ts";
 import { scheduleRoutes } from "./routes-schedules.ts";
+import { workbookRoutes } from "./routes-workbook.ts";
 
 // One concrete path per route pattern, so every route the server has is checked against the policy.
 function sample(pattern: RegExp): string {
@@ -208,6 +209,15 @@ const EXPECTED: Record<string, string> = {
   "PATCH findings/:id": "defects.write",
   "POST findings/:id/status": "defects.write",
   "POST findings/:id/accept-risk": "quarantine.manage",
+  // TB-055a (ADR 0072): the workbook source is local mode only; the rule is `user`, so every account reaches the handler and a hosted
+  // one gets 404 before any permission could answer 403.
+  "GET projects/:id/workbook": "user",
+  "PUT projects/:id/workbook": "user",
+  "DELETE projects/:id/workbook": "user",
+  "GET projects/:id/workbook/headers": "user",
+  "PUT projects/:id/workbook/mapping": "user",
+  "POST projects/:id/workbook/preview": "user",
+  "POST projects/:id/workbook/picker": "user",
   // TB-080b (ADR 0071): the matrix, its detail and the evidence file are internal reads (the generic `view` rules would admit external
   // accounts); the pin follows settings.manage, results and evidence follow manual.execute; the report is `view` (the handler withholds names).
   "GET projects/:id/accessibility": "view-internal",
@@ -226,7 +236,7 @@ const shown = (need: unknown): string =>
 
 test("every API route has an explicit rule; admin-only routes are exactly the listed ones", () => {
   const seen: string[] = [];
-  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes, ...reviewRoutes, ...notificationRoutes, ...scheduleRoutes, ...findingRoutes, ...accessibilityRoutes]) {
+  for (const [method, pattern] of [...routes, ...accountRoutes, ...managementRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...artifactRoutes, ...browserRoutes, ...documentRoutes, ...reviewRoutes, ...notificationRoutes, ...scheduleRoutes, ...findingRoutes, ...accessibilityRoutes, ...workbookRoutes]) {
     const path = sample(pattern);
     const name = method + " " + path.replaceAll("00000000-0000-4000-8000-000000000000", ":id").replace(/RUN-\w+-\w+/, "RUN");
     const need = needOf(method, path);
@@ -523,4 +533,23 @@ test("TB-078 AC10, AC11: both schedule methods are `user` (so a hosted account r
   assert.equal(needOf("PUT", `suites/${id}/schedule`), "user");
   assert.notEqual(needOf("GET", `suites/${id}/schedule`), "view", "the generic suite read must not answer first");
   assert.equal(needOf("POST", `suites/${id}/schedule`), "admin", "no other method is opened");
+});
+
+test("TB-055a AC57: every workbook method is `user` (a hosted account reaches the 404 handler, never a 403), ahead of the generic project rules; no other method is opened", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  const base = `projects/${id}/workbook`;
+  for (const method of ["GET", "PUT", "DELETE"]) assert.equal(needOf(method, base), "user", method + " source");
+  assert.equal(needOf("GET", `${base}/headers`), "user");
+  assert.equal(needOf("PUT", `${base}/mapping`), "user");
+  assert.equal(needOf("POST", `${base}/preview`), "user");
+  assert.equal(needOf("POST", `${base}/picker`), "user");
+  // The generic `GET projects/:id/<word>` read would admit every account (and an external one) before the local-only handler answers.
+  assert.notEqual(needOf("GET", base), "view", "the generic project read must not answer first");
+  assert.notEqual(needOf("GET", `${base}/headers`), "view", "the generic project read must not answer first");
+  for (const method of ["POST", "PATCH"]) assert.equal(needOf(method, base), "admin", method + " source");
+  // (A GET of mapping or picker matches the generic project read and has no handler: it answers 404.)
+  for (const method of ["POST", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/mapping`), "admin", method + " mapping");
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/preview`), "admin", method + " preview");
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/picker`), "admin", method + " picker");
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/headers`), "admin", method + " headers");
 });

@@ -38,7 +38,7 @@ import { AgentManager } from "./agent.ts";
 import { RunManager } from "./runs.ts";
 import { Scheduler } from "./scheduler.ts";
 import { BrowserRelay } from "./browser.ts";
-import { recoverClones, shellFolderPicker } from "./local-clone.ts";
+import { recoverClones, shellFolderPicker, shellWorkbookPicker } from "./local-clone.ts";
 import { createBenchServer, HOST } from "./server.ts";
 import { syncAllShared } from "./share.ts";
 
@@ -216,6 +216,8 @@ if (publicOrigin === undefined) {
 }
 // Local, started by the desktop shell: its native folder dialog over the IPC channel (TB-042).
 const picker = publicOrigin === undefined && process.send ? shellFolderPicker((message) => process.connected && (process.send!(message), true)) : null;
+// Local, started by the desktop shell: its native open-file dialog for a workbook (TB-055a).
+const workbookPicker = publicOrigin === undefined && process.send ? shellWorkbookPicker((message) => process.connected && (process.send!(message), true)) : null;
 // Local, started by the desktop shell: the shell opens a trace in the project's own viewer (ADR 0027); no answer comes back.
 const openTrace =
   publicOrigin === undefined && process.send ? (viewer: string, trace: string) => process.connected && (process.send!({ type: "open-trace", viewer, trace }), true) : undefined;
@@ -256,6 +258,7 @@ const { server, token, origin } = createBenchServer({
   gitHosts: publicOrigin ? gitHosts : [],
   sshAuthSock,
   pickFolder: picker ? () => picker.pick() : undefined,
+  pickWorkbook: workbookPicker ? (folder) => workbookPicker.pick(folder) : undefined,
   openTrace,
   browser,
 });
@@ -289,6 +292,7 @@ if (process.send) {
   process.on("message", (message: { type?: unknown } | null) => {
     if (message?.type === "shutdown") shutdown();
     else if (message?.type === "picked-folder") void picker?.answer(message as { id?: unknown; path?: unknown });
+    else if (message?.type === "picked-workbook") void workbookPicker?.answer(message as { id?: unknown; path?: unknown });
     // A click on an OS notification (TB-047): the change hook then sends the new count. Anything but a known id is ignored.
     else if (message?.type === "notification-read" && publicOrigin === undefined) {
       const id = (message as { id?: unknown }).id;
@@ -313,6 +317,7 @@ if (process.send) {
   // The shell is gone (quit or crash): nothing may outlive it.
   process.on("disconnect", () => {
     picker?.lost();
+    workbookPicker?.lost();
     browser?.lost();
     shutdown();
   });

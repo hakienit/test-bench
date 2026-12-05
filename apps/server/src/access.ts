@@ -53,6 +53,11 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["POST", /^notifications\/([0-9]{1,15}\/read|read-all)$/, "user"],
   // TB-078: scheduled runs are local mode only; every account reaches the handler, which answers 404.
   ["GET PUT", new RegExp(`^suites/${ID}/schedule$`), "user"],
+  // TB-055a: the workbook source is local mode only; every account reaches the handler, which answers 404.
+  ["GET PUT DELETE", new RegExp(`^${P}/workbook$`), "user"],
+  ["GET", new RegExp(`^${P}/workbook/headers$`), "user"],
+  ["PUT", new RegExp(`^${P}/workbook/mapping$`), "user"],
+  ["POST", new RegExp(`^${P}/workbook/(preview|picker)$`), "user"],
   ["DELETE", new RegExp(`^${P}$`), "admin"],
 
   // Project settings, secrets and integrations

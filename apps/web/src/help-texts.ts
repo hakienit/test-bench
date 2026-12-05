@@ -162,6 +162,10 @@ export const HELP_TEXTS = {
   "findings.due": "The day the fix is due. A finding that is still Open after this day shows Overdue. Clear the field to remove it.",
   "findings.requirementKeys": "Keys of requirements of this project, separated by commas, at most 10. Each key must exist on the Requirements tab. Clear the field to remove the links.",
   "findings.riskKeys": "Free-text risk keys, separated by commas, at most 10, each up to 60 characters, as on test cases. Clear the field to remove them.",
+  "workbook.path": "The full path of the .xlsx file your team keeps its cases in. Test Bench reads a private copy and never changes your file.",
+  "workbook.sheet": "The sheet that holds the cases. Hidden sheets are not listed. Press Read headers to list the sheets of the file.",
+  "workbook.headerRow": "The number of the row that holds the column titles, from 1 to 50. Rows above it are ignored. Columns are found by their title, not their letter.",
+  "workbook.key": "The column with each case's unique key, such as AUTH-01. Rows are matched to project cases by this key, so do not reuse or rename keys.",
   "quarantine.days":"How long the quarantine lasts, 1 to 90 days. The case still runs; its failures stop failing the gate until then.",
 } as const satisfies Record<string, string>;
 

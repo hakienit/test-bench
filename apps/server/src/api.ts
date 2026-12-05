@@ -63,6 +63,7 @@ import { notificationRoutes } from "./routes-notifications.ts";
 import { scheduleRoutes } from "./routes-schedules.ts";
 import { findingRoutes } from "./routes-findings.ts";
 import { accessibilityRoutes } from "./routes-accessibility.ts";
+import { workbookRoutes } from "./routes-workbook.ts";
 import {
   addRepository,
   connectRepository,
@@ -96,6 +97,8 @@ export interface ApiContext {
   sshAuthSock?: string;
   /** Local, started by the desktop shell: opens the native folder dialog; null when cancelled. */
   pickFolder?: () => Promise<string | null>;
+  /** Local, started by the desktop shell: opens the native open-file dialog for a workbook (TB-055a), in `folder` when given; null when cancelled. */
+  pickWorkbook?: (folder: string | null) => Promise<string | null>;
   /** Local, started by the desktop shell: asks it to open a trace in its viewer window (ADR 0027); false when the channel closed. */
   openTrace?: (viewer: string, trace: string) => boolean;
   /** Local, started by the desktop shell: the manual browser view (TB-053, ADR 0037). */
@@ -563,7 +566,7 @@ export function handleApi(context: ApiContext, request: IncomingMessage, respons
 
 async function dispatch(context: ApiContext, request: IncomingMessage, response: ServerResponse, path: string) {
   let pathMatched = false;
-  for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...documentRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...reviewRoutes, ...artifactRoutes, ...browserRoutes, ...notificationRoutes, ...scheduleRoutes, ...findingRoutes, ...accessibilityRoutes]) {
+  for (const [method, pattern, handler, status = 200] of [...routes, ...accountRoutes, ...managementRoutes, ...documentRoutes, ...agentRoutes, ...dashboardRoutes, ...reportRoutes, ...reviewRoutes, ...artifactRoutes, ...browserRoutes, ...notificationRoutes, ...scheduleRoutes, ...findingRoutes, ...accessibilityRoutes, ...workbookRoutes]) {
     const match = pattern.exec(path);
     if (!match) continue;
     pathMatched = true;

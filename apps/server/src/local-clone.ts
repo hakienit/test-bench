@@ -326,3 +326,51 @@ export function shellFolderPicker(send: (message: { type: "pick-folder"; id: num
     },
   };
 }
+
+/**
+ * The desktop shell's open-file dialog for a workbook (`pick-workbook` / `picked-workbook`, TB-055a, ADR 0072): a sibling
+ * of `shellFolderPicker` with its own pending pick. The server sends only the folder to start in. A path that is not an
+ * absolute, existing file of at most 1,024 characters without control characters becomes null; the path then goes
+ * through every check of `PUT workbook` anyway.
+ */
+export function shellWorkbookPicker(send: (message: { type: "pick-workbook"; id: number; folder: string | null }) => boolean) {
+  let next = 0;
+  let pending: { id: number; done: (path: string | null) => void } | null = null;
+  const settle = (which: typeof pending, path: string | null) => {
+    if (!which || pending !== which) return;
+    pending = null;
+    which.done(path);
+  };
+  return {
+    pick(folder: string | null): Promise<string | null> {
+      if (pending) throw new HttpError(409, "picker-busy");
+      return new Promise((done) => {
+        const current = { id: ++next, done };
+        pending = current;
+        let sent = false;
+        try {
+          sent = send({ type: "pick-workbook", id: current.id, folder });
+        } catch {
+          // The channel closed meanwhile.
+        }
+        if (!sent) settle(current, null);
+      });
+    },
+    async answer(message: { id?: unknown; path?: unknown }) {
+      const current = pending;
+      if (!current || message.id !== current.id) return;
+      const path = message.path;
+      const usable =
+        typeof path === "string" &&
+        path.length <= 1024 &&
+        !CONTROL.test(path) &&
+        isAbsolute(path) &&
+        (await stat(path).then((found) => found.isFile(), () => false));
+      settle(current, usable ? path : null);
+    },
+    /** The channel is gone: a pending pick answers null. */
+    lost() {
+      settle(pending, null);
+    },
+  };
+}

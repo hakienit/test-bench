@@ -147,10 +147,13 @@ export interface Health {
 export class ApiError extends Error {
   readonly status: number;
   readonly field?: string;
-  constructor(status: number, code: string, field?: string) {
+  /** Extra word from the server (a header, a limit, a field name); only some routes send it. */
+  readonly detail?: string;
+  constructor(status: number, code: string, field?: string, detail?: string) {
     super(code);
     this.status = status;
     this.field = field;
+    this.detail = detail;
   }
 }
 
@@ -167,7 +170,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   const data = await response.json().catch(() => ({}));
   // Hosted: an ended session or a temporary password sends the app to its sign-in screens (me-context.tsx re-reads /me).
   if ((data.error === "login-required" || data.error === "password-change-required") && path !== "/me") dispatchEvent(new Event(AUTH_EVENT));
-  if (!response.ok) throw new ApiError(response.status, data.error ?? "request-failed", data.field);
+  if (!response.ok) throw new ApiError(response.status, data.error ?? "request-failed", data.field, typeof data.detail === "string" ? data.detail : undefined);
   return data as T;
 }
 
@@ -621,7 +624,7 @@ export async function artifactText(id: string): Promise<string> {
   const response = await fetch(artifactUrl(id), { credentials: "same-origin" });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new ApiError(response.status, data.error ?? "request-failed", data.field);
+    throw new ApiError(response.status, data.error ?? "request-failed", data.field, typeof data.detail === "string" ? data.detail : undefined);
   }
   return response.text();
 }

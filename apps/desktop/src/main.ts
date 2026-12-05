@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, extname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, session, shell, WebContentsView, type MenuItemConstructorOptions } from "electron";
 import {
@@ -500,6 +500,25 @@ async function pickFolder(): Promise<string | null> {
   }
 }
 
+/**
+ * The native open-file dialog on the dashboard, for the Workbook tab (TB-055a): .xlsx files only, starting in `folder` when
+ * it is an absolute path; null when cancelled, busy or no dashboard. Shares the busy flag with the folder dialog.
+ */
+async function pickWorkbook(folder: string | null): Promise<string | null> {
+  const window = dashboard;
+  if (!window || window.isDestroyed() || picking) return null;
+  picking = true;
+  try {
+    const defaultPath = typeof folder === "string" && folder.length <= 1024 && isAbsolute(folder) ? { defaultPath: folder } : {};
+    // Through the module object, so that a test can replace it.
+    return pickedFolder(
+      await dialog.showOpenDialog(window, { title: "Choose the workbook", buttonLabel: "Choose", ...defaultPath, filters: [{ name: "Excel workbook", extensions: ["xlsx"] }], properties: ["openFile"] }),
+    );
+  } finally {
+    picking = false;
+  }
+}
+
 function runtime() {
   if (!app.isPackaged) return { node: "node", nodeArgs: [], script: join(root, "..", "server", "src", "main.ts") };
   const server = join(process.resourcesPath, "server", "apps", "server", "src");
@@ -549,6 +568,7 @@ async function begin(passphrase?: string) {
 function opened(started: Server, info: Ready) {
   ready = info;
   started.onPickFolder(pickFolder);
+  started.onPickWorkbook(pickWorkbook);
   started.onOpenTrace((viewer, trace) => void openTrace(viewer, trace));
   started.onBrowser(steerBrowser);
   started.onNotifications((message) => onNotices(message, info.origin));

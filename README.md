@@ -241,6 +241,9 @@ conflict copies (for example `name (1).xlsx`) so you can see them. The file is c
 temporary file and read from the copy; formulas use the value the file last saved and are never evaluated, and a file
 with macros, external links or data connections is refused. A file takes up to 5,000 rows, 256 columns and 25 MiB,
 and a read stops after 15 seconds. On Linux, download the file and point the source at it again after each download.
+The other direction: **Reports → Test specification**, XLSX, **Workbook with results** (local mode only) exports every
+case with readable columns, plus the chosen cycle's result, executed time, executor, defect and note, to a new workbook
+you can paste into the team file; the import format stays the default.
 
 Scheduled runs (local mode only, while the app or `pnpm start` is running): in **Edit suite** choose **Run every day**
 and a time in the computer's local time. A night the app was not running, or could not start (queue full, suite

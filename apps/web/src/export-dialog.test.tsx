@@ -40,11 +40,11 @@ function stubServer(mode: "local" | "hosted", answer: Export = { status: 200, bo
   return () => served;
 }
 
-function renderDialog(kind: ReportKind = "run", path = "/runs/RUN-1/report") {
+function renderDialog(kind: ReportKind = "run", path = "/runs/RUN-1/report", cycles?: Array<{ id: string; name: string; status: string }>) {
   const onOpenChange = vi.fn();
   render(
     <MeProvider>
-      <ExportDialog kind={kind} path={path} isOpen onOpenChange={onOpenChange} />
+      <ExportDialog kind={kind} path={path} cycles={cycles} isOpen onOpenChange={onOpenChange} />
     </MeProvider>,
   );
   return onOpenChange;
@@ -176,4 +176,107 @@ describe("other errors are unchanged (AC9)", () => {
       expect((await screen.findByRole("alert")).textContent).toBe("The server cannot be reached.");
     });
   }
+});
+
+// TB-055c: the "Workbook with results" choice for the cases XLSX, local mode only.
+
+const CYCLES = [
+  { id: "cycle-new", name: "Sprint 12", status: "open" },
+  { id: "cycle-old", name: "Sprint 11", status: "closed" },
+];
+const CASES = `/projects/${P}/cases/export`;
+const radio = (name: string) => screen.queryByRole("radio", { name: new RegExp("^" + name) });
+const exportUrl = (fetchMock: unknown) => {
+  const calls = (fetchMock as { mock: { calls: string[][] } }).mock.calls.map((call) => call[0] ?? "").filter((url) => !url.endsWith("/me"));
+  return calls[calls.length - 1];
+};
+
+describe("Workbook results (TB-055c)", () => {
+  async function openXlsx(mode: "local" | "hosted" = "local", answer?: Export, cycles: typeof CYCLES | null = CYCLES) {
+    const served = stubServer(mode, answer);
+    renderDialog("cases", CASES, cycles ?? undefined);
+    await meLoaded(served);
+    await chip("XLSX");
+  }
+
+  it("offers the choice for cases XLSX with Import format selected", async () => {
+    await openXlsx();
+    expect(screen.getByRole("group", { name: "Spreadsheet" })).toBeTruthy();
+    expect((radio("Import format") as HTMLInputElement).checked).toBe(true);
+    expect(radio("Workbook with results")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Results from/ })).toBeNull();
+  });
+
+  for (const format of ["HTML", "CSV", "JSON"])
+    it(`is absent for cases ${format}`, async () => {
+      await openXlsx();
+      await chip(format);
+      expect(screen.queryByRole("group", { name: "Spreadsheet" })).toBeNull();
+    });
+
+  for (const kind of ["run", "cycle", "summary", "gate"] as const)
+    it(`is absent for ${kind} reports even with cycles`, async () => {
+      const served = stubServer("local");
+      renderDialog(kind, "/x/report", CYCLES);
+      await meLoaded(served);
+      if (screen.queryByText("XLSX", { exact: true })) await chip("XLSX");
+      expect(screen.queryByRole("group", { name: "Spreadsheet" })).toBeNull();
+    });
+
+  it("is absent without the cycles prop", async () => {
+    await openXlsx("local", undefined, null);
+    expect(screen.queryByRole("group", { name: "Spreadsheet" })).toBeNull();
+  });
+
+  it("is absent on a hosted instance", async () => {
+    await openXlsx("hosted");
+    expect(screen.queryByRole("group", { name: "Spreadsheet" })).toBeNull();
+  });
+
+  it("Workbook results with the default cycle asks for layout=workbook and that cycle", async () => {
+    await openXlsx();
+    await userEvent.click(radio("Workbook with results")!);
+    expect(screen.getByRole("button", { name: /Results from/ }).textContent).toContain("Sprint 12 · open");
+    await download("XLSX");
+    await waitFor(() => expect(exportUrl(fetch)).toContain("layout=workbook"));
+    expect(exportUrl(fetch)).toBe(`/api/v1${CASES}?format=xlsx&layout=workbook&cycleId=cycle-new`);
+  });
+
+  it("a chosen cycle is sent, and No cycle sends no cycleId", async () => {
+    await openXlsx();
+    await userEvent.click(radio("Workbook with results")!);
+    await userEvent.click(screen.getByRole("button", { name: /Results from/ }));
+    await userEvent.click(await screen.findByRole("option", { name: /Sprint 11/ }));
+    await download("XLSX");
+    await waitFor(() => expect(exportUrl(fetch)).toContain("cycleId=cycle-old"));
+    cleanup();
+    await openXlsx();
+    await userEvent.click(radio("Workbook with results")!);
+    await userEvent.click(screen.getByRole("button", { name: /Results from/ }));
+    await userEvent.click(await screen.findByRole("option", { name: "No cycle" }));
+    await download("XLSX");
+    await waitFor(() => expect(exportUrl(fetch)).toContain("layout=workbook"));
+    expect(exportUrl(fetch)).toBe(`/api/v1${CASES}?format=xlsx&layout=workbook`);
+  });
+
+  it("with no cycles the default is No cycle", async () => {
+    await openXlsx("local", undefined, []);
+    await userEvent.click(radio("Workbook with results")!);
+    expect(screen.getByRole("button", { name: /Results from/ }).textContent).toContain("No cycle");
+  });
+
+  it("Import format keeps the URL of today, with no layout", async () => {
+    await openXlsx();
+    await download("XLSX");
+    await waitFor(() => expect(exportUrl(fetch)).toContain("format=xlsx"));
+    expect(exportUrl(fetch)).toBe(`/api/v1${CASES}?format=xlsx`);
+  });
+
+  it("a 400 on cycleId shows a text and marks Results from invalid", async () => {
+    await openXlsx("local", { status: 400, body: { error: "invalid", field: "cycleId" } });
+    await userEvent.click(radio("Workbook with results")!);
+    await download("XLSX");
+    expect((await screen.findByRole("alert")).textContent).toBe("That cycle is no longer available. Choose another cycle, or No cycle.");
+    expect(screen.getByRole("button", { name: /Results from/ }).closest("[data-invalid]")).toBeTruthy();
+  });
 });

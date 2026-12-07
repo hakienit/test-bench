@@ -120,7 +120,7 @@ export function ReportsPage() {
           )}
         </Panel>
         <Panel title="Test specification" aside="HTML · PDF · DOCX · XLSX · CSV · JSON">
-          <p className="-mt-1 text-xs text-fg-muted">Every case with owner, requirements and steps. XLSX, CSV and JSON keep the import format, so an export can be edited and imported again.</p>
+          <p className="-mt-1 text-xs text-fg-muted">Every case with owner, requirements and steps. XLSX, CSV and JSON keep the import format, so an export can be edited and imported again.{hosted ? "" : " On a computer, XLSX can also be a workbook with one cycle's results."}</p>
           <div>{exportButton("cases", `/projects/${projectId}/cases/export`, project, "Test specification")}</div>
         </Panel>
         {internal && (
@@ -179,7 +179,7 @@ export function ReportsPage() {
           </div>
         </Panel>
       </div>
-      {open && <ExportDialog key={open.path + (open.planId ?? "")} kind={open.kind} path={open.path} subject={open.subject} planId={open.planId} isOpen onOpenChange={(value) => !value && setOpen(null)} />}
+      {open && <ExportDialog key={open.path + (open.planId ?? "")} kind={open.kind} path={open.path} subject={open.subject} planId={open.planId} cycles={open.kind === "cases" ? cycles.data ?? [] : undefined} isOpen onOpenChange={(value) => !value && setOpen(null)} />}
     </>
   );
 }

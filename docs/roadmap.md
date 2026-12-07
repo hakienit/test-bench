@@ -88,7 +88,7 @@ Planned build order; it may change as tickets are specified. Each line is the sc
    - TB-085: full project export and import in an open format; import from other tools.
    - TB-055: a spreadsheet workbook as a live case source. 055a reads and previews a local `.xlsx` (ADR 0072); 055b
      applies a preview, links each case to the row it was written from and keeps Test Bench edits (ADR 0073, done);
-     055c exports cases and results to a new workbook.
+     055c exports cases and results to a new workbook (done).
    - TB-086: public API with scoped tokens, an OpenAPI description, signed webhooks and rate limits.
 6. Code generation
    - TB-054: a manual case becomes a reviewed browser test.

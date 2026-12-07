@@ -1012,6 +1012,12 @@ the file name and counts, never a folder path, a key or cell text; the per-case 
 carry the key, as a file import does. One read or apply per project runs at a time (`409 workbook-busy`). Hosted
 instances have no workbook source: the routes answer 404 and no link is written.
 
+TB-055c adds the other direction: `GET /projects/:id/cases/export?format=xlsx&layout=workbook&cycleId=<cycle>` writes one
+sheet "Cases" with 23 headers (the 18 case fields, then Result, Executed on, Executed by, Defect and Note from the
+cycle), rows in key order, which the source mapping reads back by header. Every value is a text cell, never a formula;
+hosted instances and any other layout value answer 400 `layout` / `invalid`, and an unknown cycle or another project's
+cycle answers 400 `cycleId` / `invalid`. Without `layout` the export is the template v2 file it always was.
+
 ### Notifications (local mode)
 
 The bell in the header tells the tester on this computer that something ended (TB-046,

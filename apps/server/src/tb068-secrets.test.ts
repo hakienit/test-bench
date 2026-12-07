@@ -370,6 +370,12 @@ test("TS-RES-10: every report kind, format and layout (PDF aside) after the leak
   // 3 run reports x 4 formats, 1 cycle x 3, cases x 5, summary x 1, gate x 2, each in 3 layouts.
   assert.equal(built, (3 * 4 + 3 + 5 + 1 + 2) * 3);
   assert.equal(built, expected);
+  // TB-055c: the cases export as a workbook with a cycle's results (local mode, this server), outside the count above.
+  const workbook = await call("GET", `/projects/${project}/cases/export?format=xlsx&layout=workbook&cycleId=${cycle}`);
+  assert.equal(workbook.status, 200, `cases workbook: ${workbook.body.toString("utf8").slice(0, 200)}`);
+  assertNoCanary("cases export as a workbook with results", workbook.body);
+  const sheet = readable(workbook.body).join("\n");
+  assert.ok(sheet.includes(CASE_LINE) && sheet.includes("failed with the token"), "the workbook shows the case's own line and the cycle's note");
   // Controls: the reports hold what the run and the case hold, so an empty report does not pass for clean.
   assert.match(seen.get(`run/html/analysis`)!, /LEAK01|ENV02/);
   assert.match([...seen.entries()].filter(([key]) => key.startsWith("run/html/")).map(([, text]) => text).join("\n"), /\[(secret|redacted)\]/, "a failing message in a report shows a mask where the value was");

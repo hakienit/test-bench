@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
-import { Button, ChoiceChips, Dialog, SectionLabel, TextField } from "@test-bench/ui";
+import { Button, ChoiceChips, Dialog, SectionLabel, Select, TextField } from "@test-bench/ui";
 import { DEFAULT_STYLE, KIND_TITLES, PDF_ROW_LIMIT, PDF_SECONDS, REPORT_FORMATS, type ReportFormat, type ReportKind, type ReportStyle } from "@test-bench/reports/model";
 import { ApiError, errorMessage, MESSAGES } from "./api";
 import { useMe } from "./me-context";
@@ -15,6 +15,13 @@ const STYLES: Array<{ id: ReportStyle; name: string; text: string }> = [
   { id: "formal", name: "Formal document", text: "Document control, numbered sections and tables, sign-off. For approval and audit; prints A4 with page numbers." },
   { id: "analysis", name: "Engineering analysis", text: "Dense and diagnostic: failure categories, error groups, retries, slowest cases, every result. Prints landscape." },
 ];
+
+const LAYOUTS: Array<{ id: "import" | "workbook"; name: string; text: string }> = [
+  { id: "import", name: "Import format", text: "The import template's columns, to edit and import again." },
+  { id: "workbook", name: "Workbook with results", text: "One sheet with readable columns and one cycle's results, to paste into a team workbook." },
+];
+
+const NO_CYCLE = "none";
 
 const FORMAT_NOTES: Record<ReportFormat, string> = {
   html: "One file that opens offline in any browser and prints to PDF.",
@@ -42,6 +49,7 @@ export function ExportDialog({
   onOpenChange,
   range,
   planId,
+  cycles,
 }: {
   kind: ReportKind;
   /** API path without /api/v1 and query, e.g. /runs/RUN-…/report. */
@@ -54,6 +62,8 @@ export function ExportDialog({
   range?: { from: string; to: string };
   /** The release readiness report adds this plan's baseline and decision (TB-075c). */
   planId?: string;
+  /** Cases only: the cycles to take results from for the "Workbook with results" XLSX (local mode). */
+  cycles?: Array<{ id: string; name: string; status: string }>;
 }) {
   const { hosted } = useMe();
   const formats = REPORT_FORMATS[kind];
@@ -63,12 +73,18 @@ export function ExportDialog({
   const [author, setAuthor] = useState("");
   const [from, setFrom] = useState(range?.from ?? day(new Date(Date.now() - 6 * 86_400_000)));
   const [to, setTo] = useState(range?.to ?? day(new Date()));
+  const [layout, setLayout] = useState<"import" | "workbook">("import");
+  const [cyclePick, setCyclePick] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [failure, setFailure] = useState<{ field?: string; text: string }>();
   const abort = useRef<AbortController>(undefined);
   const designed = format === "html" || format === "pdf";
   const document = designed || format === "docx";
+  const workbook = kind === "cases" && format === "xlsx" && cycles !== undefined && !hosted;
+  const results = workbook && layout === "workbook";
+  // Until the tester picks, the first cycle (the newest) or none.
+  const cycleKey = cyclePick ?? cycles?.[0]?.id ?? NO_CYCLE;
   const ranged = kind === "summary" || kind === "gate";
 
   useEffect(() => () => abort.current?.abort(), []);
@@ -90,6 +106,10 @@ export function ExportDialog({
     if (designed) params.set("style", style);
     if (document && release.trim()) params.set("release", release.trim());
     if (document && author.trim()) params.set("author", author.trim());
+    if (results) {
+      params.set("layout", "workbook");
+      if (cycleKey !== NO_CYCLE) params.set("cycleId", cycleKey);
+    }
     if (planId && kind === "gate") params.set("planId", planId);
     if (ranged) {
       // The range is local days; the server compares UTC instants, the end exclusive.
@@ -129,6 +149,8 @@ export function ExportDialog({
             ? `PDF is limited to ${PDF_ROW_LIMIT} rows and this report has more. Export ${alternatives} instead.`
             : `Printing took longer than ${PDF_SECONDS} seconds, which happens with reports near the ${PDF_ROW_LIMIT}-row PDF limit. Export ${alternatives} instead.`;
       }
+      if (code === "invalid" && error instanceof ApiError && (error.field === "cycleId" || error.field === "layout"))
+        text = error.field === "cycleId" ? "That cycle is no longer available. Choose another cycle, or No cycle." : "Workbook results are not available here. Choose Import format.";
       setFailure({ field: error instanceof ApiError ? error.field : undefined, text });
     } finally {
       clearTimeout(timer);
@@ -186,6 +208,38 @@ export function ExportDialog({
         ) : format === "docx" ? (
           <p className="text-fg-muted">Word files use the formal layout.</p>
         ) : null}
+        {workbook && (
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="mb-1.5">
+              <SectionLabel>Spreadsheet</SectionLabel>
+            </legend>
+            {LAYOUTS.map((item) => (
+              <label
+                key={item.id}
+                className={
+                  "flex cursor-default gap-2.5 rounded-xl border px-3 py-2.5 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus " +
+                  (layout === item.id ? "border-accent bg-accent-subtle" : "border-border hover:bg-surface-muted")
+                }
+              >
+                <input type="radio" name="case-sheet-layout" value={item.id} checked={layout === item.id} onChange={() => setLayout(item.id)} className="mt-0.5 accent-[var(--tb-accent)]" />
+                <span>
+                  <b>{item.name}</b>
+                  <span className="mt-0.5 block text-fg-muted">{item.text}</span>
+                </span>
+              </label>
+            ))}
+            {results && (
+              <Select
+                label="Results from"
+                help={false}
+                items={[{ id: NO_CYCLE, label: "No cycle" }, ...cycles.map((item) => ({ id: item.id, label: `${item.name} · ${item.status}` }))]}
+                selectedKey={cycleKey}
+                onSelectionChange={(key) => setCyclePick(String(key))}
+                isInvalid={failure?.field === "cycleId"}
+              />
+            )}
+          </fieldset>
+        )}
         {ranged && (
           <div className="grid grid-cols-2 gap-3">
             <TextField label="From" type="date" value={from} onChange={setFrom} isInvalid={failure?.field === "from"} />

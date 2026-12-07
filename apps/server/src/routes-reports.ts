@@ -1,10 +1,11 @@
 // Report exports: one handler for every kind. The format must be one the kind offers (HTML always),
 // the layout is a person's choice (executive, formal, analysis); PDF prints the HTML in a local browser,
-// or in the hosted `pdf` container (ADR 0002).
+// or in the hosted `pdf` container (ADR 0002). The cases export also has a local-only workbook layout (TB-055c).
 import { join } from "node:path";
 import { exportCases, runReport } from "@test-bench/cases";
-import { a11yReportData, allResults, audit, canonicalCases, getCycle, getProject, getRun, InputError, listCases, text } from "@test-bench/core";
+import { a11yReportData, allResults, audit, canonicalCases, type CycleItem, cycleItems, getCycle, getProject, getRun, InputError, listCases, NotFoundError, text } from "@test-bench/core";
 import {
+  casesWorkbookSheet,
   type ConformanceData,
   conformanceDocx,
   conformanceHtml,
@@ -47,6 +48,26 @@ interface Target {
   cycleId?: string;
 }
 
+/**
+ * `layout=workbook` on the cases export (TB-055c): local mode only, XLSX only, optional `cycleId` for the result columns.
+ * Hosted instances refuse it for every account before any cycle is read; an unknown cycle and another project's cycle
+ * answer the same 400, so the reply does not tell which ids exist.
+ */
+async function casesWorkbook(c: ApiContext, projectId: string, format: ReportFormat, params: URLSearchParams): Promise<Buffer> {
+  if (c.user || params.get("layout") !== "workbook" || format !== "xlsx") throw new InputError("layout", "invalid");
+  const cycleId = params.get("cycleId");
+  let items: CycleItem[] = [];
+  if (cycleId) {
+    try {
+      if (getCycle(c.db, cycleId).projectId !== projectId) throw new InputError("cycleId", "invalid");
+    } catch (error) {
+      throw error instanceof NotFoundError ? new InputError("cycleId", "invalid") : error;
+    }
+    items = cycleItems(c.db, cycleId);
+  }
+  return workbook([casesWorkbookSheet(listCases(c.db, projectId), items)]);
+}
+
 async function exportReport(c: ApiContext, target: Target, params: URLSearchParams): Promise<Download> {
   const format = params.get("format") as ReportFormat;
   if (!REPORT_FORMATS[target.kind].includes(format)) throw new InputError("format", "invalid");
@@ -55,6 +76,8 @@ async function exportReport(c: ApiContext, target: Target, params: URLSearchPara
   const release = text(params.get("release") ?? undefined, "release", 80, false);
   const author = text(params.get("author") ?? undefined, "author", 80, false);
   const filename = `${target.name}.${format}`;
+
+  if (target.kind === "cases" && params.has("layout")) return new Download(await casesWorkbook(c, target.projectId, format, params), TYPES.xlsx, filename);
 
   // Data-only formats keep their existing shapes: run results as rows, cases in the import format.
   if (target.kind === "cases" && (format === "xlsx" || format === "csv" || format === "json")) {

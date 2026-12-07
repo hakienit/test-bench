@@ -1,4 +1,5 @@
 // Spreadsheets with a Summary sheet first and the data after it.
+import type { CycleItem, TestCase } from "@test-bench/core";
 import { facts } from "./facts.ts";
 import { pctText } from "./html.ts";
 import { executorText, notExecuted, type ReportData, type ReportKind } from "./model.ts";
@@ -49,4 +50,33 @@ export function reportSheets(kind: ReportKind, d: ReportData): Array<{ name: str
     ];
   }
   return [{ name: "Summary", rows: summary }];
+}
+
+/** The columns of the cases workbook (TB-055c); the workbook source mapping (TB-055a) reads the first eighteen back by header. */
+export const CASES_WORKBOOK_HEADERS = [
+  "Key", "Title", "Folder", "Category", "Priority", "Status", "Owner", "Preconditions", "Steps", "Expected results", "Objective", "Test data", "Postconditions",
+  "Tags", "Requirements", "Risks", "Execution type", "Estimate (min)", "Result", "Executed on", "Executed by", "Defect", "Note",
+];
+
+/**
+ * One sheet "Cases" for a team workbook: readable columns, one row per case in key order, and the five result columns of one
+ * cycle (blank for a case outside it). Pure; the text goes through `workbook()` as text cells, so nothing becomes a formula.
+ * "Executed on" is the stored ISO UTC text, "Executed by" the stored name or blank.
+ */
+export function casesWorkbookSheet(cases: TestCase[], items: CycleItem[]): { name: string; rows: Row[] } {
+  const byCase = new Map(items.map((item) => [item.caseId, item]));
+  const lines = (values: string[]) => values.join("\n");
+  const rows = [...cases]
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map((c): Row => {
+      const item = byCase.get(c.id);
+      return [
+        c.key, c.title, c.folder, c.category, c.priority, c.status, c.owner, lines(c.preconditions),
+        lines(c.steps.map((s, i) => `${i + 1}. ${s.action}`)), lines(c.steps.map((s, i) => `${i + 1}. ${s.expected}`)),
+        c.objective, lines(c.testData), lines(c.postconditions), lines(c.tags), lines(c.requirementKeys), lines(c.riskKeys),
+        c.executionType, c.estimateMinutes ?? "",
+        item?.status ?? "", item?.executedAt ?? "", item?.executedByName ?? item?.executedBy ?? "", item?.defectKey ?? "", item?.note ?? "",
+      ];
+    });
+  return { name: "Cases", rows: [CASES_WORKBOOK_HEADERS, ...rows] };
 }

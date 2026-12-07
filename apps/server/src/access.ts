@@ -70,6 +70,12 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["DELETE", new RegExp(`^repositories/${ID}$`), "settings.manage"],
   ["GET PUT", new RegExp(`^repositories/${ID}/remote$`), "settings.manage"],
   ["GET", new RegExp(`^${P}/repositories$`), "view-internal"],
+  // TB-054a: the test account is local mode only, yet not a "user" rule like TB-078's: a member without settings.manage
+  // and an external account get 403, a non-member 404 (criteria 61, 72); only then does the handler answer 404 on hosted.
+  ["GET PUT DELETE", new RegExp(`^environments/${ID}/test-account$`), "settings.manage"],
+  // The AI budget ceiling works on both modes; internal members read it, before the "view" rules below.
+  ["PUT", new RegExp(`^${P}/ai-budget$`), "settings.manage"],
+  ["GET", new RegExp(`^${P}/ai-budget$`), "view-internal"],
   // GitLab connections (TB-003): connect and change by settings.manage; "Try again" and "Install again" also by
   // runs.start; the state codes (no name, address or output) by every member, external accounts included.
   ["POST", new RegExp(`^${P}/repositories/connect$`), "settings.manage"],

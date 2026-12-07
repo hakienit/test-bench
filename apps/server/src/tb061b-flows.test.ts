@@ -34,6 +34,8 @@ interface Env {
   hosted: boolean;
   close: () => Promise<void>;
   send: (method: string, path: string, who: string | null, body?: unknown) => Promise<Reply>;
+  /** POST a JSON body announcing its size and wait for the answer before writing any of it (a refusal on the announced size must not depend on the body being sent). */
+  sendAnnounced: (path: string, who: string, body: unknown) => Promise<Reply>;
 }
 
 function freePort(): Promise<number> {
@@ -56,16 +58,18 @@ async function boot(hosted: boolean): Promise<Env> {
   const bench = createBenchServer({ db, vault, runs, agent: new AgentManager(db, vault, runs, dataDir), dataDir, version: "test", port, ...(hosted ? { publicOrigin: "https://bench.example.test" } : {}) });
   await new Promise<void>((done) => bench.server.listen(port, "127.0.0.1", done));
   const cookies: Record<string, string> = {};
-  const raw = (method: string, path: string, headers: Record<string, string>, body?: Buffer) =>
+  const raw = (method: string, path: string, headers: Record<string, string>, body?: Buffer, announceOnly = false) =>
     new Promise<{ status: number; type: string; cookie: string; bytes: Buffer }>((done, fail) => {
       // agent: false, as idle keep-alive sockets close after 5 s and a slow seed would reuse a dead one.
       const req = httpRequest({ host: "127.0.0.1", port, method, path: "/api/v1" + path, headers: { Host: `127.0.0.1:${port}`, ...headers }, agent: false }, (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (chunk) => chunks.push(chunk));
-        res.on("end", () => done({ status: res.statusCode ?? 0, type: String(res.headers["content-type"] ?? ""), cookie: String(res.headers["set-cookie"] ?? "").split(";")[0]!, bytes: Buffer.concat(chunks) }));
+        res.on("end", () => (announceOnly && req.destroy(), done({ status: res.statusCode ?? 0, type: String(res.headers["content-type"] ?? ""), cookie: String(res.headers["set-cookie"] ?? "").split(";")[0]!, bytes: Buffer.concat(chunks) })));
       });
       req.on("error", fail);
-      req.end(body);
+      // Announce only: the server answers on Content-Length and the unsent body leaves nothing for a reset to race with.
+      if (announceOnly) req.flushHeaders();
+      else req.end(body);
     });
   const send: Env["send"] = async (method, path, who, body) => {
     // A mapping is saved for the case version the person saw: tests that do not say otherwise send the current one (`version` in the body, even undefined, wins).
@@ -82,10 +86,16 @@ async function boot(hosted: boolean): Promise<Env> {
     const res = await raw(method, path, headers, body === undefined ? undefined : Buffer.from(JSON.stringify(body)));
     return { status: res.status, json: res.type.includes("json") ? JSON.parse(res.bytes.toString("utf8")) : null };
   };
+  const sendAnnounced: Env["sendAnnounced"] = async (path, who, body) => {
+    const bytes = Buffer.from(JSON.stringify(body));
+    const headers = { Origin: `http://127.0.0.1:${port}`, "Content-Type": "application/json", "Content-Length": String(bytes.length), Cookie: cookies[who]! };
+    const res = await raw("POST", path, headers, bytes, true);
+    return { status: res.status, json: res.type.includes("json") ? JSON.parse(res.bytes.toString("utf8")) : null };
+  };
   const login = async (username: string) =>
     (await raw("POST", "/auth/login", { Origin: `http://127.0.0.1:${port}`, "Content-Type": "application/json" }, Buffer.from(JSON.stringify({ username, password: PASSWORD })))).cookie;
   const env: Env = {
-    port, db, hosted, send,
+    port, db, hosted, send, sendAnnounced,
     close: async () => {
       await new Promise((done) => bench.server.close(done));
       await runs.stop();
@@ -236,7 +246,7 @@ test("AC30: a flow at its caps (50 states, 200 transitions with the longest text
 
 test("AC30: a flow body over 1 MiB is refused 413 body-too-large and nothing is written", async () => {
   const pid = project(hosted);
-  const reply = await hosted.send("POST", flowsUrl(pid), "alice", flowBody({ name: "Huge", transitions: [{ from: "Start", action: "a".repeat(1024 * 1024 + 10), to: "Home", kind: "main" }] }));
+  const reply = await hosted.sendAnnounced(flowsUrl(pid), "alice", flowBody({ name: "Huge", transitions: [{ from: "Start", action: "a".repeat(1024 * 1024 + 10), to: "Home", kind: "main" }] }));
   assert.deepEqual([reply.status, reply.json?.error], [413, "body-too-large"]);
   assert.equal(rows(hosted, "flows", "project_id = ?", pid), 0);
 });

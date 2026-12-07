@@ -716,6 +716,8 @@ test("AC9: a database built at migration 10 keeps version numbers and history wh
       seeded["OLD-01"] = { id: one.id, version: 3 };
       seeded["OLD-02"] = { id: two.id, version: 1 };
       for (const sql of [
+        // TB-054a: the void trigger sits on environments, so it goes first, then the two tables (nothing refers to them).
+        "DROP TRIGGER IF EXISTS environment_test_accounts_void", "DROP TABLE IF EXISTS environment_test_accounts", "DROP TABLE IF EXISTS project_ai_budgets",
         // TB-055b: the workbook link table (it refers to cases and to the source, nothing refers to it).
         "DROP TABLE IF EXISTS workbook_links",
         // TB-055a: the workbook source table (it refers to projects, nothing refers to it).

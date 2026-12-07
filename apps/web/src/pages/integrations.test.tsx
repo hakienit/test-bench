@@ -1,4 +1,5 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MeProvider } from "../me-context";
 import { Integrations } from "./integrations";
@@ -135,5 +136,121 @@ describe.each([
     expect(command).toContain(`"${location.origin}/api/v1/ingest?label=Pipeline"`);
     expect(command).not.toMatch(/environment/i);
     expect(hint.closest("pre")).toBeNull();
+  });
+});
+
+describe("TB-054a: the AI budget ceiling panel", () => {
+  /** `permissions` null: local (settings.manage always). `answers` replaces the ai-budget reply; returns the recorded calls. */
+  function stubBudget(permissions: string[] | null, answers: { get?: () => Response; put?: () => Response } = {}, user: object = LEAD) {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const path = url.replace("/api/v1", "");
+        if (path === "/me")
+          return reply(200, permissions ? { mode: "hosted", user, projects: { [P]: permissions }, permissions: [] } : { mode: "local", user: null, projects: null, permissions: [] });
+        if (path === `/projects/${P}/ai-budget`) {
+          calls.push((init?.method ?? "GET") + (init?.body ? " " + init.body : ""));
+          return init?.method === "PUT" ? (answers.put?.() ?? reply(200, { ceiling: 3 })) : (answers.get?.() ?? reply(200, { ceiling: 50 }));
+        }
+        if (path.endsWith("/tracker")) return reply(200, null);
+        return reply(200, []);
+      }),
+    );
+    return calls;
+  }
+  const show = async () => {
+    render(
+      <MeProvider>
+        <Integrations projectId={P} />
+      </MeProvider>,
+    );
+    return (await screen.findByRole("heading", { name: "AI budget ceiling" })).closest("section")!;
+  };
+
+  it("is not shown, and not read, for an external account that manages integrations (hosted)", async () => {
+    const calls = stubBudget(["integrations.manage", "settings.manage"], {}, { ...LEAD, kind: "external" });
+    render(
+      <MeProvider>
+        <Integrations projectId={P} />
+      </MeProvider>,
+    );
+    await screen.findByRole("heading", { name: "Quarantine" });
+    expect(screen.queryByRole("heading", { name: "AI budget ceiling" })).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("says in the field description that document generations keep their own limit", async () => {
+    stubBudget(null);
+    const section = await show();
+    expect((await within(section).findByLabelText(/^Ceiling \(USD\)/)).getAttribute("aria-describedby")).toBeTruthy();
+    expect(flat(section.textContent)).toContain("AI workbench job may spend; document generations keep their own limit.");
+  });
+
+  it("with settings.manage: shows the stored ceiling in an editable field", async () => {
+    stubBudget(null);
+    const section = await show();
+    const input = (await within(section).findByLabelText(/^Ceiling \(USD\)/)) as HTMLInputElement;
+    expect(input.value).toBe("50");
+    expect(within(section).getByRole("button", { name: "Save ceiling" })).toBeTruthy();
+    expect(within(section).getByRole("button", { name: "Help: AI budget ceiling" })).toBeTruthy();
+  });
+
+  it("without settings.manage: one sentence and no field (hosted)", async () => {
+    stubBudget(["integrations.manage"], { get: () => reply(200, { ceiling: 2.5 }) });
+    const section = await show();
+    await vi.waitFor(() => expect(flat(section.textContent)).toContain("The most one AI job may spend: 2.5 USD."));
+    expect(within(section).queryByLabelText(/^Ceiling/)).toBeNull();
+    expect(within(section).queryByRole("button", { name: "Save ceiling" })).toBeNull();
+  });
+
+  it("saves a comma as a dot and says so", async () => {
+    const calls = stubBudget(null);
+    const user = userEvent.setup();
+    const section = await show();
+    const input = await within(section).findByLabelText(/^Ceiling \(USD\)/);
+    await user.clear(input);
+    await user.type(input, "3,5");
+    await user.click(within(section).getByRole("button", { name: "Save ceiling" }));
+    await vi.waitFor(() => expect(calls).toContain('PUT {"ceiling":3.5}'));
+    await vi.waitFor(() => expect(within(section).getByRole("status").textContent).toBe("Ceiling saved."));
+  });
+
+  it.each(["0.4", "51", "abc", "", "1e500"])("%j is refused before any request, with the range", async (typed) => {
+    const calls = stubBudget(null);
+    const user = userEvent.setup();
+    const section = await show();
+    const input = await within(section).findByLabelText(/^Ceiling \(USD\)/);
+    await user.clear(input);
+    if (typed) await user.type(input, typed);
+    await user.click(within(section).getByRole("button", { name: "Save ceiling" }));
+    expect(await within(section).findByText("Enter an amount in US dollars from 0.5 to 50, like 2.5.")).toBeTruthy();
+    expect(calls).toEqual(["GET"]);
+  });
+
+  it("the server's 400 invalid on ceiling reads as the same range", async () => {
+    stubBudget(null, { put: () => reply(400, { error: "invalid", field: "ceiling" }) });
+    const user = userEvent.setup();
+    const section = await show();
+    await within(section).findByLabelText(/^Ceiling \(USD\)/);
+    await user.click(within(section).getByRole("button", { name: "Save ceiling" }));
+    expect(await within(section).findByText("Enter an amount in US dollars from 0.5 to 50, like 2.5.")).toBeTruthy();
+  });
+
+  it("a 403 on the save shows the role message and keeps the typed value", async () => {
+    stubBudget(null, { put: () => reply(403, { error: "forbidden" }) });
+    const user = userEvent.setup();
+    const section = await show();
+    const input = (await within(section).findByLabelText(/^Ceiling \(USD\)/)) as HTMLInputElement;
+    await user.click(within(section).getByRole("button", { name: "Save ceiling" }));
+    expect((await within(section).findByRole("alert")).textContent).toBe("Your role does not allow this.");
+    expect(input.value).toBe("50");
+  });
+
+  it("an unreadable ceiling shows the error with Retry", async () => {
+    stubBudget(null, { get: () => reply(500, { error: "request-failed" }) });
+    const section = await show();
+    expect((await within(section).findByRole("alert")).textContent).toContain("The request failed");
+    expect(within(section).getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 });

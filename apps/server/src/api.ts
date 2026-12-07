@@ -42,6 +42,11 @@ import {
   type User,
   createSampleProject,
   sampleProjectId,
+  aiBudgetCeiling,
+  deleteTestAccount,
+  getTestAccount,
+  setAiBudgetCeiling,
+  setTestAccount,
 } from "@test-bench/core";
 import { csvTable } from "@test-bench/cases";
 import type { Vault } from "@test-bench/vault";
@@ -396,6 +401,20 @@ export const routes: Route[] = [
   ["POST", new RegExp(`^/api/v1/repositories/${ID}/clone/cancel$`), cancelClone],
   // Starter tests (TB-074, ADR 0059); a hosted instance answers 404.
   ["POST", new RegExp(`^/api/v1/environments/${ID}/starter-tests$`), createStarterTests, 201],
+  // Environment test account (TB-054a, ADR 0074): the access rule runs first, then a hosted instance answers 404.
+  ["GET", new RegExp(`^/api/v1/environments/${ID}/test-account$`), localOnly((c, [id]) => ({ testAccount: getTestAccount(c.db, id!) }))],
+  ["PUT", new RegExp(`^/api/v1/environments/${ID}/test-account$`), localOnly(async (c, [id], r) => setTestAccount(c.db, id!, await readJson(r)))],
+  ["DELETE", new RegExp(`^/api/v1/environments/${ID}/test-account$`), localOnly((c, [id]) => void deleteTestAccount(c.db, id!)), 204],
+  // The project's AI budget ceiling (TB-054a): caps every AI workbench job, local and hosted.
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/ai-budget$`), (c, [id]) => (getProject(c.db, id!), { ceiling: aiBudgetCeiling(c.db, id!) })],
+  [
+    "PUT",
+    new RegExp(`^/api/v1/projects/${ID}/ai-budget$`),
+    async (c, [id], r) => {
+      const body = await readJson(r);
+      return { ceiling: setAiBudgetCeiling(c.db, id!, body.ceiling) };
+    },
+  ],
   ["GET", new RegExp(`^/api/v1/projects/${ID}/secrets$`), (c, [id]) => c.vault.list(id!)],
   [
     "PUT",

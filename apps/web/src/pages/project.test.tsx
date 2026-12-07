@@ -257,3 +257,66 @@ describe("TB-021 AC16: folder-in-use on the project page dialog", () => {
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 });
+
+describe("TB-054a: the test account button of an environment", () => {
+  const ENVS = [
+    { id: "env-1", projectId: P, name: "staging", baseUrl: "https://staging.example.com", allowedOrigins: [], production: false },
+    { id: "env-2", projectId: P, name: "live", baseUrl: "https://live.example.com", allowedOrigins: [], production: true },
+  ];
+
+  /** Hosted with `permissions`, or local when `permissions` is null; answers the environments and records every path. */
+  function stub(permissions: string[] | null) {
+    const paths: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const path = url.replace("/api/v1", "");
+        paths.push(path);
+        if (path === "/me")
+          return reply(200, permissions ? { mode: "hosted", user: user(), projects: { [P]: permissions }, permissions: [] } : { mode: "local", user: null, projects: null, permissions: [] });
+        if (path === "/projects/" + P) return reply(200, PROJECT);
+        if (path === `/projects/${P}/environments`) return reply(200, ENVS);
+        if (path === "/environments/env-1/test-account") return reply(200, { testAccount: null });
+        return reply(200, []);
+      }),
+    );
+    return paths;
+  }
+
+  it("local with settings.manage: one button for the non-production environment, none for production", async () => {
+    stub(null);
+    await renderProject();
+    expect(await screen.findByRole("button", { name: "Test account for staging" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Test account for live" })).toBeNull();
+  });
+
+  it("makes no test-account request before the dialog opens, then reads it once", async () => {
+    const paths = stub(null);
+    await renderProject();
+    await userEvent.click(await screen.findByRole("button", { name: "Test account for staging" }));
+    expect(await screen.findByRole("dialog", { name: "Test account for staging" })).toBeTruthy();
+    expect(paths.filter((path) => path.includes("test-account"))).toEqual(["/environments/env-1/test-account"]);
+  });
+
+  it("no request at all while the page loads", async () => {
+    const paths = stub(null);
+    await renderProject();
+    await screen.findByRole("button", { name: "Test account for staging" });
+    expect(paths.filter((path) => path.includes("test-account"))).toEqual([]);
+  });
+
+  it("hosted: no button, even for an admin", async () => {
+    stub(ALL);
+    await renderProject();
+    await screen.findByRole("button", { name: "Edit environment staging" });
+    expect(screen.queryByRole("button", { name: /^Test account for/ })).toBeNull();
+  });
+
+  it("hosted without settings.manage: no button either", async () => {
+    stub(["runs.start"]);
+    await renderProject();
+    await screen.findByText("staging");
+    expect(screen.queryByRole("button", { name: /^Test account for/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit environment staging" })).toBeNull();
+  });
+});

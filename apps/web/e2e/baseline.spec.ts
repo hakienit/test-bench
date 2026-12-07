@@ -57,6 +57,7 @@ const ALLOWED_ADDITIONS: string[] = [
   "HTML", // TB-080b: the Reports page's Accessibility conformance report panel, three buttons for every account (external included)
   "PDF",
   "DOCX",
+  "Save ceiling", // TB-054a: the Integrations tab's AI budget ceiling panel (accounts with settings.manage)
 ];
 
 /** Criterion 44: each "Export…" button now names its report; the old name stands in the baseline. */

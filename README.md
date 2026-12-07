@@ -182,6 +182,14 @@ or later; on Windows use Command Prompt, because PowerShell may block `npm`). Bo
 installed on the computer. Production environments are allowed: the tests only open pages, and starting them still
 asks for confirmation.
 
+A test account for an environment (local mode only, never on a production environment; the key button on its row in
+the **Environments** tab, needs the settings permission) records how to sign in to the application under test: the
+sign-in path, the username and password fields, the sign-in button and a marker that shows you are signed in, plus the
+names of two secrets of that environment that hold the username and the password (values stay in the vault). You must
+confirm that the environment holds no real personal data; changing its base URL or allowed origins, or marking it
+production, withdraws that confirmation. On the **Integrations** tab a project's AI budget ceiling (0.5 to 50 USD, 50 by
+default) caps the budget of every AI workbench job started in the project; document generations keep their own limit.
+
 A Lighthouse suite run also stores the numbers it measured (LCP, FCP, TBT, speed index, CLS and the four category
 scores, a median per URL when it ran several times). The run page shows them in a **Performance** panel with the
 last 20 runs of the same environment and marks a drop. Reports are read from the project's `.lighthouseci` folder

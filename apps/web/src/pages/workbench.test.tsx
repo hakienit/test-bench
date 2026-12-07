@@ -13,7 +13,7 @@ const reply = (status: number, body: unknown) => new Response(JSON.stringify(bod
 const OFF = "Code jobs are off. An admin can turn them on in AI settings.";
 
 /** `account`: null is a local instance; otherwise a hosted one with that user. */
-function stubServer(settings: { codeJobs: boolean }, account: { admin: boolean } | null = null, extra: { providers?: unknown[]; runs?: unknown[]; start?: Response } = {}) {
+function stubServer(settings: { codeJobs: boolean }, account: { admin: boolean } | null = null, extra: { providers?: unknown[]; runs?: unknown[]; start?: Response; ceiling?: number } = {}) {
   const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -28,6 +28,7 @@ function stubServer(settings: { codeJobs: boolean }, account: { admin: boolean }
       if (path === "/agent/settings") return reply(200, { enabled: true, allowToolIsolation: false, ...settings });
       if (path === "/agent/providers") return reply(200, extra.providers ?? []);
       if (path === "/runs") return reply(200, { items: extra.runs ?? [], total: extra.runs?.length ?? 0 });
+      if (path === `/projects/${P}/ai-budget` && extra.ceiling !== undefined) return reply(200, { ceiling: extra.ceiling });
       if (path === `/projects/${P}/jobs` && init?.method === "POST" && extra.start) return extra.start;
       return reply(200, []);
     }),
@@ -161,5 +162,68 @@ describe("TB-079b: fix-tests in the workbench", () => {
     });
     expect(described.textContent).toBe("Not valid.");
     expect(screen.getAllByText("Not valid.")).toHaveLength(1);
+  });
+});
+
+describe("TB-054a: the job budget follows the project ceiling", () => {
+  const started = (calls: string[]) => {
+    const post = calls.find((call) => call.startsWith(`POST /projects/${P}/jobs`))!;
+    return JSON.parse(post.slice(post.indexOf("{")));
+  };
+  const start = async () => {
+    await screen.findByRole("button", { name: "Start agent" });
+    await userEvent.click(screen.getByRole("button", { name: "Start agent" }));
+  };
+
+  it("defaults the field to the ceiling when it is below 2, and sends it", async () => {
+    const calls = stubServer({ codeJobs: true }, null, { ceiling: 1.5, start: reply(201, { id: "j1" }) });
+    renderPage();
+    await waitFor(() => expect((screen.getByLabelText("Budget (USD)") as HTMLInputElement).value).toBe("1.5"));
+    await start();
+    await waitFor(() => expect(started(calls)).toMatchObject({ budgetUsd: 1.5 }));
+  });
+
+  it("keeps 2 when the ceiling is higher", async () => {
+    stubServer({ codeJobs: true }, null, { ceiling: 50 });
+    renderPage();
+    await screen.findByRole("button", { name: "Start agent" });
+    await waitFor(() => expect((screen.getByLabelText("Budget (USD)") as HTMLInputElement).value).toBe("2"));
+  });
+
+  it("an empty field sends no budgetUsd", async () => {
+    const calls = stubServer({ codeJobs: true }, null, { ceiling: 50, start: reply(201, { id: "j1" }) });
+    renderPage();
+    await userEvent.clear(await screen.findByLabelText("Budget (USD)"));
+    await start();
+    await waitFor(() => expect(calls.some((call) => call.startsWith(`POST /projects/${P}/jobs`))).toBe(true));
+    expect(started(calls)).not.toHaveProperty("budgetUsd");
+  });
+
+  it("a budget above the ceiling (400 invalid on budgetUsd) names the ceiling", async () => {
+    stubServer({ codeJobs: true }, null, { ceiling: 1.5, start: reply(400, { error: "invalid", field: "budgetUsd" }) });
+    renderPage();
+    await waitFor(() => expect((screen.getByLabelText("Budget (USD)") as HTMLInputElement).value).toBe("1.5"));
+    await userEvent.clear(screen.getByLabelText("Budget (USD)"));
+    await userEvent.type(screen.getByLabelText("Budget (USD)"), "9");
+    await start();
+    expect(await screen.findByText("The most this project allows for one job is 1.5 USD.")).toBeTruthy();
+  });
+
+  it("a hosted external account does not read the ceiling; the field stays at 2", async () => {
+    const calls = stubServer({ codeJobs: true }, { admin: false }, { ceiling: 1.5 });
+    const fetchMock = vi.mocked(fetch);
+    const inner = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url, init) => {
+      const path = String(url).replace("/api/v1", "");
+      if (path === "/me") {
+        const body = await (await inner(url, init)).json();
+        return reply(200, { ...body, user: { ...body.user, kind: "external" } });
+      }
+      return inner(url, init);
+    });
+    renderPage();
+    await screen.findByRole("button", { name: "Start agent" });
+    expect((screen.getByLabelText("Budget (USD)") as HTMLInputElement).value).toBe("2");
+    expect(calls.some((call) => call.includes("ai-budget"))).toBe(false);
   });
 });

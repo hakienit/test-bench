@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   addJobEvent,
   type AgentJob,
+  aiBudgetCeiling,
   aiEnabled,
   audit,
   codeJobsAllowed,
@@ -272,8 +273,10 @@ export class AgentManager {
     const provider = chooseProvider(await this.providers(), definition.capability, agent, toolIsolationAllowed(this.db));
     if (!provider) throw new InputError("provider", definition.capability === "write" ? "no-write-provider" : "no-text-provider");
     const model = typeof input.model === "string" ? text(input.model, "model", 80, false) : "";
-    const budgetUsd = input.budgetUsd === undefined ? 2 : Number(input.budgetUsd);
-    if (!(budgetUsd > 0 && budgetUsd <= 50)) throw new InputError("budgetUsd", "invalid");
+    // The project's ceiling caps every workbench job (TB-054a); 50 when none is set. Document generations keep their own limit.
+    const ceiling = aiBudgetCeiling(this.db, projectId);
+    const budgetUsd = input.budgetUsd === undefined ? Math.min(2, ceiling) : Number(input.budgetUsd);
+    if (!(budgetUsd > 0 && budgetUsd <= ceiling)) throw new InputError("budgetUsd", "invalid");
 
     let suiteId: string | null = null;
     let repositoryId: string | null = null;
@@ -446,7 +449,7 @@ export class AgentManager {
   }
 
   /** `feedback` is a reviewer's request for changes: the agent works again in the same worktree. */
-  private async execute(job: AgentJob, provider: Provider, signal: AbortSignal, feedback?: string) {
+  private async execute(job: AgentJob, provider: Provider, signal: AbortSignal, feedback?: string, budgetCap?: number) {
     const definition = SCENARIO_DEFINITIONS[job.scenario];
     try {
       const prompt =
@@ -479,7 +482,7 @@ export class AgentManager {
         await keepStagedOnly(this.repository(job), path, this.reviewedTree(job.id));
       }
       // The job's budget covers every pass, not each one.
-      const budgetUsd = Number(job.input.budgetUsd) - (feedback ? job.costUsd : 0);
+      const budgetUsd = (budgetCap ?? Number(job.input.budgetUsd)) - (feedback ? job.costUsd : 0);
       const result = await runAgent({ provider, prompt, cwd: path, model: job.model || undefined, budgetUsd, signal, timeoutMs: 30 * 60_000 });
       // Staged: a rework's keepStagedOnly keeps exactly this change.
       const diff = await worktreeDiff(this.repository(job), path, this.base(job), true);
@@ -641,7 +644,9 @@ export class AgentManager {
     const provider = providers.find((item) => item.id === job.provider);
     if (!provider?.available || !provider.verified || (provider.isolation !== "os" && !toolIsolationAllowed(this.db)))
       throw new InputError("provider", "no-write-provider");
-    if (job.costUsd >= Number(job.input.budgetUsd)) throw new InputError("budgetUsd", "agent-budget-exceeded");
+    // The current project ceiling caps existing jobs too: lowering it stops a job that already spent that much.
+    const budgetUsd = Math.min(Number(job.input.budgetUsd), aiBudgetCeiling(this.db, job.projectId));
+    if (job.costUsd >= budgetUsd) throw new InputError("budgetUsd", "agent-budget-exceeded");
     const controller = new AbortController();
     this.active.set(id, controller);
     this.busy.add(id);
@@ -660,7 +665,7 @@ export class AgentManager {
     }
     const running = updateJob(this.db, id, { status: "running", verifyRunId: null, errorCode: null });
     addJobEvent(this.db, id, "changes-requested", { note: feedback.slice(0, 200) });
-    void this.execute(running, provider, controller.signal, feedback).finally(() => this.active.delete(id));
+    void this.execute(running, provider, controller.signal, feedback, budgetUsd).finally(() => this.active.delete(id));
     return running;
   }
 

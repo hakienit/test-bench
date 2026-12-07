@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { audit } from "./audit.ts";
 import { type Db, transaction } from "./db.ts";
 import { notificationsChanged } from "./notifications.ts";
-import { branch, branches, httpUrl, InputError, multilineText, origins, repositoryLocation, text } from "./validate.ts";
+import { branch, branches, ConflictError, httpUrl, InputError, multilineText, origins, repositoryLocation, secretName, text } from "./validate.ts";
 
 export interface Project {
   id: string;
@@ -216,6 +216,116 @@ export function deleteEnvironment(db: Db, id: string) {
     db.prepare("UPDATE runs SET record = ? WHERE environment_id = ? AND record IS NULL").run(JSON.stringify(record), id);
     db.prepare("DELETE FROM environments WHERE id = ?").run(id);
     audit(db, "environment.delete", id, { projectId: current.projectId, name: current.name });
+  });
+}
+
+/** An environment's sign-in recipe (TB-054a, ADR 0074): selectors and the names of two of its `env` secrets, never a value. */
+export interface TestAccount {
+  environmentId: string;
+  signInPath: string;
+  usernameField: string;
+  passwordField: string;
+  submitButton: string;
+  signedInMarker: string;
+  usernameSecret: string;
+  passwordSecret: string;
+  /** Null once the base URL, allowed origins or production mark changed after the confirmation. */
+  confirmedAt: string | null;
+  updatedAt: string;
+}
+
+const testAccount = (row: Row): TestAccount => ({
+  environmentId: row.environment_id!,
+  signInPath: row.sign_in_path!,
+  usernameField: row.username_field!,
+  passwordField: row.password_field!,
+  submitButton: row.submit_button!,
+  signedInMarker: row.signed_in_marker!,
+  usernameSecret: row.username_secret!,
+  passwordSecret: row.password_secret!,
+  confirmedAt: row.confirmed_at ?? null,
+  updatedAt: row.updated_at!,
+});
+
+export function getTestAccount(db: Db, environmentId: string): TestAccount | null {
+  getEnvironment(db, environmentId);
+  const row = db.prepare("SELECT * FROM environment_test_accounts WHERE environment_id = ?").get(environmentId) as Row | undefined;
+  return row ? testAccount(row) : null;
+}
+
+/** A path on the base URL's own origin: "//host" and "\" could leave it, so both are refused before resolving. */
+function signInPath(value: unknown, baseUrl: string): string {
+  const path = text(value, "signInPath", 500);
+  if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\")) throw new InputError("signInPath", "invalid");
+  if (new URL(path, baseUrl).origin !== new URL(baseUrl).origin) throw new InputError("signInPath", "invalid");
+  return path;
+}
+
+/** A selector field: `internal:` engines and `>>` chains can enter an iframe or chain frames, so both are refused. */
+function selectorField(value: unknown, field: string): string {
+  const selector = text(value, field, 300);
+  if (/internal:|>>/i.test(selector)) throw new InputError(field, "invalid");
+  return selector;
+}
+
+/** Checks in the contract's order (TB-054a); nothing is stored on any refusal. Reads secret names only, never a value. */
+export function setTestAccount(db: Db, environmentId: string, input: Record<string, unknown>): TestAccount {
+  return transaction(db, () => {
+    const environment = getEnvironment(db, environmentId);
+    if (environment.production) throw new ConflictError("production-blocked-for-ai");
+    const path = signInPath(input.signInPath, environment.baseUrl);
+    const usernameField = selectorField(input.usernameField, "usernameField");
+    const passwordField = selectorField(input.passwordField, "passwordField");
+    const submitButton = selectorField(input.submitButton, "submitButton");
+    const signedInMarker = selectorField(input.signedInMarker, "signedInMarker");
+    const usernameSecret = secretName(input.usernameSecret, "usernameSecret");
+    const passwordSecret = secretName(input.passwordSecret, "passwordSecret");
+    if (usernameSecret === passwordSecret) throw new InputError("passwordSecret", "invalid");
+    if (input.noPersonalData !== true) throw new InputError("noPersonalData", "confirmation-required");
+    // Only a secret scoped to this environment counts; IFNULL matches the secrets_scope index.
+    const exists = db.prepare("SELECT 1 FROM secrets WHERE project_id = ? AND IFNULL(environment_id, '') = ? AND name = ? AND kind = 'env'");
+    if (!exists.get(environment.projectId, environmentId, usernameSecret)) throw new InputError("usernameSecret", "secret-missing");
+    if (!exists.get(environment.projectId, environmentId, passwordSecret)) throw new InputError("passwordSecret", "secret-missing");
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO environment_test_accounts (environment_id, sign_in_path, username_field, password_field, submit_button, signed_in_marker, username_secret, password_secret, confirmed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (environment_id) DO UPDATE SET sign_in_path = excluded.sign_in_path, username_field = excluded.username_field,
+         password_field = excluded.password_field, submit_button = excluded.submit_button, signed_in_marker = excluded.signed_in_marker,
+         username_secret = excluded.username_secret, password_secret = excluded.password_secret, confirmed_at = excluded.confirmed_at,
+         updated_at = excluded.updated_at`,
+    ).run(environmentId, path, usernameField, passwordField, submitButton, signedInMarker, usernameSecret, passwordSecret, now, now);
+    audit(db, "environment.test-account-set", environmentId, { projectId: environment.projectId, environment: environment.name, usernameSecret, passwordSecret });
+    return getTestAccount(db, environmentId)!;
+  });
+}
+
+/** True when a test account was removed; the audit row is written only then. */
+export function deleteTestAccount(db: Db, environmentId: string): boolean {
+  return transaction(db, () => {
+    const environment = getEnvironment(db, environmentId);
+    if (db.prepare("DELETE FROM environment_test_accounts WHERE environment_id = ?").run(environmentId).changes === 0) return false;
+    audit(db, "environment.test-account-remove", environmentId, { projectId: environment.projectId, environment: environment.name });
+    return true;
+  });
+}
+
+/** The most one AI workbench job of the project may spend, in USD (TB-054a); 50, the old fixed limit, when none is set. */
+export function aiBudgetCeiling(db: Db, projectId: string): number {
+  const row = db.prepare("SELECT ceiling_usd FROM project_ai_budgets WHERE project_id = ?").get(projectId) as { ceiling_usd: number } | undefined;
+  return row?.ceiling_usd ?? 50;
+}
+
+/** A number from 0.5 to 50; a string, even "5", is refused. */
+export function setAiBudgetCeiling(db: Db, projectId: string, value: unknown): number {
+  return transaction(db, () => {
+    getProject(db, projectId);
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0.5 || value > 50) throw new InputError("ceiling", "invalid");
+    db.prepare(
+      "INSERT INTO project_ai_budgets (project_id, ceiling_usd, updated_at) VALUES (?, ?, ?) ON CONFLICT (project_id) DO UPDATE SET ceiling_usd = excluded.ceiling_usd, updated_at = excluded.updated_at",
+    ).run(projectId, value, new Date().toISOString());
+    audit(db, "project.ai-budget-ceiling", projectId, { projectId, ceiling: value });
+    return value;
   });
 }
 

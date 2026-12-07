@@ -976,6 +976,35 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX workbook_links_project ON workbook_links (project_id);
   `,
+  // Environment test account (TB-054a, ADR 0074), local mode only: at most one sign-in recipe per environment, naming two
+  // of its `env` secrets (never a value) and the time of the "no real personal data" confirmation. The trigger clears
+  // that confirmation when the environment turns production or its base URL or allowed origins change, so it must be
+  // given again; a rename keeps it. The project AI budget ceiling caps every AI workbench job; no row reads as 50. The
+  // environment's or the project's deletion removes the rows. No existing row changes; both tables are read by primary key.
+  `
+  CREATE TABLE environment_test_accounts (
+    environment_id TEXT PRIMARY KEY REFERENCES environments(id) ON DELETE CASCADE,
+    sign_in_path TEXT NOT NULL,
+    username_field TEXT NOT NULL,
+    password_field TEXT NOT NULL,
+    submit_button TEXT NOT NULL,
+    signed_in_marker TEXT NOT NULL,
+    username_secret TEXT NOT NULL,
+    password_secret TEXT NOT NULL,
+    confirmed_at TEXT,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TRIGGER environment_test_accounts_void AFTER UPDATE OF production, base_url, allowed_origins ON environments
+    WHEN (OLD.production = 0 AND NEW.production = 1) OR OLD.base_url IS NOT NEW.base_url OR OLD.allowed_origins IS NOT NEW.allowed_origins
+  BEGIN
+    UPDATE environment_test_accounts SET confirmed_at = NULL WHERE environment_id = NEW.id;
+  END;
+  CREATE TABLE project_ai_budgets (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    ceiling_usd REAL NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

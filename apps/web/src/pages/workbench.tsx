@@ -17,7 +17,7 @@ import {
   Switch,
   TextField,
 } from "@test-bench/ui";
-import { ApiError, errorMessage, MESSAGES, runsApi } from "../api";
+import { api, ApiError, errorMessage, MESSAGES, runsApi } from "../api";
 import { agentApi, CODE_JOBS_OFF, type JobStatus, type Scenario, SCENARIOS, textProviderReady, writeProviderReady } from "../api-agent";
 import { testApi } from "../api-testing";
 import { ConfirmDialog, list, LoadState, NoProject } from "../components";
@@ -173,8 +173,13 @@ function FeedIdea({ projectId }: { projectId: string }) {
   const suiteItems = (suites.data ?? []).filter((suite) => suite.repositoryId && suite.kind !== "lighthouse").map((suite) => ({ id: suite.id, label: suite.name }));
   const writeReady = Boolean(settings.data?.codeJobs && providers.data && writeProviderReady(providers.data, settings.data.allowToolIsolation));
   const codeOff = Boolean(settings.data && !settings.data.codeJobs);
-  const { hosted, user } = useMe();
+  const { me, hosted, user } = useMe();
   const canChangeAi = !hosted || Boolean(user?.admin);
+  // The ceiling needs view-internal; where it cannot be read, the field stays at 2 and the server decides.
+  const readCeiling = Boolean(me) && (!hosted || user?.kind === "internal");
+  const ceilingResource = useResource(() => (readCeiling ? api.aiBudget(projectId).catch(() => undefined) : Promise.resolve(undefined)), projectId + "-ai-ceiling-" + readCeiling);
+  const ceiling = typeof ceilingResource.data?.ceiling === "number" ? ceilingResource.data.ceiling : undefined;
+  const defaultBudget = String(Math.min(2, ceiling ?? 2));
   const [confirmCode, setConfirmCode] = useState(false);
   const textReady = Boolean(providers.data && textProviderReady(providers.data));
   const [results, setResults] = useState<Record<string, VerifyResult>>({});
@@ -189,7 +194,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
         scenario,
         title: values.title || definition.label,
         model: values.model || undefined,
-        budgetUsd: Number(values.budgetUsd || 2),
+        budgetUsd: values.budgetUsd?.trim() ? Number(values.budgetUsd) : undefined,
         requirement: scenario === "cases-from-requirements" ? requirement : undefined,
         requirementKeys: list(values.requirementKeys),
         folder: values.folder,
@@ -201,7 +206,14 @@ function FeedIdea({ projectId }: { projectId: string }) {
       });
       navigate("ai/jobs/" + job.id);
     } catch (error) {
-      setErrors(error instanceof ApiError && error.field ? { [error.field]: errorMessage(error) } : { form: errorMessage(error) });
+      const overCeiling = error instanceof ApiError && error.message === "invalid" && error.field === "budgetUsd" && ceiling !== undefined;
+      setErrors(
+        overCeiling
+          ? { budgetUsd: `The most this project allows for one job is ${new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(ceiling)} USD.` }
+          : error instanceof ApiError && error.field
+            ? { [error.field]: errorMessage(error) }
+            : { form: errorMessage(error) },
+      );
     } finally {
       setBusy(false);
     }
@@ -360,7 +372,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
             {(scenario === "automate-cases" || scenario === "fix-tests") && <TextField name="instructions" label="Notes for the agent" multiline rows={2} />}
             <div className="grid gap-3 sm:grid-cols-2">
               <TextField name="model" label="Model" description="Empty: the agent CLI's default." />
-              <TextField name="budgetUsd" label="Budget (USD)" defaultValue="2" isInvalid={!!errors.budgetUsd} errorMessage={errors.budgetUsd} />
+              <TextField name="budgetUsd" label="Budget (USD)" defaultValue={defaultBudget} key={defaultBudget} isInvalid={!!errors.budgetUsd} errorMessage={errors.budgetUsd} />
             </div>
             {(errors.form || errors.provider || errors.ai || errors.scenario) && (
               <p role="alert" className="text-xs text-danger-fg">

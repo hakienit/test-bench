@@ -52,6 +52,10 @@ const DROP_TEMPLATE = ["objective", "test_data", "postconditions", "risk_keys", 
 const DROP_RECORD =
   "DROP INDEX results_case_key; ALTER TABLE results DROP COLUMN steps; ALTER TABLE results DROP COLUMN case_version; ALTER TABLE results DROP COLUMN case_key; ALTER TABLE runs DROP COLUMN record; ALTER TABLE environments DROP COLUMN version_url; ALTER TABLE environments DROP COLUMN production; ";
 
+// TB-054a (ADR 0074): the test account table, the ceiling table and the void trigger (it sits on `environments`, so it goes before any
+// column of that table is dropped); nothing refers to them, so they go first of all.
+const DROP_TEST_ACCOUNTS = "DROP TRIGGER IF EXISTS environment_test_accounts_void; DROP TABLE IF EXISTS environment_test_accounts; DROP TABLE IF EXISTS project_ai_budgets; ";
+
 // Undoes migrations 28 (TB-077: the run metrics table and its index), 27, 26, 25, 24, 23 (TB-072: the audit guards and columns, the history columns), 22, 21 and 20 (TB-058): the version tables and columns (022), the case proposals, then the documents table and the requirement columns that point at it (the index goes first).
 // TB-046: the notifications table goes first, the way the newest step is undone first.
 // TB-082: the load scenario table and the partial audit index go before all of them (nothing refers to them).
@@ -123,7 +127,7 @@ test("migration 9: a new database has repository_git; a v8 database with reposit
     createRepository(db, later.id, { name: "web", location: "/data/repos/web" });
     createRepository(db, later.id, { name: "api", location: "/data/repos/api" });
     createRepository(db, later.id, { name: "local", location: "/srv/local" });
-    db.exec(DROP_FINDINGS + DROP_RUN_KEYS + DROP_SCHEDULES +"DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; DROP TABLE artifact_defects; DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_DOCUMENTS + DROP_ASSIGNEE + DROP_BROWSER + DROP_MANUAL + DROP_RECORD + DROP_TEMPLATE + "PRAGMA user_version = 8;");
+    db.exec(DROP_TEST_ACCOUNTS + DROP_FINDINGS + DROP_RUN_KEYS + DROP_SCHEDULES +"DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; DROP TABLE repository_folders; DROP TABLE repository_git; ALTER TABLE runs DROP COLUMN code; DROP TABLE artifact_defects; DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_DOCUMENTS + DROP_ASSIGNEE + DROP_BROWSER + DROP_MANUAL + DROP_RECORD + DROP_TEMPLATE + "PRAGMA user_version = 8;");
     db.close();
 
     const upgraded = openDb(dataDir);
@@ -408,7 +412,7 @@ test("TB-004 migration 10 and run code: a v9 database with runs upgrades with co
   await withDb(async (db, dataDir) => {
     const project = createProject(db, { name: "P" });
     const old = createRun(db, { projectId: project.id, suiteId: null, label: "Before" });
-    db.exec(DROP_FINDINGS + DROP_RUN_KEYS + DROP_SCHEDULES +"DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; ALTER TABLE runs DROP COLUMN code; DROP TABLE artifact_defects; DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_DOCUMENTS + DROP_ASSIGNEE + DROP_BROWSER + DROP_MANUAL + DROP_RECORD + DROP_TEMPLATE + "PRAGMA user_version = 9;");
+    db.exec(DROP_TEST_ACCOUNTS + DROP_FINDINGS + DROP_RUN_KEYS + DROP_SCHEDULES +"DROP TABLE repository_clones; DROP INDEX cases_share; DROP TABLE share_state; DROP TABLE share_folders; ALTER TABLE case_versions DROP COLUMN author; ALTER TABLE cases DROP COLUMN updated_by; ALTER TABLE cases DROP COLUMN share_id; ALTER TABLE runs DROP COLUMN code; DROP TABLE artifact_defects; DROP TABLE artifacts; ALTER TABLE runs DROP COLUMN evidence; " + DROP_DOCUMENTS + DROP_ASSIGNEE + DROP_BROWSER + DROP_MANUAL + DROP_RECORD + DROP_TEMPLATE + "PRAGMA user_version = 9;");
     db.close();
     const upgraded = openDb(dataDir);
     try {

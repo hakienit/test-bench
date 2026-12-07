@@ -114,6 +114,21 @@ export interface SecretInfo {
   updatedAt: string;
 }
 
+/** An environment's sign-in recipe (TB-054a): selectors and the names of two `env` secrets, never a secret value. Local only. */
+export interface TestAccount {
+  environmentId: string;
+  signInPath: string;
+  usernameField: string;
+  passwordField: string;
+  submitButton: string;
+  signedInMarker: string;
+  usernameSecret: string;
+  passwordSecret: string;
+  /** Null after a later change of base URL, allowed origins or production mark. */
+  confirmedAt: string | null;
+  updatedAt: string;
+}
+
 export interface AuditEntry {
   id: number;
   at: string;
@@ -208,6 +223,13 @@ export const api = {
   secrets: (id: string) => request<SecretInfo[]>("GET", `/projects/${id}/secrets`),
   setSecret: (id: string, input: Input) => request<SecretInfo>("PUT", `/projects/${id}/secrets`, input),
   deleteSecret: (id: string) => request<void>("DELETE", `/secrets/${id}`),
+  // Test account of an environment (TB-054a): local instances only; a hosted server answers 404.
+  testAccount: (environmentId: string) => request<{ testAccount: TestAccount | null }>("GET", `/environments/${environmentId}/test-account`).then((body) => body.testAccount),
+  saveTestAccount: (environmentId: string, input: Input) => request<TestAccount>("PUT", `/environments/${environmentId}/test-account`, input),
+  removeTestAccount: (environmentId: string) => request<void>("DELETE", `/environments/${environmentId}/test-account`),
+  // The most one AI job of a project may spend, in dollars (TB-054a).
+  aiBudget: (projectId: string) => request<{ ceiling: number }>("GET", `/projects/${projectId}/ai-budget`),
+  saveAiBudget: (projectId: string, ceiling: number) => request<{ ceiling: number }>("PUT", `/projects/${projectId}/ai-budget`, { ceiling }),
   audit: (filters: AuditFilters = {}) => request<AuditEntry[]>("GET", "/audit" + params({ limit: 200, ...filters })),
   /** The same filters as a CSV or JSON Lines download (at most 10,000 rows, newest first). */
   auditUrl: (format: "csv" | "jsonl", filters: AuditFilters = {}) => "/api/v1/audit" + params({ ...filters, limit: undefined, before: undefined, format }),
@@ -295,6 +317,15 @@ export const MESSAGES: Record<string, string> = {
   "origin-not-allowed": "The version URL must use one of the allowed origins.",
   "production-confirmation-required": "This environment is marked production. Type its name to confirm the run.",
   "production-blocked-for-ai": "AI jobs never run on a production environment.",
+  // Test account and AI budget ceiling (TB-054a). `secret-missing` here is the dialog's; a run that ends with it reads RUN_ERRORS.
+  "confirmation-required": "Tick the box to confirm that this environment holds no real personal data.",
+  "secret-missing": "This environment has no variable secret of that name. Add it on the Secrets tab, then choose it again.",
+  "test-account-missing": "This environment has no test account yet. Save one first.",
+  "check-running": "A sign-in check is already running. Wait for it to end, then try again.",
+  // Client-made: the server's `invalid` on `signInPath`, on `passwordSecret` and on `ceiling`.
+  "sign-in-path-invalid": "Use a path on this environment's site, like /login: one leading /, no backslash, no other address.",
+  "sign-in-secrets-same": "Choose two different secrets, one for the user name and one for the password.",
+  "ai-budget-range": "Enter an amount in US dollars from 0.5 to 50, like 2.5.",
   "production-not-allowed": "A production environment cannot allow the manual browser. Turn one of the two switches off.",
   "environment-missing": "The environment was deleted before the run started.",
   "no-matching-tests": "No test matched the requested case keys.",

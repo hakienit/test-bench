@@ -108,6 +108,14 @@ const EXPECTED: Record<string, string> = {
   // one gets 404 before any permission could answer 403.
   "GET suites/:id/schedule": "user",
   "PUT suites/:id/schedule": "user",
+  // TB-054a (criteria 56, 61): the test account is local mode only too, but its rule is `settings.manage`, not `user` as in TB-078: the spec
+  // wants 403 for a member without it and for an external account, so the rule answers first and the handler answers 404 on a hosted instance.
+  "GET environments/:id/test-account": "settings.manage",
+  "PUT environments/:id/test-account": "settings.manage",
+  "DELETE environments/:id/test-account": "settings.manage",
+  // TB-054a (criteria 54-56): the AI budget ceiling is on both modes; the read is internal (the generic `view` rule would admit external accounts).
+  "PUT projects/:id/ai-budget": "settings.manage",
+  "GET projects/:id/ai-budget": "view-internal",
   // TB-059 AC22: evidence reads are for internal members; writes follow manual.execute and runs.start.
   "GET runs/RUN/artifacts": "view-internal",
   "DELETE runs/RUN/artifacts/:id": "runs.start",
@@ -556,4 +564,16 @@ test("TB-055a AC57: every workbook method is `user` (a hosted account reaches th
   for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/picker`), "admin", method + " picker");
   for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/apply`), "admin", method + " apply");
   for (const method of ["POST", "PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/headers`), "admin", method + " headers");
+});
+
+test("TB-054a AC56, AC61: the test account needs settings.manage on all three methods (not `user`), the ceiling read is view-internal and its write settings.manage; no other method or path is opened", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  for (const method of ["GET", "PUT", "DELETE"]) assert.equal(needOf(method, `environments/${id}/test-account`), "settings.manage", method + " test account");
+  assert.equal(needOf("GET", `projects/${id}/ai-budget`), "view-internal");
+  assert.equal(needOf("PUT", `projects/${id}/ai-budget`), "settings.manage");
+  // The generic `GET projects/:id/<word>` read would admit an external account.
+  assert.notEqual(needOf("GET", `projects/${id}/ai-budget`), "view", "the generic project read must not answer first");
+  for (const method of ["POST", "PATCH"]) assert.equal(needOf(method, `environments/${id}/test-account`), "admin", method + " test account");
+  for (const method of ["POST", "PATCH", "DELETE"]) assert.equal(needOf(method, `projects/${id}/ai-budget`), "admin", method + " ceiling");
+  assert.equal(needOf("PUT", `environments/${id}/test-account/extra`), "admin");
 });

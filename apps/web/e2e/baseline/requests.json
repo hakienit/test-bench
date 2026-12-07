@@ -282,6 +282,7 @@
     "projects/:id#Repositories": [],
     "projects/:id#Secrets": [],
     "projects/:id#Integrations": [
+      "GET /api/v1/projects/:id/ai-budget",
       "GET /api/v1/projects/:id/gate-rules",
       "GET /api/v1/projects/:id/gate-rules/history",
       "GET /api/v1/projects/:id/ingest-tokens",

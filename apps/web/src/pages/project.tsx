@@ -33,6 +33,7 @@ import { readLocation } from "../router";
 import { usePolling } from "../run-ui";
 import { CloneDialog, CloneStatus } from "./local-clone";
 import { StarterTestsDialog } from "./starter-tests";
+import { TestAccountDialog } from "./test-account";
 import { Members } from "./members";
 import { AddRepositoryDialog, ExternalRepositories, HostedRepositories } from "./repositories";
 import { OfflineBanner, SharePanel, useShareStatus } from "./share";
@@ -73,6 +74,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   const [secretTarget, setSecretTarget] = useState<SecretInfo | null>(null);
   const [environmentTarget, setEnvironmentTarget] = useState<Environment | null>(null);
   const [starterTarget, setStarterTarget] = useState<Environment | null>(null);
+  const [testAccountTarget, setTestAccountTarget] = useState<Environment | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [delivery, setDelivery] = useState<Repository | null>(null);
   // Local: a clone or an update runs on the server; read it again every 2 s until it ends.
@@ -198,6 +200,12 @@ export function ProjectPage({ projectId }: { projectId: string }) {
                       {!hosted && (
                         <Button variant="ghost" size="icon" aria-label={"Create starter tests for " + env.name} onPress={() => setStarterTarget(env)}>
                           <FilePlus2 aria-hidden="true" />
+                        </Button>
+                      )}
+                      {/* TB-054a: the test account is a local setting of a non-production environment. */}
+                      {!hosted && manage && !env.production && (
+                        <Button variant="ghost" size="icon" aria-label={"Test account for " + env.name} onPress={() => setTestAccountTarget(env)}>
+                          <KeyRound aria-hidden="true" />
                         </Button>
                       )}
                       {manage && (
@@ -432,6 +440,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
           }}
         />
       )}
+      {!hosted && manage && testAccountTarget && <TestAccountDialog environment={testAccountTarget} secrets={secrets.data} onClose={() => setTestAccountTarget(null)} />}
       {!hosted && dialog === "clone" && (
         <CloneDialog projectId={projectId} onClose={() => setDialog(null)} onCloned={repositories.reload} />
       )}

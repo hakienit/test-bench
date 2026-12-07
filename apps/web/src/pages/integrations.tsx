@@ -1,9 +1,9 @@
 import { useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Button, Cell, Checkbox, Column, Panel, Row, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
-import { ApiError, errorMessage } from "../api";
+import { ApiError, api, errorMessage } from "../api";
 import { type GateRules, type GateRulesVersion, testApi } from "../api-testing";
-import { FormDialog, formatTime, LoadState } from "../components";
+import { FormDialog, formatTime, LoadState, useFormSubmit } from "../components";
 import { helpText } from "../help-texts";
 import { budgetLines } from "./run-gate";
 import { useResource } from "../hooks";
@@ -23,7 +23,9 @@ export function expiryText(expiresAt: string, now: Date): string | null {
 }
 
 export function Integrations({ projectId }: { projectId: string }) {
-  const { hosted } = useMe();
+  const { me, hosted, user } = useMe();
+  // GET ai-budget needs view-internal: an external account would only see an error. Wait for /me, which has not answered as local yet.
+  const showBudget = Boolean(me) && (!hosted || user?.kind === "internal");
   const tracker = useResource(() => testApi.tracker(projectId), projectId + "-tracker");
   const tokens = useResource(() => testApi.ingestTokens(projectId), projectId + "-tokens");
   const quarantine = useResource(() => testApi.quarantine(projectId), projectId + "-quarantine");
@@ -214,6 +216,8 @@ export function Integrations({ projectId }: { projectId: string }) {
 
       <ReleaseGate projectId={projectId} />
 
+      {showBudget && <AiBudget projectId={projectId} />}
+
       <FormDialog
         title="Issue tracker"
         submitLabel="Save tracker"
@@ -290,6 +294,71 @@ export function Integrations({ projectId }: { projectId: string }) {
         {(errors) => <TextField name="name" label="Name" help={helpText("integrations.token.name")} placeholder="GitLab pipeline" autoFocus isInvalid={!!errors.name} errorMessage={errors.name} />}
       </FormDialog>
     </div>
+  );
+}
+
+/** Dollars the way the field takes them: dot or comma, 0.5 to 50 (the server checks it again). */
+function readCeiling(text: string | undefined): number {
+  const value = Number((text ?? "").trim().replace(",", "."));
+  if (!(text ?? "").trim() || !Number.isFinite(value) || value < 0.5 || value > 50) throw new ApiError(400, "ai-budget-range", "ceiling");
+  return value;
+}
+
+/** The most one AI job of this project may spend (TB-054a): internal users read it, settings.manage changes it. */
+function AiBudget({ projectId }: { projectId: string }) {
+  const { can } = useMe();
+  const mayEdit = can(projectId, "settings.manage");
+  const budget = useResource(() => api.aiBudget(projectId), projectId + "-ai-budget");
+  const ceiling = typeof budget.data?.ceiling === "number" ? budget.data.ceiling : undefined;
+  const [saved, setSaved] = useState("");
+  const { errors, busy, submit } = useFormSubmit(async (values) => {
+    setSaved("");
+    try {
+      await api.saveAiBudget(projectId, readCeiling(values.ceiling));
+    } catch (failure) {
+      // The server's plain `invalid` on `ceiling` reads as the range.
+      throw failure instanceof ApiError && failure.message === "invalid" && failure.field === "ceiling" ? new ApiError(400, "ai-budget-range", "ceiling") : failure;
+    }
+    setSaved("Ceiling saved.");
+    budget.reload();
+  });
+
+  return (
+    <Panel title="AI budget ceiling" help={helpText("integrations.aiBudget")}>
+      <LoadState loading={budget.loading} error={budget.error} onRetry={budget.reload} empty={ceiling === undefined} emptyText="The ceiling could not be read.">
+        {ceiling !== undefined &&
+          (mayEdit ? (
+            <form onSubmit={submit} className="grid max-w-xs justify-items-start gap-3" autoComplete="off">
+              <TextField
+                name="ceiling"
+                label="Ceiling (USD)"
+                help={false}
+                inputMode="decimal"
+                placeholder="2.5"
+                description="From 0.5 to 50. The most one AI workbench job may spend; document generations keep their own limit."
+                defaultValue={String(ceiling)}
+                key={ceiling}
+                isInvalid={!!errors.ceiling}
+                errorMessage={errors.ceiling}
+              />
+              <Button type="submit" size="sm" isDisabled={busy}>
+                Save ceiling
+              </Button>
+              {errors.form && (
+                <p role="alert" className="text-sm text-danger-fg">
+                  {errors.form}
+                </p>
+              )}
+            </form>
+          ) : (
+            <p className="text-sm">The most one AI job may spend: {new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(ceiling)} USD.</p>
+          ))}
+      </LoadState>
+      {/* Always mounted, so the result is announced when it appears. */}
+      <p role="status" className="min-h-5 text-sm text-fg">
+        {saved}
+      </p>
+    </Panel>
   );
 }
 

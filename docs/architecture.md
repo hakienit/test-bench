@@ -323,6 +323,14 @@ preview hash of the row's mapped content and the case version after that apply. 
 project removes its links; changing the path keeps them (`setWorkbookPath` is an upsert, never `INSERT OR REPLACE`). No
 existing row changes, so every case starts unlinked. Written in local mode only.
 
+Migration 42 (TB-054a, [ADR 0074](adr/0074-an-environment-test-account-is-a-sign-in-recipe-naming-two-of-its-secrets-and-test-bench-signs-in-with-playwright-core-over-a-pipe.md))
+creates `environment_test_accounts` (primary key `environment_id`, `ON DELETE CASCADE` to `environments`; the sign-in
+path, four selectors, the names of two secrets of that environment, never a value; `confirmed_at`, the time a person
+confirmed the environment holds no real personal data) and `project_ai_budgets` (primary key `project_id`, cascade; the
+ceiling in USD). The trigger `environment_test_accounts_void` clears `confirmed_at` when the environment's `production`,
+`base_url` or `allowed_origins` change. No existing row changes; no ceiling stored means 50. Local mode writes the
+account; the ceiling is written wherever `settings.manage` applies.
+
 Run order: `created_at` has millisecond precision, so two runs can share it. Every query that picks the
 latest run, the previous run or the last N runs orders by `created_at DESC, rowid DESC`: on a tie, the run
 inserted later is the newer one. No new index is needed: `runs_project` and `runs_suite` order by
@@ -1324,7 +1332,7 @@ and `PUT notifications/settings`) are `user` rules, because on a hosted instance
 (`localOnly`) and no row is ever written. `GET` and `PUT suites/:id/schedule` (TB-078) are `user` rules for the same
 reason: every hosted account, admins included, gets 404 and no timer runs. The eight workbook source routes (TB-055a, apply TB-055b:
 `GET`, `PUT` and `DELETE projects/:id/workbook`, `GET projects/:id/workbook/headers`, `PUT
-projects/:id/workbook/mapping`, `POST projects/:id/workbook/(preview|picker|apply)`) are `user` rules for the same reason. A run's load-test summary (TB-082): `POST
+projects/:id/workbook/mapping`, `POST projects/:id/workbook/(preview|picker|apply)`) are `user` rules for the same reason. The environment test account (TB-054a: `GET`, `PUT` and `DELETE environments/:id/test-account`) needs `settings.manage`, and its handlers are `localOnly`, so a hosted Lead holding the permission still answers 404 while a member without it answers 403. The project AI budget ceiling (`PUT projects/:id/ai-budget` needs `settings.manage`, `GET` is `view-internal`) works on hosted instances too. A run's load-test summary (TB-082): `POST
 runs/:id/load` needs `runs.start` (external accounts never hold it), and `GET runs/:id/load` is `view`, so external
 accounts read the values, which hold no person name. Security findings (TB-081) have six rules, all before the
 `view` rules: `GET projects/:id/findings` and `GET findings/:id` are `view-internal`, so external accounts never read a

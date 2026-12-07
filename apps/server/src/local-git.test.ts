@@ -228,6 +228,8 @@ test("TB-042 AC31 (security): a folder replaced since the write step, e.g. clone
   // The user removes the folder and clones again by hand: same path, another folder. Nothing is created in between, so a
   // file system that hands the freed inode to the new folder does so here, and only the birthtime tells them apart (TB-044).
   await rm(target, { recursive: true });
+  // A coarse file system clock (about 4 ms on Linux) gives two folders made in one tick the same birthtime.
+  await new Promise((done) => setTimeout(done, 50));
   await mkdir(join(target, ".git"), { recursive: true });
   await writeFile(join(target, "work.txt"), "mine");
   if (BigInt(recorded.split(":")[2]!) === 0n) return t.skip("this file system keeps no birthtime");

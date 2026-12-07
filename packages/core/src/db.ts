@@ -962,6 +962,20 @@ export const MIGRATIONS: readonly string[] = [
     updated_at TEXT NOT NULL
   );
   `,
+  // Workbook links (TB-055b, ADR 0073), local mode only: one row per case that a workbook apply created, updated or
+  // matched, holding the preview hash of the row's mapped content and the case version after that apply. A later case
+  // version means "edited here". Deleting the case, removing the project's source or deleting the project removes the row
+  // by cascade; a path change upserts the source and keeps it. No existing row changes; every case starts unlinked.
+  `
+  CREATE TABLE workbook_links (
+    case_id TEXT PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES workbook_sources(project_id) ON DELETE CASCADE,
+    hash TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    applied_at TEXT NOT NULL
+  );
+  CREATE INDEX workbook_links_project ON workbook_links (project_id);
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

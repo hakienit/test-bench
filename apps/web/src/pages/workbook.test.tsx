@@ -19,10 +19,10 @@ const row = (n: number, extra: Partial<PreviewRow> = {}): PreviewRow => ({ row: 
 const preview = (rows: PreviewRow[]): Preview => {
   const counts = { ...COUNTS };
   for (const entry of rows) counts[entry.class]++;
-  return { previewId: "pv-" + rows.length, sheet: "Cases", counts, rows };
+  return { previewId: "pv-" + rows.length, sheet: "Cases", counts, rows, modifiedAt: "2026-12-06T09:30:00Z", conflictCopies: [] };
 };
 
-type Handler = (body: Record<string, unknown>) => { status: number; body: unknown };
+type Handler = (body: Record<string, unknown>) => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>;
 
 /** Local (or hosted) server; `handlers` answer "METHOD /path" and every call is recorded. */
 function stubServer(handlers: Record<string, Handler | unknown>, hosted = false) {
@@ -39,7 +39,7 @@ function stubServer(handlers: Record<string, Handler | unknown>, hosted = false)
           : reply(200, { mode: "local", user: null, projects: null, permissions: [] });
       const handler = handlers[call];
       if (typeof handler === "function") {
-        const answer = (handler as Handler)(init?.body ? JSON.parse(String(init.body)) : {});
+        const answer = await (handler as Handler)(init?.body ? JSON.parse(String(init.body)) : {});
         return reply(answer.status, answer.body);
       }
       if (handler !== undefined) return reply(200, handler);
@@ -276,6 +276,115 @@ describe("check", () => {
     await waitFor(() => expect(calls.some((call) => call.startsWith("PUT " + W + "/mapping"))).toBe(true));
     const body = JSON.parse(calls.find((call) => call.startsWith("PUT " + W + "/mapping"))!.slice(("PUT " + W + "/mapping ").length));
     expect(body.mapping.priority).toBe(raw);
+  });
+});
+
+describe("apply (TB-055b)", () => {
+  const rows = [row(1), row(2), row(3, { class: "changed", differs: ["title"] }), row(4, { class: "edited-here", differs: ["title"] })];
+  const check = async (answer: Preview = preview(rows), apply?: Handler) => {
+    const calls = stubServer({ ["GET " + W]: state(SOURCE), ["POST " + W + "/preview"]: answer, ...(apply ? { ["POST " + W + "/apply"]: apply } : {}) });
+    renderPanel();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Check workbook" }));
+    await screen.findByRole("grid", { name: "Workbook rows" });
+    return { calls, user };
+  };
+
+  it("shows Apply only after a check, and the file time", async () => {
+    stubServer({ ["GET " + W]: state(SOURCE), ["POST " + W + "/preview"]: preview(rows) });
+    renderPanel();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Check workbook" }));
+    await screen.findByRole("grid", { name: "Workbook rows" });
+    expect(screen.getByRole("button", { name: "Apply" })).toBeTruthy();
+    expect(screen.getByText(/^File last saved .*2026/)).toBeTruthy();
+  });
+
+  it("has no Apply button before a check", async () => {
+    stubServer({ ["GET " + W]: state(SOURCE) });
+    renderPanel();
+    await screen.findByRole("button", { name: "Check workbook" });
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+  });
+
+  it("asks first with the counts and the file name, then sends the shown id and reports the result and each skipped row", async () => {
+    const { calls, user } = await check(preview(rows), () => ({
+      status: 200,
+      body: { created: 2, updated: 0, linked: 1, skipped: 3, rows: [{ row: 4, key: "K3", class: "edited-here" }, { row: 5, key: "K9", class: "key-exists" }, { row: 6, key: "K8", class: "invalid", code: "unknown-requirement" }] },
+    }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    const dialog = await screen.findByRole("alertdialog").catch(() => screen.findByRole("dialog"));
+    expect(dialog.textContent).toContain('Create 2 cases and update 1 cases from "cases.xlsx"? Rows marked Edited here, Key exists, Invalid or Not in workbook are left as they are. The workbook file is not changed.');
+    expect(calls.some((call) => call.includes("/apply"))).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(calls).toContain("POST " + W + '/apply {"previewId":"pv-4"}'));
+    const sentence = "Applied: 2 created, 0 updated, 1 linked, 3 skipped.";
+    expect(await screen.findAllByText(sentence)).toHaveLength(2);
+    expect(screen.getAllByText(sentence).map((node) => node.getAttribute("role"))).toContain("status");
+    const list = screen.getByRole("list");
+    expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Row 4, K3: Saved in Test Bench after the check. Left as it is.",
+      "Row 5, K9: A case with this key was added after the check. Left as it is.",
+      "Row 6, K8: A requirement this row links was removed after the check.",
+    ]);
+    // The check is cleared and offered again; focus lands on the result, not on the removed Apply button.
+    expect(screen.queryByRole("grid", { name: "Workbook rows" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(list.parentElement));
+    expect(screen.getByRole("button", { name: "Check workbook" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("clears the check and shows the plain sentence next to Check workbook when the id is no longer current", async () => {
+    const { user } = await check(preview(rows), () => ({ status: 404, body: { error: "preview-missing" } }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(within(await screen.findByRole("alertdialog").catch(() => screen.findByRole("dialog"))).getByRole("button", { name: "Apply" }));
+    const alert = await screen.findByText(/no longer current/);
+    expect(alert.textContent).toBe("This check is no longer current. It expired, the mapping changed or it was already applied. Press Check workbook again.");
+    expect(alert.closest('[role="alert"]')).toBeTruthy();
+    expect(screen.queryByRole("grid", { name: "Workbook rows" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Check workbook" })));
+  });
+
+  it("keeps the check when the workbook is busy", async () => {
+    const { user } = await check(preview(rows), () => ({ status: 409, body: { error: "workbook-busy" } }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(within(await screen.findByRole("alertdialog").catch(() => screen.findByRole("dialog"))).getByRole("button", { name: "Apply" }));
+    expect(await screen.findByText("The workbook is being read or applied. Wait a moment, then try again.")).toBeTruthy();
+    expect(screen.getByRole("grid", { name: "Workbook rows" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeTruthy();
+    // The check stays, so the focus goes back to Apply, not to Check workbook.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Apply" })));
+  });
+
+  it("ignores Cancel and Escape while the apply request runs, then puts the focus on the result", async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => (finish = resolve));
+    const { user } = await check(preview(rows), async () => {
+      await gate;
+      return { status: 200, body: { created: 2, updated: 1, linked: 0, skipped: 0, rows: [] } };
+    });
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    const dialog = await screen.findByRole("alertdialog").catch(() => screen.findByRole("dialog"));
+    await user.click(within(dialog).getByRole("button", { name: "Apply" }));
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog") ?? screen.queryByRole("dialog")).toBeTruthy();
+    finish();
+    const result = (await screen.findAllByText("Applied: 2 created, 1 updated, 0 linked, 0 skipped.")).map((node) => node.closest("[tabindex='-1']")).find(Boolean)!;
+    await waitFor(() => expect(document.activeElement).toBe(result));
+  });
+
+  it("lists conflict copies with their times as a note, only when there are copies", async () => {
+    const copies = [{ name: "cases-DESKTOP-ABC.xlsx", modifiedAt: "2026-12-04T08:00:00Z" }, { name: "cases (1).xlsx", modifiedAt: "2026-12-03T08:00:00Z" }];
+    await check({ ...preview(rows), conflictCopies: copies });
+    expect(screen.getByText(/cases-DESKTOP-ABC\.xlsx, saved /)).toBeTruthy();
+    expect(screen.getByText(/cases \(1\)\.xlsx, saved /)).toBeTruthy();
+    expect(screen.getByText("These may be conflict copies made by a sync client. Make sure you chose the current file. Test Bench does not read them.")).toBeTruthy();
+    expect(screen.queryAllByRole("alert").filter((alert) => alert.textContent?.includes("conflict copies"))).toHaveLength(0);
+    cleanup();
+    await check(preview(rows));
+    expect(screen.queryByText(/conflict copies/)).toBeNull();
   });
 });
 

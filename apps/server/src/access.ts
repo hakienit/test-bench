@@ -57,7 +57,8 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   ["GET PUT DELETE", new RegExp(`^${P}/workbook$`), "user"],
   ["GET", new RegExp(`^${P}/workbook/headers$`), "user"],
   ["PUT", new RegExp(`^${P}/workbook/mapping$`), "user"],
-  ["POST", new RegExp(`^${P}/workbook/(preview|picker)$`), "user"],
+  // TB-055b: apply writes cases, still local only; the handler answers 404 on a hosted instance.
+  ["POST", new RegExp(`^${P}/workbook/(preview|picker|apply)$`), "user"],
   ["DELETE", new RegExp(`^${P}$`), "admin"],
 
   // Project settings, secrets and integrations

@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
-import type { PreviewRecord } from "@test-bench/core";
+import { createProject, NotFoundError, openDb, prepareDataDir, type PreviewRecord, setWorkbookPath } from "@test-bench/core";
+import type { ApiContext } from "./api.ts";
 import { HttpError } from "./http.ts";
 import { shellWorkbookPicker } from "./local-clone.ts";
-import { dropWorkbookPreview, findWorkbookPreview, storeWorkbookPreview, workbookLocked } from "./routes-workbook.ts";
+import { dropWorkbookPreview, findWorkbookPreview, storeWorkbookPreview, workbookLocked, workbookRoutes } from "./routes-workbook.ts";
 
 // TB-055a (ADR 0072): the per-project lock, the in-memory preview store and the shell's file picker. The routes
 // themselves are covered over HTTP by the acceptance tests.
 
-const record = (key: string): PreviewRecord => ({ mapped: ["title"], rows: [{ key, row: 2, class: "new", hash: null, caseId: null, caseVersion: null, input: null }] });
+const record = (key: string): PreviewRecord => ({ mapped: ["title"], rows: [{ key, row: 2, class: "new", hash: null, caseId: null, caseVersion: null, input: null, relink: false }] });
 
 test("a second read of one project is workbook-busy, another project is not, and the lock is released after a failure", async () => {
   let release!: () => void;
@@ -79,6 +81,56 @@ test("the workbook picker sends the folder, accepts only a file for its pending 
     assert.equal(await lost, null);
     assert.equal(await shellWorkbookPicker(() => false).pick(null), null);
     assert.equal(await shellWorkbookPicker(() => { throw new Error("closed"); }).pick(null), null);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+// TB-055b (ADR 0073): the apply route, called as a handler with a bare context (the HTTP flow is the acceptance tests').
+const applyRoute = workbookRoutes.find(([method, pattern]) => method === "POST" && pattern.test("/api/v1/projects/00000000-0000-4000-8000-000000000000/workbook/apply"))![2];
+const post = async (c: ApiContext, projectId: string, body: unknown): Promise<any> => { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), { headers: { "content-type": "application/json" } });
+  return await applyRoute(c, [projectId], request as never);
+};
+const refusal = (status: number, code: string) => (error: unknown) => error instanceof HttpError && error.status === status && error.message === code;
+
+test("apply: 409 while the project's lock is held and the preview stays, 404 preview-missing for a consumed or unknown id, 404 on hosted", async () => {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), "tb-wb-apply-")));
+  try {
+    const db = openDb(await prepareDataDir(folder));
+    const c = { db, dataDir: folder } as unknown as ApiContext;
+    const project = createProject(db, { name: "Apply" }).id;
+    const empty: PreviewRecord = { mapped: [], rows: [] };
+
+    // No source yet: the id is not found, whatever it is.
+    await assert.rejects(post(c, project, { previewId: storeWorkbookPreview(project, empty) }), refusal(404, "preview-missing"));
+    setWorkbookPath(db, project, join(folder, "team.xlsx"));
+
+    const id = storeWorkbookPreview(project, empty);
+    let release!: () => void;
+    const held = workbookLocked(project, () => new Promise<void>((done) => (release = done)));
+    await assert.rejects(post(c, project, { previewId: id }), refusal(409, "workbook-busy"));
+    assert.ok(findWorkbookPreview(project, id), "a refused apply does not consume the preview");
+    release();
+    await held;
+
+    const result = (await post(c, project, { previewId: id })) as { created: number; skipped: number };
+    assert.deepEqual([result.created, result.skipped], [0, 0]);
+    assert.equal(findWorkbookPreview(project, id), null, "the id is consumed");
+    await assert.rejects(post(c, project, { previewId: id }), refusal(404, "preview-missing"));
+
+    // A replaced id is not the project's current one.
+    const first = storeWorkbookPreview(project, empty);
+    storeWorkbookPreview(project, empty);
+    await assert.rejects(post(c, project, { previewId: first }), refusal(404, "preview-missing"));
+
+    // Body: a non-empty string of at most 64 characters, checked before the lock and before the lookup.
+    for (const previewId of [undefined, 5, "", "x".repeat(65)]) {
+      await assert.rejects(post(c, project, { previewId }), (error) => (error as { code?: string; field?: string }).field === "previewId" && (error as { code?: string }).code === "required");
+    }
+    await assert.rejects(post(c, "00000000-0000-4000-8000-000000000001", { previewId: id }), (error) => error instanceof NotFoundError);
+    await assert.rejects(post({ ...c, user: { id: "u" } } as unknown as ApiContext, project, { previewId: id }), refusal(404, "not-found"));
+    db.close();
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

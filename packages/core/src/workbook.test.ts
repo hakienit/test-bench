@@ -4,12 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  applyWorkbookPreview,
   checkWorkbookMapping,
   createCase,
   createProject,
   createRequirement,
+  type Db,
+  deleteCase,
   deleteWorkbookSource,
   deleteProject,
+  getCase,
   getWorkbookSource,
   InputError,
   listCases,
@@ -17,8 +21,10 @@ import {
   openDb,
   prepareDataDir,
   previewWorkbook,
+  setMeta,
   setWorkbookMapping,
   setWorkbookPath,
+  updateCase,
   type WorkbookRead,
   WorkbookError,
   type WorkbookSource,
@@ -428,5 +434,216 @@ test("step numbers are removed but decimals and negative numbers stay", async ()
   const { db, project, close } = await setup();
   const result = previewWorkbook(db, project.id, source(), read([row({ Steps: "1.Open app\n2) Weigh 1.5 kg\n-5 °C inside\n- dash\n10. Done", Expected: "a\nb\nc\nd\ne" })]));
   assert.deepEqual(result.record.rows[0]!.input!.steps.map((step) => step.action), ["Open app", "Weigh 1.5 kg", "-5 °C inside", "dash", "Done"]);
+  await close();
+});
+
+// TB-055b (ADR 0073): link-aware classes, missing rows, the apply and the workbook audit entries.
+
+const LINKED: Partial<Record<MappingField, string>> = { key: "ID", title: "Title", stepAction: "Steps", stepExpected: "Expected", requirementKeys: "Req" };
+const linkedSource = () => source({ mapping: LINKED });
+const linkedRead = (rows: Array<Record<string, string>>) => read(rows, Object.values(LINKED) as string[]);
+const sheetRow = (key: string, title: string, over: Record<string, string> = {}) => ({ ID: key, Title: title, Steps: "Open", Expected: "Page", ...over });
+const linkOf = (db: Db, caseId: string) => db.prepare("SELECT hash, version, applied_at FROM workbook_links WHERE case_id = ?").get(caseId) as { hash: string; version: number; applied_at: string } | undefined;
+const caseByKey = (db: Db, projectId: string, key: string) => listCases(db, projectId).find((found) => found.key === key)!;
+const auditOf = (db: Db, action: string) => (db.prepare("SELECT detail FROM audit_log WHERE action = ? ORDER BY rowid").all(action) as Array<{ detail: string }>).map((entry) => JSON.parse(entry.detail));
+
+async function linkedSetup() {
+  const context = await setup();
+  setWorkbookPath(context.db, context.project.id, "/x/team.xlsx");
+  return context;
+}
+
+function check(db: Db, projectId: string, rows: Array<Record<string, string>>) {
+  const result = previewWorkbook(db, projectId, linkedSource(), linkedRead(rows));
+  return { ...result, classes: Object.fromEntries(result.rows.map((r) => [r.key, r.class])), relink: Object.fromEntries(result.record.rows.map((r) => [r.key, r.relink])) };
+}
+const apply = (db: Db, projectId: string, rows: Array<Record<string, string>>) => applyWorkbookPreview(db, projectId, check(db, projectId, rows).record, "team.xlsx");
+
+test("first apply: new creates and links, an equal hand-made case links, a different one is key-exists and left", async () => {
+  const { db, project, close } = await linkedSetup();
+  createCase(db, project.id, { key: "A02", title: "Same", steps: [{ action: "Open", expected: "Page" }] });
+  createCase(db, project.id, { key: "A03", title: "Mine", steps: [{ action: "Open", expected: "Page" }] });
+  const rows = [sheetRow("A01", "New"), sheetRow("A02", "Same"), sheetRow("A03", "Theirs")];
+  const first = check(db, project.id, rows);
+  assert.deepEqual(first.classes, { A01: "new", A02: "unchanged", A03: "key-exists" });
+  assert.deepEqual(first.relink, { A01: false, A02: true, A03: false });
+  assert.deepEqual(first.rows[2]!.differs, ["title"]);
+
+  const result = applyWorkbookPreview(db, project.id, first.record, "team.xlsx");
+  assert.deepEqual(result, { created: 1, updated: 0, linked: 1, skipped: 0, rows: [] });
+  const created = caseByKey(db, project.id, "A01");
+  assert.deepEqual([created.source, created.version, linkOf(db, created.id)?.version], ["import", 1, 1]);
+  assert.equal(linkOf(db, caseByKey(db, project.id, "A02").id)?.version, 1);
+  assert.deepEqual([caseByKey(db, project.id, "A03").title, linkOf(db, caseByKey(db, project.id, "A03").id)], ["Mine", undefined]);
+
+  // Criterion 35: a check right after has nothing to write and nothing to relink.
+  const again = check(db, project.id, rows);
+  assert.deepEqual(again.classes, { A01: "unchanged", A02: "unchanged", A03: "key-exists" });
+  assert.deepEqual(again.relink, { A01: false, A02: false, A03: false });
+  assert.deepEqual(applyWorkbookPreview(db, project.id, again.record, "team.xlsx"), { created: 0, updated: 0, linked: 0, skipped: 0, rows: [] });
+  await close();
+});
+
+test("linked rows: changed, unchanged after an edit here (link kept), edited-here, and a relink after an unmapped edit", async () => {
+  const { db, project, close } = await linkedSetup();
+  apply(db, project.id, [sheetRow("A01", "One"), sheetRow("A02", "Two"), sheetRow("A03", "Three")]);
+  const [one, two, three] = ["A01", "A02", "A03"].map((key) => caseByKey(db, project.id, key));
+
+  // Only the row moved: changed, with its differs.
+  updateCase(db, two!.id, { title: "Two here" });
+  updateCase(db, three!.id, { folder: "Moved" });
+  const before = linkOf(db, two!.id);
+  const mid = check(db, project.id, [sheetRow("A01", "One v2"), sheetRow("A02", "Two"), sheetRow("A03", "Three")]);
+  assert.deepEqual(mid.classes, { A01: "changed", A02: "unchanged", A03: "unchanged" });
+  assert.deepEqual(mid.rows[0]!.differs, ["title"]);
+  // Criterion 37: the row is as at the last apply, so the edit here stays and the link keeps the old version.
+  // An unmapped edit with equal mapped content relinks (ADR 0073 rule 1).
+  assert.deepEqual(mid.relink, { A01: false, A02: false, A03: true });
+  assert.deepEqual(mid.rows[1]!.differs, ["title"]);
+
+  // The criterion 37 apply must not refresh A02's link, or the next row change would overwrite the edit.
+  const before3 = linkOf(db, three!.id)!;
+  assert.deepEqual(applyWorkbookPreview(db, project.id, mid.record, "team.xlsx"), { created: 0, updated: 1, linked: 1, skipped: 0, rows: [] });
+  assert.deepEqual(linkOf(db, two!.id), before);
+  assert.equal(linkOf(db, three!.id)!.version, 2);
+  assert.notEqual(before3.version, 2);
+
+  // Both moved: edited-here, and apply leaves it. The unmapped edit no longer blocks: A03 is changed and keeps its folder.
+  const late = check(db, project.id, [sheetRow("A01", "One v2"), sheetRow("A02", "Two v2"), sheetRow("A03", "Three v2")]);
+  assert.deepEqual(late.classes, { A01: "unchanged", A02: "edited-here", A03: "changed" });
+  assert.deepEqual(late.rows[1]!.differs, ["title"]);
+  applyWorkbookPreview(db, project.id, late.record, "team.xlsx");
+  assert.deepEqual([getCase(db, two!.id).title, getCase(db, two!.id).version], ["Two here", 2]);
+  assert.deepEqual([getCase(db, three!.id).title, getCase(db, three!.id).folder], ["Three v2", "Moved"]);
+  // Criterion 36: still edited-here on the next check, until the case matches the row.
+  assert.equal(check(db, project.id, [sheetRow("A02", "Two v2")]).classes.A02, "edited-here");
+  updateCase(db, two!.id, { title: "Two v2" });
+  assert.equal(check(db, project.id, [sheetRow("A02", "Two v2")]).classes.A02, "unchanged");
+  assert.equal(getCase(db, one!.id).version, 2);
+  await close();
+});
+
+test("missing lists only linked cases whose key is in no group; invalid groups count; preview writes nothing", async () => {
+  const { db, project, close } = await linkedSetup();
+  apply(db, project.id, [sheetRow("B02", "Bee"), sheetRow("A01", "Ay"), sheetRow("C03", "Sea")]);
+  createCase(db, project.id, { key: "M01", title: "Manual" });
+  createCase(db, project.id, { key: "I01", title: "Imported" }, "import");
+  createCase(db, project.id, { key: "G01", title: "Generated" }, "ai");
+  const snapshot = () =>
+    JSON.stringify(["cases", "case_versions", "workbook_links", "audit_log"].map((table) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()));
+  const before = snapshot();
+  // C03's row is invalid (steps mismatch): it still holds the key, so the case is not missing.
+  const result = check(db, project.id, [sheetRow("C03", "Sea", { Steps: "a\nb" }), sheetRow("", "No key")]);
+  assert.equal(snapshot(), before);
+  assert.deepEqual(
+    result.rows.map((r) => [r.row, r.key, r.class]),
+    [
+      [2, "C03", "invalid"],
+      [3, "", "invalid"],
+      [null, "A01", "missing"],
+      [null, "B02", "missing"],
+    ],
+  );
+  assert.deepEqual(result.rows[2], { row: null, key: "A01", title: "Ay", class: "missing", differs: [], errors: [], warnings: [] });
+  assert.equal(result.counts.missing, 2);
+  assert.equal(result.record.rows.length, 2);
+  // Apply neither deletes nor changes a missing case.
+  applyWorkbookPreview(db, project.id, result.record, "team.xlsx");
+  assert.deepEqual(["A01", "B02"].map((key) => caseByKey(db, project.id, key).version), [1, 1]);
+  await close();
+});
+
+test("apply: patch of mapped fields keeps unmapped ones and step data; skips moved, taken and unlinked-requirement rows; one audit", async () => {
+  const { db, project, close } = await linkedSetup();
+  setMeta(db, "tester_name", "Ana");
+  createRequirement(db, project.id, { key: "REQ-1", title: "R" });
+  createRequirement(db, project.id, { key: "REQ-2", title: "R" });
+  const base = createCase(db, project.id, { key: "A01", title: "Login", folder: "Auth", owner: "Bo", requirementKeys: ["REQ-1"], steps: [{ action: "Open", expected: "Page", data: "user=x" }, { action: "Go", expected: "Done", data: "y" }] });
+  apply(db, project.id, [sheetRow("A01", "Login", { Steps: "Open\nGo", Expected: "Page\nDone", Req: "REQ-1" })]);
+  assert.equal(linkOf(db, base.id)?.version, 1);
+
+  // Changed: title and the second step move; folder, owner and the first step's data stay.
+  const changed = apply(db, project.id, [sheetRow("A01", "Login v2", { Steps: "Open\nGo now", Expected: "Page\nDone", Req: "REQ-1, REQ-2" })]);
+  assert.deepEqual(changed, { created: 0, updated: 1, linked: 0, skipped: 0, rows: [] });
+  const after = getCase(db, base.id);
+  assert.deepEqual([after.title, after.folder, after.owner, after.version, after.updatedBy, after.requirementKeys], ["Login v2", "Auth", "Bo", 2, "Ana", ["REQ-1", "REQ-2"]]);
+  assert.deepEqual(after.steps.map((step) => [step.action, step.expected, step.data]), [["Open", "Page", "user=x"], ["Go now", "Done", ""]]);
+  assert.equal(linkOf(db, base.id)?.version, 2);
+
+  // A changed row that writes nothing is not counted as updated, and its link is still written.
+  const same = check(db, project.id, [sheetRow("A01", "Login v2", { Steps: "Open\nGo now", Expected: "Page\nDone", Req: "REQ-1, REQ-2" })]).record;
+  same.rows[0] = { ...same.rows[0]!, class: "changed", hash: "h-noop" };
+  assert.deepEqual(applyWorkbookPreview(db, project.id, same, "team.xlsx"), { created: 0, updated: 0, linked: 0, skipped: 0, rows: [] });
+  assert.deepEqual([getCase(db, base.id).version, linkOf(db, base.id)?.hash], [2, "h-noop"]);
+  // A link with another hash and the same version is refreshed on the next apply.
+  const rehash = check(db, project.id, [sheetRow("A01", "Login v2", { Steps: "Open\nGo now", Expected: "Page\nDone", Req: "REQ-1, REQ-2" })]);
+  assert.deepEqual([rehash.classes.A01, rehash.relink.A01], ["unchanged", true]);
+
+  // Criterion 41 and its neighbours: checked, then changed here before the apply.
+  const preview = check(db, project.id, [
+    sheetRow("A01", "Login v3", { Req: "" }),
+    sheetRow("N01", "Taken"),
+    sheetRow("N02", "Needs req", { Req: "REQ-2" }),
+    sheetRow("N03", "Fine"),
+  ]);
+  assert.deepEqual(preview.classes, { A01: "changed", N01: "new", N02: "new", N03: "new" });
+  updateCase(db, base.id, { owner: "Cy" });
+  createCase(db, project.id, { key: "N01", title: "Mine" });
+  db.prepare("DELETE FROM requirements WHERE project_id = ? AND key = 'REQ-2'").run(project.id);
+  const result = applyWorkbookPreview(db, project.id, preview.record, "team.xlsx");
+  assert.deepEqual(result, {
+    created: 1,
+    updated: 0,
+    linked: 0,
+    skipped: 3,
+    rows: [
+      { row: 2, key: "A01", class: "edited-here" },
+      { row: 3, key: "N01", class: "key-exists" },
+      { row: 4, key: "N02", class: "invalid", code: "unknown-requirement" },
+    ],
+  });
+  assert.deepEqual([getCase(db, base.id).title, caseByKey(db, project.id, "N01").title, caseByKey(db, project.id, "N03").source], ["Login v2", "Mine", "import"]);
+  assert.equal(caseByKey(db, project.id, "N02"), undefined);
+
+  // Criterion 60: one entry per apply, with the file name and counts only.
+  const entries = auditOf(db, "workbook.apply");
+  assert.equal(entries.length, 4);
+  assert.deepEqual(entries.at(-1), { projectId: project.id, fileName: "team.xlsx", created: 1, updated: 0, linked: 0, skipped: 3 });
+  await close();
+});
+
+test("connect and disconnect write one audit entry each with the file name only; links follow the source", async () => {
+  const { db, project, close } = await setup();
+  setWorkbookPath(db, project.id, "/secret/folder/team.xlsx");
+  apply(db, project.id, [sheetRow("A01", "One"), sheetRow("A02", "Two")]);
+  setWorkbookPath(db, project.id, "/other/team.xlsx");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM workbook_links").get()!.n, 2);
+  deleteCase(db, caseByKey(db, project.id, "A02").id);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM workbook_links").get()!.n, 1);
+  deleteWorkbookSource(db, project.id);
+  deleteWorkbookSource(db, project.id);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM workbook_links").get()!.n, 0);
+  assert.equal(caseByKey(db, project.id, "A01").version, 1);
+  assert.deepEqual(auditOf(db, "workbook.connect"), [
+    { projectId: project.id, fileName: "team.xlsx" },
+    { projectId: project.id, fileName: "team.xlsx" },
+  ]);
+  assert.deepEqual(auditOf(db, "workbook.disconnect"), [{ projectId: project.id, fileName: "team.xlsx" }]);
+  assert.doesNotMatch(JSON.stringify(db.prepare("SELECT detail FROM audit_log WHERE action LIKE 'workbook.%'").all()), /folder|secret|other/);
+  await close();
+});
+
+test("apply between check and write: a deleted changed case is edited-here, a moved relink row is left silently", async () => {
+  const { db, project, close } = await linkedSetup();
+  createCase(db, project.id, { key: "A02", title: "Two", steps: [{ action: "Open", expected: "Page" }] });
+  apply(db, project.id, [sheetRow("A01", "One")]);
+  const gone = caseByKey(db, project.id, "A01");
+  const preview = check(db, project.id, [sheetRow("A01", "One v2"), sheetRow("A02", "Two")]);
+  assert.deepEqual([preview.classes, preview.relink.A02], [{ A01: "changed", A02: "unchanged" }, true]);
+  deleteCase(db, gone.id);
+  const two = caseByKey(db, project.id, "A02");
+  updateCase(db, two.id, { folder: "Moved" });
+  assert.deepEqual(applyWorkbookPreview(db, project.id, preview.record, "team.xlsx"), { created: 0, updated: 0, linked: 0, skipped: 1, rows: [{ row: 2, key: "A01", class: "edited-here" }] });
+  assert.deepEqual([linkOf(db, two.id), caseByKey(db, project.id, "A01")], [undefined, undefined]);
   await close();
 });

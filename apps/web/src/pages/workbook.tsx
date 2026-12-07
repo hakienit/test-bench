@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Button, Cell, Column, CountChip, EmptyState, ErrorBlock, Panel, Row, SectionLabel, SegmentedControl, Select, Table, TableBody, TableHeader, TextField } from "@test-bench/ui";
-import { ApiError } from "../api";
+import { ApiError, MESSAGES } from "../api";
 import {
+  type ApplyResult,
   CLASS_LABELS,
   CLASS_ORDER,
   FIELD_LABELS,
@@ -21,11 +22,11 @@ import {
   workbookMessage,
   issueText,
 } from "../api-workbook";
-import { busyRef, ConfirmDialog, LoadState } from "../components";
+import { busyRef, ConfirmDialog, formatTime, LoadState } from "../components";
 import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
 
-// TB-055a: the Workbook tab of a project (local mode only). The file is only read, through a private copy, and nothing is applied yet.
+// TB-055a/b: the Workbook tab of a project (local mode only). The file is only read, through a private copy; Apply writes the new and changed rows of a check.
 
 const NONE = "\u0000none";
 const PAGE = 100;
@@ -33,6 +34,16 @@ const HEADER_ROW_TEXT = "Enter a whole number from 1 to 50.";
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 const norm = (text: string) => text.trim().toLowerCase();
 const count = new Intl.NumberFormat();
+
+/** Why apply left a row of the check as it is. */
+const skipReason = (entry: ApplyResult["rows"][number]) =>
+  entry.class === "edited-here"
+    ? "Saved in Test Bench after the check. Left as it is."
+    : entry.class === "key-exists"
+      ? "A case with this key was added after the check. Left as it is."
+      : entry.code === "unknown-requirement"
+        ? MESSAGES["workbook-unknown-requirement"]!
+        : ((entry.code && MESSAGES[entry.code]) || MESSAGES.invalid!);
 
 type Errors = Record<string, string>;
 /** `focus`: move the focus to the field, as after a submit; a failed check keeps it on its button. */
@@ -279,10 +290,23 @@ function MappingSection({
   const [headers, setHeaders] = useState<string[] | null>(null);
   const [errors, setErrors] = useState<Errors>({});
   const [focusTick, setFocusTick] = useState(0);
-  const [busy, setBusy] = useState<"headers" | "save" | "check" | null>(null);
+  const [busy, setBusy] = useState<"headers" | "save" | "check" | "apply" | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [checkError, setCheckError] = useState("");
+  const [result, setResult] = useState<ApplyResult | null>(null);
+  const [confirmApply, setConfirmApply] = useState(false);
+  // After the apply dialog closes the focus goes to the result; to Apply when the check stays (workbook busy); to Check workbook when the check was cleared.
+  const afterApply = useRef<"result" | "apply" | "check" | null>(null);
+  const resultBox = useRef<HTMLDivElement>(null);
+  const checkRow = useRef<HTMLDivElement>(null);
+  const applyRow = useRef<HTMLDivElement>(null);
   const form = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (confirmApply || !afterApply.current) return;
+    (afterApply.current === "result" ? resultBox.current : (afterApply.current === "apply" ? applyRow : checkRow).current?.querySelector("button"))?.focus();
+    afterApply.current = null;
+  }, [confirmApply]);
 
   // After a refused read or save the focus goes to the first field that carries an error.
   useEffect(() => {
@@ -341,6 +365,26 @@ function MappingSection({
     }
   };
 
+  const apply = async (shown: Preview) => {
+    setBusy("apply");
+    setCheckError("");
+    try {
+      const done = await workbookApi.apply(projectId, shown.previewId);
+      setPreview(null);
+      setResult(done);
+      afterApply.current = "result";
+      onNotice(`Applied: ${count.format(done.created)} created, ${count.format(done.updated)} updated, ${count.format(done.linked)} linked, ${count.format(done.skipped)} skipped.`);
+    } catch (error) {
+      // The server uses the id up before it writes, so only a busy answer leaves the check usable.
+      const kept = error instanceof ApiError && error.message === "workbook-busy";
+      if (!kept) setPreview(null);
+      setCheckError(workbookMessage(error));
+      afterApply.current = kept ? "apply" : "check";
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const save = async () => {
     const row = parseRow(draft.headerRow);
     const found: Errors = {};
@@ -362,6 +406,7 @@ function MappingSection({
     try {
       await workbookApi.setMapping(projectId, { sheet: draft.sheet, headerRow: row, layout: draft.layout, mapping: Object.fromEntries(Object.entries(draft.mapping).filter(([, header]) => header)), values });
       setPreview(null);
+      setResult(null);
       setCheckError("");
       onNotice("Mapping saved. Check the workbook to see what it holds.");
       onSaved();
@@ -377,6 +422,7 @@ function MappingSection({
     setBusy("check");
     setErrors({});
     setCheckError("");
+    setResult(null);
     onPathError(null);
     onNotice("Checking the workbook…");
     try {
@@ -563,15 +609,50 @@ function MappingSection({
         <h3 id="workbook-check" className="text-xs font-bold text-fg-muted uppercase">
           Check workbook
         </h3>
-        <p className="text-sm text-fg-muted">Compares the file with this project's cases using the saved mapping. Nothing is written to your cases.</p>
-        <div>
+        <p className="text-sm text-fg-muted">Compares the file with this project's cases using the saved mapping. Nothing is written to your cases. Apply writes only the new and changed rows.</p>
+        <div ref={checkRow}>
           <Button isDisabled={busy !== null || !source.sheet} onPress={() => void check()} {...busyRef(busy === "check")}>
             Check workbook
           </Button>
           {!source.sheet && <span className="ml-3 text-xs text-fg-muted">Save the mapping first.</span>}
         </div>
         {checkError && <ErrorBlock>{checkError}</ErrorBlock>}
-        {preview && <PreviewResults key={preview.previewId} preview={preview} mapping={source.mapping} />}
+        {preview && (
+          <>
+            <PreviewResults key={preview.previewId} preview={preview} mapping={source.mapping} />
+            <div ref={applyRow}>
+              <Button isDisabled={busy !== null} onPress={() => setConfirmApply(true)} {...busyRef(busy === "apply")}>
+                Apply
+              </Button>
+            </div>
+            <ConfirmDialog
+              title="Apply workbook"
+              body={
+                <p className="text-sm">{`Create ${count.format(preview.counts.new)} cases and update ${count.format(preview.counts.changed)} cases from "${source.fileName}"? Rows marked Edited here, Key exists, Invalid or Not in workbook are left as they are. The workbook file is not changed.`}</p>
+              }
+              confirmLabel="Apply"
+              confirmVariant="primary"
+              isOpen={confirmApply}
+              // Cancel and Escape do nothing while the request runs: the focus target is set only when it ends.
+              onOpenChange={(open) => busy !== "apply" && setConfirmApply(open)}
+              isDisabled={busy !== null}
+              onConfirm={() => apply(preview)}
+            />
+          </>
+        )}
+        {result && (
+          <div ref={resultBox} tabIndex={-1} className="flex flex-col gap-2 rounded-md border border-border p-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-focus">
+            <p className="font-semibold tabular-nums">{`Applied: ${count.format(result.created)} created, ${count.format(result.updated)} updated, ${count.format(result.linked)} linked, ${count.format(result.skipped)} skipped.`}</p>
+            {result.rows.length > 0 && (
+              <ul className="grid gap-1">
+                {result.rows.map((entry) => (
+                  <li key={entry.row + ":" + entry.key} className="[overflow-wrap:anywhere]">{`Row ${entry.row}, ${entry.key}: ${skipReason(entry)}`}</li>
+                ))}
+              </ul>
+            )}
+            <p className="text-fg-muted">Press Check workbook to see the rows again.</p>
+          </div>
+        )}
       </section>
     </>
   );
@@ -589,6 +670,17 @@ function PreviewResults({ preview, mapping }: { preview: Preview; mapping: Workb
 
   return (
     <div className="flex flex-col gap-3">
+      <p className="text-xs text-fg-muted">{`File last saved ${formatTime(preview.modifiedAt)}`}</p>
+      {preview.conflictCopies.length > 0 && (
+        <div className="rounded-md border border-border bg-surface-muted p-3 text-sm">
+          <ul className="mb-2 grid gap-0.5">
+            {preview.conflictCopies.map((copy) => (
+              <li key={copy.name} className="[overflow-wrap:anywhere]">{`${copy.name}, saved ${formatTime(copy.modifiedAt)}`}</li>
+            ))}
+          </ul>
+          <p>These may be conflict copies made by a sync client. Make sure you chose the current file. Test Bench does not read them.</p>
+        </div>
+      )}
       <div role="group" aria-label="Show rows of one class" className="flex flex-wrap gap-2">
         {CLASS_ORDER.map((name) => (
           <CountChip

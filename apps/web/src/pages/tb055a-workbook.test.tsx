@@ -42,6 +42,8 @@ const SOURCE = { path: "/team/sheets/cases.xlsx", fileName: "cases.xlsx", sheet:
 const SAVED = { ...SOURCE, sheet: "Cases", mapping: { key: "ID", title: "Name", priority: "Prio" }, values: { priority: { P1: "high" } } };
 const HEADERS = ["ID", "Name", "Prio", "Steps", "Expected"];
 const COUNTS = (over: Partial<Record<RowClass, number>> = {}): Record<RowClass, number> => ({ new: 0, changed: 0, unchanged: 0, invalid: 0, "edited-here": 0, "key-exists": 0, missing: 0, ...over });
+// TB-055b: every Preview carries the file's modified time and the possible conflict copies (both required).
+const FILE = { modifiedAt: "2026-12-05T09:30:00Z", conflictCopies: [] as Array<{ name: string; modifiedAt: string }> };
 const row = (n: number, over: Partial<PreviewRow> = {}): PreviewRow => ({ row: n + 1, key: "K" + String(n).padStart(3, "0"), title: "Case " + n, class: "new", differs: [], errors: [], warnings: [], ...over });
 
 type Handler = (body: Record<string, unknown>, url: URL) => { status: number; body: unknown };
@@ -512,6 +514,7 @@ describe("TB-055a: the preview (criteria 30, 32, 13, 62)", () => {
     previewId: "9f0c4e0e-1111-4222-8333-444455556666",
     sheet: "Cases",
     counts: COUNTS({ new: 2, unchanged: 1, invalid: 2, "key-exists": 1 }),
+    ...FILE,
     rows: [
       row(1, { key: "A01", title: "Sign in", class: "new" }),
       row(2, { key: "A02", title: "Sign out", class: "new" }),
@@ -610,11 +613,18 @@ describe("TB-055a: the preview (criteria 30, 32, 13, 62)", () => {
     expect(screen.queryByText("Reset")).toBeNull();
   });
 
-  it("AC30: there is no Apply button in 055a", async () => {
+  it("AC33: Apply is not offered before a check, and appears (enabled) once a preview is shown", async () => {
     stubServer({ source: SAVED, handlers: preview() });
     await openTab();
     await userEvent.click(await screen.findByRole("button", { name: UI.check }));
     await screen.findByText("Sign in");
+    expect(screen.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(false);
+    // Before any check, on a fresh tab, there is none.
+    cleanup();
+    vi.unstubAllGlobals();
+    stubServer({ source: SAVED, handlers: preview() });
+    await openTab();
+    await screen.findByRole("button", { name: UI.check });
     expect(screen.queryByRole("button", { name: /apply/i })).toBeNull();
   });
 
@@ -630,7 +640,7 @@ describe("TB-055a: the preview (criteria 30, 32, 13, 62)", () => {
 
   it("AC62: 250 rows are listed 100 at a time, with page controls; 5,000 are never rendered at once", async () => {
     const rows = Array.from({ length: 250 }, (_, n) => row(n + 1, { key: "R" + String(n + 1).padStart(3, "0"), title: "Row title " + (n + 1) }));
-    stubServer({ source: SAVED, handlers: preview({ previewId: "9f0c4e0e-1111-4222-8333-444455556666", sheet: "Cases", counts: COUNTS({ new: 250 }), rows }) });
+    stubServer({ source: SAVED, handlers: preview({ previewId: "9f0c4e0e-1111-4222-8333-444455556666", sheet: "Cases", ...FILE, counts: COUNTS({ new: 250 }), rows }) });
     await openTab();
     await userEvent.click(await screen.findByRole("button", { name: UI.check }));
     await screen.findByText("Row title 1");
@@ -651,7 +661,7 @@ describe("TB-055a: the preview (criteria 30, 32, 13, 62)", () => {
 
   it("AC62: exactly 100 rows have one page and no Next; 101 have two", async () => {
     const make = (count: number) => Array.from({ length: count }, (_, n) => row(n + 1, { title: "Row title " + (n + 1) }));
-    stubServer({ source: SAVED, handlers: preview({ previewId: "9f0c4e0e-1111-4222-8333-444455556666", sheet: "Cases", counts: COUNTS({ new: 100 }), rows: make(100) }) });
+    stubServer({ source: SAVED, handlers: preview({ previewId: "9f0c4e0e-1111-4222-8333-444455556666", sheet: "Cases", ...FILE, counts: COUNTS({ new: 100 }), rows: make(100) }) });
     await openTab();
     await userEvent.click(await screen.findByRole("button", { name: UI.check }));
     await screen.findByText("Row title 100");
@@ -659,7 +669,7 @@ describe("TB-055a: the preview (criteria 30, 32, 13, 62)", () => {
     expect(next === null || next.hasAttribute("disabled") || next.getAttribute("aria-disabled") === "true").toBe(true);
     cleanup();
     vi.unstubAllGlobals();
-    stubServer({ source: SAVED, handlers: preview({ previewId: "9f0c4e0e-1111-4222-8333-444455556666", sheet: "Cases", counts: COUNTS({ new: 101 }), rows: make(101) }) });
+    stubServer({ source: SAVED, handlers: preview({ previewId: "9f0c4e0e-1111-4222-8333-444455556666", sheet: "Cases", ...FILE, counts: COUNTS({ new: 101 }), rows: make(101) }) });
     await openTab();
     await userEvent.click(await screen.findByRole("button", { name: UI.check }));
     await screen.findByText("Row title 100");
@@ -669,7 +679,7 @@ describe("TB-055a: the preview (criteria 30, 32, 13, 62)", () => {
   });
 
   it("AC62: an empty preview says so in text", async () => {
-    stubServer({ source: SAVED, handlers: preview({ previewId: "9f0c4e0e-1111-4222-8333-444455556666", sheet: "Cases", counts: COUNTS(), rows: [] }) });
+    stubServer({ source: SAVED, handlers: preview({ previewId: "9f0c4e0e-1111-4222-8333-444455556666", sheet: "Cases", ...FILE, counts: COUNTS(), rows: [] }) });
     await openTab();
     await userEvent.click(await screen.findByRole("button", { name: UI.check }));
     await waitFor(() => expect(screen.queryByRole("table")?.querySelectorAll("tbody tr").length ?? 0).toBe(0));
@@ -698,7 +708,7 @@ describe("TB-055a: accessibility of the tab (criterion 62)", () => {
     stubServer({
       source: SAVED,
       handlers: {
-        [`POST /projects/${P}/workbook/preview`]: () => ({ status: 200, body: { previewId: "9f0c4e0e-1111-4222-8333-444455556666", sheet: "Cases", counts: COUNTS({ new: 1, invalid: 1 }), rows: [row(1, { key: "A01", title: "Sign in" }), row(2, { key: "A02", title: "Bad", class: "invalid", errors: [{ row: 3, key: "A02", field: "key", code: "invalid-case-key" }] })] } }),
+        [`POST /projects/${P}/workbook/preview`]: () => ({ status: 200, body: { previewId: "9f0c4e0e-1111-4222-8333-444455556666", sheet: "Cases", ...FILE, counts: COUNTS({ new: 1, invalid: 1 }), rows: [row(1, { key: "A01", title: "Sign in" }), row(2, { key: "A02", title: "Bad", class: "invalid", errors: [{ row: 3, key: "A02", field: "key", code: "invalid-case-key" }] })] } }),
       },
     });
     await openTab();

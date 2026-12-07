@@ -218,6 +218,8 @@ const EXPECTED: Record<string, string> = {
   "PUT projects/:id/workbook/mapping": "user",
   "POST projects/:id/workbook/preview": "user",
   "POST projects/:id/workbook/picker": "user",
+  // TB-055b (ADR 0073): apply is local mode only as well; the same rule.
+  "POST projects/:id/workbook/apply": "user",
   // TB-080b (ADR 0071): the matrix, its detail and the evidence file are internal reads (the generic `view` rules would admit external
   // accounts); the pin follows settings.manage, results and evidence follow manual.execute; the report is `view` (the handler withholds names).
   "GET projects/:id/accessibility": "view-internal",
@@ -543,6 +545,7 @@ test("TB-055a AC57: every workbook method is `user` (a hosted account reaches th
   assert.equal(needOf("PUT", `${base}/mapping`), "user");
   assert.equal(needOf("POST", `${base}/preview`), "user");
   assert.equal(needOf("POST", `${base}/picker`), "user");
+  assert.equal(needOf("POST", `${base}/apply`), "user", "TB-055b: apply");
   // The generic `GET projects/:id/<word>` read would admit every account (and an external one) before the local-only handler answers.
   assert.notEqual(needOf("GET", base), "view", "the generic project read must not answer first");
   assert.notEqual(needOf("GET", `${base}/headers`), "view", "the generic project read must not answer first");
@@ -551,5 +554,6 @@ test("TB-055a AC57: every workbook method is `user` (a hosted account reaches th
   for (const method of ["POST", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/mapping`), "admin", method + " mapping");
   for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/preview`), "admin", method + " preview");
   for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/picker`), "admin", method + " picker");
+  for (const method of ["PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/apply`), "admin", method + " apply");
   for (const method of ["POST", "PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `${base}/headers`), "admin", method + " headers");
 });

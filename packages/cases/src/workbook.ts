@@ -3,9 +3,9 @@
 // never opened for writing and nothing is created beside it; the copy is removed on every path.
 import { constants } from "node:fs";
 import type { Stats } from "node:fs";
-import { type FileHandle, lstat, mkdtemp, open, readFile, realpath, rm } from "node:fs/promises";
+import { type FileHandle, lstat, mkdtemp, open, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, extname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, sep } from "node:path";
 import { LIMITS } from "../import/case-model.mjs";
 import { runSandboxed, sandboxDeadlineMs } from "../import/worker-process.mjs";
 
@@ -42,7 +42,7 @@ export interface WorkbookRead {
   warnings: WorkbookWarning[];
 }
 export type WorkbookResult =
-  | { ok: true; realPath: string; fileName: string; read: WorkbookRead }
+  | { ok: true; realPath: string; fileName: string; /** ISO time the chosen file was last modified (TB-055b). */ modifiedAt: string; read: WorkbookRead }
   | { ok: false; code: WorkbookCode; detail?: WorkbookLimit };
 
 const PATH_MAX = 1024;
@@ -138,10 +138,57 @@ export async function readWorkbook(path: string, request: WorkbookRequest | null
       const [code, detail] = WORKER_CODES.get(String(run.code)) ?? ["workbook-format"];
       return refuse(code, detail);
     }
-    return { ok: true, realPath, fileName: basename(realPath), read: run.result as WorkbookRead };
+    return { ok: true, realPath, fileName: basename(realPath), modifiedAt: info.mtime.toISOString(), read: run.result as WorkbookRead };
   } finally {
     if (folder) await rm(folder, { recursive: true, force: true });
   }
+}
+
+const COPIES_MAX = 20;
+const COPIES_DEADLINE_MS = 2000;
+const XLSX = ".xlsx";
+// Bidi controls (U+202A-202E, U+2066-2069) can disguise a name in the UI.
+const BIDI = /[\u202a-\u202e\u2066-\u2069]/;
+
+/**
+ * Files beside the chosen workbook that look like a sync client's conflict copy (TB-055b, criterion 55): a regular `.xlsx`
+ * named `<stem>-<anything>` or `<stem> (<digits>)`, case folded; never the file itself, an Excel lock file (`~$`), a link
+ * or a folder, and no name with a control or bidi control character. Names and modified times only: no file is opened.
+ * By name, at most 20; any error gives fewer entries. The listing has a 2 s deadline and gives none when it is late.
+ */
+export async function workbookConflictCopies(realPath: string, deadlineMs = COPIES_DEADLINE_MS): Promise<Array<{ name: string; modifiedAt: string }>> {
+  const own = basename(realPath);
+  const stem = own.slice(0, own.length - extname(own).length).toLowerCase();
+  const dir = dirname(realPath);
+  const key = folded(dir);
+  if (stuck.has(key)) return [];
+  const list = async () => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const names = entries
+      .filter((entry) => {
+        const name = entry.name;
+        if (!entry.isFile() || name === own || name.startsWith("~$") || name.slice(-XLSX.length).toLowerCase() !== XLSX) return false;
+        if (CONTROL.test(name) || BIDI.test(name)) return false;
+        const base = name.slice(0, -XLSX.length).toLowerCase();
+        return (base.startsWith(stem + "-") && base.length > stem.length + 1) || (base.startsWith(stem + " (") && /^\d+\)$/.test(base.slice(stem.length + 2)));
+      })
+      .map((entry) => entry.name)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      .slice(0, COPIES_MAX);
+    const listed: Array<{ name: string; modifiedAt: string }> = [];
+    for (const name of names) {
+      const info = await lstat(join(dir, name)).catch(() => null);
+      if (info?.isFile()) listed.push({ name, modifiedAt: info.mtime.toISOString() });
+    }
+    return listed;
+  };
+  const listing = list();
+  const result = await beforeDeadline(listing, Date.now() + deadlineMs);
+  if (result !== LATE) return result;
+  // Like a late open in readWorkbook: the call cannot be cancelled, so the folder answers [] at once until it returns.
+  stuck.add(key);
+  listing.finally(() => stuck.delete(key));
+  return [];
 }
 
 /**

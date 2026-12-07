@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
-import { CASE_STATUSES, caseFields, CATEGORIES, listCases, listRequirements, PRIORITIES, type TestCase } from "./cases.ts";
+import { audit } from "./audit.ts";
+import { CASE_STATUSES, caseFields, CATEGORIES, createCase, getCase, listCases, listRequirements, PRIORITIES, type TestCase, updateCase } from "./cases.ts";
 import type { Db } from "./db.ts";
+import { transaction } from "./db.ts";
 import { getProject } from "./projects.ts";
 import { CONTROL, InputError } from "./validate.ts";
 
 // Workbook source (TB-055a, ADR 0072), local mode only: the project's pointer to a team .xlsx, the mapping of its columns
-// to case fields, and the read-only preview of what a read of the file would change. Nothing here writes a case, a
-// requirement or the file; the worker read (packages/cases) hands this module plain text cells.
+// to case fields, and the preview of what a read of the file would change. Only applyWorkbookPreview writes cases (TB-055b,
+// ADR 0073), from a stored preview and never from the file; nothing here writes a requirement or the file. The worker read
+// (packages/cases) hands this module plain text cells.
 
 export const MAPPING_FIELDS = [
   "key",
@@ -99,12 +102,19 @@ export function getWorkbookSource(db: Db, projectId: string): WorkbookSource | n
   };
 }
 
-/** Stores the real path; the sheet, mapping and value map of an earlier source stay (ADR 0072). One statement: atomic. */
+/**
+ * Stores the real path; the sheet, mapping and value map of an earlier source stay (ADR 0072), and so do its workbook links
+ * (ADR 0073). Keep the upsert: INSERT OR REPLACE deletes the old row first, and the cascade would drop every link. The audit
+ * entry names the file, never its folder (criterion 61).
+ */
 export function setWorkbookPath(db: Db, projectId: string, realPath: string): WorkbookSource {
   getProject(db, projectId);
-  db.prepare(
-    "INSERT INTO workbook_sources (project_id, path, updated_at) VALUES (?, ?, ?) ON CONFLICT (project_id) DO UPDATE SET path = excluded.path, updated_at = excluded.updated_at",
-  ).run(projectId, realPath, new Date().toISOString());
+  transaction(db, () => {
+    db.prepare(
+      "INSERT INTO workbook_sources (project_id, path, updated_at) VALUES (?, ?, ?) ON CONFLICT (project_id) DO UPDATE SET path = excluded.path, updated_at = excluded.updated_at",
+    ).run(projectId, realPath, new Date().toISOString());
+    audit(db, "workbook.connect", projectId, { projectId, fileName: basename(realPath) });
+  });
   return getWorkbookSource(db, projectId)!;
 }
 
@@ -175,10 +185,13 @@ export function setWorkbookMapping(db: Db, projectId: string, value: ReturnType<
   return getWorkbookSource(db, projectId)!;
 }
 
-/** Cases stay as they are; a missing source is not an error. */
+/** Cases stay as they are and their workbook links go by cascade; a missing source is not an error and writes no audit entry. */
 export function deleteWorkbookSource(db: Db, projectId: string): void {
   getProject(db, projectId);
-  db.prepare("DELETE FROM workbook_sources WHERE project_id = ?").run(projectId);
+  transaction(db, () => {
+    const row = db.prepare("DELETE FROM workbook_sources WHERE project_id = ? RETURNING path").get(projectId) as { path: string } | undefined;
+    if (row) audit(db, "workbook.disconnect", projectId, { projectId, fileName: basename(row.path) });
+  });
 }
 
 /** The header texts the worker keeps, each once (a header is matched ignoring case and surrounding spaces). */
@@ -201,7 +214,7 @@ export interface PreviewRow {
   key: string;
   title: string;
   class: RowClass;
-  /** Of a `key-exists` row: the case fields that differ. */
+  /** The case fields that differ: on `key-exists`, `changed`, `edited-here`, and an `unchanged` row kept for an edit here (criterion 37). */
   differs: string[];
   errors: RowIssue[];
   warnings: RowIssue[];
@@ -219,6 +232,8 @@ export interface PreviewRecord {
     caseId: string | null;
     caseVersion: number | null;
     input: Omit<ReturnType<typeof caseFields>, "automation"> | null;
+    /** An `unchanged` row whose link apply writes or refreshes (ADR 0073, class rule 1). */
+    relink: boolean;
   }>;
 }
 
@@ -257,7 +272,8 @@ interface Group {
 /**
  * Reads nothing and writes nothing: maps the file's rows to cases and classes each against the project's cases. A mapping
  * that does not fit the file's header row throws WorkbookError (criteria 11, 48); a row's own faults are issues on the row.
- * `changed`, `edited-here` and `missing` need the link state that the apply of TB-055b writes: they stay 0 here.
+ * A row with a case is classed three-way against the case's workbook link (ADR 0073): `unchanged`, `key-exists`, `changed`
+ * or `edited-here`. A linked case whose key is in no group of the sheet is added as `missing`, after the sheet rows.
  */
 export function previewWorkbook(db: Db, projectId: string, source: WorkbookSource, read: WorkbookRead) {
   if (!source.sheet) throw new WorkbookError("mapping", "mapping-incomplete", "key");
@@ -316,6 +332,11 @@ export function previewWorkbook(db: Db, projectId: string, source: WorkbookSourc
   // Once for the whole sheet, never per row.
   const cases = new Map(listCases(db, projectId).map((found) => [found.key, found]));
   const requirementKeys = source.mapping.requirementKeys ? new Set(listRequirements(db, projectId).map((requirement) => requirement.key)) : new Set<string>();
+  const links = new Map(
+    (db.prepare("SELECT case_id, hash, version FROM workbook_links WHERE project_id = ?").all(projectId) as Array<{ case_id: string; hash: string; version: number }>).map(
+      (link) => [link.case_id, link],
+    ),
+  );
 
   const warningsOf = new Map<Group, RowIssue[]>();
   for (const warning of read.warnings) {
@@ -399,13 +420,24 @@ export function previewWorkbook(db: Db, projectId: string, source: WorkbookSourc
     let differs: string[] = [];
     let found: TestCase | undefined;
     let hash: string | null = null;
+    let relink = false;
     if (valid) {
-      found = cases.get(group.key);
-      differs = found ? mapped.filter((field) => !same(comparable(field, valid!), comparable(field, found!))) : [];
-      rowClass = !found ? "new" : differs.length ? "key-exists" : "unchanged";
       const content: Record<string, unknown> = { key: valid.key };
       for (const field of mapped) content[field] = field === "steps" ? valid.steps.map(({ action, expected }) => ({ action, expected })) : comparable(field, valid);
       hash = createHash("sha256").update(JSON.stringify(content)).digest("hex");
+      found = cases.get(group.key);
+      differs = found ? mapped.filter((field) => !same(comparable(field, valid!), comparable(field, found!))) : [];
+      const link = found && links.get(found.id);
+      // ADR 0073, first match wins. Equal content (re)links; an equal row hash after an edit here keeps the old link, so the
+      // next workbook change still sees the edit (criterion 37).
+      if (!found) rowClass = "new";
+      else if (!differs.length) {
+        rowClass = "unchanged";
+        relink = !link || link.hash !== hash || link.version !== found.version;
+      } else if (!link) rowClass = "key-exists";
+      else if (found.version === link.version) rowClass = "changed";
+      else if (hash === link.hash) rowClass = "unchanged";
+      else rowClass = "edited-here";
     }
     counts[rowClass]++;
     rows.push({ row: group.row, key: group.key, title: cell(first, "title").slice(0, 300), class: rowClass, differs, errors, warnings: warningsOf.get(group) ?? [] });
@@ -417,7 +449,99 @@ export function previewWorkbook(db: Db, projectId: string, source: WorkbookSourc
       caseId: found?.id ?? null,
       caseVersion: found?.version ?? null,
       input: valid,
+      relink,
     });
   }
+
+  // Missing (criteria 39, 40): only a linked case, and only when no group holds its key, invalid groups included. Apply never
+  // touches these rows, so they stay out of the record.
+  const sheetKeys = new Set(groups.map((group) => group.key));
+  const missing = [...cases.values()].filter((found) => links.has(found.id) && !sheetKeys.has(found.key)).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  for (const found of missing) {
+    counts.missing++;
+    rows.push({ row: null, key: found.key, title: found.title.slice(0, 300), class: "missing", differs: [], errors: [], warnings: [] });
+  }
   return { sheet: source.sheet, counts, rows, record };
+}
+
+export interface ApplyResult {
+  created: number;
+  updated: number;
+  linked: number;
+  skipped: number;
+  /** The rows the preview offered to write (`new`, `changed`) that this apply left, with why. */
+  rows: Array<{ row: number; key: string; class: "edited-here" | "key-exists" | "invalid"; code?: "unknown-requirement" }>;
+}
+
+/**
+ * Writes a stored preview (TB-055b, ADR 0073) in one BEGIN IMMEDIATE transaction, so neither an HTTP save nor the CLI lands
+ * between a row's check and its write. Every expected skip is checked before the row's write, so no InputError is caught
+ * halfway; an unexpected error rolls the whole apply back. Never reads the file. The caller consumes the preview id first.
+ */
+export function applyWorkbookPreview(db: Db, projectId: string, record: PreviewRecord, fileName: string): ApplyResult {
+  getProject(db, projectId);
+  // ponytail: synchronous, so 5,000 new rows block the event loop for a second or two on the single-user local server;
+  // split into batches if that is ever measured as too slow.
+  return transaction(
+    db,
+    () => {
+      const result: ApplyResult = { created: 0, updated: 0, linked: 0, skipped: 0, rows: [] };
+      // Once, inside the lock. Exact keys, like the cases table's UNIQUE (project_id, key).
+      const cases = new Map(
+        (db.prepare("SELECT id, key, version FROM cases WHERE project_id = ?").all(projectId) as Array<{ id: string; key: string; version: number }>).map((found) => [
+          found.key,
+          found,
+        ]),
+      );
+      const versions = new Map([...cases.values()].map((found) => [found.id, found.version]));
+      const requirements = new Set((db.prepare("SELECT key FROM requirements WHERE project_id = ?").all(projectId) as Array<{ key: string }>).map((item) => item.key));
+      const now = new Date().toISOString();
+      const link = db.prepare(
+        "INSERT INTO workbook_links (case_id, project_id, hash, version, applied_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (case_id) DO UPDATE SET hash = excluded.hash, version = excluded.version, applied_at = excluded.applied_at",
+      );
+      const skip = (row: PreviewRecord["rows"][number], rowClass: ApplyResult["rows"][number]["class"], code?: "unknown-requirement") =>
+        result.rows.push({ row: row.row, key: row.key, class: rowClass, ...(code ? { code } : {}) });
+
+      for (const row of record.rows) {
+        if (!row.input || !row.hash) continue;
+        const unknown = row.input.requirementKeys.some((key) => !requirements.has(key));
+        if (row.class === "new") {
+          if (cases.has(row.key)) skip(row, "key-exists");
+          else if (unknown) skip(row, "invalid", "unknown-requirement");
+          else {
+            const made = createCase(db, projectId, row.input, "import");
+            link.run(made.id, projectId, row.hash, made.version, now);
+            result.created++;
+          }
+        } else if (row.class === "changed" && row.caseId) {
+          // Criterion 41: saved (a new version) or deleted since the preview.
+          if (versions.get(row.caseId) !== row.caseVersion) skip(row, "edited-here");
+          else if (unknown) skip(row, "invalid", "unknown-requirement");
+          else {
+            const current = getCase(db, row.caseId);
+            // Only the mapped fields: the whole input holds defaults for the unmapped ones, and updateCase merges it over the case.
+            const patch: Record<string, unknown> = { key: row.input.key };
+            for (const field of record.mapped) patch[field] = row.input[field as keyof typeof row.input];
+            // Keep each stored step's test data where the step at that index is the same, as importCanonicalCases does.
+            if (record.mapped.includes("steps"))
+              patch.steps = row.input.steps.map((step, index) => {
+                const was = current.steps[index];
+                return was?.data && was.action === step.action && was.expected === step.expected ? { ...step, data: was.data } : step;
+              });
+            const after = updateCase(db, row.caseId, patch);
+            link.run(row.caseId, projectId, row.hash, after.version, now);
+            if (after.version !== current.version) result.updated++;
+          }
+        } else if (row.class === "unchanged" && row.relink && row.caseId && versions.get(row.caseId) === row.caseVersion) {
+          link.run(row.caseId, projectId, row.hash, row.caseVersion, now);
+          result.linked++;
+        }
+      }
+      result.skipped = result.rows.length;
+      // Criterion 60: the file name and counts, never a key, a folder path or cell text.
+      audit(db, "workbook.apply", projectId, { projectId, fileName, created: result.created, updated: result.updated, linked: result.linked, skipped: result.skipped });
+      return result;
+    },
+    true,
+  );
 }

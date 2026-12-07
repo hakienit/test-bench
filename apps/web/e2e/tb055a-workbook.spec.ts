@@ -269,8 +269,8 @@ test("TB-055a: type a path, see the visible sheets, map with a value map, save, 
   await chip(page, "Invalid 2").click();
   await expect(grid(page).getByRole("row")).toHaveCount(1 + 6);
 
-  // No apply in 055a, and the cases, versions and links are as before.
-  await expect(page.getByRole("button", { name: /apply/i })).toHaveCount(0);
+  // A check writes nothing: Apply is offered but not pressed, and the cases, versions and links are as before.
+  await expect(page.getByRole("button", { name: /apply/i })).toHaveCount(1);
   expect(await snapshot()).toBe(before);
   expect((await call("GET", P + "/cases")).length).toBe(2);
   expect(id).toBeTruthy();

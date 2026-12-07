@@ -37,7 +37,8 @@ const DROP_ACCESSIBILITY = "DROP TABLE IF EXISTS accessibility_scans; ";
 
 // TB-055a: the workbook source table (it refers to projects, nothing refers to it), so it goes before everything else in every
 // replay; found by its text, never by number; IF EXISTS keeps a replay valid whichever steps exist.
-const DROP_WORKBOOK = "DROP TABLE IF EXISTS workbook_sources; ";
+// TB-055b: the link table refers to cases and to workbook_sources, so it goes first of the two.
+const DROP_WORKBOOK = "DROP TABLE IF EXISTS workbook_links; DROP TABLE IF EXISTS workbook_sources; ";
 
 // TB-080b: step 39 adds a11y_target (null) to projects, so an older row is compared without it; the step's own test reads it.
 const withoutTarget = (list: Array<Record<string, unknown>>) => list.map(({ a11y_target: _target, ...rest }) => rest);
@@ -1898,6 +1899,77 @@ test("TB-055a: a database from the step before the workbook source keeps every t
     // The project's deletion takes its source and nothing else.
     db.prepare("DELETE FROM projects WHERE id = 'p-old'").run();
     assert.deepEqual(now("SELECT project_id FROM workbook_sources").map((row) => row.project_id), ["p-two"]);
+    db.close();
+    assert.ok((await readdir(join(dataDir, "backups"))).some((name) => new RegExp(`^bench\\.db\\.v${at}-\\d{14}\\.bak$`).test(name)));
+  } finally {
+    if (db?.isOpen) db.close();
+    await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("TB-055b: a database from the step before the workbook links keeps every table and row and gains an empty workbook_links; a link cascades from its case, its source and its project; a backup is kept", async () => {
+  const base = await mkdtemp(join(tmpdir(), "tb-migrate-links-"));
+  let db: ReturnType<typeof openDb> | undefined;
+  try {
+    // The step is found by its text, never by number (other tickets append steps in parallel).
+    const at = MIGRATIONS.findIndex((step) => step.includes("CREATE TABLE workbook_links"));
+    assert.ok(at >= 0, "a migration step creates the workbook_links table");
+    const dataDir = await prepareDataDir(join(base, "data"));
+    const raw = new DatabaseSync(join(dataDir, "bench.db"));
+    raw.exec("PRAGMA foreign_keys = ON");
+    for (const step of MIGRATIONS.slice(0, at)) raw.exec(step);
+    raw.exec(`PRAGMA user_version = ${at}`);
+    const then = "2026-12-01T00:00:00.000Z";
+    raw.exec(`
+      INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p-old', 'Old', '${then}', '${then}');
+      INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p-two', 'Two', '${then}', '${then}');
+      INSERT INTO cases (id, project_id, key, title, steps, created_at, updated_at) VALUES ('c-old', 'p-old', 'M01', 'Old case', '[]', '${then}', '${then}');
+      INSERT INTO cases (id, project_id, key, title, steps, created_at, updated_at) VALUES ('c-two', 'p-two', 'M02', 'Two case', '[]', '${then}', '${then}');
+      INSERT INTO cases (id, project_id, key, title, steps, created_at, updated_at) VALUES ('c-three', 'p-two', 'M03', 'Three case', '[]', '${then}', '${then}');
+      INSERT INTO workbook_sources (project_id, path, updated_at) VALUES ('p-old', '/tmp/team.xlsx', '${then}');
+      INSERT INTO audit_log (at, action, target, detail) VALUES ('${then}', 'project.create', 'p-old', '{}');
+    `);
+    const rows = (sql: string) => raw.prepare(sql).all().map((row) => ({ ...row }));
+    const tables = ["projects", "cases", "workbook_sources", "audit_log"];
+    const before = tables.map((name) => rows(`SELECT * FROM ${name}`));
+    assert.deepEqual(rows("SELECT name FROM sqlite_master WHERE name LIKE 'workbook_links%'"), [], "the old database has no link object");
+    raw.close();
+
+    db = openDb(dataDir);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, MIGRATIONS.length, "start-up succeeds");
+    const now = (sql: string) => db!.prepare(sql).all().map((row) => ({ ...row }));
+    tables.forEach((name, index) => {
+      const after = now(`SELECT * FROM ${name}`);
+      assert.equal(after.length, before[index]!.length, name + " keeps its rows");
+      after.forEach((row, n) => assert.deepEqual(Object.fromEntries(Object.keys(before[index]![n]!).map((key) => [key, row[key]])), before[index]![n], name + " row " + n));
+    });
+    assert.deepEqual(
+      now("PRAGMA table_info(workbook_links)").map((column) => column.name),
+      ["case_id", "project_id", "hash", "version", "applied_at"],
+    );
+    assert.equal(now("SELECT COUNT(*) AS n FROM workbook_links")[0]!.n, 0, "no case is linked");
+    assert.ok(now("PRAGMA index_list(workbook_links)").some((index) => index.name === "workbook_links_project"), "the project index exists");
+
+    const link = (caseId: string, project: string) =>
+      db!.prepare("INSERT INTO workbook_links (case_id, project_id, hash, version, applied_at) VALUES (?, ?, 'h', 1, ?)").run(caseId, project, then);
+    // A link needs its case and its source; one per case.
+    assert.throws(() => link("c-gone", "p-old"), /FOREIGN KEY|constraint/i, "a link needs its case");
+    assert.throws(() => link("c-two", "p-two"), /FOREIGN KEY|constraint/i, "a link needs its source (p-two has none)");
+    link("c-old", "p-old");
+    assert.throws(() => link("c-old", "p-old"), /UNIQUE|constraint/i, "one link per case");
+    db.prepare("INSERT INTO workbook_sources (project_id, path, updated_at) VALUES ('p-two', '/tmp/two.xlsx', ?)").run(then);
+    link("c-two", "p-two");
+    link("c-three", "p-two");
+    const left = () => now("SELECT case_id FROM workbook_links ORDER BY case_id").map((row) => row.case_id);
+    assert.deepEqual(left(), ["c-old", "c-three", "c-two"]);
+    // The case's deletion takes its link, the source's deletion takes every link of its project, the project's deletion the rest.
+    db.prepare("DELETE FROM cases WHERE id = 'c-three'").run();
+    assert.deepEqual(left(), ["c-old", "c-two"], "a case takes its link");
+    db.prepare("DELETE FROM workbook_sources WHERE project_id = 'p-two'").run();
+    assert.deepEqual(left(), ["c-old"], "a source takes its links, and no other project's");
+    assert.equal(now("SELECT COUNT(*) AS n FROM cases WHERE project_id = 'p-two'")[0]!.n, 1, "the remaining case of that project stays");
+    db.prepare("DELETE FROM projects WHERE id = 'p-old'").run();
+    assert.deepEqual(left(), [], "a project takes its links");
     db.close();
     assert.ok((await readdir(join(dataDir, "backups"))).some((name) => new RegExp(`^bench\\.db\\.v${at}-\\d{14}\\.bak$`).test(name)));
   } finally {

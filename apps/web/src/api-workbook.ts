@@ -1,6 +1,6 @@
 import { ApiError, errorMessage, MESSAGES, request } from "./api";
 
-// Workbook source (TB-055a, ADR 0072): a project reads its cases from a local .xlsx, read-only. Local mode only: a hosted server answers 404.
+// Workbook source (TB-055a, ADR 0072; apply TB-055b, ADR 0073): a project reads its cases from a local .xlsx, read-only, and applies a checked preview. Local mode only: a hosted server answers 404.
 
 export type Layout = "one-cell" | "row-per-step";
 
@@ -85,6 +85,26 @@ export interface Preview {
   sheet: string;
   counts: Record<RowClass, number>;
   rows: PreviewRow[];
+  /** The chosen file's modified time (ISO 8601). */
+  modifiedAt: string;
+  /** Possible sync-client copies next to the file: by name, at most 20. Their content is never read. */
+  conflictCopies: Array<{ name: string; modifiedAt: string }>;
+}
+
+/** A row of the preview that apply did not write; `code` only with `invalid`. */
+export interface ApplyRow {
+  row: number;
+  key: string;
+  class: "edited-here" | "key-exists" | "invalid";
+  code?: "unknown-requirement";
+}
+
+export interface ApplyResult {
+  created: number;
+  updated: number;
+  linked: number;
+  skipped: number;
+  rows: ApplyRow[];
 }
 
 export interface MappingBody {
@@ -112,6 +132,8 @@ export const workbookApi = {
   },
   setMapping: (projectId: string, body: MappingBody) => request<WorkbookState>("PUT", base(projectId) + "/mapping", body),
   preview: (projectId: string) => request<Preview>("POST", base(projectId) + "/preview"),
+  /** Writes the new and changed rows of the shown check; the id is used up by the call, whatever the answer. */
+  apply: (projectId: string, previewId: string) => request<ApplyResult>("POST", base(projectId) + "/apply", { previewId }),
   /** The desktop shell's file dialog; `path` is null when the person cancels. */
   pick: (projectId: string) => request<{ path: string | null }>("POST", base(projectId) + "/picker"),
 };
@@ -132,7 +154,8 @@ Object.assign(MESSAGES, {
   "workbook-timeout": "Reading the workbook took too long. If it is stored online only, let it finish downloading, then try again.",
   "workbook-too-large": "The workbook is larger than Test Bench reads. Remove unused rows, columns or sheets, or split it.",
   "workbook-not-set": "Choose a workbook first.",
-  "workbook-busy": "The workbook is being read. Wait a moment, then try again.",
+  "workbook-busy": "The workbook is being read or applied. Wait a moment, then try again.",
+  "preview-missing": "This check is no longer current. It expired, the mapping changed or it was already applied. Press Check workbook again.",
   "sheet-invalid": "This sheet is hidden or not in the workbook. Choose another sheet.",
   "sheet-missing": "The saved sheet is no longer in the workbook. Choose another sheet, then save the mapping again.",
   "mapping-incomplete": "Choose a column for Key and for Title. Map Steps and Expected results together or not at all.",
@@ -145,6 +168,7 @@ Object.assign(MESSAGES, {
   "group-conflict": "A later row of this case holds a different value. Clear it or make it match the first row.",
   "value-unmapped": "This value has no mapping. Add it under Value mapping.",
   "no-cached-value": "The cell holds a formula with no saved value. It is read as empty.",
+  "workbook-unknown-requirement": "A requirement this row links was removed after the check.",
   "cached-error": "The cell holds an error value. It is read as empty.",
 });
 

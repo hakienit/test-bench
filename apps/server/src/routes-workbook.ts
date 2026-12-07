@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
-import { readWorkbook, type WorkbookRequest } from "@test-bench/cases";
+import { readWorkbook, type WorkbookRequest, workbookConflictCopies } from "@test-bench/cases";
 import {
+  applyWorkbookPreview,
   checkWorkbookMapping,
   CONTROL,
   deleteWorkbookSource,
@@ -18,16 +19,17 @@ import { type ApiContext, type Handler, query, Reply, type Route } from "./api.t
 import { HttpError, readJson } from "./http.ts";
 import { localOnly } from "./share.ts";
 
-// Workbook source (TB-055a, ADR 0072), local mode only: every handler answers 404 on a hosted instance before anything is
-// read. The file is read by packages/cases (a private copy, the import worker); this file holds the routes, the one-read-
-// per-project lock and the in-memory preview. Nothing here writes a case, and no cell text is logged.
+// Workbook source (TB-055a, ADR 0072; apply TB-055b, ADR 0073), local mode only: every handler answers 404 on a hosted
+// instance before anything is read. The file is read by packages/cases (a private copy, the import worker); this file
+// holds the routes, the one-read-or-apply-per-project lock and the in-memory preview. The apply route writes cases, but
+// only through core (applyWorkbookPreview, one transaction) and never reads the file. No cell text is logged.
 
 const ID = "([0-9a-f-]{36})";
 const P = `^/api/v1/projects/${ID}/workbook`;
 
 const running = new Set<string>();
 
-/** One read (or, in TB-055b, one apply) per project at a time: a worker of up to 256 MiB and a 25 MiB copy each. */
+/** One read or apply per project at a time: a worker of up to 256 MiB and a 25 MiB copy each. */
 export async function workbookLocked<T>(projectId: string, work: () => Promise<T>): Promise<T> {
   if (running.has(projectId)) throw new HttpError(409, "workbook-busy");
   running.add(projectId);
@@ -153,9 +155,26 @@ const postPreview = workbook((c, [id]) => {
     // Read again inside the lock: a path or mapping saved while this request waited is the one to use.
     const source = sourceOf(c, id!);
     if (!source.sheet) throw new WorkbookError("mapping", "mapping-incomplete", "key");
-    const { read } = await readFile(c, source.path, { sheet: source.sheet, headerRow: source.headerRow, columns: workbookColumns(source) });
+    const { read, realPath, modifiedAt } = await readFile(c, source.path, { sheet: source.sheet, headerRow: source.headerRow, columns: workbookColumns(source) });
     const preview = previewWorkbook(c.db, id!, source, read);
-    return { previewId: storeWorkbookPreview(id!, preview.record), sheet: preview.sheet, counts: preview.counts, rows: preview.rows };
+    // Names and times of sibling files only (TB-055b, criteria 55, 56); never fails the check.
+    const conflictCopies = await workbookConflictCopies(realPath);
+    return { previewId: storeWorkbookPreview(id!, preview.record), sheet: preview.sheet, counts: preview.counts, rows: preview.rows, modifiedAt, conflictCopies };
+  });
+});
+
+/** Writes the rows of the project's current preview (TB-055b). The id is consumed before any write: a double submit finds nothing (criterion 43). */
+const postApply = workbook(async (c, [id], r) => {
+  getWorkbookSource(c.db, id!);
+  const body = await readJson(r);
+  if (typeof body.previewId !== "string" || !body.previewId || body.previewId.length > 64) throw new InputError("previewId", "required");
+  const previewId = body.previewId;
+  return workbookLocked(id!, async () => {
+    const source = getWorkbookSource(c.db, id!);
+    const record = source && findWorkbookPreview(id!, previewId);
+    if (!source || !record) throw new HttpError(404, "preview-missing");
+    dropWorkbookPreview(id!);
+    return applyWorkbookPreview(c.db, id!, record, source.fileName);
   });
 });
 
@@ -173,5 +192,6 @@ export const workbookRoutes: Route[] = [
   ["GET", new RegExp(`${P}/headers$`), getHeaders],
   ["PUT", new RegExp(`${P}/mapping$`), putMapping],
   ["POST", new RegExp(`${P}/preview$`), postPreview],
+  ["POST", new RegExp(`${P}/apply$`), postApply],
   ["POST", new RegExp(`${P}/picker$`), pickWorkbook],
 ];

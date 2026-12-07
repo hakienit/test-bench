@@ -2,13 +2,13 @@
 // The acceptance tests per criterion are in tb055a-workbook-read.test.ts.
 import assert from "node:assert/strict";
 import { syncBuiltinESMExports } from "node:module";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { crc32, deflateRawSync } from "node:zlib";
 import fsPromises from "node:fs/promises";
-import { readWorkbook, useTestDeadline } from "./index.ts";
+import { readWorkbook, useTestDeadline, workbookConflictCopies } from "./index.ts";
 
 useTestDeadline();
 
@@ -380,4 +380,83 @@ test("TB-055a T1: a file swapped between the check and the open is refused", { s
     (real) => real(other, "r"),
     async () => assert.deepEqual(await read(path), { ok: false, code: "workbook-invalid" }),
   );
+});
+
+test("TB-055b T2: a successful read reports the chosen file's modified time", async () => {
+  const path = file(book([{ name: "Cases", rows: "" }]));
+  utimesSync(path, new Date("2026-01-02T03:04:05Z"), new Date("2026-01-02T03:04:05Z"));
+  const result = await read(path);
+  assert.ok(result.ok);
+  assert.equal(result.modifiedAt, "2026-01-02T03:04:05.000Z");
+});
+
+test("TB-055b T2: conflict copies — the name rule, no lock file, no other stem, no folder, no link, by name, at most 20", { skip: process.platform === "win32" }, async () => {
+  const folder = join(files, `copies${++count}`);
+  mkdirSync(folder);
+  const at = (name: string, when = "2026-03-04T05:06:07Z") => {
+    writeFileSync(join(folder, name), "x");
+    utimesSync(join(folder, name), new Date(when), new Date(when));
+  };
+  for (const name of ["team.xlsx", "team-DESKTOP-ABC.xlsx", "TEAM-mac.XLSX", "team (1).xlsx", "team (12).xlsx", "team-v2.xlsx", "~$team.xlsx", "~$team-x.xlsx", "team.csv", "team-x.csv", "other.xlsx", "teamwork.xlsx", "team-.xlsx", "team ().xlsx", "team (a).xlsx", "team (1)x.xlsx", "team (1) .xlsx"]) at(name);
+  at("team-old.xlsx", "2020-01-01T00:00:00Z");
+  mkdirSync(join(folder, "team (2).xlsx"));
+  symlinkSync(join(folder, "team.xlsx"), join(folder, "team-link.xlsx"));
+  chmodSync(join(folder, "team-DESKTOP-ABC.xlsx"), 0o000);
+  try {
+    const listed = await workbookConflictCopies(join(folder, "team.xlsx"));
+    assert.deepEqual(
+      listed.map((entry) => entry.name),
+      ["TEAM-mac.XLSX", "team (1).xlsx", "team (12).xlsx", "team-DESKTOP-ABC.xlsx", "team-old.xlsx", "team-v2.xlsx"],
+    );
+    assert.equal(listed.find((entry) => entry.name === "team-old.xlsx")!.modifiedAt, "2020-01-01T00:00:00.000Z");
+    assert.equal(listed[0]!.modifiedAt, "2026-03-04T05:06:07.000Z");
+    // The stem is matched as text: regex characters in it mean nothing.
+    at("a+b.xlsx");
+    at("a+b (1).xlsx");
+    at("aab (1).xlsx");
+    assert.deepEqual((await workbookConflictCopies(join(folder, "a+b.xlsx"))).map((entry) => entry.name), ["a+b (1).xlsx"]);
+    const many = join(folder, "many");
+    mkdirSync(many);
+    for (let i = 0; i < 25; i++) writeFileSync(join(many, `m-${String(i).padStart(2, "0")}.xlsx`), "x");
+    const capped = await workbookConflictCopies(join(many, "m.xlsx"));
+    assert.equal(capped.length, 20);
+    assert.equal(capped[0]!.name, "m-00.xlsx");
+    assert.equal(capped[19]!.name, "m-19.xlsx");
+    assert.deepEqual(await workbookConflictCopies(join(folder, "no-such-folder", "team.xlsx")), []);
+  } finally {
+    chmodSync(join(folder, "team-DESKTOP-ABC.xlsx"), 0o600);
+  }
+});
+
+test("TB-055b: conflict copies skip names with control or bidi characters", async () => {
+  const folder = join(files, "copies-hostile");
+  mkdirSync(folder);
+  const good = "team-ok.xlsx";
+  for (const name of [good, "team-a\u202eb.xlsx", "team-a\u2066b.xlsx", "team-a\u2069b.xlsx", "team-a\u0007b.xlsx", "team-a\u0085b.xlsx"]) writeFileSync(join(folder, name), "x");
+  assert.deepEqual((await workbookConflictCopies(join(folder, "team.xlsx"))).map((entry) => entry.name), [good]);
+});
+
+test("TB-055b: a folder listing that never returns gives no copies at the deadline and is not listed again until it returns", async () => {
+  const folder = join(files, "copies-stuck");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "team-x.xlsx"), "x");
+  const real = fsPromises.readdir;
+  let calls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  fsPromises.readdir = ((path: string, ...rest: never[]) => (String(path) === folder ? (calls++, gate.then(() => [])) : (real as Function)(path, ...rest))) as typeof real;
+  syncBuiltinESMExports();
+  try {
+    const started = Date.now();
+    assert.deepEqual(await workbookConflictCopies(join(folder, "team.xlsx"), 50), []);
+    assert.ok(Date.now() - started < 1_000);
+    assert.deepEqual(await workbookConflictCopies(join(folder, "team.xlsx"), 50), []);
+    assert.equal(calls, 1);
+    release();
+    await later(50);
+  } finally {
+    fsPromises.readdir = real;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual((await workbookConflictCopies(join(folder, "team.xlsx"))).map((entry) => entry.name), ["team-x.xlsx"]);
 });

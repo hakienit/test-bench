@@ -571,7 +571,7 @@ function CaseDrawer({
                         <span className="block">{item.automation.testTitle}</span>
                         {item.automation.commit && <span className="block font-mono text-[11px] text-fg-muted">{item.automation.commit}</span>}
                         {item.automation.forVersion < item.version && (
-                          <span className="block text-warning-fg">{`Automation written for v${item.automation.forVersion}, case is v${item.version}`}</span>
+                          <span className="block text-warning-fg">{`Test written for v${item.automation.forVersion}; the case is v${item.version}`}</span>
                         )}
                       </dd>
                     </>

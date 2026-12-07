@@ -269,17 +269,24 @@ describe("TB-050 case view, catalog and runner", () => {
     key, title: key + " title", module: "Auth", source: "manual", owner: "", file: null, last: null, history: [], ...extra,
   });
 
-  it("AC16: a case at version 5 with the link written for version 3 shows 'Automation written for v3, case is v5'", async () => {
+  it("AC16: a case at version 5 with the test written for version 3 shows 'Test written for v3; the case is v5'", async () => {
     stub(catalog([entry("LOGIN-01")], [CASE]));
     mount(<CasesPage location={{ path: ["cases"], query: new URLSearchParams("case=LOGIN-01") }} />);
-    expect(await screen.findByText("Automation written for v3, case is v5")).toBeTruthy();
+    expect(await screen.findByText("Test written for v3; the case is v5")).toBeTruthy();
   });
 
-  it("AC16: a link written for the current version shows no stale notice", async () => {
+  it("AC16: a test written for the current version shows no stale notice", async () => {
     stub(catalog([entry("LOGIN-01")], [{ ...CASE, automation: { ...CASE.automation!, forVersion: 5 } }]));
     mount(<CasesPage location={{ path: ["cases"], query: new URLSearchParams("case=LOGIN-01") }} />);
     await screen.findByText("e2e/login.spec.ts");
-    expect(screen.queryByText(/Automation written for/)).toBeNull();
+    expect(screen.queryByText(/Test written for/)).toBeNull();
+  });
+
+  it("AC16: a test written for a version ahead of the case shows no stale notice", async () => {
+    stub(catalog([entry("LOGIN-01")], [{ ...CASE, automation: { ...CASE.automation!, forVersion: 7 } }]));
+    mount(<CasesPage location={{ path: ["cases"], query: new URLSearchParams("case=LOGIN-01") }} />);
+    await screen.findByText("e2e/login.spec.ts");
+    expect(screen.queryByText(/Test written for/)).toBeNull();
   });
 
   it("AC29: the Execution type filter lists only the chosen type; entries without a case drop out; the derived Type filter is still there", async () => {

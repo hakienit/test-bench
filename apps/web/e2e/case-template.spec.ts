@@ -131,7 +131,8 @@ test("AC16 AC18: an automation written for an older version is flagged in the ca
   await page.goto("/#/cases");
   await page.getByRole("link", { name: "OLD-01", exact: true }).click();
   const drawer = page.getByRole("dialog", { name: "OLD-01" });
-  await expect(drawer).toContainText("Automation written for v1, case is v3");
+  await expect(drawer).toContainText("Test written for v1; the case is v3");
+  await expect(drawer).not.toContainText("Automation written for v1, case is v3");
   // AC18: open the form from the case view and save without touching a field.
   await drawer.getByRole("button", { name: "Edit" }).click();
   const editor = page.getByRole("dialog", { name: /OLD-01 · v3/ });

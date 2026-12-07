@@ -1185,7 +1185,7 @@ Preconditions:
 | 1 | Change the title and save. | The case is at version 2 and the history lists both versions. |
 | 2 | Change only the automation test title and save. | The version stays 2; an audit entry named case.automation is written. |
 | 3 | Open the case in the form and save without touching anything. | No new version is made. |
-| 4 | Open the case view. | The line "Automation written for v1, case is v2" is shown. |
+| 4 | Open the case view. | The line "Test written for v1; the case is v2" is shown. |
 | 5 | Move step 2 to first place and save. | The steps renumber and the version rises. |
 
 ### TS-CASE-05 A case key follows the key rule and cannot repeat

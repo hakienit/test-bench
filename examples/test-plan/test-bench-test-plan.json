@@ -2577,7 +2577,7 @@
         },
         {
           "action": "Open the case view.",
-          "expected": "The line \"Automation written for v1, case is v2\" is shown."
+          "expected": "The line \"Test written for v1; the case is v2\" is shown."
         },
         {
           "action": "Move step 2 to first place and save.",

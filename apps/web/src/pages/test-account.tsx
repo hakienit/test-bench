@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Checkbox, Dialog, ErrorBlock, Loading, Select, TextField } from "@test-bench/ui";
-import { ApiError, api, errorMessage, type Environment, type SecretInfo } from "../api";
+import { Button, Checkbox, Dialog, ErrorBlock, HelpTip, Loading, Select, TextField } from "@test-bench/ui";
+import { ApiError, api, errorMessage, signInFailureMessage, type Environment, type SecretInfo } from "../api";
 import { ConfirmDialog, useFormSubmit } from "../components";
 import { helpText } from "../help-texts";
 import { useResource } from "../hooks";
@@ -13,6 +13,13 @@ function saveError(error: unknown) {
     if (error.field === "signInPath") return new ApiError(400, "sign-in-path-invalid", "signInPath");
     if (error.field === "passwordSecret") return new ApiError(400, "sign-in-secrets-same", "passwordSecret");
   }
+  return error;
+}
+
+/** The check reads the stored account, so two of its 4xx answers need other words than the save form's. */
+function checkError(error: unknown) {
+  if (error instanceof ApiError && error.status === 409 && error.message === "confirmation-required") return new ApiError(409, "check-confirmation-required");
+  if (error instanceof ApiError && error.status === 400 && error.message === "secret-missing") return new ApiError(400, "check-secret-missing");
   return error;
 }
 
@@ -31,7 +38,12 @@ export function TestAccountDialog({ environment, secrets, onClose }: { environme
   // After a removal the text fields start empty, though the reload has not answered yet.
   const [cleared, setCleared] = useState(false);
   const [formKey, setFormKey] = useState(0);
-  const [status, setStatus] = useState("");
+  const [note, setNote] = useState({ text: "", failed: false });
+  const setStatus = (text: string, failed = false) => setNote({ text, failed });
+  // One check at a time: the button is disabled while it runs (up to 90 s), the server refuses a second one anyway.
+  const [checking, setChecking] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => () => void (alive.current = false), []);
   const [removing, setRemoving] = useState(false);
 
   // The selects and the box are controlled (Save depends on them); they take the stored values once, when the account arrives.
@@ -68,8 +80,25 @@ export function TestAccountDialog({ environment, secrets, onClose }: { environme
   });
 
   // The dialog is mounted only while it is open, so React Aria cannot return the focus to the button that opened it.
-  const [opener] = useState(() => document.activeElement);
-  useEffect(() => () => (opener instanceof HTMLElement ? opener.focus() : undefined), [opener]);
+  // The row button is found again by its label after the close has rendered (it may have been re-rendered or remounted),
+  // and a second try follows because the table then moves the focus to the row (or <body>) just after.
+  const [opener] = useState(() => (document.activeElement instanceof HTMLElement ? { node: document.activeElement, label: document.activeElement.getAttribute("aria-label") } : null));
+  useEffect(
+    () => () => {
+      if (!opener) return;
+      const restore = () => {
+        const target = opener.node.isConnected ? opener.node : opener.label ? document.querySelector<HTMLElement>(`button[aria-label="${CSS.escape(opener.label)}"]`) : null;
+        const active = document.activeElement;
+        // Only a lost focus is restored: <body>, or the table row that React Aria's table puts it on; a control the user moved to keeps it.
+        if (target && (!active || active === document.body || active.closest("tr,[role=dialog]"))) target.focus();
+      };
+      requestAnimationFrame(() => {
+        restore();
+        setTimeout(restore, 50);
+      });
+    },
+    [opener],
+  );
 
   // The Save button is disabled while the request runs, which drops the focus to <body>; once the request ends (saved or
   // refused) it goes back to the button so that Esc and Tab still reach the dialog (as FormDialog does).
@@ -80,6 +109,29 @@ export function TestAccountDialog({ environment, secrets, onClose }: { environme
     if (!ended) return;
     if (!document.activeElement || document.activeElement === document.body) document.querySelector<HTMLElement>(`button[form="${FORM_ID}"]`)?.focus();
   }, [busy]);
+
+  async function check() {
+    setChecking(true);
+    setStatus("Checking sign-in…");
+    try {
+      const result = await api.checkSignIn(environment.id);
+      if (alive.current) setStatus(result.signedIn ? "Signed in. A new browser was also signed in from the saved session." : signInFailureMessage(result.code, result.field), !result.signedIn);
+    } catch (failure) {
+      if (alive.current) setStatus(errorMessage(checkError(failure)), true);
+    }
+    if (alive.current) setChecking(false);
+  }
+
+  // Like Save above: the disabled button drops the focus to <body>; give it back when the check ends.
+  const checkButton = useRef<HTMLButtonElement>(null);
+  const wasChecking = useRef(false);
+  useEffect(() => {
+    const ended = wasChecking.current && !checking;
+    wasChecking.current = checking;
+    const active = document.activeElement;
+    // Lost to <body> (browsers) or caught by the dialog itself (React Aria's focus scope); a control the user moved to keeps it.
+    if (ended && (!active || active === document.body || active.getAttribute("role") === "dialog")) checkButton.current?.focus();
+  }, [checking]);
 
   const field = (name: "signInPath" | "usernameField" | "passwordField" | "submitButton" | "signedInMarker", label: string, help: string, placeholder: string) => (
     <TextField
@@ -106,9 +158,17 @@ export function TestAccountDialog({ environment, secrets, onClose }: { environme
         footer={
           <>
             {stored && (
-              <Button variant="ghost" className="mr-auto" isDisabled={busy} onPress={() => setRemoving(true)}>
-                Remove test account
-              </Button>
+              <>
+                <Button variant="ghost" isDisabled={busy} onPress={() => setRemoving(true)}>
+                  Remove test account
+                </Button>
+                <span className="mr-auto flex items-center gap-1">
+                  <Button ref={checkButton} variant="secondary" isDisabled={busy || checking} onPress={check}>
+                    {checking ? "Checking sign-in…" : "Check sign-in"}
+                  </Button>
+                  <HelpTip subject="Check sign-in">{helpText("project.testAccount.check")}</HelpTip>
+                </span>
+              </>
             )}
             <Button variant="secondary" isDisabled={busy} onPress={onClose}>
               Close
@@ -174,8 +234,8 @@ export function TestAccountDialog({ environment, secrets, onClose }: { environme
             </form>
           )}
           {/* Always mounted, so a screen reader announces the text when it appears. */}
-          <p role="status" className="min-h-5 text-sm text-fg">
-            {status}
+          <p role="status" className={"min-h-5 text-sm " + (note.failed ? "text-danger-fg" : "text-fg")}>
+            {note.text}
           </p>
         </div>
       </Dialog>

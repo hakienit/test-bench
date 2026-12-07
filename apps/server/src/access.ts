@@ -73,6 +73,7 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   // TB-054a: the test account is local mode only, yet not a "user" rule like TB-078's: a member without settings.manage
   // and an external account get 403, a non-member 404 (criteria 61, 72); only then does the handler answer 404 on hosted.
   ["GET PUT DELETE", new RegExp(`^environments/${ID}/test-account$`), "settings.manage"],
+  ["POST", new RegExp(`^environments/${ID}/test-account/check$`), "settings.manage"],
   // The AI budget ceiling works on both modes; internal members read it, before the "view" rules below.
   ["PUT", new RegExp(`^${P}/ai-budget$`), "settings.manage"],
   ["GET", new RegExp(`^${P}/ai-budget$`), "view-internal"],

@@ -82,6 +82,7 @@ import {
 import type { RunManager } from "./runs.ts";
 import { cancelClone, cloneRepository, gitSetup, pickFolder } from "./local-clone.ts";
 import { localOnly } from "./share.ts";
+import { checkSignIn } from "./sign-in.ts";
 import { createStarterTests } from "./starter-tests.ts";
 
 export interface ApiContext {
@@ -405,6 +406,7 @@ export const routes: Route[] = [
   ["GET", new RegExp(`^/api/v1/environments/${ID}/test-account$`), localOnly((c, [id]) => ({ testAccount: getTestAccount(c.db, id!) }))],
   ["PUT", new RegExp(`^/api/v1/environments/${ID}/test-account$`), localOnly(async (c, [id], r) => setTestAccount(c.db, id!, await readJson(r)))],
   ["DELETE", new RegExp(`^/api/v1/environments/${ID}/test-account$`), localOnly((c, [id]) => void deleteTestAccount(c.db, id!)), 204],
+  ["POST", new RegExp(`^/api/v1/environments/${ID}/test-account/check$`), checkSignIn],
   // The project's AI budget ceiling (TB-054a): caps every AI workbench job, local and hosted.
   ["GET", new RegExp(`^/api/v1/projects/${ID}/ai-budget$`), (c, [id]) => (getProject(c.db, id!), { ceiling: aiBudgetCeiling(c.db, id!) })],
   [

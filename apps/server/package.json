@@ -18,7 +18,8 @@
     "@test-bench/core": "workspace:*",
     "@test-bench/reports": "workspace:*",
     "@test-bench/runners": "workspace:*",
-    "@test-bench/vault": "workspace:*"
+    "@test-bench/vault": "workspace:*",
+    "playwright-core": "1.63.0"
   },
   "devDependencies": {
     "@types/node": "^24",

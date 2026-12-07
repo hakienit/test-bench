@@ -268,6 +268,14 @@ function selectorField(value: unknown, field: string): string {
   return selector;
 }
 
+/** Both secrets exist as `env` secrets of this environment (a project-wide one does not count); names only, no value read. */
+export function requireTestAccountSecrets(db: Db, projectId: string, environmentId: string, usernameSecret: string, passwordSecret: string) {
+  // IFNULL matches the secrets_scope index.
+  const exists = db.prepare("SELECT 1 FROM secrets WHERE project_id = ? AND IFNULL(environment_id, '') = ? AND name = ? AND kind = 'env'");
+  if (!exists.get(projectId, environmentId, usernameSecret)) throw new InputError("usernameSecret", "secret-missing");
+  if (!exists.get(projectId, environmentId, passwordSecret)) throw new InputError("passwordSecret", "secret-missing");
+}
+
 /** Checks in the contract's order (TB-054a); nothing is stored on any refusal. Reads secret names only, never a value. */
 export function setTestAccount(db: Db, environmentId: string, input: Record<string, unknown>): TestAccount {
   return transaction(db, () => {
@@ -282,10 +290,7 @@ export function setTestAccount(db: Db, environmentId: string, input: Record<stri
     const passwordSecret = secretName(input.passwordSecret, "passwordSecret");
     if (usernameSecret === passwordSecret) throw new InputError("passwordSecret", "invalid");
     if (input.noPersonalData !== true) throw new InputError("noPersonalData", "confirmation-required");
-    // Only a secret scoped to this environment counts; IFNULL matches the secrets_scope index.
-    const exists = db.prepare("SELECT 1 FROM secrets WHERE project_id = ? AND IFNULL(environment_id, '') = ? AND name = ? AND kind = 'env'");
-    if (!exists.get(environment.projectId, environmentId, usernameSecret)) throw new InputError("usernameSecret", "secret-missing");
-    if (!exists.get(environment.projectId, environmentId, passwordSecret)) throw new InputError("passwordSecret", "secret-missing");
+    requireTestAccountSecrets(db, environment.projectId, environmentId, usernameSecret, passwordSecret);
     const now = new Date().toISOString();
     db.prepare(
       `INSERT INTO environment_test_accounts (environment_id, sign_in_path, username_field, password_field, submit_button, signed_in_marker, username_secret, password_secret, confirmed_at, updated_at)

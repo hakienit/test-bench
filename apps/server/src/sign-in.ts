@@ -1,0 +1,452 @@
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmod, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
+import { connect, type Socket } from "node:net";
+import { join, win32 } from "node:path";
+import type { Duplex } from "node:stream";
+import { audit, getEnvironment, getTestAccount, requireTestAccountSecrets, safeEnvironment, type TestAccount } from "@test-bench/core";
+import { findBrowser } from "@test-bench/reports";
+import type { BrowserContext } from "playwright-core";
+import type { Handler } from "./api.ts";
+import { HttpError } from "./http.ts";
+import { localOnly } from "./share.ts";
+
+// Environment sign-in check (TB-054a, ADR 0074), local mode only: Test Bench signs in to a non-production environment
+// with its test account in its own browser over a pipe, saves the state, then a second fresh browser must be signed in
+// from that state. Everything lives in `<data dir>/sign-in/<token>/`, made before the first launch and removed only once
+// both browsers are gone, so a folder left there is the only witness of a crash: the next start kills what holds its
+// token and removes it. No URL, page text, Playwright message, cookie or value reaches the answer, the audit or stderr.
+
+/** Milliseconds; a plain mutable object so in-process tests can lower them and restore them after. */
+export const SIGN_IN_LIMITS = { totalMs: 90_000, navigationMs: 30_000, fieldMs: 10_000, markerMs: 20_000 };
+/** After a stop or the total limit, how long a drive may take to end before its browser is killed by its token and the check ends anyway. */
+export const SIGN_IN_GRACE = { ms: 15_000 };
+
+export type Outcome = { signedIn: true } | { signedIn: false; code: string; field?: string };
+/** Drives the browsers inside `run`; resolves once it closed every browser it started (`closed: false` when a close failed). */
+export type Drive = (run: string, signal: AbortSignal) => Promise<{ outcome: Outcome; closed: boolean }>;
+
+const TOKEN = /^[0-9a-f]{16}$/;
+const failed = (code: string, field?: string): Outcome => (field ? { signedIn: false, code, field } : { signedIn: false, code });
+
+/** The one check this server runs; `done` resolves once its run folder is handled and the claim released. */
+let current: { controller: AbortController; done: Promise<void> } | null = null;
+/** Set by the server's stop, for the life of the process: no check starts after it. */
+let stopping = false;
+
+export const checkSignIn: Handler = localOnly(async (c, [id]) => {
+  const environment = getEnvironment(c.db, id!);
+  const account = getTestAccount(c.db, environment.id);
+  if (!account) throw new HttpError(409, "test-account-missing");
+  if (environment.production) throw new HttpError(409, "production-blocked-for-ai");
+  // Cleared by a later change of base URL, allowed origins or production mark: the admin confirms again first.
+  if (!account.confirmedAt) throw new HttpError(409, "confirmation-required");
+  requireTestAccountSecrets(c.db, environment.projectId, environment.id, account.usernameSecret, account.passwordSecret);
+  const outcome = await claimed(c.dataDir, async () => {
+    const executablePath = await findBrowser(process.env);
+    if (!executablePath) throw new HttpError(409, "browser-missing");
+    // Again, with no await before the read: an environment secret removed meanwhile would resolve to the project-wide one of that name.
+    requireTestAccountSecrets(c.db, environment.projectId, environment.id, account.usernameSecret, account.passwordSecret);
+    const values = c.vault.resolve(environment.projectId, environment.id, [account.usernameSecret, account.passwordSecret]);
+    const username = values.get(account.usernameSecret)!.value;
+    const password = values.get(account.passwordSecret)!.value;
+    const target = { executablePath, baseUrl: environment.baseUrl, allowedOrigins: environment.allowedOrigins, account, username, password };
+    return (run, signal) => drive(run, signal, target);
+  });
+  audit(c.db, "environment.sign-in-check", environment.id, {
+    projectId: environment.projectId,
+    environment: environment.name,
+    signedIn: outcome.signedIn,
+    code: outcome.signedIn ? null : outcome.code,
+  });
+  return outcome;
+});
+
+/** Claims the one check slot (no await before the claim), runs `prepare`, then the drive in a fresh run folder. */
+export async function claimed(dataDir: string, prepare: () => Promise<Drive>): Promise<Outcome> {
+  if (current || stopping) throw new HttpError(409, "check-running");
+  const controller = new AbortController();
+  let release!: () => void;
+  current = { controller, done: new Promise((resolve) => (release = resolve)) };
+  try {
+    const run = await prepare();
+    if (controller.signal.aborted) return failed("browser-failed");
+    return await inRunFolder(dataDir, run, controller);
+  } finally {
+    current = null;
+    release();
+  }
+}
+
+async function inRunFolder(dataDir: string, run: Drive, controller: AbortController): Promise<Outcome> {
+  const root = join(dataDir, "sign-in");
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  // On Windows the data directory's owner-only ACL is inherited.
+  if (process.platform !== "win32") await chmod(root, 0o700);
+  const token = randomBytes(8).toString("hex");
+  const folder = join(root, token);
+  await mkdir(folder, { mode: 0o700 });
+  const timer = setTimeout(() => controller.abort("timeout"), SIGN_IN_LIMITS.totalMs);
+  // A drive still stuck a grace period after the abort is left behind as unclosed: the kill below ends its browser, so
+  // Playwright's pipe closes and its calls fail. A hung browser never holds the slot or the server's stop.
+  let grace: NodeJS.Timeout | undefined;
+  const given = new Promise<{ outcome: Outcome; closed: boolean }>((resolve) => {
+    const start = () => (grace = setTimeout(() => resolve({ outcome: failed("browser-failed"), closed: false }), SIGN_IN_GRACE.ms));
+    // A stop during the folder's creation above has already fired.
+    if (controller.signal.aborted) start();
+    else controller.signal.addEventListener("abort", start, { once: true });
+  });
+  let closed = false;
+  try {
+    const ran = await Promise.race([run(folder, controller.signal).catch(() => ({ outcome: failed("browser-failed"), closed: false })), given]);
+    closed = ran.closed;
+    if (controller.signal.aborted) return failed(controller.signal.reason === "timeout" ? "timeout" : "browser-failed");
+    return ran.outcome;
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(grace);
+    // A browser that may still live would keep its profile in use: end it before removing the folder.
+    if (!closed) await killTokens([token]);
+    if (!(await removeRun(folder))) {
+      await killTokens([token]);
+      if (!(await removeRun(folder))) leftover(token);
+    }
+  }
+}
+
+/** Ends the running check, if any, and waits until its browsers are gone and its folder handled. False when none ran. */
+export async function stopSignIn(): Promise<boolean> {
+  stopping = true;
+  if (!current) return false;
+  current.controller.abort("stop");
+  await current.done;
+  return true;
+}
+
+/** Before listen, local mode: a leftover run folder means a crash; what holds its token is killed, then it is removed. */
+export async function sweepSignIn(dataDir: string, find: (tokens: string[]) => Promise<number[]> = findPids): Promise<void> {
+  const root = join(dataDir, "sign-in");
+  // Only our own 16-hex names ever reach a command.
+  const tokens = (await readdir(root).catch(() => [])).filter((name) => TOKEN.test(name));
+  if (tokens.length === 0) return;
+  for (const pid of await find(tokens).catch(() => [])) await killPid(pid);
+  for (const token of tokens) if (!(await removeRun(join(root, token)))) leftover(token);
+}
+
+// Retries EBUSY and EPERM (Windows keeps a dying browser's files open a moment), linear backoff of 0.3 s up to 4.5 s.
+export const removeRun = (folder: string, remove = rm) => remove(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).then(() => true, () => false);
+const leftover = (token: string) => process.stderr.write(`sign-in: leftover run folder kept ${token}\n`);
+
+async function killTokens(tokens: string[]) {
+  for (const pid of await findPids(tokens).catch(() => [])) await killPid(pid);
+}
+
+const system32 = (exe: string) => win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", exe);
+
+/** Runs a command and resolves with its standard output; a parameter of the process search and kill, so tests see the commands. */
+export type Runner = (file: string, args: string[]) => Promise<string>;
+
+const output: Runner = (file, args) =>
+  new Promise<string>((resolve, reject) =>
+    execFile(file, args, { timeout: 15_000, windowsHide: true, env: safeEnvironment(process.env), maxBuffer: 64 * 1024 * 1024 }, (error, stdout) =>
+      error ? reject(error) : resolve(stdout),
+    ),
+  );
+
+/** `ps -o pid= -o args=` lines: the pids whose arguments hold one of the tokens. */
+export function pidsFromPs(text: string, tokens: string[]): number[] {
+  return text.split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s(.*)$/.exec(line);
+    return match && tokens.some((token) => match[2]!.includes(token)) ? [Number(match[1])] : [];
+  });
+}
+
+/** One pid per line, as the PowerShell search prints them. */
+export const pidsFromLines = (text: string): number[] => text.split(/\r?\n/).flatMap((line) => (/^\s*\d+\s*$/.test(line) ? [Number(line)] : []));
+
+/** The search for Windows; its own process is left out, as its command line holds the tokens too. */
+export const powershellSearch = (tokens: string[]) =>
+  `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and (${tokens.map((token) => `$_.CommandLine -like '*${token}*'`).join(" -or ")}) } | ForEach-Object { $_.ProcessId }`;
+
+export async function findPids(tokens: string[], run: Runner = output, platform = process.platform): Promise<number[]> {
+  if (tokens.some((token) => !TOKEN.test(token))) return [];
+  if (platform === "win32")
+    return pidsFromLines(await run(system32("WindowsPowerShell\\v1.0\\powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", powershellSearch(tokens)]));
+  return pidsFromPs(await run("ps", ["-A", "-ww", "-o", "pid=", "-o", "args="]), tokens);
+}
+
+/** Every match is killed by itself: a child that carries the profile path is reached even when its root is gone. */
+export async function killPid(pid: number, run: Runner = output, platform = process.platform) {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return;
+  if (platform === "win32") return void (await run(system32("taskkill.exe"), ["/PID", String(pid), "/T", "/F"]).catch(() => undefined));
+  // Playwright starts the browser detached on POSIX, so it leads its own group.
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+/** `host:port` of an http(s) URL with its default port, the host as it is dialled (no IPv6 brackets); null for anything else. */
+function endpoint(url: string) {
+  if (!URL.canParse(url)) return null;
+  const { protocol, hostname, port } = new URL(url);
+  const number = port || { "http:": "80", "https:": "443" }[protocol];
+  return number ? { key: `${hostname}:${number}`, host: hostname.replace(/^\[(.*)\]$/, "$1"), port: Number(number) } : null;
+}
+
+/**
+ * The browser's only way out (`--proxy-server`): plain HTTP is forwarded and CONNECT tunnelled only to the host:port of a
+ * listed origin; anything else, the browser's own background traffic included, answers 403 and opens no connection.
+ * Catches what the route and CDP gates do not see: WebSockets, workers and shared workers. Listens on 127.0.0.1; logs nothing.
+ */
+export async function originProxy(origins: string[]): Promise<{ server: string; close: () => void }> {
+  const allowed = new Set(origins.flatMap((origin) => endpoint(origin)?.key ?? []));
+  const sockets = new Set<Duplex>();
+  const track = (socket: Duplex) => {
+    sockets.add(socket);
+    socket.on("error", () => socket.destroy());
+    socket.once("close", () => sockets.delete(socket));
+  };
+  const target = (url: string) => {
+    const found = endpoint(url);
+    return found && allowed.has(found.key) ? found : null;
+  };
+  const server = createServer((request, response) => {
+    response.on("error", () => undefined);
+    const url = request.url ?? "";
+    const to = url.startsWith("http://") ? target(url) : null;
+    if (!to) return void response.writeHead(403).end();
+    const { "proxy-connection": _, "proxy-authorization": __, ...headers } = request.headers;
+    const { pathname, search } = new URL(url);
+    const upstream = httpRequest({ host: to.host, port: to.port, method: request.method, path: pathname + search, headers, agent: false }, (answer) => {
+      try {
+        response.writeHead(answer.statusCode ?? 502, answer.rawHeaders);
+      } catch {
+        // A status or header the server cannot answer with (status 099, for one) would throw out of this callback.
+        return void response.destroy();
+      }
+      answer.pipe(response);
+    });
+    upstream.on("socket", track);
+    upstream.on("error", () => (response.headersSent ? response.destroy() : response.writeHead(502).end()));
+    request.pipe(upstream);
+  });
+  server.on("connection", track);
+  server.on("connect", (request, client: Duplex, head: Buffer) => {
+    const to = target("http://" + (request.url ?? ""));
+    if (!to) return void client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    const upstream: Socket = connect(to.port, to.host, () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      upstream.write(head);
+      upstream.pipe(client);
+      client.pipe(upstream);
+    });
+    track(upstream);
+    upstream.once("close", () => client.destroy());
+    client.once("close", () => upstream.destroy());
+  });
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  server.on("error", () => undefined);
+  let open = true;
+  return {
+    server: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    close: () => {
+      if (!open) return;
+      open = false;
+      server.close();
+      for (const socket of sockets) socket.destroy();
+    },
+  };
+}
+
+/** Turns off the password manager, its leak check (it sends a derived form of the typed name and password to the vendor) and autofill. */
+const PREFERENCES = JSON.stringify({
+  credentials_enable_service: false,
+  profile: { password_manager_enabled: false, password_manager_leak_detection: false },
+  autofill: { enabled: false, profile_enabled: false, credit_card_enabled: false },
+});
+
+class Failure extends Error {
+  readonly code: string;
+  readonly field?: string;
+  constructor(code: string, field?: string) {
+    super(code);
+    this.code = code;
+    this.field = field;
+  }
+}
+
+interface Target {
+  executablePath: string;
+  baseUrl: string;
+  allowedOrigins: string[];
+  account: TestAccount;
+  username: string;
+  password: string;
+}
+
+const originOf = (url: string) => (URL.canParse(url) ? new URL(url).origin : "null");
+
+/** The two phases with playwright-core. Exported for its own browser test; the route calls it through `claimed`. */
+export async function drive(run: string, signal: AbortSignal, target: Target): Promise<{ outcome: Outcome; closed: boolean }> {
+  // Loaded here, never at start: main.ts has removed DEBUG and every other variable by then, so no Playwright log prints a value.
+  const { chromium } = await import("playwright-core");
+  const allowed = new Set(target.allowedOrigins);
+  const contexts = new Set<BrowserContext>();
+  // One close per context: Playwright's second `close()` returns at once, before the browser is gone.
+  const ending = new Map<BrowserContext, Promise<boolean>>();
+  let lost = false;
+  let unclosed = false;
+  // Bounded: a close that hangs counts as failed, and the token kill ends that browser.
+  const closing = async (context: BrowserContext) => {
+    let timer: NodeJS.Timeout | undefined;
+    const ok = await Promise.race([
+      context.close().then(() => true, () => false),
+      new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), 10_000))),
+    ]);
+    clearTimeout(timer);
+    contexts.delete(context);
+    if (!ok) unclosed = true;
+    return ok;
+  };
+  const close = (context: BrowserContext) => {
+    if (!ending.has(context)) ending.set(context, closing(context));
+    return ending.get(context)!;
+  };
+  const closeAll = () => Promise.all([...contexts].map(close));
+  let proxy: { server: string; close: () => void } | undefined;
+  const onAbort = () => (proxy?.close(), void closeAll());
+  signal.addEventListener("abort", onAbort, { once: true });
+
+  const open = async (profile: string) => {
+    // Nothing more is written to the run folder once the check is stopped: it may already be removed.
+    if (signal.aborted || !proxy) throw new Failure("browser-failed");
+    await mkdir(join(run, profile, "Default"), { recursive: true, mode: 0o700 });
+    await writeFile(join(run, profile, "Default", "Preferences"), PREFERENCES, { mode: 0o600 });
+    const context = await chromium
+      .launchPersistentContext(join(run, profile), {
+        executablePath: target.executablePath,
+        // `<-loopback>` sends loopback through the proxy too; set here so no variable of Playwright's can turn it off.
+        proxy: { server: proxy.server, bypass: "<-loopback>" },
+        // WebRTC may not send UDP around the proxy.
+        args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+        headless: true,
+        chromiumSandbox: true,
+        artifactsDir: join(run, "artifacts"),
+        env: safeEnvironment(process.env),
+        // The server's own shutdown closes the browser; Playwright's handlers would kill and exit first.
+        handleSIGINT: false,
+        handleSIGTERM: false,
+        handleSIGHUP: false,
+        serviceWorkers: "block",
+        acceptDownloads: false,
+        timeout: SIGN_IN_LIMITS.navigationMs,
+      })
+      .catch(() => {
+        throw new Failure("browser-failed");
+      });
+    contexts.add(context);
+    context.on("close", () => {
+      if (!ending.has(context)) lost = true;
+    });
+    // A launch that ends after a stop or the timer: closed by the caller's closeAll.
+    if (signal.aborted) throw new Failure("browser-failed");
+    const page = context.pages()[0] ?? (await context.newPage());
+    context.on("page", (other) => void (other !== page && other.close().catch(() => undefined)));
+    let blocked = false;
+    // A frame inside the page may load only the page's own origin: a frame of another site runs in another process,
+    // where the gate below does not see its redirects.
+    const allowedFor = (url: string, document: boolean, mainFrame: boolean) =>
+      allowed.has(originOf(url)) && (!document || mainFrame || originOf(url) === originOf(page.url()));
+    // First request of every page and frame: only the first page, only listed origins.
+    await context.route("**/*", (route) => {
+      const request = route.request();
+      let frame = null;
+      try {
+        frame = request.frame();
+      } catch {
+        // A service worker's request has no frame; they are blocked anyway.
+      }
+      const mainFrame = frame === page.mainFrame();
+      const ok = frame?.page() === page && allowedFor(request.url(), request.isNavigationRequest(), mainFrame);
+      if (!ok && mainFrame && request.isNavigationRequest()) blocked = true;
+      (ok ? route.continue() : route.abort("blockedbyclient")).catch(() => undefined);
+    });
+    // Every hop of the page's requests: `route` does not see redirects, so a 307 on the password POST to an origin off
+    // the list would carry the body there. A failure here fails the check before anything is typed.
+    const cdp = await context.newCDPSession(page);
+    const main = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
+    cdp.on("Fetch.requestPaused", (event) => {
+      const document = event.resourceType === "Document";
+      const ok = event.request.url.startsWith("data:") || allowedFor(event.request.url, document, event.frameId === main);
+      if (!ok && document && event.frameId === main) blocked = true;
+      void cdp
+        .send(ok ? "Fetch.continueRequest" : "Fetch.failRequest", ok ? { requestId: event.requestId } : { requestId: event.requestId, errorReason: "BlockedByClient" })
+        .catch(() => undefined);
+    });
+    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+    /** Before each typed value, the click and the saved state: the page is on a listed origin and never left them. */
+    const gate = () => {
+      if (blocked || !allowed.has(originOf(page.url()))) throw new Failure("origin-blocked");
+    };
+    const goto = (url: string) =>
+      page.goto(url, { waitUntil: "domcontentloaded", timeout: SIGN_IN_LIMITS.navigationMs }).catch(() => {
+        throw new Failure(blocked ? "origin-blocked" : "environment-unreachable");
+      });
+    const marker = (code: string) =>
+      page
+        .locator(target.account.signedInMarker)
+        .waitFor({ state: "visible", timeout: SIGN_IN_LIMITS.markerMs })
+        .catch(() => {
+          throw new Failure(blocked ? "origin-blocked" : code);
+        });
+    return { context, page, gate, goto, marker };
+  };
+
+  const step = (field: "usernameField" | "passwordField" | "submitButton", work: () => Promise<unknown>) =>
+    work().catch(() => {
+      throw new Failure("field-not-found", field);
+    });
+
+  let outcome: Outcome;
+  try {
+    const { account } = target;
+    proxy = await originProxy(target.allowedOrigins);
+    const one = await open("a");
+    await one.goto(new URL(account.signInPath, target.baseUrl).href);
+    one.gate();
+    await step("usernameField", () => one.page.locator(account.usernameField).fill(target.username, { timeout: SIGN_IN_LIMITS.fieldMs }));
+    one.gate();
+    await step("passwordField", () => one.page.locator(account.passwordField).fill(target.password, { timeout: SIGN_IN_LIMITS.fieldMs }));
+    one.gate();
+    // Not waiting for the navigation the click starts: a slow landing page is the marker's wait, not a missing button.
+    await step("submitButton", () => one.page.locator(account.submitButton).click({ timeout: SIGN_IN_LIMITS.fieldMs, noWaitAfter: true }));
+    await one.marker("marker-not-found");
+    one.gate();
+    const state = join(run, "state.json");
+    // Owner-only: it holds the session.
+    await writeFile(state, JSON.stringify(await one.context.storageState()), { mode: 0o600 });
+    const landing = one.page.url();
+    if (!(await close(one.context))) throw new Failure("browser-failed");
+    // Phase two (criterion 19): a fresh browser, signed in only by the saved state.
+    const two = await open("b");
+    await two.context.setStorageState(state);
+    await two.goto(landing);
+    await two.marker("state-not-accepted");
+    two.gate();
+    outcome = { signedIn: true };
+  } catch (error) {
+    outcome = !lost && error instanceof Failure ? failed(error.code, error.field) : failed("browser-failed");
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+  await closeAll();
+  proxy?.close();
+  return { outcome, closed: !unclosed };
+}

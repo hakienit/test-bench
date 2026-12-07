@@ -216,6 +216,7 @@
       "GET /api/v1/me",
       "GET /api/v1/notifications",
       "GET /api/v1/projects",
+      "GET /api/v1/projects/:id/ai-budget",
       "GET /api/v1/projects/:id/cases",
       "GET /api/v1/projects/:id/suites",
       "GET /api/v1/projects/:id/summary",

@@ -113,6 +113,8 @@ const EXPECTED: Record<string, string> = {
   "GET environments/:id/test-account": "settings.manage",
   "PUT environments/:id/test-account": "settings.manage",
   "DELETE environments/:id/test-account": "settings.manage",
+  // TB-054a-2 (criteria 71, 72): the sign-in check is local mode only as well; same rule as the test account, for the same reason (403, then 404).
+  "POST environments/:id/test-account/check": "settings.manage",
   // TB-054a (criteria 54-56): the AI budget ceiling is on both modes; the read is internal (the generic `view` rule would admit external accounts).
   "PUT projects/:id/ai-budget": "settings.manage",
   "GET projects/:id/ai-budget": "view-internal",
@@ -576,4 +578,11 @@ test("TB-054a AC56, AC61: the test account needs settings.manage on all three me
   for (const method of ["POST", "PATCH"]) assert.equal(needOf(method, `environments/${id}/test-account`), "admin", method + " test account");
   for (const method of ["POST", "PATCH", "DELETE"]) assert.equal(needOf(method, `projects/${id}/ai-budget`), "admin", method + " ceiling");
   assert.equal(needOf("PUT", `environments/${id}/test-account/extra`), "admin");
+});
+
+test("TB-054a-2 AC72: the sign-in check needs settings.manage (not `user`, not `admin`), on POST only; no other method or neighbouring path is opened", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  assert.equal(needOf("POST", `environments/${id}/test-account/check`), "settings.manage");
+  for (const method of ["GET", "PUT", "PATCH", "DELETE"]) assert.equal(needOf(method, `environments/${id}/test-account/check`), "admin", method + " check");
+  assert.equal(needOf("POST", `environments/${id}/test-account/check/extra`), "admin");
 });

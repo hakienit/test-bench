@@ -36,6 +36,7 @@ export const HELP_TEXTS = {
   "project.testAccount.signedInMarker": "A Playwright selector for something visible only when signed in, such as role=button[name=\"Sign out\"]. It proves the sign-in worked.",
   "project.testAccount.usernameSecret": "The secret that holds the test account's user name. Only secrets of this environment, of the variable type, are listed. Add it on the Secrets tab first.",
   "project.testAccount.passwordSecret": "The secret that holds the test account's password. It must differ from the user name secret. Its value is never shown, logged or sent to the AI provider.",
+  "project.testAccount.check": "Signs in with the saved test account in a hidden browser, then opens a second browser from the saved session. Unsaved changes are not used. It can take up to 90 seconds.",
   "project.testAccount.noPersonalData": "AI jobs read this environment's pages and send what they read to the AI provider.",
   "integrations.aiBudget": "The most money, in US dollars, that one AI workbench job in this project may spend (document generations keep their own limit). A job started with a larger budget is refused. From 0.5 to 50; it is 50 until someone sets it.",
   "project.environment.versionUrl": "Read once before each run; no secrets in this URL. A Playwright run records the app version it returns. Its origin must be the base URL's or an allowed one.",

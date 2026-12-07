@@ -41,6 +41,7 @@ import { BrowserRelay } from "./browser.ts";
 import { recoverClones, shellFolderPicker, shellWorkbookPicker } from "./local-clone.ts";
 import { createBenchServer, HOST } from "./server.ts";
 import { syncAllShared } from "./share.ts";
+import { stopSignIn, sweepSignIn } from "./sign-in.ts";
 
 export const VERSION = "0.1.0";
 
@@ -263,6 +264,10 @@ const { server, token, origin } = createBenchServer({
   browser,
 });
 
+// Local: a sign-in check's run folder left by a crash (TB-054a, ADR 0074); its browser is killed and the folder removed
+// before any request can start a check. A failure only leaves a line on stderr.
+if (publicOrigin === undefined) await sweepSignIn(dataDir);
+
 server.on("error", () => fail(`Port ${port} is busy or unavailable.`, 5));
 server.listen(port, HOST, () => {
   const open = publicOrigin ? publicOrigin + " (sign in with a Test Bench account)" : `${origin}/?token=${token}`;
@@ -337,7 +342,12 @@ function shutdown() {
   // Final: nothing scheduled may be queued once the runs stop, even when the listen callback comes later.
   scheduler?.stop();
   // Cancel the active run and every agent first so their process trees end before Test Bench does.
-  void Promise.all([runs.stop().then(() => stage("runs")), agent.stop().then(() => stage("agents"))]).then(() =>
+  // A sign-in check (TB-054a) is closed with its browsers and folder; its line only when one ran.
+  void Promise.all([
+    runs.stop().then(() => stage("runs")),
+    agent.stop().then(() => stage("agents")),
+    stopSignIn().then((stopped) => stopped && stage("signin")),
+  ]).then(() =>
     server.close(() => {
       stage("closed");
       // A reader that never drains a full pipe would hold the write callback, and the server, forever: exit anyway.

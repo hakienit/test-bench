@@ -20,11 +20,11 @@ What exists today:
 
 From playwright-core 1.63.0, already in the lockfile through `@playwright/test`:
 
-- Chromium is launched over `--remote-debugging-pipe`, so no port is opened.
+- Chromium is launched over `--remote-debugging-pipe`, so no debugging port is opened.
 - `launchPersistentContext` takes the profile and artifacts folders.
 - `setStorageState` loads a saved state.
 - No public API gives the browser's process id.
-- `route` sees only the first URL of a redirect.
+- `route` sees only the first URL of a redirect, and never a worker's request.
 
 ## Decision
 
@@ -33,7 +33,7 @@ From playwright-core 1.63.0, already in the lockfile through `@playwright/test`:
    of two `env` secrets scoped to that environment, and `confirmed_at`. It holds no value.
    - A save needs `noPersonalData: true` and is refused on production with `production-blocked-for-ai`.
    - A trigger clears `confirmed_at` when the base URL or the allowed origins change, or when the environment is
-     marked production.
+     marked production. A check with no `confirmed_at` answers `409 confirmation-required`.
 2. **Test Bench drives the browser through playwright-core.** `playwright-core` 1.63.0, pinned exactly, becomes a
    production dependency of the server. It drives the browser `findBrowser` returns, with these settings:
    - headless, with the Chromium sandbox on;
@@ -42,7 +42,7 @@ From playwright-core 1.63.0, already in the lockfile through `@playwright/test`:
 
    Nothing is downloaded.
 3. **The check runs in an owner-only run folder.** `<data dir>/sign-in/<16 hex token>/` is created before the launch.
-   - Phase one signs in and writes `state.json`.
+   - Phase one signs in and writes `state.json` (mode 0600).
    - Phase two opens a fresh persistent context from that state, and the marker must show.
 
    The folder is removed only after both browsers are gone.
@@ -55,29 +55,55 @@ From playwright-core 1.63.0, already in the lockfile through `@playwright/test`:
    Without a leftover folder, nothing is searched.
 5. **Local mode only.** The test-account routes and the check answer 404 on hosted instances, after their access
    rule.
+6. **Every hop is gated.** The page's CDP session enables `Fetch` for every URL (`Fetch.requestPaused`), so each hop of
+   a redirect is seen before it is sent. A request to an origin off the list fails with `BlockedByClient`; a blocked
+   main-frame document ends the check `origin-blocked`. `route` still covers the first request, and the page's origin is
+   checked before each typed value and before the state is saved.
+7. **A frame must have the page's own origin.** A document inside a frame passes only when its origin equals the
+   page's current origin. A frame of another process is out of reach of the page's `Fetch` session, so it is not
+   allowed to load. A frame from another listed origin, such as a sign-in provider's form, is blocked too; that
+   environment answers `field-not-found`. A top-level navigation to another listed origin is allowed.
+8. **An allowlist proxy covers what `Fetch` cannot see.** An in-process proxy, listening on loopback only, forwards
+   a connection only to the host and port of an allowed origin. It carries the traffic of WebSockets, workers and
+   shared workers, which neither `route` nor the page's `Fetch` reaches. A Chromium flag keeps WebRTC from sending
+   outside the proxy.
+9. **The profile carries a Preferences file.** It is written into each profile before the launch and turns off
+   Chrome's password leak check (which sends a hash of the typed credentials to the browser vendor) and autofill.
+   A saved password and an autofill entry never exist for the check's browser.
 
 ## Consequences
 
 - **Local mode.** Nothing changes until a test account or a ceiling is saved. The desktop staging installs production
   dependencies, so `playwright-core` ships with no packaging change. Without Chrome, Edge, Chromium or Brave, the check
-  answers `browser-missing`; Windows always has Edge.
+  answers `browser-missing`; Windows always has Edge. A sign-in form that sits in a frame of another origin, such
+  as a provider's, cannot be checked (`field-not-found`).
 - **Hosted mode.** No browser starts. TB-054 is off on hosted instances (question 1). Otherwise the server would
   browse an admin's address outside the per-run containers of
   [ADR 0005](0005-hosted-runs-in-a-container-per-run.md). The dependency ships in the image unused.
 - **Security.**
   - Secret values go only into form fields.
-  - The live session stays in the run folder.
-  - No port is opened.
-  - `route` aborts every first request to an off-list origin. A redirect hop is not routed, so the page origin is
-    checked before each typed value and before the state is saved.
-  - Blocking a hop before it is followed (criterion 18) remains for TB-054w and TB-054b.
+  - The live session stays in the run folder, owner-only; `state.json` is 0600.
+  - No debugging port is opened. The proxy does listen on a loopback port; it forwards only to allowed hosts and
+    ports, so another local process gains no reach it did not have.
+  - The password cannot follow a redirect to an off-list origin: every hop is failed before it is sent
+    (criterion 18, which was deferred and is now met for the page's own requests).
+  - A frame, worker or WebSocket cannot reach an off-list host: frames are held by the frame rule, the rest by the
+    proxy.
+  - Loopback goes through the proxy too. The launch passes `bypass: "<-loopback>"`, which removes Chrome's built-in
+    loopback bypass, so nothing skips the proxy, a service on this computer included. A local test application
+    still works because its own host and port are on the list. The proxy decides by host and port only, not by scheme
+    or path, so a listed origin can also be reached by a tunnel to the same host and port.
+  - Not proven here: criterion 15 (read confinement of the AI agent) and Windows containment stay with TB-054b and
+    TB-054w. This ADR makes no claim about either.
 - **Watch.**
   - Browsers far older than playwright-core 1.63 can fail (`browser-failed`); raise the pin with `@playwright/test`.
   - The Windows sweep needs PowerShell and CIM. If a machine blocks them, the folder stays, a line goes to stderr, and
-    the next start retries.
-  - Chrome's child processes exiting with the browser is checked by hand on Windows.
+    the next start retries (a leftover folder also delays the start by PowerShell's start-up).
+  - By hand on Windows: Chrome's child processes exit with the browser; the run folder's ACL; Edge honours the
+    Preferences file (Edge has its own Password Monitor); the hop gate under Edge.
 - **Migration and rollback.** Additive: one table and one trigger. The same migration adds the project AI budget
-  ceiling table for TB-054a. No row changes. A rollback is a later migration that drops them.
+  ceiling table for TB-054a. No row changes. A rollback is a later migration that drops them. The gates, proxy and
+  Preferences file are code only: they leave nothing to migrate.
 
 ## Alternatives
 
@@ -89,3 +115,11 @@ From playwright-core 1.63.0, already in the lockfile through `@playwright/test`:
 - **Playwright's Chromium download.** It installs software, which ADR 0059 avoids.
 - **`launchServer` or `connectOverCDP`.** Either opens a loopback port that any local process can drive.
 - **A recorded sign-in.** It needs TB-053b, and the PM chose the recipe.
+- **`route` and a `request` listener only.** The listener reports a redirect hop after the request, with its body, was
+  sent; `route` never sees a hop. It cannot meet criterion 18.
+- **A proxy only.** It sees a host and port for HTTPS, never a redirect's target or whether it is a form post.
+  Alone it cannot gate a hop; with `Fetch` it covers what `Fetch` does not.
+- **Allow a frame from any listed origin.** It would let a provider's form work, but a cross-site frame runs in
+  another process where its redirects are not gated. A narrower rule can follow when a real environment needs it.
+- **Leave the browser's password and autofill features on.** The leak check sends a hash of the test account's
+  credentials to the browser vendor, and a saved password would outlive the check.

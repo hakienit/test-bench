@@ -30,6 +30,20 @@ const STORED: TestAccount = {
 };
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
+/** Like `stubServer`, plus POST .../check answered by `check`. */
+function stubCheck(check: () => Response | Promise<Response>, account: TestAccount | null = STORED) {
+  const calls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      calls.push(`${method} ${url.replace("/api/v1", "")}${init?.body ? " " + init.body : ""}`);
+      return method === "POST" ? check() : reply(200, { testAccount: account });
+    }),
+  );
+  return calls;
+}
+
 /** Answers GET with `account`; PUT and DELETE with `put` and `del`. Returns every call as "METHOD path body". */
 function stubServer(account: TestAccount | null | { status: number; error: string }, put: () => Response | Promise<Response> = () => reply(200, STORED), del: () => Response = () => new Response(null, { status: 204 })) {
   const calls: string[] = [];
@@ -133,8 +147,27 @@ describe("test account dialog", () => {
     const { unmount } = render(<TestAccountDialog environment={ENV} secrets={SECRETS} onClose={() => {}} />);
     await screen.findByRole("dialog", { name: "Test account for staging" });
     unmount();
-    expect(document.activeElement).toBe(opener);
+    await waitFor(() => expect(document.activeElement).toBe(opener));
     opener.remove();
+  });
+
+  it("finds the opener again by its label when the row button was remounted, and wins over the table row", async () => {
+    stubServer(null);
+    const opener = document.body.appendChild(document.createElement("button"));
+    opener.setAttribute("aria-label", "Test account for staging");
+    opener.focus();
+    const { unmount } = render(<TestAccountDialog environment={ENV} secrets={SECRETS} onClose={() => {}} />);
+    await screen.findByRole("dialog", { name: "Test account for staging" });
+    opener.remove();
+    const row = document.body.appendChild(document.createElement("tr"));
+    row.tabIndex = -1;
+    const remounted = document.body.appendChild(document.createElement("button"));
+    remounted.setAttribute("aria-label", "Test account for staging");
+    unmount();
+    row.focus();
+    await waitFor(() => expect(document.activeElement).toBe(remounted));
+    row.remove();
+    remounted.remove();
   });
 
   it("keeps the focus inside the dialog after a successful save", async () => {
@@ -199,7 +232,7 @@ describe("test account dialog", () => {
     expect((await screen.findByRole("status", {}, { timeout: 2000 })).textContent).toBe("Test account saved.");
   });
 
-  it("a stored account shows its fields and the two secret names, and Remove (not Check sign-in)", async () => {
+  it("a stored account shows its fields and the two secret names, and Remove and Check sign-in", async () => {
     stubServer(STORED);
     await open();
     expect((await screen.findByRole("textbox", { name: /^Sign-in path/ }) as HTMLInputElement).value).toBe("/login");
@@ -208,7 +241,7 @@ describe("test account dialog", () => {
     expect(screen.getAllByRole("button", { name: /Password secret/ }).some((button) => button.textContent?.includes("TEST_PASS"))).toBe(true);
     expect((screen.getByRole("checkbox", { name: /holds no real personal data/ }) as HTMLInputElement).checked).toBe(true);
     expect(screen.getByRole("button", { name: "Remove test account" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Check sign-in/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Check sign-in" })).toBeTruthy();
     expect(screen.queryByText(/Confirm again/)).toBeNull();
   });
 
@@ -283,5 +316,103 @@ describe("test account dialog", () => {
     await screen.findByRole("textbox", { name: /^Sign-in path/ });
     await user.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  describe("Check sign-in", () => {
+    const checkButton = () => screen.getByRole("button", { name: /^Check/ });
+
+    it("is absent without a saved account", async () => {
+      stubServer(null);
+      await open();
+      await screen.findByRole("textbox", { name: /^Sign-in path/ });
+      expect(screen.queryByRole("button", { name: /Check sign-in/ })).toBeNull();
+    });
+
+    it("posts with no body, shows Checking sign-in… disabled, then the success sentence in the status region", async () => {
+      let finish: (response: Response) => void = () => {};
+      const calls = stubCheck(() => new Promise<Response>((resolve) => (finish = resolve)));
+      const user = userEvent.setup();
+      await open();
+      await screen.findByRole("textbox", { name: /^Sign-in path/ });
+      await user.click(checkButton());
+      expect(checkButton().textContent).toBe("Checking sign-in…");
+      expect(checkButton().hasAttribute("disabled")).toBe(true);
+      expect(screen.getByRole("status").textContent).toBe("Checking sign-in…");
+      await user.click(checkButton());
+      expect(calls.filter((call) => call.startsWith("POST"))).toEqual(["POST /environments/env-1/test-account/check"]);
+      finish(reply(200, { signedIn: true }));
+      await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Signed in. A new browser was also signed in from the saved session."));
+      expect(checkButton().textContent).toBe("Check sign-in");
+      expect(checkButton().hasAttribute("disabled")).toBe(false);
+      // The focus is on the button again, not lost to <body>.
+      expect(document.activeElement).toBe(checkButton());
+    });
+
+    it.each([
+      [{ signedIn: false, code: "environment-unreachable" }, /could not be opened/],
+      [{ signedIn: false, code: "origin-blocked" }, /outside the base URL and the allowed origins/],
+      [{ signedIn: false, code: "field-not-found", field: "usernameField" }, /The username field was not found/],
+      [{ signedIn: false, code: "field-not-found", field: "passwordField" }, /The password field was not found/],
+      [{ signedIn: false, code: "field-not-found", field: "submitButton" }, /The sign-in button was not found/],
+      [{ signedIn: false, code: "marker-not-found" }, /did not show the signed-in marker/],
+      [{ signedIn: false, code: "state-not-accepted" }, /second browser started from the saved session was not signed in/],
+      [{ signedIn: false, code: "timeout" }, /longer than 90 seconds/],
+      [{ signedIn: false, code: "browser-failed" }, /browser stopped before the check ended/],
+      [{ signedIn: false, code: "something-new" }, /sign-in check failed/],
+    ])("%j reads as a plain sentence, never the code", async (body, text) => {
+      stubCheck(() => reply(200, body));
+      const user = userEvent.setup();
+      await open();
+      await screen.findByRole("textbox", { name: /^Sign-in path/ });
+      await user.click(checkButton());
+      await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(text));
+      expect(screen.getByRole("status").textContent).not.toContain(body.code);
+      expect(screen.getByRole("status").className).toContain("text-danger-fg");
+    });
+
+    it.each([
+      ["browser-missing", 409, undefined, "Install Google Chrome or Microsoft Edge on this computer, then check again."],
+      ["confirmation-required", 409, undefined, "Confirm again: tick the box that this environment holds no real personal data, save the test account, then check sign-in."],
+      ["check-running", 409, undefined, "A sign-in check is already running. Wait for it to end, then try again."],
+      ["test-account-missing", 409, undefined, "This environment has no test account yet. Save one first."],
+      ["production-blocked-for-ai", 409, undefined, "AI jobs never run on a production environment."],
+      ["secret-missing", 400, "usernameSecret", "A secret of the test account no longer exists. Add it on the Secrets tab or choose another one, save the test account, then check again."],
+      ["forbidden", 403, undefined, "Your role does not allow this."],
+      ["not-found", 404, undefined, "It no longer exists."],
+    ])("answer %s reads as its sentence and the button works again", async (code, status, fieldName, text) => {
+      stubCheck(() => reply(status, { error: code, field: fieldName }));
+      const user = userEvent.setup();
+      await open();
+      await screen.findByRole("textbox", { name: /^Sign-in path/ });
+      await user.click(checkButton());
+      await waitFor(() => expect(screen.getByRole("status").textContent).toBe(text));
+      expect(checkButton().hasAttribute("disabled")).toBe(false);
+    });
+
+    it("a new check clears the old result, and nothing that looks like a secret is on screen", async () => {
+      let answer = reply(200, { signedIn: false, code: "timeout" });
+      stubCheck(() => answer);
+      const user = userEvent.setup();
+      const { dialog } = await open();
+      await screen.findByRole("textbox", { name: /^Sign-in path/ });
+      await user.click(checkButton());
+      await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/90 seconds/));
+      answer = reply(200, { signedIn: true });
+      await user.click(checkButton());
+      await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/^Signed in/));
+      expect(screen.getByRole("status").className).not.toContain("text-danger-fg");
+      // Only the two secret names show, never a value.
+      expect(dialog.textContent).toContain("TEST_USER");
+      expect(dialog.textContent).not.toContain("password123");
+    });
+
+    it("a network failure is a sentence too", async () => {
+      stubCheck(() => Promise.reject(new TypeError("fetch failed")));
+      const user = userEvent.setup();
+      await open();
+      await screen.findByRole("textbox", { name: /^Sign-in path/ });
+      await user.click(checkButton());
+      await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The server cannot be reached."));
+    });
   });
 });

@@ -184,7 +184,7 @@ export async function endSession(session: Session, waitMs = 20_000) {
   clearTimeout(timer);
   // TB-084: the server's shutdown stages and the shell's stop time reach the test console, so the desktop-e2e job log shows them.
   // Only the exact shapes the product writes (the pattern of `SHUTDOWN_LINE` in apps/desktop/src/logic.ts, and the stop line): nothing else of the app's output reaches the log.
-  for (const line of session.output.text.split(/\r?\n/)) if (/^\[shutdown\] (begin|runs|agents|closed|exit) \d{1,10} ms$/.test(line) || /^\[stop\] (ended|killed) \d+ ms$/.test(line)) console.log(line);
+  for (const line of session.output.text.split(/\r?\n/)) if (/^\[shutdown\] (begin|runs|agents|signin|closed|exit) \d{1,10} ms$/.test(line) || /^\[stop\] (ended|killed) \d+ ms$/.test(line)) console.log(line);
   if (closed) return;
   const left = (await processes().catch(() => [])).filter((item) => tree.includes(item.pid) || folders.some((folder) => same(item.command, folder)));
   throw new Error(

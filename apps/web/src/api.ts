@@ -129,6 +129,13 @@ export interface TestAccount {
   updatedAt: string;
 }
 
+/** The answer of the sign-in check (TB-054a): a failure carries a code, and `field` only with `field-not-found`. Never a URL, page text or secret. */
+export interface SignInCheck {
+  signedIn: boolean;
+  code?: string;
+  field?: string;
+}
+
 export interface AuditEntry {
   id: number;
   at: string;
@@ -227,6 +234,7 @@ export const api = {
   testAccount: (environmentId: string) => request<{ testAccount: TestAccount | null }>("GET", `/environments/${environmentId}/test-account`).then((body) => body.testAccount),
   saveTestAccount: (environmentId: string, input: Input) => request<TestAccount>("PUT", `/environments/${environmentId}/test-account`, input),
   removeTestAccount: (environmentId: string) => request<void>("DELETE", `/environments/${environmentId}/test-account`),
+  checkSignIn: (environmentId: string) => request<SignInCheck>("POST", `/environments/${environmentId}/test-account/check`),
   // The most one AI job of a project may spend, in dollars (TB-054a).
   aiBudget: (projectId: string) => request<{ ceiling: number }>("GET", `/projects/${projectId}/ai-budget`),
   saveAiBudget: (projectId: string, ceiling: number) => request<{ ceiling: number }>("PUT", `/projects/${projectId}/ai-budget`, { ceiling }),
@@ -322,6 +330,10 @@ export const MESSAGES: Record<string, string> = {
   "secret-missing": "This environment has no variable secret of that name. Add it on the Secrets tab, then choose it again.",
   "test-account-missing": "This environment has no test account yet. Save one first.",
   "check-running": "A sign-in check is already running. Wait for it to end, then try again.",
+  "browser-missing": "Install Google Chrome or Microsoft Edge on this computer, then check again.",
+  // Client-made: the check's 409 `confirmation-required` and 400 `secret-missing` (the save form's sentences above do not fit).
+  "check-confirmation-required": "Confirm again: tick the box that this environment holds no real personal data, save the test account, then check sign-in.",
+  "check-secret-missing": "A secret of the test account no longer exists. Add it on the Secrets tab or choose another one, save the test account, then check again.",
   // Client-made: the server's `invalid` on `signInPath`, on `passwordSecret` and on `ceiling`.
   "sign-in-path-invalid": "Use a path on this environment's site, like /login: one leading /, no backslash, no other address.",
   "sign-in-secrets-same": "Choose two different secrets, one for the user name and one for the password.",
@@ -401,6 +413,22 @@ export const STARTER_MESSAGES: Record<string, string> = {
 /** The message of a refused starter-tests request. */
 export function starterError(error: unknown): string {
   return (error instanceof ApiError && STARTER_MESSAGES[error.message]) || errorMessage(error);
+}
+
+const SIGN_IN_FIELDS: Record<string, string> = { usernameField: "username field", passwordField: "password field", submitButton: "sign-in button" };
+const SIGN_IN_FAILURES: Record<string, string> = {
+  "environment-unreachable": "The sign-in page could not be opened. Check that the environment is running and that its base URL and the sign-in path are right, then check again.",
+  "origin-blocked": "The browser was sent to an address outside the base URL and the allowed origins, and was stopped. Fix the sign-in path or add the origin to the environment, then check again.",
+  "marker-not-found": "The browser did not show the signed-in marker after signing in. Check the two secrets and the marker selector, then check again.",
+  "state-not-accepted": "The first browser signed in, but a second browser started from the saved session was not signed in. AI jobs cannot use this sign-in; the site may not keep it in cookies or browser storage.",
+  timeout: "The check took longer than 90 seconds and was stopped. Check that the environment answers quickly, then check again.",
+  "browser-failed": "The browser stopped before the check ended. Close other copies of Chrome or Edge if you can, then check again.",
+};
+
+/** One plain sentence for a failed sign-in check; never the raw code. */
+export function signInFailureMessage(code: string | undefined, field?: string): string {
+  if (code === "field-not-found") return `The ${SIGN_IN_FIELDS[field ?? ""] ?? "field"} was not found on the sign-in page. Check its selector, then check again.`;
+  return (code && SIGN_IN_FAILURES[code]) || "The sign-in check failed. Check again.";
 }
 
 export function errorMessage(error: unknown, hosted = false): string {

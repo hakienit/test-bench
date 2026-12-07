@@ -122,7 +122,7 @@ const GENERIC = "Test Bench could not start. Close it and open it again. If this
 const NOISE = /^\(node:\d+\)|^\(Use `node|ExperimentalWarning/;
 
 /** TB-084: a stage line of the server's shutdown, the only server stderr the desktop forwards; never on the error screen. */
-export const SHUTDOWN_LINE = /^\[shutdown\] (begin|runs|agents|closed|exit) \d{1,10} ms$/;
+export const SHUTDOWN_LINE = /^\[shutdown\] (begin|runs|agents|signin|closed|exit) \d{1,10} ms$/;
 
 /**
  * The error screen for a server that ended before it was ready. The server's own refusals are one plain line on

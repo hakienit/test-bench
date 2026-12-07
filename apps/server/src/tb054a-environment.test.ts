@@ -1,6 +1,7 @@
 // TB-054 slice 054a-1 at the API: the project AI budget ceiling (criteria 54, 55, 56) and the environment test account with its
 // personal-data confirmation (criteria 60, 61, 73). A local and a hosted server run here with their own data; a script stands in for
-// the text provider. The sign-in check (criteria 71, 72, 19, 20) is slice 054a-2 and has no test here. Each test names its criterion.
+// the text provider. The sign-in check's refusals (criterion 72, and the order of its error codes) are at the end; its browser run
+// (criteria 71, 19, 20) is in tb054a-sign-in.test.ts. Each test names its criterion.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -696,4 +697,138 @@ test("AC61: locally a successful confirmation writes environment.test-account-se
   assert.equal(rowsFor(), 0);
   assert.equal((await local.send("PUT", `/environments/${envId}/test-account`, null, recipe())).status, 200);
   assert.equal(rowsFor(), 1);
+});
+
+// ---------------------------------------------------------------- 72 and the order of the check's refusals (no browser needed)
+
+const check = (env: Env, id: string, who: string | null = null, json?: unknown) => env.send("POST", `/environments/${id}/test-account/check`, who, json);
+/** Runs `work` with TEST_BENCH_BROWSER set (a path that is no file means: no browser found), then restores it. */
+async function withBrowserVariable<T>(value: string, work: () => Promise<T>): Promise<T> {
+  const before = process.env.TEST_BENCH_BROWSER;
+  process.env.TEST_BENCH_BROWSER = value;
+  try {
+    return await work();
+  } finally {
+    if (before === undefined) delete process.env.TEST_BENCH_BROWSER;
+    else process.env.TEST_BENCH_BROWSER = before;
+  }
+}
+const NO_BROWSER = join(tmpdir(), "tb-054a-no-such-browser", "chrome");
+const refusal = (reply: { status: number; json: Json }) => [reply.status, reply.json?.error, reply.json?.field];
+/** A local project and environment with a saved, confirmed test account. */
+async function savedAccount(extra: Record<string, unknown> = {}) {
+  const id = await project(local);
+  const envId = await environment(local, id, null, extra);
+  seed(local, id, envId);
+  assert.equal((await local.send("PUT", `/environments/${envId}/test-account`, null, recipe())).status, 200);
+  return { id, envId };
+}
+
+test("AC72: hosted, the check gives a Member 403, an internal viewer 403, a non-member 404, an external account 403, no session 401 and a Lead 404 (local only); no check runs and none is audited", async () => {
+  const call = (who: string | null) => check(hosted, hostedEnvironment, who);
+  const resolves = audits(hosted.db, "secret.resolve").length;
+  for (const who of ["member.u", "viewer.u", "client.qa"]) {
+    const reply = await call(who);
+    assert.deepEqual([reply.status, reply.json.error], [403, "forbidden"], who);
+  }
+  assert.equal((await call("outsider")).status, 404, "non-member");
+  const none = await call(null);
+  assert.deepEqual([none.status, none.json.error], [401, "login-required"], "no session");
+  for (const who of ["lead.one", "admin"]) {
+    const lead = await call(who);
+    assert.deepEqual([lead.status, lead.json.error], [404, "not-found"], who + ": local only, after the rule");
+  }
+  assert.equal(audits(hosted.db, "environment.sign-in-check").length, 0, "a refused check writes no audit row");
+  assert.equal(audits(hosted.db, "secret.resolve").length, resolves, "no secret was resolved");
+});
+
+test("AC72: hosted, the 404 and 403 order does not depend on the environment: an unknown environment answers 404 to a Lead and 404 to a non-member, and a body is ignored", async () => {
+  for (const who of ["lead.one", "outsider"]) assert.equal((await check(hosted, NO_UUID, who)).status, 404, who);
+  assert.deepEqual(refusal(await check(hosted, hostedEnvironment, "member.u", { signedIn: true })), [403, "forbidden", undefined]);
+});
+
+test("AC71: locally an unknown environment answers 404 not-found, and an environment with no test account answers 409 test-account-missing", async () => {
+  const unknown = await check(local, NO_UUID);
+  assert.deepEqual([unknown.status, unknown.json.error], [404, "not-found"]);
+  const id = await project(local);
+  const envId = await environment(local, id, null);
+  const reply = await check(local, envId);
+  assert.deepEqual([reply.status, reply.json.error], [409, "test-account-missing"]);
+  assert.equal(audits(local.db, "environment.sign-in-check").filter((row) => row.target === envId).length, 0, "a refusal before the browser is not a check");
+});
+
+test("AC71: an environment marked production after the account was saved answers 409 production-blocked-for-ai, also though the mark voided the confirmation; no browser is looked for", async () => {
+  const { envId } = await savedAccount();
+  assert.equal((await local.send("PATCH", `/environments/${envId}`, null, { production: true })).status, 200);
+  const reply = await withBrowserVariable(NO_BROWSER, () => check(local, envId));
+  assert.deepEqual([reply.status, reply.json.error], [409, "production-blocked-for-ai"], "production comes before the confirmation and the browser");
+});
+
+test("AC71: a confirmation voided by a new base URL, or by a new allowed origin, answers 409 confirmation-required until the account is saved again", async () => {
+  for (const patch of [{ baseUrl: "https://moved.example.test" }, { allowedOrigins: ["https://staging.example.test", "https://cdn.example.test"] }]) {
+    const { id, envId } = await savedAccount();
+    assert.equal((await local.send("PATCH", `/environments/${envId}`, null, patch)).status, 200);
+    const refused = await withBrowserVariable(NO_BROWSER, () => check(local, envId));
+    assert.deepEqual([refused.status, refused.json.error], [409, "confirmation-required"], JSON.stringify(patch));
+    // Saved again, the check gets past the confirmation: with no browser it stops at browser-missing instead.
+    assert.equal((await local.send("PUT", `/environments/${envId}/test-account`, null, recipe())).status, 200);
+    const again = await withBrowserVariable(NO_BROWSER, () => check(local, envId));
+    assert.deepEqual([again.status, again.json.error], [409, "browser-missing"], id);
+  }
+});
+
+test("AC71: a secret deleted after the account was saved answers 400 secret-missing at its field, for each of the two, and no secret is resolved", async () => {
+  for (const [name, field] of [["TB_USER", "usernameSecret"], ["TB_PASS", "passwordSecret"]] as const) {
+    const { id, envId } = await savedAccount();
+    const resolves = audits(local.db, "secret.resolve").length;
+    const info = local.vault.list(id).find((secret) => secret.name === name && secret.environmentId === envId);
+    assert.ok(info, name + " exists");
+    local.vault.delete(info.id);
+    const reply = await withBrowserVariable(NO_BROWSER, () => check(local, envId));
+    assert.deepEqual(refusal(reply), [400, "secret-missing", field], name);
+    assert.equal(audits(local.db, "secret.resolve").length, resolves, "nothing resolved before the secrets are known to exist");
+  }
+});
+
+test("AC71: a secret that is now a file secret, or only project-wide, answers 400 secret-missing as at save time", async () => {
+  const { id, envId } = await savedAccount();
+  local.db.prepare("UPDATE secrets SET kind = 'file' WHERE project_id = ? AND environment_id = ? AND name = 'TB_USER'").run(id, envId);
+  const asFile = await withBrowserVariable(NO_BROWSER, () => check(local, envId));
+  assert.deepEqual(refusal(asFile), [400, "secret-missing", "usernameSecret"], "kind file");
+  local.db.prepare("UPDATE secrets SET kind = 'env', environment_id = NULL WHERE project_id = ? AND name = 'TB_USER'").run(id);
+  const wide = await withBrowserVariable(NO_BROWSER, () => check(local, envId));
+  assert.deepEqual(refusal(wide), [400, "secret-missing", "usernameSecret"], "project-wide");
+});
+
+test("AC71: with no browser on the computer the check answers 409 browser-missing, claims nothing for the next check, resolves no secret and leaves no run folder", async () => {
+  const { envId } = await savedAccount();
+  const resolves = audits(local.db, "secret.resolve").length;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await withBrowserVariable(NO_BROWSER, () => check(local, envId));
+    assert.deepEqual([reply.status, reply.json.error], [409, "browser-missing"], "attempt " + attempt + ": the claim of the first is released, so the second is not check-running");
+  }
+  assert.equal(audits(local.db, "secret.resolve").length, resolves, "the browser is looked for before any value is read");
+  const text = JSON.stringify(audits(local.db, "environment.sign-in-check")) + dump(local.db) + stderrLog.join("");
+  for (const value of [USER_VALUE, PASS_VALUE]) assert.ok(!text.includes(value), "a secret value leaked");
+});
+
+// The contract is silent on these two: its audit line lists the 200 answers, and its order lists the codes without the confirmation. They are
+// separate tests so that a different choice turns only these red; the EM decides.
+test("AC71 (contract silent): a 409 or 400 refusal before the browser starts writes no environment.sign-in-check audit row", async () => {
+  const { envId } = await savedAccount();
+  assert.equal((await withBrowserVariable(NO_BROWSER, () => check(local, envId))).json.error, "browser-missing");
+  await local.send("PATCH", `/environments/${envId}`, null, { baseUrl: "https://moved.example.test" });
+  assert.equal((await withBrowserVariable(NO_BROWSER, () => check(local, envId))).json.error, "confirmation-required");
+  assert.equal(audits(local.db, "environment.sign-in-check").filter((row) => row.target === envId).length, 0, "a refusal before the browser starts is not audited as a check");
+});
+
+test("AC71 (contract silent on the confirmation's place): when several things are wrong at once, production answers before the confirmation, and the confirmation before the browser", async () => {
+  // production AND voided: production answers first (a production environment can only be reached by an update after the save).
+  const { envId } = await savedAccount();
+  await local.send("PATCH", `/environments/${envId}`, null, { production: true, baseUrl: "https://moved.example.test" });
+  assert.equal((await withBrowserVariable(NO_BROWSER, () => check(local, envId))).json.error, "production-blocked-for-ai");
+  // voided AND no browser: the confirmation answers first.
+  const second = await savedAccount();
+  await local.send("PATCH", `/environments/${second.envId}`, null, { baseUrl: "https://moved.example.test" });
+  assert.equal((await withBrowserVariable(NO_BROWSER, () => check(local, second.envId))).json.error, "confirmation-required");
 });

@@ -187,7 +187,11 @@ the **Environments** tab, needs the settings permission) records how to sign in 
 sign-in path, the username and password fields, the sign-in button and a marker that shows you are signed in, plus the
 names of two secrets of that environment that hold the username and the password (values stay in the vault). You must
 confirm that the environment holds no real personal data; changing its base URL or allowed origins, or marking it
-production, withdraws that confirmation. On the **Integrations** tab a project's AI budget ceiling (0.5 to 50 USD, 50 by
+production, withdraws that confirmation. **Check sign-in** in that dialog signs in with the saved account in a browser
+that Test Bench starts on this computer (Chrome, Edge, Chromium or Brave must be installed; nothing is downloaded), then
+opens the saved session in a second fresh browser and looks for the marker; it reaches only the environment's allowed
+origins, takes up to 90 seconds and leaves nothing behind, even if Test Bench stops in the middle (the next start
+cleans up). On the **Integrations** tab a project's AI budget ceiling (0.5 to 50 USD, 50 by
 default) caps the budget of every AI workbench job started in the project; document generations keep their own limit.
 
 A Lighthouse suite run also stores the numbers it measured (LCP, FCP, TBT, speed index, CLS and the four category

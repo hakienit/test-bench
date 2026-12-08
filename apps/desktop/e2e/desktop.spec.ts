@@ -711,7 +711,8 @@ test("AC31: exports are saved under the name the server gave", async () => {
     );
     expect(name, `the server names the ${format} file`).toMatch(new RegExp(`\\.${format}$`));
     await expect.poll(() => readdir(downloads), { message: `the ${format} file`, timeout: 30_000 }).toContain(name);
-    expect(statSync(join(downloads, name)).size).toBeGreaterThan(0);
+    // The file is listed before its bytes are written, so the size is polled too.
+    await expect.poll(() => { try { return statSync(join(downloads, name)).size; } catch { return 0; } }, { message: `the ${format} file has content`, timeout: 30_000 }).toBeGreaterThan(0);
   }
 });
 

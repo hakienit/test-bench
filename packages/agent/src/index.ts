@@ -1,6 +1,7 @@
 export { AgentError, agentArgs, type AgentRequest, type AgentResult, runAgent, writeMcpConfig } from "./agents.ts";
 export * from "./document-cases.ts";
 export { findCommand } from "./command.ts";
+export { forbiddenChange } from "./forbidden.ts";
 export { type ProbeResult, runEscapeProbe } from "./escape.ts";
 export type { ProbeBrowserTool, ProbeToolLine } from "./escape-browser.ts";
 export { BROWSER_TOOLS, browserStartCheck } from "./start-check.ts";

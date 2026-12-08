@@ -152,6 +152,8 @@ export const HELP_TEXTS = {
   "workbench.provider.os": "The operating system itself keeps the agent inside its folder.",
   "workbench.provider.tool": "The agent program limits its own tools; the operating system does not enforce it. Fine for text drafts, which use no tools.",
   "workbench.provider.verify": "Runs one short test call to check the agent cannot write outside its folder, read files it was not given or reach the network. For Claude Code, no tools, it also checks that the agent made no tool call. It uses your account; may cost cents.",
+  "workbench.author.environment": "The site the agent explores and tests. Only environments that are not production and have a confirmed test account can be chosen. Test Bench signs in itself; the agent never sees the password.",
+  "workbench.author.cases": "Cases with status ready and an expected result on every step. The agent writes one test per case, one after another, up to 10 in one job. A case in another waiting or running job cannot be chosen.",
   "flows.page": "A business flow written as states and transitions, to check cases against. Exactly one state is the initial one. Name the requirements the flow belongs to.",
   "flows.guard": "The condition that must hold for this transition to happen, for example \"balance is below the limit\". Plain text, up to 500 characters.",
   "flows.anchor": "Where the requirement says this, for example \"§3.2.1\". Up to 60 characters.",

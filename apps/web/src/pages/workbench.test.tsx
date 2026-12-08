@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MeProvider } from "../me-context";
@@ -13,7 +13,7 @@ const reply = (status: number, body: unknown) => new Response(JSON.stringify(bod
 const OFF = "Code jobs are off. An admin can turn them on in AI settings.";
 
 /** `account`: null is a local instance; otherwise a hosted one with that user. */
-function stubServer(settings: { codeJobs: boolean }, account: { admin: boolean } | null = null, extra: { providers?: unknown[]; runs?: unknown[]; start?: Response; ceiling?: number } = {}) {
+function stubServer(settings: { codeJobs: boolean; allowToolIsolation?: boolean }, account: { admin: boolean } | null = null, extra: { providers?: unknown[]; runs?: unknown[]; start?: Response; ceiling?: number; environments?: Response; cases?: unknown[]; suites?: unknown[]; jobs?: unknown[] } = {}) {
   const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -28,6 +28,10 @@ function stubServer(settings: { codeJobs: boolean }, account: { admin: boolean }
       if (path === "/agent/settings") return reply(200, { enabled: true, allowToolIsolation: false, ...settings });
       if (path === "/agent/providers") return reply(200, extra.providers ?? []);
       if (path === "/runs") return reply(200, { items: extra.runs ?? [], total: extra.runs?.length ?? 0 });
+      if (path === `/projects/${P}/authoring-environments` && extra.environments) return extra.environments.clone();
+      if (path.startsWith(`/projects/${P}/cases`) && extra.cases) return reply(200, extra.cases);
+      if (path === `/projects/${P}/suites` && extra.suites) return reply(200, extra.suites);
+      if (path === `/projects/${P}/jobs` && init?.method !== "POST" && extra.jobs) return reply(200, extra.jobs);
       if (path === `/projects/${P}/ai-budget` && extra.ceiling !== undefined) return reply(200, { ceiling: extra.ceiling });
       if (path === `/projects/${P}/jobs` && init?.method === "POST" && extra.start) return extra.start;
       return reply(200, []);
@@ -36,11 +40,11 @@ function stubServer(settings: { codeJobs: boolean }, account: { admin: boolean }
   return calls;
 }
 
-const renderPage = () =>
+const renderPage = (view = "new") =>
   render(
     <MeProvider>
       <ProjectProvider>
-        <WorkbenchPage view="new" />
+        <WorkbenchPage view={view} />
       </ProjectProvider>
     </MeProvider>,
   );
@@ -225,5 +229,173 @@ describe("TB-054a: the job budget follows the project ceiling", () => {
     await screen.findByRole("button", { name: "Start agent" });
     expect((screen.getByLabelText("Budget (USD)") as HTMLInputElement).value).toBe("2");
     expect(calls.some((call) => call.includes("ai-budget"))).toBe(false);
+  });
+});
+
+// TB-054b-2: write Playwright tests against an environment.
+const BROWSER = { ...WRITE, id: "claude-restricted-browser", label: "Claude Code restricted mode with the Test Bench browser", isolation: "tool", commands: false, browserTool: true };
+const ENV = (id: string, name: string, ready: boolean, reason: string | null = null) => ({ id, name, baseUrl: `https://${name}.example.com`, ready, reason });
+const ENVIRONMENTS = {
+  environments: [ENV("e1", "staging", true), ENV("e2", "qa-new", false, "test-account-missing"), ENV("e3", "qa-old", false, "confirmation-required"), ENV("e4", "demo", false, "secret-missing")],
+};
+const CASE = (n: number) => ({ id: "c" + n, projectId: P, key: "TC-" + n, title: "Case " + n, status: "ready", steps: [] });
+const SUITE = { id: "s1", projectId: P, name: "E2E", kind: "playwright", repositoryId: "r1" };
+const ON = { codeJobs: true, allowToolIsolation: true };
+// The (?) help button also has "Environment" in its name.
+const isTrigger = (button: HTMLElement) => !(button.getAttribute("aria-label") ?? "").startsWith("Help");
+const envTrigger = async () => (await screen.findAllByRole("button", { name: /Environment/ })).find(isTrigger)!;
+const envTriggerNow = () => screen.getAllByRole("button", { name: /Environment/ }).find(isTrigger)!;
+const AUTHOR = { providers: [BROWSER], suites: [SUITE], cases: [CASE(1), CASE(2)], environments: reply(200, ENVIRONMENTS) };
+
+describe("TB-054b-2: the author-cases scenario", () => {
+  const post = (calls: string[]) => {
+    const call = calls.find((item) => item.startsWith(`POST /projects/${P}/jobs`));
+    return call ? JSON.parse(call.slice(call.indexOf("{"))) : undefined;
+  };
+  const choose = async () => userEvent.click(await screen.findByRole("radio", { name: /Write Playwright tests against an environment/ }));
+
+  it("is offered on a local instance, not on a hosted one", async () => {
+    stubServer(ON, null, AUTHOR);
+    renderPage();
+    expect(await screen.findByRole("radio", { name: /Write Playwright tests against an environment/ })).toBeTruthy();
+    cleanup();
+    stubServer(ON, { admin: true }, AUTHOR);
+    renderPage();
+    await screen.findByRole("radio", { name: /Automate approved cases/ });
+    expect(screen.queryByRole("radio", { name: /Write Playwright tests/ })).toBeNull();
+  });
+
+  it("reads the environments only after the scenario is chosen, not on page load", async () => {
+    const calls = stubServer(ON, null, AUTHOR);
+    renderPage();
+    await choose();
+    await envTrigger();
+    expect(calls.filter((call) => call.includes("authoring-environments"))).toEqual([`GET /projects/${P}/authoring-environments`]);
+    expect(calls.findIndex((call) => call.includes("authoring-environments"))).toBeGreaterThan(calls.indexOf(`GET /projects/${P}/suites`));
+    cleanup();
+    const before = stubServer(ON, null, AUTHOR);
+    renderPage();
+    await screen.findByRole("button", { name: "Start agent" });
+    await waitFor(() => expect(before.some((call) => call.includes("/ai-budget") || call.includes("/jobs"))).toBe(true));
+    expect(before.some((call) => call.includes("authoring-environments"))).toBe(false);
+  });
+
+  it("lists every environment; one that is not ready is disabled and says why", async () => {
+    stubServer(ON, null, AUTHOR);
+    renderPage();
+    await choose();
+    await userEvent.click(await envTrigger());
+    const ready = await screen.findByRole("option", { name: /staging/ });
+    expect(ready.getAttribute("aria-disabled")).not.toBe("true");
+    for (const [name, reason] of [[/qa-new/, "no test account"], [/qa-old/, "test account not confirmed"], [/demo/, "a test-account secret is missing"]] as const) {
+      const option = screen.getByRole("option", { name });
+      expect(option.getAttribute("aria-disabled")).toBe("true");
+      expect(option.textContent).toContain(reason);
+    }
+  });
+
+  it("with no ready environment says what to do and disables Start", async () => {
+    stubServer(ON, null, { ...AUTHOR, environments: reply(200, { environments: [ENV("e2", "qa-new", false, "test-account-missing")] }) });
+    renderPage();
+    await choose();
+    expect(await screen.findByText("No environment is ready: add and confirm a test account on the Environments tab.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Start agent" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("an environment list that fails shows the error with Retry and keeps Start disabled", async () => {
+    stubServer(ON, null, { ...AUTHOR, environments: reply(403, { error: "forbidden" }) });
+    renderPage();
+    await choose();
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Your role does not allow this|The request failed \(forbidden\)/);
+    await screen.findByRole("button", { name: "Retry" });
+    expect((screen.getByRole("button", { name: "Start agent" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("starts with the chosen environment and cases", async () => {
+    const calls = stubServer(ON, null, { ...AUTHOR, start: reply(201, { id: "j1" }) });
+    renderPage();
+    await choose();
+    await userEvent.click(await envTrigger());
+    await userEvent.click(await screen.findByRole("option", { name: /staging/ }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: /TC-2/ }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Start agent" }) as HTMLButtonElement).disabled).toBe(false));
+    await userEvent.click(screen.getByRole("button", { name: "Start agent" }));
+    await waitFor(() => expect(post(calls)).toBeTruthy());
+    expect(post(calls)).toMatchObject({ scenario: "author-cases", environmentId: "e1", caseIds: ["c2"], suiteId: "s1" });
+  });
+
+  it("limits the picker to 10 cases", async () => {
+    stubServer(ON, null, { ...AUTHOR, cases: Array.from({ length: 12 }, (_, n) => CASE(n + 1)) });
+    renderPage();
+    await choose();
+    for (let n = 1; n <= 10; n++) await userEvent.click(await screen.findByRole("checkbox", { name: new RegExp(`TC-${n}\\b`) }));
+    expect(screen.getByText(/10 chosen, up to 10/)).toBeTruthy();
+    expect((screen.getByRole("checkbox", { name: /TC-11\b/ }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("checkbox", { name: /TC-3\b/ }) as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it("shows each refusal at its field, names the case key, and moves focus there", async () => {
+    const pick = async () => {
+      await userEvent.click(await envTrigger());
+      await userEvent.click(await screen.findByRole("option", { name: /staging/ }));
+      await userEvent.click(await screen.findByRole("checkbox", { name: /TC-1/ }));
+    };
+    const start = () => userEvent.click(screen.getByRole("button", { name: "Start agent" }));
+    const run = async (error: Record<string, string>, status = 400) => {
+      cleanup();
+      vi.unstubAllGlobals();
+      stubServer(ON, null, { ...AUTHOR, start: reply(status, error) });
+      renderPage();
+      await choose();
+      await pick();
+      await start();
+    };
+
+    await run({ error: "environment-required", field: "environmentId" });
+    const envText = await screen.findByText("Choose the environment the agent should work against.");
+    const envButton = envTriggerNow();
+    expect((envButton.getAttribute("aria-describedby") ?? "").split(" ").some((id) => document.getElementById(id)?.contains(envText))).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(envButton));
+
+    await run({ error: "too-many-cases", field: "caseIds" });
+    const tooMany = await screen.findByRole("alert");
+    expect(tooMany.textContent).toBe("Choose at most 10 cases for one job.");
+    expect(screen.getByRole("group", { name: /Cases to write tests for/ }).getAttribute("aria-describedby")).toBe(tooMany.id);
+
+    await run({ error: "case-not-ready", field: "TC-1" }, 409);
+    expect((await screen.findByRole("alert")).textContent).toContain("Case TC-1 is not ready");
+    await run({ error: "case-busy", field: "TC-1" }, 409);
+    expect((await screen.findByRole("alert")).textContent).toContain("Case TC-1 is already in a job");
+    await run({ error: "confirmation-required" }, 409);
+    expect(await screen.findByText(/test account is not confirmed/)).toBeTruthy();
+    await run({ error: "server-stopping" }, 503);
+    expect((await screen.findByRole("alert")).textContent).toBe("Test Bench is shutting down, so the job was not started. Start it again when Test Bench is back.");
+    await run({ error: "queue-full" });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("Ten jobs are already waiting");
+  });
+
+  it("without a verified browser provider the form says so", async () => {
+    stubServer(ON, null, { ...AUTHOR, providers: [WRITE] });
+    renderPage();
+    await choose();
+    expect(await screen.findByText(/The Test Bench browser provider is not ready/)).toBeTruthy();
+  });
+});
+
+describe("TB-054b-2: the job list", () => {
+  it("shows dollars and tokens, and a queued job with its place", async () => {
+    const job = (id: string, extra: Record<string, unknown>) => ({ id, projectId: P, scenario: "author-cases", title: "Job " + id, status: "review", provider: "x", agent: "claude", model: "", input: {}, output: null, errorCode: null, branch: null, baseBranch: null, verifyRunId: null, commitSha: null, mergeRequestUrl: null, costUsd: 0.5, createdAt: "2026-12-08T09:00:00Z", queuePosition: null, tokens: null, ...extra });
+    stubServer(ON, null, {
+      jobs: [job("a", { tokens: { in: 1200, out: 340 }, costUsd: 0.1234 }), job("b", { status: "queued", queuePosition: 2, costUsd: 0 })],
+    });
+    renderPage("drafts");
+    await userEvent.click(await screen.findByRole("radio", { name: "All" }));
+    const table = await screen.findByRole("table", { name: "Agent jobs" });
+    const rows = within(table).getAllByRole("row");
+    expect(rows[1]!.textContent).toContain("$0.123");
+    expect(rows[1]!.textContent).toContain("1,200 in, 340 out");
+    expect(rows[2]!.textContent).toContain("Queued, position 2");
+    expect(rows[2]!.textContent).toContain("not reported");
   });
 });

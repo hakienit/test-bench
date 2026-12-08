@@ -1,10 +1,11 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { FileText, FileUp, ShieldCheck, Sparkles } from "lucide-react";
 import {
   Badge,
   type BadgeTone,
   Button,
   Checkbox,
+  ErrorBlock,
   HelpTip,
   LinkButton,
   Loading,
@@ -18,7 +19,22 @@ import {
   TextField,
 } from "@test-bench/ui";
 import { api, ApiError, errorMessage, MESSAGES, runsApi } from "../api";
-import { agentApi, CODE_JOBS_OFF, type JobStatus, type Scenario, SCENARIOS, textProviderReady, writeProviderReady } from "../api-agent";
+import {
+  AUTHOR_CASE_LIMIT,
+  agentApi,
+  type AuthoringEnvironment,
+  authorMessage,
+  authorStartField,
+  CODE_JOBS_OFF,
+  dollars,
+  type Job,
+  type JobStatus,
+  type Scenario,
+  SCENARIOS,
+  textProviderReady,
+  tokensText,
+  writeProviderReady,
+} from "../api-agent";
 import { testApi } from "../api-testing";
 import { ConfirmDialog, list, LoadState, NoProject } from "../components";
 import { helpText } from "../help-texts";
@@ -31,6 +47,7 @@ import { GeneratePage } from "./generate";
 import { JobPage } from "./job";
 
 export const JOB_STATUS: Record<JobStatus, [BadgeTone, string]> = {
+  queued: ["neutral", "Queued"],
   running: ["info", "Running"],
   review: ["ai", "Waiting for review"],
   accepted: ["success", "Accepted"],
@@ -40,6 +57,16 @@ export const JOB_STATUS: Record<JobStatus, [BadgeTone, string]> = {
   "merge-request": ["success", "Merge request open"],
   failed: ["danger", "Failed"],
   cancelled: ["neutral", "Cancelled"],
+};
+
+/** The status as text; a queued job also says where it stands. */
+export const jobStatusLabel = (job: Pick<Job, "status" | "queuePosition">) =>
+  job.status === "queued" && job.queuePosition ? `Queued, position ${job.queuePosition}` : JOB_STATUS[job.status][1];
+
+const ENVIRONMENT_REASON: Record<NonNullable<AuthoringEnvironment["reason"]>, string> = {
+  "test-account-missing": "no test account",
+  "confirmation-required": "test account not confirmed",
+  "secret-missing": "a test-account secret is missing",
 };
 
 type VerifyResult = Awaited<ReturnType<typeof agentApi.verify>>;
@@ -64,9 +91,9 @@ export function WorkbenchPage({ view, jobId }: { view?: string; jobId?: string }
 
 function DraftsInbox({ projectId }: { projectId: string }) {
   const jobs = useResource(() => agentApi.jobs(projectId), projectId);
-  usePolling(Boolean(jobs.data?.some((job) => job.status === "running")), jobs.reload, 2000);
+  usePolling(Boolean(jobs.data?.some((job) => job.status === "running" || job.status === "queued")), jobs.reload, 2000);
   const [filter, setFilter] = useState("review");
-  const items = (jobs.data ?? []).filter((job) => filter === "all" || job.status === "review" || job.status === "running");
+  const items = (jobs.data ?? []).filter((job) => filter === "all" || job.status === "review" || job.status === "running" || job.status === "queued");
   return (
     <>
       <PageHeader
@@ -113,7 +140,7 @@ function DraftsInbox({ projectId }: { projectId: string }) {
             <table aria-label="Agent jobs" className="w-full text-xs">
               <thead>
                 <tr className="text-left text-fg-muted">
-                  {["Job", "Kind", "Status", "Agent", "Cost", "Started"].map((label) => (
+                  {["Job", "Kind", "Status", "Agent", "Cost", "Tokens", "Started"].map((label) => (
                     <th key={label} scope="col" className="border-b border-border px-2.5 py-[7px] font-bold">
                       {label}
                     </th>
@@ -135,13 +162,14 @@ function DraftsInbox({ projectId }: { projectId: string }) {
                     </td>
                     <td className="border-b border-border px-2.5 py-2 text-fg-muted">{SCENARIOS.find((item) => item.id === job.scenario)?.label}</td>
                     <td className="border-b border-border px-2.5 py-2">
-                      <Badge tone={JOB_STATUS[job.status][0]}>{JOB_STATUS[job.status][1]}</Badge>
+                      <Badge tone={JOB_STATUS[job.status][0]}>{jobStatusLabel(job)}</Badge>
                     </td>
                     <td className="border-b border-border px-2.5 py-2 text-fg-muted">
                       {job.agent}
                       {job.model ? " · " + job.model : ""}
                     </td>
-                    <td className="border-b border-border px-2.5 py-2 text-fg-muted tabular-nums">${job.costUsd.toFixed(3)}</td>
+                    <td className="border-b border-border px-2.5 py-2 text-fg-muted tabular-nums">{dollars(job.costUsd)}</td>
+                    <td className="border-b border-border px-2.5 py-2 text-fg-muted tabular-nums">{tokensText(job.tokens)}</td>
                     <td className="border-b border-border px-2.5 py-2 whitespace-nowrap text-fg-muted">{ago(job.createdAt)}</td>
                   </tr>
                 ))}
@@ -164,16 +192,25 @@ function FeedIdea({ projectId }: { projectId: string }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [verifying, setVerifying] = useState<string | null>(null);
+  const [environmentId, setEnvironmentId] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const definition = SCENARIOS.find((item) => item.id === scenario)!;
   const cases = useResource(() => testApi.cases(projectId, { status: "ready" }), projectId + "-ready");
   const suites = useResource(() => runsApi.suites(projectId), projectId + "-suites");
   const failedRuns = useResource(() => runsApi.runs({ projectId, status: "failed", limit: 30 }), projectId + "-failed");
   const runItems = (failedRuns.data?.items ?? []).map((run) => ({ id: run.id, label: `${run.label} · ${run.failed} failed · ${ago(run.createdAt)}` }));
   const suiteItems = (suites.data ?? []).filter((suite) => suite.repositoryId && suite.kind !== "lighthouse").map((suite) => ({ id: suite.id, label: suite.name }));
-  const writeReady = Boolean(settings.data?.codeJobs && providers.data && writeProviderReady(providers.data, settings.data.allowToolIsolation));
+  const author = scenario === "author-cases";
+  const writeReady = Boolean(settings.data?.codeJobs && providers.data && writeProviderReady(providers.data, settings.data.allowToolIsolation, author));
   const codeOff = Boolean(settings.data && !settings.data.codeJobs);
   const { me, hosted, user } = useMe();
+  // Only the key and the start of the form ask the server for environments: nothing is read until the scenario is chosen.
+  const environments = useResource(() => (author ? agentApi.authoringEnvironments(projectId).then((answer) => answer.environments) : Promise.resolve(undefined)), `${projectId}-authoring-environments-${author}`);
+  const environmentList = environments.data ?? [];
+  const noneReady = !environmentList.some((item) => item.ready);
+  const environmentItems = environmentList.map((item) => ({ id: item.id, label: `${item.name} (${item.baseUrl})${item.ready || !item.reason ? "" : " — " + ENVIRONMENT_REASON[item.reason]}` }));
+  const chosenEnvironment = environmentList.find((item) => item.id === environmentId && item.ready)?.id ?? null;
   const canChangeAi = !hosted || Boolean(user?.admin);
   // The ceiling needs view-internal; where it cannot be read, the field stays at 2 and the server decides.
   const readCeiling = Boolean(me) && (!hosted || user?.kind === "internal");
@@ -183,6 +220,11 @@ function FeedIdea({ projectId }: { projectId: string }) {
   const [confirmCode, setConfirmCode] = useState(false);
   const textReady = Boolean(providers.data && textProviderReady(providers.data));
   const [results, setResults] = useState<Record<string, VerifyResult>>({});
+
+  // A refused start sends the focus to the field it concerns, so a screen reader reads its message.
+  useEffect(() => {
+    if (Object.keys(errors).length) formRef.current?.querySelector<HTMLElement>('[data-invalid] button:not([data-help-tip]), [data-invalid] input, [data-invalid] textarea, fieldset[data-invalid]')?.focus();
+  }, [errors]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -200,7 +242,8 @@ function FeedIdea({ projectId }: { projectId: string }) {
         folder: values.folder,
         runId: values.runId,
         suiteId: values.suiteId,
-        caseIds: scenario === "automate-cases" ? chosen : undefined,
+        caseIds: scenario === "automate-cases" || author ? chosen : undefined,
+        environmentId: author ? (chosenEnvironment ?? undefined) : undefined,
         instructions: values.instructions,
         baseBranch: values.baseBranch || undefined,
       });
@@ -210,9 +253,11 @@ function FeedIdea({ projectId }: { projectId: string }) {
       setErrors(
         overCeiling
           ? { budgetUsd: `The most this project allows for one job is ${new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(ceiling)} USD.` }
-          : error instanceof ApiError && error.field
-            ? { [error.field]: errorMessage(error) }
-            : { form: errorMessage(error) },
+          : author && error instanceof ApiError
+            ? { [authorStartField(error)]: authorMessage(error) }
+            : error instanceof ApiError && error.field
+              ? { [error.field]: errorMessage(error) }
+              : { form: errorMessage(error) },
       );
     } finally {
       setBusy(false);
@@ -248,11 +293,11 @@ function FeedIdea({ projectId }: { projectId: string }) {
       )}
       <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_340px]">
         <Panel>
-          <form onSubmit={submit} className="flex flex-col gap-3.5" autoComplete="off">
+          <form ref={formRef} onSubmit={submit} className="flex flex-col gap-3.5" autoComplete="off">
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-1.5 text-xs font-semibold text-fg">What should the agent do?</legend>
               <div className="grid gap-2 md:grid-cols-2">
-                {SCENARIOS.filter((item) => item.id !== "cases-from-documents").map((item) => {
+                {SCENARIOS.filter((item) => item.id !== "cases-from-documents" && (item.id !== "author-cases" || (Boolean(me) && !hosted))).map((item) => {
                   const off = item.capability === "write" && codeOff;
                   return (
                     <label
@@ -297,7 +342,9 @@ function FeedIdea({ projectId }: { projectId: string }) {
             )}
             {definition.capability === "write" && !codeOff && !writeReady && (
               <p role="alert" className="rounded-lg bg-warning-subtle px-3 py-2 text-xs text-warning-fg">
-                No code-changing provider is ready: verify one on the right, and for Claude Code restricted mode also allow tool-level isolation.
+                {author
+                  ? "The Test Bench browser provider is not ready: on the right, verify Claude Code restricted mode with the Test Bench browser (macOS only) and allow tool-level isolation."
+                  : "No code-changing provider is ready: verify one on the right, and for Claude Code restricted mode also allow tool-level isolation."}
               </p>
             )}
             {definition.capability === "text" && providers.data && !textReady && (
@@ -350,26 +397,76 @@ function FeedIdea({ projectId }: { projectId: string }) {
               </>
             )}
             {scenario === "triage-failures" && <Select name="runId" label="Failed run" items={runItems} description={runItems.length ? undefined : "No failed runs."} />}
-            {(scenario === "automate-cases" || scenario === "fix-tests") && (
+            {author && (
+              <div className="flex flex-col gap-2">
+                <Select
+                  name="environmentId"
+                  label="Environment"
+                  help={helpText("workbench.author.environment")}
+                  placeholder="Choose an environment"
+                  items={environmentItems}
+                  disabledKeys={environmentList.filter((item) => !item.ready).map((item) => item.id)}
+                  selectedKey={chosenEnvironment}
+                  onSelectionChange={(key) => setEnvironmentId(key === null ? null : String(key))}
+                  isDisabled={noneReady}
+                  isInvalid={!!errors.environmentId}
+                  errorMessage={errors.environmentId}
+                />
+                {/* One fixed place for what the list is doing, so the form below does not jump. */}
+                <div className="min-h-5 text-xs">
+                  {environments.error ? (
+                    <ErrorBlock onRetry={environments.reload}>{errorMessage(environments.error)}</ErrorBlock>
+                  ) : !environments.data ? (
+                    <Loading label="Loading environments…" />
+                  ) : noneReady ? (
+                    <p role="alert" className="rounded-lg bg-warning-subtle px-3 py-2 text-warning-fg">
+                      No environment is ready: add and confirm a test account on the Environments tab.
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            )}
+            {(scenario === "automate-cases" || author || scenario === "fix-tests") && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <Select name="suiteId" label="Suite" items={suiteItems} defaultSelectedKey={suiteItems[0]?.id} isInvalid={!!errors.suiteId} errorMessage={errors.suiteId} />
                 <TextField name="baseBranch" label="Base branch" description="Empty: the repository's default branch." />
               </div>
             )}
             {scenario === "fix-tests" && <Select name="runId" label="Run with the failures" items={runItems} isInvalid={!!errors.runId} errorMessage={errors.runId} />}
-            {scenario === "automate-cases" && (
-              <fieldset className="flex max-h-56 flex-col gap-2 overflow-auto rounded-lg border border-border-strong p-3">
-                <legend className="px-1 text-xs font-semibold">Cases to automate ({chosen.length} chosen)</legend>
+            {(scenario === "automate-cases" || author) && (
+              <fieldset
+                tabIndex={-1}
+                data-invalid={errors.caseIds ? "" : undefined}
+                aria-describedby={errors.caseIds ? "case-ids-error" : undefined}
+                className="flex max-h-56 flex-col gap-2 overflow-auto rounded-lg border border-border-strong p-3 outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <legend className="px-1 text-xs font-semibold">
+                  {author ? `Cases to write tests for (${chosen.length} chosen, up to ${AUTHOR_CASE_LIMIT})` : `Cases to automate (${chosen.length} chosen)`}
+                  {author && (
+                    <span className="ml-1 align-middle">
+                      <HelpTip subject="Cases to write tests for">{helpText("workbench.author.cases")}</HelpTip>
+                    </span>
+                  )}
+                </legend>
                 {(cases.data ?? []).map((item) => (
-                  <Checkbox key={item.id} isSelected={chosen.includes(item.id)} onChange={(on) => setChosen(on ? [...chosen, item.id] : chosen.filter((id) => id !== item.id))}>
+                  <Checkbox
+                    key={item.id}
+                    isSelected={chosen.includes(item.id)}
+                    isDisabled={author && chosen.length >= AUTHOR_CASE_LIMIT && !chosen.includes(item.id)}
+                    onChange={(on) => setChosen(on ? [...chosen, item.id] : chosen.filter((id) => id !== item.id))}
+                  >
                     <span className="font-mono">{item.key}</span> {item.title}
                   </Checkbox>
                 ))}
                 {!cases.data?.length && <p className="text-xs text-fg-muted">No cases with status ready.</p>}
-                {errors.caseIds && <p className="text-xs text-danger-fg">{errors.caseIds}</p>}
+                {errors.caseIds && (
+                  <p id="case-ids-error" role="alert" className="text-xs text-danger-fg">
+                    {errors.caseIds}
+                  </p>
+                )}
               </fieldset>
             )}
-            {(scenario === "automate-cases" || scenario === "fix-tests") && <TextField name="instructions" label="Notes for the agent" multiline rows={2} />}
+            {(scenario === "automate-cases" || author || scenario === "fix-tests") && <TextField name="instructions" label="Notes for the agent" multiline rows={2} />}
             <div className="grid gap-3 sm:grid-cols-2">
               <TextField name="model" label="Model" description="Empty: the agent CLI's default." />
               <TextField name="budgetUsd" label="Budget (USD)" defaultValue={defaultBudget} key={defaultBudget} isInvalid={!!errors.budgetUsd} errorMessage={errors.budgetUsd} />
@@ -380,7 +477,7 @@ function FeedIdea({ projectId }: { projectId: string }) {
               </p>
             )}
             <div>
-              <Button type="submit" size="lg" isDisabled={busy || (definition.capability === "write" && codeOff)}>
+              <Button type="submit" size="lg" isDisabled={busy || (definition.capability === "write" && codeOff) || (author && noneReady)}>
                 <Sparkles aria-hidden="true" />
                 {busy ? "Starting…" : "Start agent"}
               </Button>

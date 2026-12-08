@@ -1,6 +1,7 @@
 import {
   acceptClean,
   acceptProposal,
+  type AgentJob,
   aiEnabled,
   codeJobsAllowed,
   type Db,
@@ -24,10 +25,15 @@ import {
   toolIsolationAllowed,
 } from "@test-bench/core";
 import { csvTable, extractText } from "@test-bench/cases";
-import { Download, number, query, type Route } from "./api.ts";
+import { type ApiContext, Download, number, query, type Route } from "./api.ts";
+import { eligibleEnvironments, jobViews } from "./authoring.ts";
 import { HttpError, readBuffer, readJson } from "./http.ts";
+import { localOnly } from "./share.ts";
 
 const ID = "([0-9a-f-]{36})";
+
+/** Jobs with their queue position and tokens (TB-054b). */
+const views = (c: ApiContext, jobs: AgentJob[]) => jobViews(c.db, jobs, (id) => c.agent.queuePosition(id));
 
 const settings = (db: Db) => ({ enabled: aiEnabled(db), allowToolIsolation: toolIsolationAllowed(db), codeJobs: codeJobsAllowed(db), documents: documentsAllowed(db) });
 
@@ -67,8 +73,10 @@ export const agentRoutes: Route[] = [
       return settings(c.db);
     },
   ],
-  ["GET", new RegExp(`^/api/v1/projects/${ID}/jobs$`), (c, [id]) => (getProject(c.db, id!), listJobs(c.db, id!))],
-  ["POST", new RegExp(`^/api/v1/projects/${ID}/jobs$`), async (c, [id], r) => c.agent.start(id!, await readJson(r)), 201],
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/jobs$`), (c, [id]) => (getProject(c.db, id!), views(c, listJobs(c.db, id!)))],
+  ["POST", new RegExp(`^/api/v1/projects/${ID}/jobs$`), async (c, [id], r) => views(c, [await c.agent.start(id!, await readJson(r))])[0], 201],
+  // TB-054b: the authoring job's environments, local only (a hosted instance answers code-jobs-off on the start).
+  ["GET", new RegExp(`^/api/v1/projects/${ID}/authoring-environments$`), localOnly((c, [id]) => eligibleEnvironments(c.db, id!))],
   // TB-058b (ADR 0040): cases from a loaded document; the job runs in the background (202) and leaves proposals.
   ["POST", new RegExp(`^/api/v1/projects/${ID}/generations/estimate$`), async (c, [id], r) => c.agent.generations.estimate(id!, await readJson(r))],
   [
@@ -102,7 +110,7 @@ export const agentRoutes: Route[] = [
       return report;
     },
   ],
-  ["GET", new RegExp(`^/api/v1/jobs/${ID}$`), (c, [id]) => ({ ...getJob(c.db, id!), events: listJobEvents(c.db, id!) })],
+  ["GET", new RegExp(`^/api/v1/jobs/${ID}$`), (c, [id]) => ({ ...views(c, [getJob(c.db, id!)])[0], events: listJobEvents(c.db, id!) })],
   ["POST", new RegExp(`^/api/v1/jobs/${ID}/cancel$`), (c, [id]) => c.agent.cancel(id!), 204],
   ["POST", new RegExp(`^/api/v1/jobs/${ID}/accept$`), async (c, [id], r) => c.agent.accept(id!, (await readJson(r)).indexes)],
   ["POST", new RegExp(`^/api/v1/jobs/${ID}/acknowledge$`), (c, [id]) => c.agent.acknowledge(id!)],

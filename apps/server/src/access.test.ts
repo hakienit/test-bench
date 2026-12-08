@@ -83,6 +83,9 @@ const EXPECTED: Record<string, string> = {
   "POST projects/:id/defects": "defects.write",
   "POST projects/:id/defects/create": "defects.write",
   "GET projects/:id/jobs": "ai.use",
+  // TB-054b (criteria 3, 5): the environments the authoring job may use; local mode only, but the rule answers first (403 for an account without ai.use
+  // and for an external account, 404 for a non-member) and the handler answers 404 on a hosted instance.
+  "GET projects/:id/authoring-environments": "ai.use",
   "POST jobs/:id/push": "ai.deliver",
   // TB-032: the shared-folder routes are local-mode only; in hosted mode every signed-in account reaches the handler, which answers 404.
   "GET tester": "user",

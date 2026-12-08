@@ -125,7 +125,7 @@ export function deleteProject(db: Db, id: string) {
   const busy = db
     .prepare(
       `SELECT 1 FROM runs WHERE project_id = ? AND status IN ('queued', 'running')
-       UNION ALL SELECT 1 FROM agent_jobs WHERE project_id = ? AND status = 'running'
+       UNION ALL SELECT 1 FROM agent_jobs WHERE project_id = ? AND status IN ('queued', 'running')
        UNION ALL SELECT 1 FROM repository_git g JOIN repositories r ON r.id = g.repository_id
         WHERE r.project_id = ? AND (g.state IN ('waiting', 'cloning') OR g.dependencies IN ('waiting', 'installing'))`,
     )

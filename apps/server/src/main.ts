@@ -225,6 +225,8 @@ const openTrace =
 // Local, started by the desktop shell: the manual browser view in the dashboard window (TB-053, ADR 0037).
 const browser = publicOrigin === undefined && process.send ? new BrowserRelay((message) => process.connected && (process.send!(message), true)) : undefined;
 const agent = new AgentManager(db, vault, runs, dataDir);
+// Hosted: the authoring job answers code-jobs-off whatever the switch says (TB-054b criterion 30).
+agent.hosted = publicOrigin !== undefined;
 // Scheduled runs (TB-078, ADR 0065), local mode only: a hosted instance has no timer. Started once the server listens.
 const scheduler = publicOrigin === undefined ? new Scheduler(db, runs) : null;
 if (values["insecure-agent-scripts"]) {
@@ -341,7 +343,8 @@ function shutdown() {
   process.stderr.write("[shutdown] begin 0 ms\n");
   // Final: nothing scheduled may be queued once the runs stop, even when the listen callback comes later.
   scheduler?.stop();
-  // Cancel the active run and every agent first so their process trees end before Test Bench does.
+  // Cancel the active run and every agent first so their process trees end before Test Bench does. No deadline here:
+  // agent.stop() waits for every authoring browser to close (each close is bounded) before the database closes (TB-054b).
   // A sign-in check (TB-054a) is closed with its browsers and folder; its line only when one ran.
   void Promise.all([
     runs.stop().then(() => stage("runs")),

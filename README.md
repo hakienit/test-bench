@@ -316,6 +316,18 @@ node packages/cli/bin/test-bench.mjs doctor --verify claude-text   # one short a
 | `codex-sandbox` | code jobs | `codex exec --sandbox workspace-write`, network off | macOS, Linux | none yet |
 | `claude-sandbox` | code jobs | Claude Code OS sandbox (Seatbelt, bubblewrap) | macOS, Linux | none yet |
 | `claude-restricted` | code jobs | Claude Code `--restricted`: file tools only, confined to the worktree, no commands or web; enforced by Claude Code, not the OS. Used only after you allow tool-level isolation on the AI workbench | macOS, Linux | none yet |
+| `claude-restricted-browser` | write tests from manual cases | Claude Code `--restricted` with the file tools and one Test Bench browser tool, no commands, no web fetch; the browser tool is a loopback listener with a per-job token and an action allowlist (no screenshots, scripts, cookies or storage) | macOS | probe on macOS only |
+
+**Write tests from manual cases** (AI workbench, only with **Allow AI code jobs** on, local mode only; a hosted
+instance answers `code-jobs-off`). Pick manual cases, a suite and a non-production environment that has a
+test account. The agent drives that environment's allowlisted pages through the browser tool, one pass
+per case, and writes Playwright tests into the suite's folder. It may not touch application code,
+manifests, lockfiles, configuration or symbolic links; a change outside test files ends the job as
+`forbidden-change`. Jobs queue per project and survive no restart (a job cut off by a restart ends failed, or
+returns to review for a cut-off rework). You review the diff hunk by hunk, may ask for changes, and the
+verification run executes the new tests on the environment you picked; Apply and Deliver follow as for any
+code job. Linux and Windows are not
+proven for this provider and stay refused ([docs/architecture.md](docs/architecture.md), sections 5 to 7).
 
 Code jobs do not run on Windows in 0.1.0: Test Bench cannot hold an agent's processes inside a job object there
 (a contained process can reach the job handle through its parent), so every code provider is refused with

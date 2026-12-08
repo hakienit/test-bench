@@ -89,14 +89,15 @@ Ticket: TB-054b
 - **Local mode.** Nothing changes for today's jobs. On macOS a verified browser candidate adds the authoring job. On
   Linux and Windows the candidate is not listed, and the job answers `no-write-provider`.
 - **Built in two steps.** The first step (054b-1) ships the candidate, the tool, the agent browser, the start check and
-  probe revision 3: a person can verify the candidate in the app, and no job can use it yet. Decisions 1, 2 and 4 come
-  with the second step (054b-2).
+  probe revision 3: a person can verify the candidate in the app. The second step (054b-2) builds decisions 1, 2 and 4:
+  the `author-cases` job, its queue, its passes, the environment guard and the job's screens (amendment below).
 - **Evidence for the first step** (macOS, one model, the real HOME). Probe revision 3, positive control included,
   passed twice on each of CLI 2.1.336 and 2.1.337. The browser-leak run through the real CLI, one run on each version
   with Chrome 158, gave 0 connections and 0 packets off the list on every channel, WebTransport and DNS prefetch
   included, against a control that reached each channel except preconnect (blind there). Linux, Windows, Edge and other
   Chrome versions are not run.
-- **Hosted mode.** The job answers `code-jobs-off`; no browser starts.
+- **Hosted mode.** The job answers `code-jobs-off`; no browser starts. `GET projects/:id/authoring-environments`
+  answers 404 after its `ai.use` rule.
 - **Easier.** Case order, per-pass cost and the budget across passes are observed facts. Crash cleanup needs no new
   sweep.
 - **Harder.** Each case pays the CLI start and repository reading again. A cancelled pass loses its own cost, because
@@ -122,3 +123,18 @@ Ticket: TB-054b
 - **Raise `PROBE_REVISION` for every provider.** Every macOS and Linux user would have to re-verify, and pay for it,
   with no new step for their providers.
 - **Keep `screenshot`, unredacted.** Page pixels could carry a secret to the provider.
+
+## Amendment (2026-12-08, TB-054b-2): as built
+The code is accepted as built. These points change or add to the Decision above
+([architecture](../architecture.md), section 5 "AI jobs"):
+- **Decision 1, the environment re-check.** A queued job's turn checks the switches, the provider, the budget and
+  `repository-busy` before anything is made. The environment and its test account are checked again in
+  `authorPasses`, at the start of the run: after the worktree exists and `agent-started` is written, before the
+  browser opens and before any agent starts. A failure ends the job `failed` with `environment-changed` (E or its
+  account gone or unconfirmed), `production-blocked-for-ai` or `secret-missing`. Reject removes the worktree it leaves.
+  A start is also created `queued` when its project already has a queued authoring job, so a project's jobs keep their
+  order.
+- **Decision 3, block lines in the job log.** The job log stores every blocked origin as `host:port`, whatever the
+  layer. Route and fetch lines are de-duplicated too, one per layer, origin and hop kind, with a closing line that
+  carries the `count` when the browser ends, as for proxy lines. The block line the browser emits is unchanged.
+- **Job log cap and CLI denials.** These narrow ADR 0075 decision 3; see its amendment.

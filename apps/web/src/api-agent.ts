@@ -1,9 +1,9 @@
-import { ApiError, type Input, MESSAGES, request } from "./api";
+import { ApiError, errorMessage, type Input, MESSAGES, request } from "./api";
 import type { Check } from "./api-review";
 import type { Step, TestCase } from "./api-testing";
 
-export type Scenario = "cases-from-requirements" | "cases-from-documents" | "automate-cases" | "triage-failures" | "fix-tests" | "coverage-gaps";
-export type JobStatus = "running" | "review" | "accepted" | "rejected" | "committed" | "pushed" | "merge-request" | "failed" | "cancelled";
+export type Scenario = "cases-from-requirements" | "cases-from-documents" | "automate-cases" | "author-cases" | "triage-failures" | "fix-tests" | "coverage-gaps";
+export type JobStatus = "queued" | "running" | "review" | "accepted" | "rejected" | "committed" | "pushed" | "merge-request" | "failed" | "cancelled";
 
 export const CODE_JOBS_OFF = "Code jobs are off. An admin can turn them on in AI settings.";
 
@@ -15,7 +15,17 @@ export const SCENARIOS: Array<{ id: Scenario; label: string; capability: "text" 
   { id: "triage-failures", label: "Triage a failed run", capability: "text", description: "Classify each failure as defect, flaky, environment or intended change." },
   { id: "automate-cases", label: "Automate approved cases", capability: "write", description: "The agent writes tests in its own worktree; you review, verify and deliver." },
   { id: "fix-tests", label: "Fix failing or flaky tests", capability: "write", description: "The agent repairs tests in its own worktree; you review, verify and deliver." },
+  // Local instances only (TB-054b): the workbench leaves it out when hosted.
+  {
+    id: "author-cases",
+    label: "Write Playwright tests against an environment",
+    capability: "write",
+    description: "The agent explores a test environment in a browser it cannot leave, then writes a Playwright test for each case; you review, verify and deliver.",
+  },
 ];
+
+/** Most cases one `author-cases` job takes. */
+export const AUTHOR_CASE_LIMIT = 10;
 
 export interface Provider {
   id: string;
@@ -27,11 +37,27 @@ export interface Provider {
   version: string | null;
   verified: boolean;
   detail: string;
+  /** The agent has a command tool. */
+  commands?: boolean;
+  /** The agent drives Test Bench's browser tool: only `author-cases` jobs run on it, ordinary write jobs never do. */
+  browserTool?: boolean;
 }
 
-/** Same rule as the server's `chooseProvider`: a code job can start only with an available, verified write provider. */
-export function writeProviderReady(providers: Provider[], allowToolIsolation: boolean): boolean {
-  return providers.some((p) => p.capability === "write" && p.available && p.verified && (p.isolation === "os" || allowToolIsolation));
+/** Dollars of a job, as the job page and list show them. */
+export const dollars = (value: number) => "$" + value.toFixed(3);
+
+/** Tokens in and out of a job as text; `null`: the provider did not report them. */
+export function tokensText(tokens: Job["tokens"]): string {
+  if (!tokens) return "not reported";
+  const number = new Intl.NumberFormat();
+  return `${number.format(tokens.in)} in, ${number.format(tokens.out)} out`;
+}
+
+/** Same rule as the server's `chooseProvider`: a code job can start only with an available, verified write provider; a browser job only on the browser one, any other write job never on it. */
+export function writeProviderReady(providers: Provider[], allowToolIsolation: boolean, browser = false): boolean {
+  return providers.some(
+    (p) => p.capability === "write" && p.available && p.verified && (p.isolation === "os" || allowToolIsolation) && (browser ? p.browserTool === true && p.commands !== true : p.browserTool !== true),
+  );
 }
 
 /** Same rule as the server's `chooseProvider` for text jobs: an available, verified text provider. */
@@ -86,6 +112,10 @@ export interface Job {
   commitSha: string | null;
   mergeRequestUrl: string | null;
   costUsd: number;
+  /** TB-054b: 1 is next; null unless the status is `queued`. Absent from older servers. */
+  queuePosition?: number | null;
+  /** Sum of the passes; null or absent: the provider did not report it. */
+  tokens?: { in: number; out: number } | null;
   createdAt: string;
   events?: Array<{ seq: number; at: string; code: string; detail: Record<string, unknown> }>;
 }
@@ -218,6 +248,15 @@ export interface AgentSettings {
   codeJobs: boolean;
 }
 
+/** One environment of the project that is not marked production, as the start form lists it. */
+export interface AuthoringEnvironment {
+  id: string;
+  name: string;
+  baseUrl: string;
+  ready: boolean;
+  reason: null | "test-account-missing" | "confirmation-required" | "secret-missing";
+}
+
 export interface Remote {
   provider: "gitlab" | "github";
   baseUrl: string;
@@ -235,6 +274,8 @@ export const agentApi = {
   settings: () => request<AgentSettings>("GET", "/agent/settings"),
   setSettings: (input: Partial<AgentSettings>) => request<AgentSettings>("PUT", "/agent/settings", input),
   jobs: (projectId: string) => request<Job[]>("GET", `/projects/${projectId}/jobs`),
+  /** Local only; read when the scenario is chosen, never on page load. */
+  authoringEnvironments: (projectId: string) => request<{ environments: AuthoringEnvironment[] }>("GET", `/projects/${projectId}/authoring-environments`),
   start: (projectId: string, input: Input) => request<Job>("POST", `/projects/${projectId}/jobs`, input),
   estimate: (projectId: string, input: GenerationSelection) => request<GenerationEstimate>("POST", `/projects/${projectId}/generations/estimate`, input),
   generate: (projectId: string, input: GenerationSelection & { noticeConfirmed: true; budgetUsd: number }) => request<Job>("POST", `/projects/${projectId}/generations`, input),
@@ -329,4 +370,73 @@ Object.assign(MESSAGES, {
   "verify-running": "The verification run is still using the worktree. Wait until it finishes.",
   "containment-unavailable":
     "Test Bench cannot yet hold an agent's processes inside a job object on Windows, so code jobs are refused on this computer. Text jobs still work.",
+  // Writing tests against an environment (TB-054b). Codes the Environments tab words differently are in AUTHOR_MESSAGES.
+  "server-stopping": "Test Bench is shutting down, so the job was not started. Start it again when Test Bench is back.",
+  "budget-unenforceable": "Test Bench can hold a spending limit only for Claude Code. Leave the agent as Claude Code.",
+  "too-many-cases": `Choose at most ${AUTHOR_CASE_LIMIT} cases for one job.`,
+  "environment-required": "Choose the environment the agent should work against.",
+  "environment-unreachable": "The environment's sign-in page could not be opened. Check that the environment is running and that its base URL and sign-in path are right, then start again.",
+  "sign-in-failed": "Test Bench could not sign in as the test account, so the agent never started. Check the account's secrets and the environment's sign-in settings, then start again.",
+  "browser-crashed": "The browser stopped during the job. Close other copies of Chrome or Edge if you can, then start the job again.",
+  "environment-changed": "The environment or its test account changed while the job ran, so the job stopped. Check the test account on the Environments tab, then start again.",
+  "start-check-tools": "The agent started with a tool it should not have, so the job stopped before it did anything. Verify the provider again in the AI providers panel.",
+  "start-check-mcp": "The agent loaded a tool server other than Test Bench's browser, so the job stopped before it did anything. Remove other tool servers from your Claude Code setup, then start again.",
+  "start-check-plugins": "The agent loaded a plugin, so the job stopped before it did anything. Remove plugins from your Claude Code setup, then start again.",
+  "start-check-hook": "A hook from your Claude Code setup ran, so the job stopped. Remove user-level hooks from your Claude Code setup, then start again.",
+  cancelled: "The job was cancelled.",
+  "forbidden-change": "The agent changed a file that is not a test or a test helper, so nothing was kept. Start again with notes that name the test folder, or write the test yourself.",
 });
+
+/**
+ * The same codes where `author-cases` says something else than the rest of the app: the Environments tab words
+ * `confirmation-required`, `test-account-missing`, `secret-missing` and `browser-missing` for its own forms.
+ */
+const AUTHOR_MESSAGES: Record<string, string> = {
+  "no-write-provider": "No provider can drive the Test Bench browser here. In the AI providers panel, verify Claude Code restricted mode with the Test Bench browser; it runs on macOS only.",
+  "test-account-missing": "This environment has no test account. Add one on the Environments tab, then choose it again.",
+  "confirmation-required": "This environment's test account is not confirmed. Confirm it on the Environments tab, then choose it again.",
+  "secret-missing": "A secret of this environment's test account is missing. Add it on the Secrets tab, then choose it again.",
+  "queue-full": "Ten jobs are already waiting. Wait for one to start, then try again.",
+  "browser-missing": "Install Google Chrome or Microsoft Edge on this computer, then start the job again.",
+};
+
+/** Where a refused `author-cases` start shows: the field it concerns (`form` when none). */
+export function authorStartField(error: ApiError): string {
+  switch (error.message) {
+    case "environment-required":
+    case "production-blocked-for-ai":
+    case "test-account-missing":
+    case "confirmation-required":
+    case "secret-missing":
+      return "environmentId";
+    case "suite-needs-repository":
+      return "suiteId";
+    case "too-many-cases":
+    case "case-not-ready":
+    case "case-busy":
+      return "caseIds";
+    case "invalid":
+      return ["environmentId", "suiteId", "caseIds", "budgetUsd"].includes(error.field ?? "") ? error.field! : "form";
+    default:
+      return "form";
+  }
+}
+
+/** One sentence for a code of an `author-cases` job, at start or at its end; `field` is the case key of `case-not-ready` and `case-busy`. */
+export function authorMessage(error: ApiError): string {
+  const code = error.message;
+  const name = error.field ? "Case " + error.field : "A case";
+  if (code === "case-not-ready") return `${name} is not ready. Give it status ready and an expected result on every step, then start again.`;
+  if (code === "case-busy") return `${name} is already in a job that is running or waiting. Wait for that job to end, or cancel it.`;
+  if (code === "invalid") {
+    if (error.field === "caseIds") return `Choose from 1 to ${AUTHOR_CASE_LIMIT} cases of this project, each once.`;
+    if (error.field === "environmentId") return "Choose an environment from the list.";
+  }
+  return AUTHOR_MESSAGES[code] ?? errorMessage(error);
+}
+
+/** The sentence for a job's end code; only `author-cases` jobs read their own wording. */
+export function jobEndMessage(scenario: Scenario, code: string): string {
+  const error = new ApiError(0, code);
+  return scenario === "author-cases" ? authorMessage(error) : errorMessage(error);
+}

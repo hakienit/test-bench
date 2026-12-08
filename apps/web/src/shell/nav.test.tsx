@@ -31,3 +31,16 @@ describe("#/ai/generate", () => {
     location.hash = "";
   });
 });
+
+describe("the current job in the sidebar", () => {
+  const label = (status: string) => {
+    const summary = { views: {}, currentJob: { id: "j1", title: "Job", status } } as unknown as Parameters<typeof navGroups>[0];
+    return navGroups(summary).flatMap((g) => g.items).find((item) => item.label.startsWith("Job ·"))?.label;
+  };
+
+  it("names a queued, a running and a reviewed job by what it is", () => {
+    expect(label("queued")).toBe("Job · queued");
+    expect(label("running")).toBe("Job · running");
+    expect(label("review")).toBe("Job · review gate");
+  });
+});

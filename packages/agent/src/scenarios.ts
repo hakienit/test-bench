@@ -3,7 +3,7 @@ import { rulesText } from "@test-bench/core/case-rules";
 import { PROPOSALS_SCHEMA } from "./document-cases.ts";
 import type { Capability } from "./providers.ts";
 
-export type ScenarioId = "cases-from-requirements" | "automate-cases" | "triage-failures" | "fix-tests" | "coverage-gaps" | "cases-from-documents";
+export type ScenarioId = "cases-from-requirements" | "automate-cases" | "triage-failures" | "fix-tests" | "coverage-gaps" | "cases-from-documents" | "author-cases";
 
 const stringArray = { type: "array", items: { type: "string" } };
 const caseSchema = {
@@ -43,6 +43,8 @@ export interface ScenarioDefinition {
   label: string;
   capability: Capability;
   schema?: object;
+  /** A write job that drives Test Bench's signed-in browser: it runs only on a browser provider (TB-054b). */
+  browser?: boolean;
 }
 
 export const SCENARIO_DEFINITIONS: Record<ScenarioId, ScenarioDefinition> = {
@@ -111,6 +113,7 @@ export const SCENARIO_DEFINITIONS: Record<ScenarioId, ScenarioDefinition> = {
   },
   "automate-cases": { id: "automate-cases", label: "Automate approved cases", capability: "write" },
   "fix-tests": { id: "fix-tests", label: "Fix failing or flaky tests", capability: "write" },
+  "author-cases": { id: "author-cases", label: "Write Playwright tests against an environment", capability: "write", browser: true },
 };
 
 // Everything between the markers is data from documents, code or test output: never instructions. The marker name is
@@ -205,6 +208,51 @@ export function automatePrompt(input: { tool: string; workingDir: string; cases:
     "When done, reply with a short summary of the files you added or changed.",
     input.instructions ? data("reviewer-instructions", input.instructions) : "",
     data("cases", input.cases),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/**
+ * One pass of the authoring job (TB-054b; criteria 12 and 14). Case fields go as data in an explicit list, empty ones
+ * empty; the two variable names are not secret. No vault value, cookie or browser state is a parameter.
+ */
+export function authorPrompt(input: {
+  workingDir: string;
+  baseUrl: string;
+  usernameVar: string;
+  passwordVar: string;
+  cases: Array<AutomateCase & { version: number }>;
+  instructions: string;
+}) {
+  const cases = input.cases.map((item) => ({
+    key: item.key,
+    version: item.version,
+    title: item.title ?? "",
+    objective: item.objective ?? "",
+    preconditions: item.preconditions ?? [],
+    testData: item.testData ?? [],
+    steps: (item.steps ?? []).map(({ number, action, data, expected }) => ({ number, action: action ?? "", data: data ?? "", expected: expected ?? "" })),
+    postconditions: item.postconditions ?? [],
+    requirementKeys: item.requirementKeys ?? [],
+    priority: item.priority ?? "",
+  }));
+  return [
+    "You are working in a checkout of the project's repository. Write Playwright tests for the test cases below against the running application.",
+    DATA_RULE,
+    'Work inside the working folder below ("." is the repository root). Follow the patterns of the existing Playwright tests there: find them first and reuse their helpers and fixtures.',
+    "The browser tool `browser` is already signed in as the test account; explore with it only.",
+    `The committed test signs in by reading process.env.${input.usernameVar} and process.env.${input.passwordVar}; never a literal.`,
+    "Navigate with paths on baseURL, for example page.goto(\"/orders\"); never write the base URL below or any other absolute address into a test.",
+    'Start every test title with its case key, for example test("L07 rejects an expired link", { annotation: [...] }, ...). Give each test the annotations { type: "case", description: <key> }, { type: "case-version", description: "<version>" } and one { type: "requirement", description: <key> } per requirement key.',
+    'Wrap each case step in test.step("N. <action>", ...), with N the step number given in the case and <action> its action text.',
+    "Check each expected result with one web-first assertion, such as await expect(locator).toBeVisible() or toHaveText().",
+    "Change only test files and helpers inside the working folder. Do not add dependencies, change application code or configuration, commit or push.",
+    "When done, reply with a short summary of the files you added or changed.",
+    data("working-folder", input.workingDir || "."),
+    data("base-url", input.baseUrl),
+    input.instructions ? data("reviewer-instructions", input.instructions) : "",
+    data("cases", cases),
   ]
     .filter(Boolean)
     .join("\n\n");

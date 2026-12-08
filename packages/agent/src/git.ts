@@ -398,9 +398,10 @@ export async function worktreeDiff(repository: string, path: string, base: strin
     await stageAll(run, base, extra);
     await assertBaseFilters(run, base, join(scratch, "base"), extra);
     // No textconv: the converters are configured, but the agent's .gitattributes picks the files they read.
-    const numstat = await run(["diff", "--cached", "--numstat", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE], extra);
+    // No renames: a move shows as a delete and an add, so a rule on each path (forbiddenChange) sees both sides.
+    const numstat = await run(["diff", "--cached", "--numstat", "--no-renames", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE], extra);
     // --text: its "binary" or "-diff" would show code as "Binary files differ" (numstat ignores it: such files count 0 lines).
-    const patch = await run(["diff", "--cached", "--no-color", "--text", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE], extra);
+    const patch = await run(["diff", "--cached", "--no-color", "--text", "--no-renames", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE], extra);
     return toDiff(numstat, patch, stage ? (await run(["write-tree"])).trim() : undefined);
   } finally {
     await rm(scratch, { recursive: true, force: true });
@@ -430,8 +431,8 @@ function toDiff(numstat: string, patch: string, tree?: string): Diff {
 export async function treeDiff(repository: string, base: string, tree: string): Promise<Diff> {
   if (!TREE.test(tree)) throw new GitError("invalid-tree");
   const range = ["--end-of-options", base, tree, "--", ".", ...EXCLUDE];
-  const numstat = await git(["diff", "--numstat", "--no-textconv", ...range], repository);
-  const patch = await git(["diff", "--no-color", "--text", "--no-ext-diff", "--no-textconv", ...range], repository);
+  const numstat = await git(["diff", "--numstat", "--no-renames", "--no-textconv", ...range], repository);
+  const patch = await git(["diff", "--no-color", "--text", "--no-renames", "--no-ext-diff", "--no-textconv", ...range], repository);
   return toDiff(numstat, patch, tree);
 }
 
@@ -491,7 +492,7 @@ export async function revertHunks(
   const run = await worktreeGit(repository, path);
   await stageAll(run, base);
   // The same hunks the page showed (--text, as in worktreeDiff); the result below checks the filters.
-  const patch = await run(["diff", "--cached", "--no-color", "--text", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE]);
+  const patch = await run(["diff", "--cached", "--no-color", "--text", "--no-renames", "--no-ext-diff", "--no-textconv", "--end-of-options", base, "--", ".", ...EXCLUDE]);
   const parts: string[] = [];
   for (const file of patch.split(/^(?=diff --git )/m).filter((part) => part.startsWith("diff --git "))) {
     // "diff --git a/X b/X" names X twice unless renamed, so split at the midpoint: X may itself contain " b/".

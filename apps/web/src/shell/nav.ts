@@ -94,7 +94,7 @@ export function navGroups(summary: Summary | undefined, run?: OpenRun): NavGroup
         ...(job
           ? [
               {
-                label: "Job · " + (job.status === "review" ? "review gate" : "running"),
+                label: "Job · " + (job.status === "review" ? "review gate" : job.status === "queued" ? "queued" : "running"),
                 to: href("ai/jobs/" + job.id),
                 icon: Bot,
                 sub: true,

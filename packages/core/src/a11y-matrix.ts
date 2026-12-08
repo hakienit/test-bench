@@ -124,7 +124,7 @@ function criterionOf(target: A11yTarget, criterion: unknown) {
 /** The target a save or upload names must be the pinned one: 400 invalid {target} when it is not a string, else 409 target-changed. */
 function sameTarget(pinned: A11yTarget, given: unknown) {
   if (typeof given !== "string") throw new InputError("target", "invalid");
-  if (given !== pinned.id) throw new ConflictError("target-changed", "target");
+  if (given !== pinned.id) throw new ConflictError("target-changed");
 }
 
 const evidence = (row: Record<string, unknown>): StoredA11yEvidence => ({

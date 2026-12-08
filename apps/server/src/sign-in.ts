@@ -205,7 +205,7 @@ export async function killPid(pid: number, run: Runner = output, platform = proc
 }
 
 /** `host:port` of an http(s) URL with its default port, the host as it is dialled (no IPv6 brackets); null for anything else. */
-function endpoint(url: string) {
+export function endpoint(url: string) {
   if (!URL.canParse(url)) return null;
   const { protocol, hostname, port } = new URL(url);
   const number = port || { "http:": "80", "https:": "443" }[protocol];
@@ -337,28 +337,38 @@ async function launch(
   const allowed = new Set(o.allowedOrigins);
   await mkdir(join(run, profile, "Default"), { recursive: true, mode: 0o700 });
   await writeFile(join(run, profile, "Default", "Preferences"), PREFERENCES, { mode: 0o600 });
-  const context = await chromium
-    .launchPersistentContext(join(run, profile), {
-      executablePath: o.executablePath,
-      // `<-loopback>` sends loopback through the proxy too; set here so no variable of Playwright's can turn it off.
-      proxy: { server: o.proxy, bypass: "<-loopback>" },
-      // WebRTC may not send UDP around the proxy. The `--force-` form has no effect on Chrome 158 (measured).
-      args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp"],
-      headless: true,
-      chromiumSandbox: true,
-      artifactsDir: join(run, "artifacts"),
-      env: safeEnvironment(process.env),
-      // The server's own shutdown closes the browser; Playwright's handlers would kill and exit first.
-      handleSIGINT: false,
-      handleSIGTERM: false,
-      handleSIGHUP: false,
-      serviceWorkers: "block",
-      acceptDownloads: false,
-      timeout: SIGN_IN_LIMITS.navigationMs,
-    })
+  const launching = chromium.launchPersistentContext(join(run, profile), {
+    executablePath: o.executablePath,
+    // `<-loopback>` sends loopback through the proxy too; set here so no variable of Playwright's can turn it off.
+    proxy: { server: o.proxy, bypass: "<-loopback>" },
+    // WebRTC may not send UDP around the proxy. The `--force-` form has no effect on Chrome 158 (measured).
+    args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp"],
+    headless: true,
+    chromiumSandbox: true,
+    artifactsDir: join(run, "artifacts"),
+    env: safeEnvironment(process.env),
+    // The server's own shutdown closes the browser; Playwright's handlers would kill and exit first.
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
+    serviceWorkers: "block",
+    acceptDownloads: false,
+    timeout: SIGN_IN_LIMITS.navigationMs,
+  });
+  // A stop does not wait out the launch limit (a browser that never answers the pipe holds it 30 s): the launch fails at
+  // once, the caller kills the browser by its token, and a context that still arrives late is closed.
+  let onAbort = () => {};
+  const stopped = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new SignInFailure("browser-failed"));
+    if (o.signal.aborted) onAbort();
+    else o.signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const context = await Promise.race([launching, stopped])
     .catch(() => {
+      void launching.then((late) => late.close().catch(() => undefined), () => undefined);
       throw new SignInFailure("browser-failed");
-    });
+    })
+    .finally(() => o.signal.removeEventListener("abort", onAbort));
   o.started(context);
   // A launch that ends after a stop or the timer: closed by the caller.
   if (o.signal.aborted) throw new SignInFailure("browser-failed");
@@ -468,6 +478,7 @@ function session(run: string, signal: AbortSignal, executablePath: string, allow
     },
     open: async (profile: string) => {
       if (!proxy) throw new SignInFailure("browser-failed");
+      let started = false;
       return launch(run, profile, {
         executablePath,
         allowedOrigins,
@@ -475,11 +486,17 @@ function session(run: string, signal: AbortSignal, executablePath: string, allow
         signal,
         onBlock,
         started: (context) => {
+          started = true;
           contexts.add(context);
           context.on("close", () => {
             if (!ending.has(context)) lost = true;
           });
         },
+      }).catch((error: unknown) => {
+        // A launch that failed or timed out before handing over its context can leave the browser running (measured with
+        // a browser that never answers the pipe): counted as unclosed, so the run's token kill ends it.
+        if (!started) unclosed = true;
+        throw error;
       });
     },
     detach: () => signal.removeEventListener("abort", onAbort),

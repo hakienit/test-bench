@@ -162,3 +162,13 @@ Ticket: TB-054w (for TB-054b)
 - **The CLI's own OS sandbox.** None exists on native Windows. On macOS it covers shell commands only, so it adds nothing
   for a commandless agent.
 - **CDP or a playwright-cli session handed to the agent.** The agent could then turn interception off. Refused by the PM.
+
+## Amendment (2026-12-08, TB-054b-2): the job log is capped
+The code is accepted as built. Decision 3 writes "every CLI denial, tool refusal and blocked request" to the job log;
+the authoring job narrows that
+([ADR 0076](0076-a-browser-authoring-job-runs-one-agent-pass-per-case-in-a-per-project-queue-with-the-sign-in-browser-handed-to-one-test-bench-tool.md),
+[architecture](../architecture.md), section 5 "AI jobs"):
+- **Shared cap.** Tool refusals, blocked requests (their closing `count` lines included) and CLI denials share a cap of
+  200 lines per job. Then one `log-capped` line is written and no more of them. Lifecycle events are not capped.
+- **Denials after a finished pass only.** CLI denials (`read-denied`) are written after a pass that finishes. A pass
+  ended by a start-check code, a budget stop, a timeout or a cancel writes none of the denials it collected.

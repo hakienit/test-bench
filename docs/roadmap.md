@@ -93,9 +93,12 @@ Planned build order; it may change as tickets are specified. Each line is the sc
 6. Code generation
    - TB-054: a manual case becomes a reviewed browser test. 054a (done): an environment's test account, a sign-in check
      in Test Bench's own browser and a project AI budget ceiling (ADR 0074); TB-054w proved read confinement on macOS
-     only (ADR 0075). 054b-1: the macOS-only browser write provider, Test Bench's browser tool, the agent browser, the start
-     check and probe revision 3, verified in the app; no job uses it yet (ADR 0076). 054b-2: the authoring job, its
-     per-project queue and its screens. Linux and Windows wait for their own runs.
+     only (ADR 0075). 054b-1 (done): the macOS-only browser write provider, Test Bench's browser tool, the agent browser,
+     the start check and probe revision 3, verified in the app (ADR 0076). 054b-2 (done): the authoring job on macOS, local
+     mode only: one agent pass per case on a browser signed in as the chosen environment's test account, a per-project
+     queue, the forbidden-change rule, verify on that environment, the start dialog and the job page. 054c: the
+     self-check repeats and the checks for secrets and hard-coded addresses in written tests. Linux and Windows wait for
+     their own runs.
    - TB-053b: a recorded manual session becomes a browser test.
 7. AI governance
    - TB-087: provider data terms on the hosted switch, model and prompt version on every AI output, one audit row per AI call.

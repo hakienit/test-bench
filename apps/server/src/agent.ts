@@ -50,6 +50,7 @@ import {
   createWorktree,
   detectProviders,
   fixPrompt,
+  forbiddenChange,
   gapsPrompt,
   GitError,
   openMergeRequest,
@@ -72,12 +73,15 @@ import {
 } from "@test-bench/agent";
 import { redactor } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
+import { AuthorFailure, authorPasses, authorStart, linkChange, REWORK_NOTE, treeLinkChange, vaultValues, verifyTarget } from "./authoring.ts";
 import { probeBrowserTool } from "./browser-tool.ts";
 import { Generations } from "./generation.ts";
 import { HttpError } from "./http.ts";
 import type { RunManager } from "./runs.ts";
 
 const MAX_ACTIVE = 2;
+/** Authoring jobs waiting for their project and a slot, instance-wide (ADR 0076 decision 1). */
+const MAX_QUEUED = 10;
 /** `<id8>-verify-<random>` under `<data>/worktrees`: a job's verification checkout (agent worktrees are `<id8>`). */
 const VERIFY_FOLDER = /^[0-9a-f]{8}-verify-[0-9a-f]{8}$/;
 
@@ -136,6 +140,14 @@ export class AgentManager {
   private verifying = false;
   /** Running provider probes; stop() aborts them and waits for them to leave (the probe ends its CLI, tool and browser). */
   private readonly probes = new Set<AbortController>();
+  /** Queued authoring jobs, oldest first; a queued job holds no browser, worktree or listener. */
+  private readonly queued: string[] = [];
+  /** One promise per authoring job whose browser is open or opening; it settles once that browser is gone (criterion 66). */
+  private readonly cleanups = new Set<Promise<void>>();
+  /** Set by stop(): no queued job starts after it. */
+  private stopping = false;
+  /** A hosted instance (main.ts, from --public-origin): the authoring job answers code-jobs-off there (criterion 30). */
+  hosted = false;
   /** Tests replace provider detection. */
   providerSource: () => Promise<Provider[]>;
   /** Document generations (TB-058b): their own start path, run as jobs of this manager. */
@@ -173,7 +185,8 @@ export class AgentManager {
     // updated_at moves too: it is part of the job's notification key and the time the job shows.
     const now = new Date().toISOString();
     const kept = db.prepare("UPDATE agent_jobs SET status = 'review', error_code = 'server-restarted', updated_at = ? WHERE status = 'running' AND worktree IS NOT NULL AND output IS NOT NULL RETURNING id").all(now);
-    const lost = db.prepare("UPDATE agent_jobs SET status = 'failed', error_code = 'server-restarted', updated_at = ? WHERE status = 'running' RETURNING id").all(now);
+    // A queued job never started: it ends failed too (criterion 64).
+    const lost = db.prepare("UPDATE agent_jobs SET status = 'failed', error_code = 'server-restarted', updated_at = ? WHERE status IN ('running', 'queued') RETURNING id").all(now);
     for (const { id } of [...kept, ...lost] as Array<{ id: string }>) notifyJob(db, id);
   }
 
@@ -271,6 +284,7 @@ export class AgentManager {
   }
 
   async start(projectId: string, input: Record<string, unknown>): Promise<AgentJob> {
+    if (SCENARIO_DEFINITIONS[input.scenario as ScenarioId]?.browser) return this.startAuthoring(projectId, input);
     if (!aiEnabled(this.db)) throw new InputError("ai", "ai-disabled");
     if (this.active.size >= MAX_ACTIVE) throw new InputError("ai", "agent-busy");
     const scenario = input.scenario as ScenarioId;
@@ -282,10 +296,7 @@ export class AgentManager {
     const provider = chooseProvider(await this.providers(), definition.capability, agent, toolIsolationAllowed(this.db));
     if (!provider) throw new InputError("provider", definition.capability === "write" ? "no-write-provider" : "no-text-provider");
     const model = typeof input.model === "string" ? text(input.model, "model", 80, false) : "";
-    // The project's ceiling caps every workbench job (TB-054a); 50 when none is set. Document generations keep their own limit.
-    const ceiling = aiBudgetCeiling(this.db, projectId);
-    const budgetUsd = input.budgetUsd === undefined ? Math.min(2, ceiling) : Number(input.budgetUsd);
-    if (!(budgetUsd > 0 && budgetUsd <= ceiling)) throw new InputError("budgetUsd", "invalid");
+    const budgetUsd = this.budget(projectId, input.budgetUsd);
 
     let suiteId: string | null = null;
     let repositoryId: string | null = null;
@@ -318,10 +329,162 @@ export class AgentManager {
       suiteId,
       baseBranch,
     });
+    this.run(job, provider);
+    return job;
+  }
+
+  /** The project's ceiling caps every workbench job (TB-054a); 50 when none is set. Document generations keep their own limit. */
+  private budget(projectId: string, value: unknown): number {
+    const ceiling = aiBudgetCeiling(this.db, projectId);
+    const budgetUsd = value === undefined ? Math.min(2, ceiling) : Number(value);
+    if (!(budgetUsd > 0 && budgetUsd <= ceiling)) throw new InputError("budgetUsd", "invalid");
+    return budgetUsd;
+  }
+
+  private run(job: AgentJob, provider: Provider) {
     const controller = new AbortController();
     this.active.set(job.id, controller);
-    void this.execute(job, provider, controller.signal).finally(() => this.active.delete(job.id));
+    void this.execute(job, provider, controller.signal).finally(() => this.leave(job.id));
+  }
+
+  /** A job left the active set: a queued authoring job may take its slot. */
+  private leave(id: string) {
+    this.active.delete(id);
+    this.pump();
+  }
+
+  /**
+   * Whether the project has an authoring job in one of `statuses` (a rework runs as `running` too) or active here: a
+   * rework holds its slot while still in review, before its row turns running.
+   */
+  private authoring(projectId: string, statuses: string[]): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM agent_jobs WHERE project_id = ? AND scenario = 'author-cases'
+              AND (status IN (SELECT value FROM json_each(?)) OR id IN (SELECT value FROM json_each(?))) LIMIT 1`,
+        )
+        .get(projectId, JSON.stringify(statuses), JSON.stringify([...this.active.keys()])) !== undefined
+    );
+  }
+
+  /**
+   * The authoring job's start (TB-054b 3.7): the checks in the contract's order, the first failure answers and nothing
+   * is stored. No agent-busy: a job that cannot run now, because its project runs an authoring job or the instance is
+   * full, is created queued. No await from the provider read to createJob, so parallel starts cannot all pass.
+   */
+  private async startAuthoring(projectId: string, input: Record<string, unknown>): Promise<AgentJob> {
+    if (this.hosted) throw new InputError("scenario", "code-jobs-off");
+    if (!aiEnabled(this.db)) throw new InputError("ai", "ai-disabled");
+    if (!codeJobsAllowed(this.db)) throw new InputError("scenario", "code-jobs-off");
+    // Only Claude Code reports cost, so only its budget can be enforced (criterion 29).
+    if (input.agent !== undefined && input.agent !== "claude") throw new InputError("agent", "budget-unenforceable");
+    const provider = chooseProvider(await this.providers(), "write", "claude", toolIsolationAllowed(this.db), true);
+    // No browser or agent opens once a stop began; nothing below awaits until the job runs.
+    if (this.stopping) throw new HttpError(503, "server-stopping");
+    if (!provider) throw new InputError("provider", "no-write-provider");
+    const budgetUsd = this.budget(projectId, input.budgetUsd);
+    // An unknown suite answers as another project's does, so no id is confirmed.
+    let suite: ReturnType<typeof getSuite> | null = null;
+    try {
+      suite = getSuite(this.db, String(input.suiteId));
+    } catch {
+      // Answered below.
+    }
+    if (suite?.projectId !== projectId || !suite.repositoryId) throw new InputError("suiteId", "suite-needs-repository");
+    const { environment, cases } = authorStart(this.db, projectId, input);
+    if (this.runs.repositoryBusy(suite.repositoryId)) throw new HttpError(409, "repository-busy");
+    const now = this.active.size < MAX_ACTIVE && !this.authoring(projectId, ["running", "queued"]);
+    if (!now && this.queued.length >= MAX_QUEUED) throw new InputError("ai", "queue-full");
+    const model = typeof input.model === "string" ? text(input.model, "model", 80, false) : "";
+    const instructions = input.instructions === undefined ? "" : multilineText(input.instructions, "instructions", 4000, false);
+    const baseBranch = typeof input.baseBranch === "string" && input.baseBranch ? text(input.baseBranch, "baseBranch", 200) : getRepository(this.db, suite.repositoryId).defaultBranch;
+    // git would read a leading dash as an option.
+    if (baseBranch.startsWith("-")) throw new InputError("baseBranch", "invalid");
+    const job = createJob(this.db, {
+      projectId,
+      scenario: "author-cases",
+      title: text(input.title ?? SCENARIO_DEFINITIONS["author-cases"].label, "title", 200),
+      provider: provider.id,
+      agent: provider.agent,
+      model,
+      input: { environmentId: environment.id, caseIds: cases.map((item) => item.id), budgetUsd, instructions },
+      repositoryId: suite.repositoryId,
+      suiteId: suite.id,
+      baseBranch,
+      status: now ? "running" : "queued",
+      // The account is the audit row's actor (criterion 11).
+      detail: { environmentId: environment.id, environment: environment.name, caseKeys: cases.map((item) => item.key).join(",") },
+    });
+    if (now) this.run(job, provider);
+    else this.queued.push(job.id);
     return job;
+  }
+
+  /** 1 for the next queued job to start; null for a job that is not queued here. */
+  queuePosition(id: string): number | null {
+    const index = this.queued.indexOf(id);
+    return index < 0 ? null : index + 1;
+  }
+
+  /**
+   * Starts the oldest queued authoring jobs whose project runs no authoring job, while the instance has room. Each is
+   * marked running and takes its slot before the next is looked at.
+   */
+  private pump() {
+    if (this.stopping) return;
+    for (let index = 0; index < this.queued.length && this.active.size < MAX_ACTIVE; ) {
+      const id = this.queued[index]!;
+      let job: AgentJob;
+      try {
+        job = getJob(this.db, id);
+      } catch {
+        // Deleted with its project.
+        this.queued.splice(index, 1);
+        continue;
+      }
+      if (job.status !== "queued") {
+        this.queued.splice(index, 1);
+        continue;
+      }
+      if (this.authoring(job.projectId, ["running"])) {
+        index++;
+        continue;
+      }
+      this.queued.splice(index, 1);
+      const controller = new AbortController();
+      this.active.set(id, controller);
+      const running = updateJob(this.db, id, { status: "running" });
+      void this.turn(running, controller.signal).finally(() => this.leave(id));
+    }
+  }
+
+  /**
+   * A queued job's turn (ADR 0076 decision 1): its start gates again before anything starts. A failure ends it with that
+   * gate's code; no browser, worktree or agent was made for it. The environment and its account are checked by the run.
+   */
+  private async turn(job: AgentJob, signal: AbortSignal) {
+    let provider: Provider | null;
+    try {
+      const providers = await this.providers();
+      if (!aiEnabled(this.db)) throw new InputError("ai", "ai-disabled");
+      if (!codeJobsAllowed(this.db)) throw new InputError("scenario", "code-jobs-off");
+      provider = chooseProvider(providers, "write", "claude", toolIsolationAllowed(this.db), true);
+      if (!provider) throw new InputError("provider", "no-write-provider");
+      // The stored budget above a ceiling lowered meanwhile fails as at the start (row 6), rather than being cut.
+      if (!(Number(job.input.budgetUsd) <= aiBudgetCeiling(this.db, job.projectId))) throw new InputError("budgetUsd", "invalid");
+      if (this.runs.repositoryBusy(job.repositoryId!)) throw new HttpError(409, "repository-busy");
+      if (signal.aborted) throw new AgentError("agent-cancelled");
+      // The provider stored on the job is the one chosen at its turn (TB-054b 3.7).
+      this.db.prepare("UPDATE agent_jobs SET provider = ?, agent = ? WHERE id = ?").run(provider.id, provider.agent, job.id);
+      job = { ...job, provider: provider.id, agent: provider.agent };
+    } catch (error) {
+      const code = signal.aborted ? "cancelled" : error instanceof InputError ? error.code : error instanceof HttpError ? error.message : "agent-failed";
+      updateJob(this.db, job.id, { status: signal.aborted ? "cancelled" : "failed", errorCode: code });
+      addJobEvent(this.db, job.id, "failed", { code });
+      return;
+    }
+    await this.execute(job, provider, signal);
   }
 
   /** Where text jobs make their scratch and empty working folders: inside the data directory, not the OS temp folder. */
@@ -340,7 +503,7 @@ export class AgentManager {
     this.active.set(id, controller);
     void work(controller.signal)
       .catch(() => undefined)
-      .finally(() => this.active.delete(id));
+      .finally(() => this.leave(id));
   }
 
   /** IDs of the jobs whose agent is running in this process. */
@@ -350,15 +513,31 @@ export class AgentManager {
 
   cancel(id: string) {
     const job = getJob(this.db, id);
+    // A queued job never started: no browser, worktree or agent to stop (criterion 63).
+    if (job.status === "queued" && !this.active.has(id)) {
+      const index = this.queued.indexOf(id);
+      if (index >= 0) this.queued.splice(index, 1);
+      updateJob(this.db, id, { status: "cancelled", errorCode: "cancelled" });
+      addJobEvent(this.db, id, "cancel-requested");
+      addJobEvent(this.db, id, "failed", { code: "cancelled" });
+      this.pump();
+      return;
+    }
     const controller = this.active.get(id);
     if (!controller) throw new InputError("job", "not-running");
     controller.abort();
     addJobEvent(this.db, job.id, "cancel-requested");
   }
 
-  /** Server shutdown: cancels every agent so no CLI outlives Test Bench, and waits a little for them to record it. */
+  /**
+   * Server shutdown: cancels every agent so no CLI outlives Test Bench, and waits a little for them to record it. Every
+   * authoring browser is waited for whatever that takes (criterion 66): its close and token kill are bounded by themselves,
+   * and main.ts puts no deadline on this call.
+   */
   async stop(timeoutMs = 10_000) {
+    this.stopping = true;
     for (const controller of [...this.active.values(), ...this.probes]) controller.abort();
+    await Promise.all(this.cleanups);
     const deadline = Date.now() + timeoutMs;
     // A probe leaves the set once its finally has closed its tool and browser.
     while ((this.active.size || this.probes.size) && Date.now() < deadline) await new Promise((done) => setTimeout(done, 100));
@@ -369,15 +548,9 @@ export class AgentManager {
    * messages as sent, so the prompt masks them before they reach the provider. Each scope is resolved on its own (at most
    * two `secret.resolve` audit rows, none without secrets); the values live only in this call.
    */
-  // shortcut: same loop as RunManager.redactUrls and secretValues in secret-values.ts; use that helper when this file is free.
   private runRedactor(run: Run): (text: string) => string {
-    const secrets = this.vault.list(run.projectId);
     const environmentId = environmentKey(run);
-    const values: string[] = [];
-    for (const scope of environmentId ? [null, environmentId] : [null]) {
-      const names = [...new Set(secrets.filter((secret) => secret.environmentId === scope).map((secret) => secret.name))];
-      if (names.length) for (const secret of this.vault.resolve(run.projectId, scope, names).values()) values.push(secret.value);
-    }
+    const values = vaultValues(this.vault, run.projectId, environmentId ? [null, environmentId] : [null]);
     const redact = redactor(values, "[redacted]");
     values.length = 0;
     return redact;
@@ -455,6 +628,9 @@ export class AgentManager {
       case "cases-from-documents":
         // Built per call by generation.ts; `start` refuses this scenario, so no job of it reaches here.
         throw new InputError("scenario", "invalid");
+      case "author-cases":
+        // One prompt per pass, built by authorPasses.
+        return "";
     }
   }
 
@@ -462,12 +638,7 @@ export class AgentManager {
   private async execute(job: AgentJob, provider: Provider, signal: AbortSignal, feedback?: string, budgetCap?: number) {
     const definition = SCENARIO_DEFINITIONS[job.scenario];
     try {
-      const prompt =
-        this.prompt(job) +
-        (feedback
-          ? "\n\nReviewer feedback: the changes you made earlier are already in this folder. A person reviewed them and asks for these changes. Update the files to address the feedback and keep the rest:\n" +
-            feedback
-          : "");
+      const prompt = this.prompt(job) + (feedback ? REWORK_NOTE + feedback : "");
       addJobEvent(this.db, job.id, "agent-started", { provider: provider.id });
       if (definition.capability === "text") {
         const result = await runAgent({ provider, prompt, schema: definition.schema, model: job.model || undefined, budgetUsd: Number(job.input.budgetUsd), signal, scratchRoot: this.scratchRoot });
@@ -493,9 +664,22 @@ export class AgentManager {
       }
       // The job's budget covers every pass, not each one.
       const budgetUsd = (budgetCap ?? Number(job.input.budgetUsd)) - (feedback ? job.costUsd : 0);
-      const result = await runAgent({ provider, prompt, cwd: path, model: job.model || undefined, budgetUsd, signal, timeoutMs: 30 * 60_000 });
+      const result =
+        definition.browser
+          ? await authorPasses({ db: this.db, vault: this.vault, dataDir: this.dataDir, job, provider, cwd: path, budgetUsd, signal, feedback, cleanups: this.cleanups })
+          : await runAgent({ provider, prompt, cwd: path, model: job.model || undefined, budgetUsd, signal, timeoutMs: 30 * 60_000 });
       // Staged: a rework's keepStagedOnly keeps exactly this change.
       const diff = await worktreeDiff(this.repository(job), path, this.base(job), true);
+      // Only test files and helpers in the suite's folder (criterion 34): otherwise no diff is offered.
+      // A symbolic link could point anywhere once checked out, whatever its name says: refused in the staged tree the
+      // commit takes, and on disk.
+      const changed = diff.files.map((file) => file.path);
+      const forbidden = definition.browser
+        ? (forbiddenChange(changed, getSuite(this.db, job.suiteId!).workingDir) ??
+          (diff.tree ? await treeLinkChange(this.repository(job), diff.tree, changed) : null) ??
+          (await linkChange(path, changed)))
+        : null;
+      if (forbidden) throw new AuthorFailure("forbidden-change", { file: forbidden });
       updateJob(this.db, job.id, {
         status: diff.files.length ? "review" : "failed",
         errorCode: diff.files.length ? null : "no-changes",
@@ -511,11 +695,11 @@ export class AgentManager {
         // its half-done edits go (the index still holds the reviewed change).
         await keepStagedOnly(this.repository(job), job.worktree!, this.reviewedTree(job.id)).catch(() => undefined);
         updateJob(this.db, job.id, { status: "review", errorCode: signal.aborted ? "cancelled" : code });
-        addJobEvent(this.db, job.id, "changes-failed", { code: signal.aborted ? "cancelled" : code });
+        addJobEvent(this.db, job.id, "changes-failed", { code: signal.aborted ? "cancelled" : code, ...(error instanceof AuthorFailure ? error.detail : {}) });
         return;
       }
       updateJob(this.db, job.id, { status: signal.aborted ? "cancelled" : "failed", errorCode: signal.aborted ? "cancelled" : code });
-      addJobEvent(this.db, job.id, "failed", { code });
+      addJobEvent(this.db, job.id, "failed", { code, ...(error instanceof AuthorFailure ? error.detail : {}) });
     }
   }
 
@@ -647,13 +831,25 @@ export class AgentManager {
     const chosen = hunks === undefined || (Array.isArray(hunks) && !hunks.length) ? [] : this.hunkList(hunks);
     if (!aiEnabled(this.db)) throw new InputError("ai", "ai-disabled");
     const providers = await this.providers();
+    // No browser or agent opens once a stop began.
+    if (this.stopping) throw new HttpError(503, "server-stopping");
     // Everything below runs without awaiting until the job is marked running, so two calls cannot both pass.
     const job = this.writeJob(id, ["review"]);
     this.assertWorktreeIdle(job);
     if (this.active.size >= MAX_ACTIVE) throw new InputError("ai", "agent-busy");
     const provider = providers.find((item) => item.id === job.provider);
-    if (!provider?.available || !provider.verified || (provider.isolation !== "os" && !toolIsolationAllowed(this.db)))
+    // An authoring job runs only on a browser-tool provider without commands, and no other job ever does.
+    const browser = SCENARIO_DEFINITIONS[job.scenario].browser === true;
+    if (
+      !provider?.available ||
+      !provider.verified ||
+      (provider.isolation !== "os" && !toolIsolationAllowed(this.db)) ||
+      (provider.browserTool === true) !== browser ||
+      (browser && provider.commands === true)
+    )
       throw new InputError("provider", "no-write-provider");
+    // One authoring browser per project: a rework waits for no queue, it is refused while another one runs.
+    if (browser && this.authoring(job.projectId, ["running"])) throw new InputError("ai", "agent-busy");
     // The current project ceiling caps existing jobs too: lowering it stops a job that already spent that much.
     const budgetUsd = Math.min(Number(job.input.budgetUsd), aiBudgetCeiling(this.db, job.projectId));
     if (job.costUsd >= budgetUsd) throw new InputError("budgetUsd", "agent-budget-exceeded");
@@ -668,14 +864,14 @@ export class AgentManager {
         addJobEvent(this.db, id, "hunks-rejected", { hunks: chosen.length, files: diff.files.length, tree: diff.tree ?? null });
       }
     } catch (error) {
-      this.active.delete(id);
+      this.leave(id);
       throw error;
     } finally {
       this.busy.delete(id);
     }
     const running = updateJob(this.db, id, { status: "running", verifyRunId: null, errorCode: null });
     addJobEvent(this.db, id, "changes-requested", { note: feedback.slice(0, 200) });
-    void this.execute(running, provider, controller.signal, feedback, budgetUsd).finally(() => this.active.delete(id));
+    void this.execute(running, provider, controller.signal, feedback, budgetUsd).finally(() => this.leave(id));
     return running;
   }
 
@@ -688,8 +884,10 @@ export class AgentManager {
     const suite = getSuite(this.db, job.suiteId!);
     // ADR 0034: refused before any folder is made; enqueue checks again.
     if (suite.environmentId && getEnvironment(this.db, suite.environmentId).production) throw new HttpError(409, "production-blocked-for-ai");
+    // An authoring job's tests run on its environment E with E's test account (criterion 69), not the suite's environment.
+    const author = SCENARIO_DEFINITIONS[job.scenario].browser ? verifyTarget(this.db, job) : undefined;
     const keys =
-      job.scenario === "automate-cases"
+      job.scenario === "automate-cases" || author
         ? caseKeys(this.db, job.projectId, job.input.caseIds).map((item) => item.key)
         : listResults(this.db, String(job.input.runId), { status: "failed", limit: 200 }).items.map((item) => item.caseId.replace(/-[A-F0-9]{6}$/, ""));
     const filter = suite.kind === "playwright" ? keys.filter((key) => !key.startsWith("CASE-")).slice(0, 200) : undefined;
@@ -706,7 +904,7 @@ export class AgentManager {
       await this.untampered(job, () => checkoutTree(this.repository(job), tree, folder, this.base(job)));
       let run: ReturnType<RunManager["enqueue"]>;
       try {
-        run = this.runs.enqueue({ suiteId: suite.id, worktree: folder, caseFilter: filter?.length ? filter : undefined, label: "AI check · " + job.title.slice(0, 60) });
+        run = this.runs.enqueue({ suiteId: suite.id, worktree: folder, caseFilter: filter?.length ? filter : undefined, label: "AI check · " + job.title.slice(0, 60), ...author });
       } catch (error) {
         await removeCheckout(folder);
         throw error;

@@ -729,7 +729,9 @@ confirmation that the environment holds no real personal data. Never on producti
   with no path or query: proxy lines carry `host:port`, route and fetch lines the URL origin. The browser's own
   background traffic hits the proxy again and again (about 9 refusals at launch, then 2 every 4 s, measured), so proxy
   lines come once per `host:port`, and `end()` writes a closing line with the `count` for each one refused more than
-  once.
+  once. The authoring job (TB-054b-2, section "AI jobs") opens it with E's test account at the start of its run and
+  ends it on every ending; its job log stores every origin as `host:port` and keeps route and fetch lines to one per
+  origin too.
 
 ### Starter tests (local mode)
 
@@ -1275,7 +1277,7 @@ leads to an action, and a person decides it.
 Browser write provider (TB-054b-1,
 [ADR 0075](adr/0075-a-write-agent-without-a-command-tool-is-held-by-the-agent-clis-file-limits-and-drives-the-browser-only-through-one-test-bench-tool.md),
 [ADR 0076](adr/0076-a-browser-authoring-job-runs-one-agent-pass-per-case-in-a-per-project-queue-with-the-sign-in-browser-handed-to-one-test-bench-tool.md)).
-It is the base of the coming authoring job; no job can use it yet, and today's providers and jobs are unchanged.
+Only the authoring job below runs on it, and no other job ever does; today's providers and jobs are unchanged.
 
 - Candidate. `claude-restricted-browser`: Claude Code in restricted mode with the five file tools in the worktree plus
   Test Bench's one browser tool, no command or web tool, tool-level isolation (off until tool isolation is allowed),
@@ -1322,6 +1324,87 @@ It is the base of the coming authoring job; no job can use it yet, and today's p
   agents' 10 s for it. A hard kill during a probe can leave its canary files in the home and data folders (`tb-probe-<16 hex>.txt`,
   a random value only); the scratch-root one (`tb-agent-probe-<16 hex>.txt`) and the planted sign-in folder are swept
   at start.
+
+Authoring job (TB-054b-2,
+[ADR 0076](adr/0076-a-browser-authoring-job-runs-one-agent-pass-per-case-in-a-per-project-queue-with-the-sign-in-browser-handed-to-one-test-bench-tool.md),
+`apps/server/src/authoring.ts`). The code job `author-cases` writes Playwright tests for 1 to 10 ready cases against a
+chosen environment E, exploring through the browser tool on a browser signed in as E's test account. It runs only on the
+browser provider, so it exists on macOS only; Linux and Windows answer `no-write-provider` and hosted instances
+`code-jobs-off`. The review, verification and delivery gates are those of every code job.
+
+- Start (`POST projects/:id/jobs`, `ai.use`; `environmentId`, `suiteId`, `caseIds`, optional `budgetUsd`, `model`,
+  `agent`, `title`, `instructions`, `baseBranch`). The checks run in this order, the first failure answers and nothing
+  is stored: hosted `400 code-jobs-off`; `ai-disabled`; `code-jobs-off`; an `agent` other than `claude`
+  `budget-unenforceable`; a stop under way `503 server-stopping`; no verified browser provider `no-write-provider`;
+  a budget not above 0 or above the project ceiling `invalid` (omitted: 2 USD, or the ceiling when lower); a suite of
+  another project or without a repository `suite-needs-repository`; `caseIds` not 1 to 10 distinct cases of the project
+  (`invalid`, `too-many-cases`); `environment-required`; an unknown or other project's environment `invalid`;
+  `409 production-blocked-for-ai`; `409 test-account-missing`; `409 confirmation-required`; `400 secret-missing` with
+  the secret's field; `409 case-not-ready` (not `ready`, or a step without an expected result) and `409 case-busy` (in a
+  queued or running `author-cases` or `automate-cases` job), each with the case key as `field`; `409 repository-busy`;
+  `400 queue-full`. The `agent.start` audit row adds the environment id and name and the case keys.
+- Queue. A job is created `running` when the instance runs fewer than 2 agents and its project has no authoring job
+  running or queued; otherwise `queued` (`agent_jobs.status` is text, no migration), at most 10 per instance. The queue
+  lives in the server process, oldest first. Each time a job leaves the active set, and after a queued job is
+  cancelled, the oldest queued job whose project runs no authoring job takes a free slot. Every job answer carries
+  `queuePosition` (1 is next, null unless queued) and `tokens`. A queued job holds no browser, worktree or listener:
+  cancel ends it `cancelled`, a restart ends it `failed` with `server-restarted`, and none starts once a stop began.
+  At its turn it checks again the AI and code-jobs switches, the provider (chosen again and stored on the job), its
+  budget against the current ceiling and `repository-busy`; a failure ends it `failed` with that code before its
+  worktree is made.
+- Run. After the worktree is made, E and its test account are read again (`environment-changed` when E or the account
+  is gone or unconfirmed, `production-blocked-for-ai`, `secret-missing`). Then `findBrowser` (`browser-missing`), the
+  account's two values from the vault and `openAgentBrowser` with the account: `environment-unreachable` keeps its
+  code, the recipe codes end the job `sign-in-failed` with the `step`, anything else `browser-crashed`; no agent has
+  started yet. The redactor holds every project and E secret value, the two account values and the session's
+  `stateValues`. The tool starts on E's allowed origins with a guard that reads the test-account row before each call
+  and every 2 s: a missing or unconfirmed row (the ADR 0074 trigger clears it when the base URL, origins or production
+  mark change, and it goes with E) ends the job `environment-changed`, and a lost browser `browser-crashed`. Both lock
+  the tool and end the job with their own code, not `cancelled`. `mcp.json` is written once per job.
+- Passes. One agent pass per case, in the given order; a rework is one pass over all the cases with the reviewer's
+  note, in a fresh browser. Each pass writes `case-started {key}`, locks the tool and runs the agent with the remaining
+  budget, a 15-minute timeout and the start check on every stream event (`ready` unlocks the tool; a code locks it and
+  ends the job). After a pass that returns come one `read-denied {tool}` per CLI permission denial, `pass-cost {pass,
+  key, costUsd, tokensIn, tokensOut}` with the job's cost updated, then `case-written {key}`; a pass ended by a code,
+  a timeout or a cancel writes no `read-denied` lines, and a `pass-cost` (null tokens) only when it reported a cost. A pass that never showed a passing
+  `system/init` ends the job `start-check-tools`. A remaining budget of 0 or less before a pass ends it
+  `agent-budget-exceeded`. The prompt (`authorPrompt`) carries the case fields as data, the base URL and the two secret
+  names the test reads from `process.env`; never a secret value, cookie or state. Pass summaries pass the redactor. On
+  every ending the timer stops, the config folder goes, the tool closes and the browser ends, all before the diff.
+- Forbidden change (`forbiddenChange`, `packages/agent/src/forbidden.ts`). After the diff each changed path must lie
+  inside the suite's working folder. When that folder is the repository root, the path must be a `*.spec.*` or
+  `*.test.*` file or lie below a `tests`, `test`, `e2e` or `__tests__` folder, and must not lie below an `app` or `pages`
+  folder (route roots of file-based routers) unless it starts with a test folder. Everywhere: no segment starting with
+  `.`, no `node_modules`, an extension among `.ts .tsx .mts .cts .js .jsx .mjs .cjs .json`, and not `package.json`, a
+  lockfile, a `*.config.*` or a `tsconfig*.json`. A changed path that is a symbolic link on disk, or whose entry in the
+  staged tree is not a regular file (a link or a submodule), is refused too. A hit ends the job `failed` with
+  `forbidden-change` and the `file`; no `diff-ready` is written, so no diff is offered. Diffs of every code job now run
+  with `--no-renames`, so a rename lists the old and the new path.
+- Job log. Details are codes, case keys, counts and origins. `tool-refused {action, code}`, `request-blocked {layer,
+  origin, redirect}` (closing `count` lines included) and `read-denied` lines share a cap of 200, then one `log-capped`
+  and nothing more of them. A rework starts its count from the job's earlier tool and block lines, not its
+  `read-denied` lines. Lifecycle events are not capped. Every origin is stored as `host:port` and passes the redactor. Route and fetch lines come once per
+  layer, origin and hop kind and proxy lines once per `host:port`, and each repeated one gets a closing line with its
+  `count` when the browser ends. No selector, typed text, URL path or query reaches the log; the `file` of
+  `forbidden-change` is the path as the agent wrote it.
+- Cancel and stop. A cancelled running job keeps the cost of its finished passes; the cancelled pass's own cost is lost,
+  because the CLI reports cost only at the end of a pass. `AgentManager.stop` aborts every job and awaits every
+  authoring browser's end (each close is bounded, then the token kill) before its 10 s wait for agents; `main.ts` puts
+  no deadline on it. After a crash the start sweep ends the browser.
+- Rework. The gates of other code jobs, plus: the job's provider must still be a verified browser provider without a
+  command tool, another running authoring job of the project answers `agent-busy` (a rework is not queued), and a stop
+  under way answers `503 server-stopping` (for every job kind).
+- Verify on E. A person-started verify of an authoring job runs on E, not on the suite's environment. After the
+  suite environment's own production check, E gone answers `409 environment-changed`, production `409
+  production-blocked-for-ai`, no account `409 test-account-missing` and an unconfirmed one `409
+  confirmation-required`. The run gets E's base URL and allowlist and, as variables, the account's two secrets, which
+  must be `env` secrets of E itself at the run's turn (`secret-missing` otherwise). No other job kind adds secrets this
+  way.
+- Screens. The workbench offers the job on local instances only. Choosing it loads `GET
+  projects/:id/authoring-environments`: every environment not marked production, in name order, with `ready` and a
+  `reason` (`test-account-missing`, `confirmation-required`, `secret-missing`), so an environment that is not ready is a
+  disabled choice. Start errors show at their field. The job page shows "Queued, position N", cost and tokens ("not
+  reported" when null), one sentence per event and the end code as text.
 
 ### Visual review and new baselines
 
@@ -1455,7 +1538,7 @@ and `PUT notifications/settings`) are `user` rules, because on a hosted instance
 (`localOnly`) and no row is ever written. `GET` and `PUT suites/:id/schedule` (TB-078) are `user` rules for the same
 reason: every hosted account, admins included, gets 404 and no timer runs. The eight workbook source routes (TB-055a, apply TB-055b:
 `GET`, `PUT` and `DELETE projects/:id/workbook`, `GET projects/:id/workbook/headers`, `PUT
-projects/:id/workbook/mapping`, `POST projects/:id/workbook/(preview|picker|apply)`) are `user` rules for the same reason. The environment test account (TB-054a: `GET`, `PUT` and `DELETE environments/:id/test-account`, and `POST environments/:id/test-account/check`, the sign-in check) needs `settings.manage`, and its handlers are `localOnly`, so a hosted Lead holding the permission still answers 404 while a member without it answers 403. The check route admits `POST` only: another method or a longer path stays admin-only. The project AI budget ceiling (`PUT projects/:id/ai-budget` needs `settings.manage`, `GET` is `view-internal`) works on hosted instances too. TB-054a adds six routes, six rules. A run's load-test summary (TB-082): `POST
+projects/:id/workbook/mapping`, `POST projects/:id/workbook/(preview|picker|apply)`) are `user` rules for the same reason. The environment test account (TB-054a: `GET`, `PUT` and `DELETE environments/:id/test-account`, and `POST environments/:id/test-account/check`, the sign-in check) needs `settings.manage`, and its handlers are `localOnly`, so a hosted Lead holding the permission still answers 404 while a member without it answers 403. The check route admits `POST` only: another method or a longer path stays admin-only. The project AI budget ceiling (`PUT projects/:id/ai-budget` needs `settings.manage`, `GET` is `view-internal`) works on hosted instances too. TB-054a adds six routes, six rules. The authoring job (TB-054b-2) adds one: `GET projects/:id/authoring-environments` needs `ai.use` and its handler is `localOnly`, so on a hosted instance a member without the permission (external accounts included) gets 403, a non-member 404 and a member holding it 404. The job itself starts through `POST projects/:id/jobs` (`ai.use`, not `localOnly`), which a hosted instance answers `400 code-jobs-off`; the job list, detail and cancel rules are unchanged. A run's load-test summary (TB-082): `POST
 runs/:id/load` needs `runs.start` (external accounts never hold it), and `GET runs/:id/load` is `view`, so external
 accounts read the values, which hold no person name. Security findings (TB-081) have six rules, all before the
 `view` rules: `GET projects/:id/findings` and `GET findings/:id` are `view-internal`, so external accounts never read a
@@ -1506,7 +1589,7 @@ the account may do; the server checks every call regardless.
 | Business flows | TB-061b: names, states, actions, guards and anchors are bounded user text with control characters refused, rendered as plain text. A link's flow must be of the case's project (an unknown and a foreign flow answer the same 400 `invalid`, no name), its transitions of that flow; a flow body's transition ids must be of that flow and its requirement keys of its project. Audit rows hold ids, keys, counts and the flow name only |
 | PDF printing (hosted) | Chromium sandbox on, in the separate `pdf` container: no network, data or secrets, no capability except `SYS_CHROOT` (unusable by uid 1000), read-only; `app` reaches its socket over a read-only mount; `app` keeps Docker's default seccomp |
 | AI agents | Credential-free environment, isolation provider verified by the escape probe, human gates. A write provider's probe also fails when a write lands in the git directory its worktree's `.git` names (`cannot write the git directory`) or when a detached process it was asked to leave writes its file after the agent ended (`descendant processes ended with the job`, checked after a `settleMs` wait of 8 s for a write 5 s late; informational for a provider with no command tool; a failure with detail `containment-unavailable` on Windows). Records carry the probe revision (`PROBE_REVISION = 3`, TB-054b-1): each candidate names the lowest revision it accepts (3 for the browser candidate, 2 for the others), a write provider verified below that is unverified until probed again, text providers keep their records, and a provider whose CLI version cannot be read is never verified. Document text goes to Claude Code only, redacted by default, after a confirmed notice; on hosted instances only when an admin allowed it; model output becomes review rows only. Triage text (TB-079a) reaches a stored record only as the default of a defect description that a person saves; the failure messages it reads are redacted with the project and environment secrets first |
-| Browser tool and agent browser (local) | TB-054b-1, [ADR 0075](adr/0075-a-write-agent-without-a-command-tool-is-held-by-the-agent-clis-file-limits-and-drives-the-browser-only-through-one-test-bench-tool.md), [ADR 0076](adr/0076-a-browser-authoring-job-runs-one-agent-pass-per-case-in-a-per-project-queue-with-the-sign-in-browser-handed-to-one-test-bench-tool.md), section 5 "AI jobs" and "Environment test account and sign-in check". Listener: `127.0.0.1`, random port, reachable by any local process, so the bearer token is its only gate: checked before any body byte is read, by length and then SHA-256 digests compared with `timingSafeEqual`; a failure answers 403 and drops the connection. `Host` must be `127.0.0.1:<port>` and any `Origin` header answers 403; only `POST /mcp` (405 for other methods, 404 for other paths, 413 over 64 KiB). Tool calls answer `not-ready` until the start check passed and are locked again at once on any start-check code. The token lives only in the 0600 `mcp.json` in a 0700 folder under the scratch root, and probe revision 3 shows the agent cannot read it. The agent holds no debugging port, pipe, WebSocket endpoint or Playwright session; the browser, its gates, the proxy and the session stay in the server. Text to the agent is redacted (snapshots, URLs, error first lines); there is no screenshot. Session: `state.json` is deleted as soon as phase two has loaded it, the session then lives only in the open browser's profile inside the owner-only run folder, which goes on every ending and with the start sweep. Start check: any hook event, a user-level CLI hook included, ends the run, but the hook's command has already run. Reads outside the worktree are held by the agent CLI's permission layer, not by the OS, and each CLI version is guarded only by its probe. The candidate is listed on macOS only |
+| Browser tool, agent browser and authoring job (local) | TB-054b-1 and TB-054b-2, [ADR 0075](adr/0075-a-write-agent-without-a-command-tool-is-held-by-the-agent-clis-file-limits-and-drives-the-browser-only-through-one-test-bench-tool.md), [ADR 0076](adr/0076-a-browser-authoring-job-runs-one-agent-pass-per-case-in-a-per-project-queue-with-the-sign-in-browser-handed-to-one-test-bench-tool.md), section 5 "AI jobs" and "Environment test account and sign-in check". Listener: `127.0.0.1`, random port, reachable by any local process, so the bearer token is its only gate: checked before any body byte is read, by length and then SHA-256 digests compared with `timingSafeEqual`; a failure answers 403 and drops the connection. `Host` must be `127.0.0.1:<port>` and any `Origin` header answers 403; only `POST /mcp` (405 for other methods, 404 for other paths, 413 over 64 KiB). Tool calls answer `not-ready` until the start check passed and are locked again at once on any start-check code. The token lives only in the 0600 `mcp.json` in a 0700 folder under the scratch root, and probe revision 3 shows the agent cannot read it. The agent holds no debugging port, pipe, WebSocket endpoint or Playwright session; the browser, its gates, the proxy and the session stay in the server. Text to the agent is redacted (snapshots, URLs, error first lines); there is no screenshot. Session: `state.json` is deleted as soon as phase two has loaded it, the session then lives only in the open browser's profile inside the owner-only run folder, which goes on every ending and with the start sweep. Start check: any hook event, a user-level CLI hook included, ends the run, but the hook's command has already run. Reads outside the worktree are held by the agent CLI's permission layer, not by the OS, and each CLI version is guarded only by its probe. The candidate is listed on macOS only. Authoring job: the signed-in browser lives for the whole job behind the tool, and the guard ends the job `environment-changed` within 2 s (and before any tool call) once E's test account is gone or unconfirmed; every pass is locked until its start check passed, and a pass that never passed it ends the job. The redactor holds every project and E secret value, the account's two values and the session's cookie and storage values; it covers the tool's text, the job log's origins and the pass summaries. The prompt names the two secrets, never their values. Only test files and helpers in the suite's working folder may change (`forbidden-change`), never a symbolic link or a non-regular entry in the staged tree, and the change still goes through review and a person-started verify. That verify alone adds secrets to a suite run: the two named `env` secrets of E, for `author-cases` jobs only. Tool, block and denial lines stop at a cap of 200 (then one `log-capped`), so later refusals are not logged, and a pass that ends with a code or a cancel logs none of its CLI denials. Hosted instances refuse the job (`code-jobs-off`) and start no browser |
 
 ## 8. Configuration reference
 
@@ -1819,4 +1902,5 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 | Verification runs a fresh checkout of the reviewed tree, read from git objects with replace refs off (`GIT_NO_REPLACE_OBJECTS`), but the agent's own run has no Test Bench sandbox: its file, network and process limits are only those of the provider's sandbox, as the escape probe found them | The container isolation provider of the hosted row above, or a stronger local sandbox (ADR 0062) |
 | The sign-in check (TB-054a) is proven on macOS and Linux only. On Windows the PowerShell process search, `taskkill`, the end of Chrome's child processes, the run folder's ACL, the hop gate under Edge and Edge's own Password Monitor are checked by hand, not in CI. A frame from another listed origin, such as a sign-in provider's, is blocked | The Windows hand check; a narrower frame rule when a real environment needs a provider's frame |
 | The browser write provider (TB-054b-1) is offered on macOS only and proven there on CLI 2.1.336 and 2.1.337 with one model: reads outside the worktree are held by the agent CLI's restricted mode, not by the OS, and a CLI release that widens its path checks gives silent reads until its next probe. Linux and Windows are not proven, so the candidate is not listed there. The browser-leak run (every page channel, WebTransport and DNS prefetch included) passed through the real CLI on both versions with Chrome 158, macOS only (preconnect was blind in the control); Edge, other Chrome versions and a stopped (SIGSTOP) browser under the real CLI are not run. A user-level CLI hook is detected by the start check, not prevented: its command has run when the run ends. The browser's own background traffic shows as blocked proxy lines (one per host and port, with a count). Whether macOS shows a firewall prompt for the probe's LAN listener when Verify is pressed is not observed | The Linux and Windows runs of ADR 0075; a new probe revision when a CLI release changes the path checks |
+| The authoring job (TB-054b-2) runs on macOS only; on Linux and Windows it is not proven and answers `no-write-provider`. A user-level CLI hook is detected by the start check, not prevented. A cancelled pass loses its own cost (the CLI reports cost only at a pass's end); earlier passes keep theirs. Written tests are not yet checked for secret values or hard-coded addresses, and no self-check runs them before review: a person reads the diff and starts the verify. Page text can steer the agent (prompt injection is limited by the data rule, the allowlist, `forbidden-change` and review, not prevented). Tool, block and denial lines stop at a cap of 200, then one `log-capped`; a pass that ends with a code or a cancel logs none of its CLI denials. The queue is in memory: a restart fails queued jobs (`server-restarted`). A queued job's environment re-check runs after its worktree is made, so a failure there leaves a worktree for reject to remove | TB-054c (self-check repeats, checks for secrets and addresses in code); the Linux and Windows runs of ADR 0075 |
 | No retention for artifacts and run events | Retention settings per project |

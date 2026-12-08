@@ -6,14 +6,16 @@ import { notifyJob } from "./notifications.ts";
 import { getProject, getRepository, NotFoundError } from "./projects.ts";
 import { httpUrl, InputError, secretName, text } from "./validate.ts";
 
-export const SCENARIOS = ["cases-from-requirements", "automate-cases", "triage-failures", "fix-tests", "coverage-gaps", "cases-from-documents"] as const;
+export const SCENARIOS = ["cases-from-requirements", "automate-cases", "triage-failures", "fix-tests", "coverage-gaps", "cases-from-documents", "author-cases"] as const;
 export type Scenario = (typeof SCENARIOS)[number];
 
 /**
  * draft → running → review (output waits for a person) → accepted | rejected; write jobs then
- * committed → pushed → merge-request. failed and cancelled end a job at any point.
+ * committed → pushed → merge-request. failed and cancelled end a job at any point. An author-cases job may wait as
+ * queued for its project's turn before running (ADR 0076).
  */
 export type JobStatus =
+  | "queued"
   | "running"
   | "review"
   | "accepted"
@@ -135,18 +137,22 @@ export function createJob(
     repositoryId?: string | null;
     suiteId?: string | null;
     baseBranch?: string | null;
+    status?: "running" | "queued";
+    /** Merged into the agent.start audit row; its own keys win, so a detail never changes the row's project. */
+    detail?: Record<string, string | number | boolean | null>;
   },
 ): AgentJob {
   getProject(db, input.projectId);
   const id = randomUUID();
   const now = new Date().toISOString();
   db.prepare(
-    "INSERT INTO agent_jobs (id, project_id, scenario, title, status, provider, agent, model, input, repository_id, suite_id, base_branch, created_at, updated_at) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO agent_jobs (id, project_id, scenario, title, status, provider, agent, model, input, repository_id, suite_id, base_branch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
     id,
     input.projectId,
     input.scenario,
     text(input.title, "title", 200),
+    input.status === "queued" ? "queued" : "running",
     input.provider,
     input.agent,
     input.model ?? "",
@@ -157,7 +163,7 @@ export function createJob(
     now,
     now,
   );
-  audit(db, "agent.start", id, { projectId: input.projectId, scenario: input.scenario, provider: input.provider, agent: input.agent });
+  audit(db, "agent.start", id, { ...input.detail, projectId: input.projectId, scenario: input.scenario, provider: input.provider, agent: input.agent });
   return getJob(db, id);
 }
 

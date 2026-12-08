@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Check, CircleDot, GitBranch, GitCommitHorizontal, GitPullRequest, Loader, Play, Sparkles, Square, Trash2, TriangleAlert, X } from "lucide-react";
 import { Badge, Button, cx, ErrorBlock, Loading, PageHeader, PageTitle, Panel, ScrollArea, SectionLabel, Select, StatusIcon, TextField } from "@test-bench/ui";
 import { ApiError, errorMessage, runsApi, type Run } from "../api";
-import { agentApi, type Job, type ProposedCase, SCENARIOS, TECHNIQUES } from "../api-agent";
+import { agentApi, dollars, type Job, jobEndMessage, type ProposedCase, type Scenario, SCENARIOS, TECHNIQUES, tokensText } from "../api-agent";
 import { busyRef, ConfirmDialog, FormDialog } from "../components";
 import { useResource } from "../hooks";
 import { href, navigate } from "../router";
@@ -12,6 +12,8 @@ import { CaseChecklist } from "./case-checklist";
 import { FixTestControl, FixTestDialog, FixTestReason, useFixTests } from "./fix-test";
 import { ProposalQueue, RulesReport } from "./proposal-queue";
 import { JOB_STATUS } from "./workbench";
+
+const WAITING = new Set(["queued", "running"]);
 
 const CATEGORY_TONE = { defect: "danger", flaky: "warning", environment: "neutral", "intended-change": "accent" } as const;
 
@@ -69,22 +71,24 @@ function stages(job: Job, verify: Run | null | undefined, reviewed: boolean): St
   const files = job.output?.files ?? [];
   const drafted = job.output?.cases?.length ?? job.output?.gaps?.reduce((sum, gap) => sum + gap.cases.length, 0) ?? job.output?.items?.length ?? job.output?.kept ?? 0;
   const delivered = ["committed", "pushed", "merge-request"].includes(job.status);
+  const queued = job.status === "queued";
+  const place = `queued${job.queuePosition ? ", position " + job.queuePosition : ""}`;
   if (!write)
     return [
       { label: "Analyze", note: "inputs read", state: "done" },
-      { label: "Draft", note: job.status === "running" ? "agent working" : stopped ? (job.status === "failed" ? "stopped with an error" : "cancelled") : `${drafted} drafted`, state: job.status === "running" ? "on" : stopped ? "failed" : "done" },
-      { label: "Review", note: job.status === "review" ? "waiting for you" : job.status === "running" || stopped ? "not reached" : "reviewed", state: job.status === "review" ? "gate" : job.status === "running" || stopped ? "todo" : "done" },
+      { label: "Draft", note: queued ? place : job.status === "running" ? "agent working" : stopped ? (job.status === "failed" ? "stopped with an error" : "cancelled") : `${drafted} drafted`, state: queued ? "todo" : job.status === "running" ? "on" : stopped ? "failed" : "done" },
+      { label: "Review", note: job.status === "review" ? "waiting for you" : queued || job.status === "running" || stopped ? "not reached" : "reviewed", state: job.status === "review" ? "gate" : queued || job.status === "running" || stopped ? "todo" : "done" },
       { label: "Apply", note: job.status === "accepted" ? "accepted" : job.status === "rejected" ? "rejected" : "locked until review", state: job.status === "accepted" || job.status === "rejected" ? "done" : "todo" },
       { label: "Done", note: "kept in history", state: job.status === "accepted" || job.status === "rejected" ? "done" : "todo" },
     ];
   return [
-    { label: "Analyze", note: "worktree ready", state: "done" },
+    { label: "Analyze", note: queued ? "waiting for its turn" : "worktree ready", state: queued ? "todo" : "done" },
     {
       label: "Generate",
-      note: job.status === "running" ? "agent working" : stopped ? (job.status === "failed" ? "stopped with an error" : "cancelled") : `${files.length} file${files.length === 1 ? "" : "s"} changed`,
-      state: job.status === "running" ? "on" : stopped ? "failed" : "done",
+      note: queued ? place : job.status === "running" ? "agent working" : stopped ? (job.status === "failed" ? "stopped with an error" : "cancelled") : `${files.length} file${files.length === 1 ? "" : "s"} changed`,
+      state: queued ? "todo" : job.status === "running" ? "on" : stopped ? "failed" : "done",
     },
-    { label: "Review code", note: job.status === "review" && !reviewed ? "waiting for you" : job.status === "running" || stopped ? "not reached" : "reviewed", state: job.status === "review" && !reviewed ? "gate" : job.status === "running" || stopped ? "todo" : "done" },
+    { label: "Review code", note: job.status === "review" && !reviewed ? "waiting for you" : queued || job.status === "running" || stopped ? "not reached" : "reviewed", state: job.status === "review" && !reviewed ? "gate" : queued || job.status === "running" || stopped ? "todo" : "done" },
     {
       label: "Verify",
       note: verify ? `${runTag(verify.id)} ${verify.status}` : job.status === "review" && reviewed ? "ready to run" : "locked until review",
@@ -97,7 +101,7 @@ function stages(job: Job, verify: Run | null | undefined, reviewed: boolean): St
 /** Draft 1 frame (f): stage bar with the review gate, then drafts or files, the diff and the agent log. */
 export function JobPage({ jobId }: { jobId: string }) {
   const job = useResource(() => agentApi.job(jobId), jobId);
-  usePolling(job.data?.status === "running", job.reload, 1500);
+  usePolling(Boolean(job.data && WAITING.has(job.data.status)), job.reload, 1500);
   const jobs = useResource(() => (job.data ? agentApi.jobs(job.data.projectId) : Promise.resolve(undefined)), "jobs:" + job.data?.projectId);
   const verify = useResource(() => (job.data?.verifyRunId ? runsApi.run(job.data.verifyRunId) : Promise.resolve(null)), job.data?.verifyRunId ?? "none");
   usePolling(verify.data?.status === "queued" || verify.data?.status === "running", verify.reload, 1500);
@@ -138,7 +142,15 @@ export function JobPage({ jobId }: { jobId: string }) {
           </div>
           <p className="mt-1 text-xs text-fg-muted">
             Job #{data.id.slice(0, 8)} · {scenario.label} · {data.agent || data.provider}
-            {data.model ? " · model " + data.model : " · default model"} · started {new Date(data.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${data.costUsd.toFixed(3)}
+            {data.model ? " · model " + data.model : " · default model"} · started {new Date(data.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          </p>
+          <p className="mt-0.5 text-xs text-fg-muted tabular-nums">
+            Spent {dollars(data.costUsd)}
+            {typeof data.input.budgetUsd === "number" ? ` of ${dollars(data.input.budgetUsd)} budget` : ""} · Tokens: {tokensText(data.tokens)}
+          </p>
+          {/* Always mounted, so a change of place in the queue is announced. */}
+          <p role="status" className={data.status === "queued" ? "mt-1 text-xs font-semibold text-heading" : "sr-only"}>
+            {data.status === "queued" ? `Queued${data.queuePosition ? ", position " + data.queuePosition : ""}` : ""}
           </p>
         </div>
         {(jobs.data?.length ?? 0) > 1 && (
@@ -151,7 +163,7 @@ export function JobPage({ jobId }: { jobId: string }) {
             onSelectionChange={(key) => key && key !== data.id && navigate("ai/jobs/" + String(key))}
           />
         )}
-        {data.status === "running" && (
+        {WAITING.has(data.status) && (
           <Button variant="danger-outline" onPress={() => act(() => agentApi.cancel(jobId))}>
             <Square aria-hidden="true" />
             Cancel job
@@ -203,12 +215,12 @@ export function JobPage({ jobId }: { jobId: string }) {
       )}
       {data.status === "review" && data.errorCode && (
         <div role="alert" className="rounded-xl border border-warning bg-warning-subtle px-4 py-2.5 text-xs text-warning-fg">
-          The last rework did not finish ({errorMessage(new ApiError(0, data.errorCode))}). The change below is the one you reviewed before.
+          The last rework did not finish ({jobEndMessage(data.scenario, data.errorCode)}). The change below is the one you reviewed before.
         </div>
       )}
       {data.status === "failed" && data.errorCode && (
         <ErrorBlock>
-          {errorMessage(new ApiError(0, data.errorCode))}
+          {jobEndMessage(data.scenario, data.errorCode)}
           {data.errorCode === "agent-not-installed" && (
             <>
               {" "}
@@ -239,6 +251,50 @@ export function JobPage({ jobId }: { jobId: string }) {
   );
 }
 
+const text = (value: unknown) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
+
+/** One sentence for an event of the authoring job (TB-054b); `null` for any other code. Details are keys, counts and origins, shown as text. */
+function eventSentence(event: { code: string; detail: Record<string, unknown> }, scenario: Scenario): string | null {
+  // Other jobs keep their log lines as the server wrote them.
+  if (scenario !== "author-cases") return null;
+  const d = event.detail ?? {};
+  switch (event.code) {
+    case "agent-started":
+      return "The agent started.";
+    case "browser-launched":
+      return "The browser started and signed in as the test account.";
+    case "case-started":
+      return `Started case ${text(d.key)}.`;
+    case "case-written":
+      return `Wrote the test for case ${text(d.key)}.`;
+    case "pass-cost": {
+      const tokens = typeof d.tokensIn === "number" && typeof d.tokensOut === "number" ? tokensText({ in: d.tokensIn, out: d.tokensOut }) : "tokens not reported";
+      return `Pass ${text(d.pass)}, case ${text(d.key)}: ${typeof d.costUsd === "number" ? dollars(d.costUsd) : "cost not reported"}, ${tokens}.`;
+    }
+    case "request-blocked":
+      return `Blocked a request to ${text(d.origin) || "an unknown address"} (${text(d.layer) || "unknown"} layer${d.redirect === true ? ", after a redirect" : ""}).`;
+    case "tool-refused":
+      return `The browser tool refused the action ${text(d.action)}${d.code ? " (" + text(d.code) + ")" : ""}.`;
+    case "read-denied":
+      return `The agent tried to read a file with ${text(d.tool)} and was denied.`;
+    case "log-capped":
+      return "This log holds its first 200 lines; later lines are not kept.";
+    case "no-changes":
+      return "The agent made no changes.";
+    case "failed": {
+      const code = text(d.code);
+      return (
+        `The job ended: ${jobEndMessage(scenario, code)}` +
+        (d.file ? ` File: ${text(d.file)}.` : "") +
+        (d.step ? ` Sign-in step: ${text(d.step).replaceAll("-", " ")}.` : "") +
+        ` (${code})`
+      );
+    }
+    default:
+      return null;
+  }
+}
+
 function AgentLog({ job, children }: { job: Job; children?: ReactNode }) {
   return (
     <Panel padding="none" title="Agent log" aside={<Badge tone={JOB_STATUS[job.status][0]}>{job.status === "review" ? "waiting" : JOB_STATUS[job.status][1].toLowerCase()}</Badge>}>
@@ -247,8 +303,8 @@ function AgentLog({ job, children }: { job: Job; children?: ReactNode }) {
         {(job.events ?? []).map((event) => (
           <li key={event.seq}>
             <span className="mr-2 text-fg-muted">{new Date(event.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-            {event.code}
-            {event.detail && Object.keys(event.detail).length ? " · " + Object.entries(event.detail).map(([key, value]) => key + " " + value).join(", ") : ""}
+            {eventSentence(event, job.scenario) ??
+              event.code + (event.detail && Object.keys(event.detail).length ? " · " + Object.entries(event.detail).map(([key, value]) => key + " " + value).join(", ") : "")}
           </li>
         ))}
         {!job.events?.length && <li className="text-fg-muted">No events yet.</li>}
@@ -734,7 +790,7 @@ function WriteJob({
           })}
         </ul>
         {!files.length && (
-          <p className="px-4 pb-3 text-xs text-fg-muted">{job.status === "running" ? "The agent is writing in its worktree…" : diff.loading ? "Loading the diff…" : job.mergeRequestUrl ? "Delivered." : "The worktree is closed."}</p>
+          <p className="px-4 pb-3 text-xs text-fg-muted">{job.status === "queued" ? "The job waits for its turn." : job.status === "running" ? "The agent is writing in its worktree…" : diff.loading ? "Loading the diff…" : job.mergeRequestUrl ? "Delivered." : "The worktree is closed."}</p>
         )}
         {job.branch && (
           <p className="flex items-center gap-1.5 border-t border-border px-3 py-2.5 text-[11px] text-fg-muted">

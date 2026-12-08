@@ -159,8 +159,11 @@ export class RunManager {
   private readonly vault: Vault;
   private readonly dataDir: string;
   private active: Active | null = null;
-  /** `repositoryId`: the suite's repository at enqueue; `actor`: who queued it (ADR 0056); `scheduled`: queued by the Scheduler (TB-078). */
-  private queue: Array<{ runId: string; repositoryId: string | null; actor: Actor; scheduled?: true }> = [];
+  /**
+   * `repositoryId`: the suite's repository at enqueue; `actor`: who queued it (ADR 0056); `scheduled`: queued by the Scheduler
+   * (TB-078); `secretNames`: an authoring job's verify, its environment's test-account secrets beside the suite's (TB-054b).
+   */
+  private queue: Array<{ runId: string; repositoryId: string | null; actor: Actor; scheduled?: true; secretNames?: string[] }> = [];
   private idle: Promise<void> = Promise.resolve();
   private jobs: RepositoryJob[] = [];
   private lastTurn: "job" | "run" | null = null;
@@ -343,6 +346,8 @@ export class RunManager {
     confirmProduction?: string;
     /** Queued by the Scheduler (TB-078, ADR 0065): `run.start` says so, and a production run re-checks the stored confirmation at its turn. */
     scheduled?: true;
+    /** An authoring job's verify (TB-054b criterion 69): more secrets, `env` secrets of the run's own environment only. */
+    secretNames?: string[];
   }): Run {
     const suite = getSuite(this.db, input.suiteId);
     const target = suite.targets.find((item) => item.id === (input.target ?? suite.targets[0]!.id));
@@ -381,7 +386,13 @@ export class RunManager {
         setRunCode(this.db, created.id, { phase: "waiting", commit: null, updateReason: null, dependenciesReason: null });
       return created;
     });
-    this.queue.push({ runId: run.id, repositoryId: suite.repositoryId, actor: currentActor(), ...(input.scheduled ? { scheduled: true as const } : {}) });
+    this.queue.push({
+      runId: run.id,
+      repositoryId: suite.repositoryId,
+      actor: currentActor(),
+      ...(input.scheduled ? { scheduled: true as const } : {}),
+      ...(input.secretNames?.length ? { secretNames: input.secretNames } : {}),
+    });
     this.pump();
     return run;
   }
@@ -477,17 +488,17 @@ export class RunManager {
       return;
     }
     if (next < 0) return;
-    const { runId, actor, scheduled } = this.queue.splice(next, 1)[0]!;
+    const { runId, actor, scheduled, secretNames } = this.queue.splice(next, 1)[0]!;
     this.lastTurn = "run";
     const controller = new AbortController();
     this.active = { runId, controller, progress: { completed: 0, total: null, currentCaseId: null, passed: 0, failed: 0, flaky: 0 }, live: null };
-    this.idle = withActor(actor, () => this.execute(runId, controller, scheduled === true)).finally(() => {
+    this.idle = withActor(actor, () => this.execute(runId, controller, scheduled === true, secretNames ?? [])).finally(() => {
       this.active = null;
       this.pump();
     });
   }
 
-  private async execute(runId: string, controller: AbortController, scheduled = false) {
+  private async execute(runId: string, controller: AbortController, scheduled = false, extraSecrets: string[] = []) {
     let seq = 0;
     try {
       updateRunStatus(this.db, runId, "running");
@@ -566,8 +577,14 @@ export class RunManager {
       // The last await before the run starts: the environment may have turned production during the update or install.
       environment = turnEnvironment();
       record.environment = snapshot(environment);
-      const secrets = this.vault.resolve(suite.projectId, environment?.id ?? null, suite.secretNames);
-      const missing = suite.secretNames.filter((name) => !secrets.has(name));
+      // The extra names must be the environment's own: resolve would fall back to a project-wide secret of that name.
+      if (extraSecrets.length) {
+        const own = new Set(this.vault.list(suite.projectId).flatMap((secret) => (environment && secret.environmentId === environment.id && secret.kind === "env" ? [secret.name] : [])));
+        if (!extraSecrets.every((name) => own.has(name))) throw new Refusal("secret-missing");
+      }
+      const names = [...new Set([...suite.secretNames, ...extraSecrets])];
+      const secrets = this.vault.resolve(suite.projectId, environment?.id ?? null, names);
+      const missing = names.filter((name) => !secrets.has(name));
       if (missing.length) throw new Refusal("secret-missing");
 
       // Credentials go only to allowed origins: every URL-valued key the suite names must point to one.

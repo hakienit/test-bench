@@ -163,6 +163,8 @@ const RULES: Array<[methods: string, path: RegExp, need: Need]> = [
   // AI workbench
   ["POST", new RegExp(`^jobs/${ID}/(verify|commit|push|merge-request)$`), "ai.deliver"],
   ["GET POST", new RegExp(`^${P}/jobs$`), "ai.use"],
+  // TB-054b: the authoring job's environments; the handler is localOnly after this rule, so hosted members get 403 or 404 first.
+  ["GET", new RegExp(`^${P}/authoring-environments$`), "ai.use"],
   ["GET", new RegExp(`^jobs/${ID}(/diff)?$`), "ai.use"],
   ["POST", new RegExp(`^jobs/${ID}/(cancel|accept|acknowledge|reject|revert-hunks|request-changes)$`), "ai.use"],
   // TB-058b: generation from a document and its proposals (ADR 0040); before the "view" rules below.

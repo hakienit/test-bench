@@ -211,11 +211,11 @@ test("the browser provider's environment: safeEnvironment plus the capability, D
     assert.equal(seen.argv.join(" ").includes(token), false);
     assert.equal(seen.argv[seen.argv.indexOf("--mcp-config") + 1], config.file);
 
-    // Other providers are unchanged: no USER, no DISABLE_AUTOUPDATER.
+    // Other Claude providers get USER only, no DISABLE_AUTOUPDATER.
     const plain = await folder("wt-restricted");
     await runAgent({ ...request({ id: "claude-restricted", browserTool: false, command: [process.execPath, fake] }), cwd: plain });
     const other = JSON.parse(await readFile(join(plain, "seen.json"), "utf8"));
-    assert.deepEqual(passed(other.env), [...Object.keys(safeEnvironment(process.env)), "TEST_BENCH_AGENT_CAPABILITY"].sort());
+    assert.deepEqual(passed(other.env), [...Object.keys(safeEnvironment(process.env)), "TEST_BENCH_AGENT_CAPABILITY", "USER"].sort());
   } finally {
     for (const [name, value] of [["ANTHROPIC_API_KEY", saved.key], ["ANTHROPIC_BASE_URL", saved.url]] as const)
       if (value === undefined) delete process.env[name];

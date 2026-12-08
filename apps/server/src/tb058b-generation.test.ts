@@ -11,7 +11,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { Socket } from "node:net";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -681,9 +681,13 @@ t("AC37: the agent starts in an empty folder under the data directory with no Te
   // The platform adds a few variables to any process it starts (Windows: HOMEDRIVE, USERNAME ...): the baseline is a plain child given the same environment.
   const given = { ...safeEnvironment(process.env), TEST_BENCH_AGENT_CAPABILITY: "text" };
   const baseline = JSON.parse(execFileSync(process.execPath, ["-e", "console.log(JSON.stringify(Object.keys(process.env)))"], { env: given, encoding: "utf8" })) as string[];
-  const allowed = new Set([...Object.keys(given), ...baseline].map((key) => key.toLowerCase()));
+  // The one addition (TB-054a-4): a Claude child (this fake is one) gets USER on macOS and Linux, because the CLI finds its keychain login by it.
+  // It is the account's login name from the operating system, never read from the parent environment; Windows adds nothing.
+  const claudeUser = process.platform === "win32" ? [] : ["USER"];
+  const allowed = new Set([...Object.keys(given), ...baseline, ...claudeUser].map((key) => key.toLowerCase()));
   const extra = Object.keys(call.env).filter((key) => !allowed.has(key.toLowerCase()));
   assert.deepEqual(extra, [], "no variable outside safeEnvironment");
+  if (claudeUser.length) assert.equal(call.env.USER, userInfo().username, "USER is the account's login name");
   const everything = JSON.stringify(call);
   for (const value of [...Object.values(planted), vaultValue]) assert.ok(!everything.includes(value), "a planted secret reached the agent: " + value.slice(0, 8));
   await until("the working folder to be removed", () => !existsSync(call.cwd));

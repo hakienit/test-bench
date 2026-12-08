@@ -385,22 +385,29 @@ test("AC11: a rework that is cancelled goes back to review with code cancelled a
   assert.equal(rows(db, project).length, 1, "only the first review");
 });
 
-test("AC11: a job running when the server stopped gives one notification at the next start (failed, or review for a cut-off rework)", async () => {
-  const { db, dir, project } = await fresh();
-  const lost = job(db, project, "Lost job");
-  const rework = job(db, project, "Rework job");
-  updateJob(db, rework.id, { status: "review", output: { summary: "s", files: [] }, worktree: join(dir, "worktrees", "w") });
-  // The rework start bumps updated_at; made distinct here so the test never depends on the clock's millisecond.
-  updateJob(db, rework.id, { status: "running", errorCode: null });
-  db.prepare("UPDATE agent_jobs SET updated_at = '2026-11-30T00:00:00.000Z' WHERE id = ?").run(rework.id);
-  const before = rows(db, project).length;
-  assert.equal(before, 1, "the first review of the rework job");
-  const vault = Vault.open(db, new MemoryProvider());
-  const runs = new RunManager(db, vault, dir);
-  new AgentManager(db, vault, runs, dir);
-  const added = rows(db, project).slice(before).map((row) => [row.kind, row.text]);
-  assert.deepEqual(added.sort(), [["ai.failed", "Lost job failed (server-restarted)"], ["ai.review", "Rework job finished"]].sort());
-  await runs.stop();
+test("AC11: a job running when the server stopped gives one notification at the next start (failed, or review for a cut-off rework)", async (t) => {
+  // The notification key of a review holds the job's updated_at, and the restart sets updated_at to its own clock reading. Before
+  // and after a restart a real clock has moved on; a test that runs both inside one millisecond gets the same key, and the second
+  // notification is dropped (about 1 run in 7 on a quiet machine). The clock is frozen and moved by hand, so no millisecond is shared.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T09:00:00.000Z") });
+  try {
+    const { db, dir, project } = await fresh();
+    job(db, project, "Lost job");
+    const rework = job(db, project, "Rework job");
+    updateJob(db, rework.id, { status: "review", output: { summary: "s", files: [] }, worktree: join(dir, "worktrees", "w") });
+    updateJob(db, rework.id, { status: "running", errorCode: null });
+    const before = rows(db, project).length;
+    assert.equal(before, 1, "the first review of the rework job");
+    t.mock.timers.tick(60_000);
+    const vault = Vault.open(db, new MemoryProvider());
+    const runs = new RunManager(db, vault, dir);
+    new AgentManager(db, vault, runs, dir);
+    const added = rows(db, project).slice(before).map((row) => [row.kind, row.text]);
+    assert.deepEqual(added.sort(), [["ai.failed", "Lost job failed (server-restarted)"], ["ai.review", "Rework job finished"]].sort());
+    await runs.stop();
+  } finally {
+    t.mock.timers.reset();
+  }
 });
 
 // ---------------------------------------------------------------- shared folder (12)

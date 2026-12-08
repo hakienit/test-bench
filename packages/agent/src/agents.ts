@@ -180,10 +180,16 @@ async function spawnAgent(request: AgentRequest, controlPlugin?: string): Promis
     if (contain && !(await containmentAvailable())) throw new AgentError("containment-unavailable");
     const argv = [...command, ...(controlPlugin ? controlArgs(request, controlPlugin) : agentArgs(request, files, capability))];
     const run = contain ? contained(argv) : { argv, env: {} };
-    // Browser provider only: the macOS sign-in of the CLI needs USER (keychain lookup), and the CLI must not update
-    // itself between its probe and a job. Never an API key or a model gateway (ADR 0076 decision 5).
-    const browserEnv: Record<string, string> = request.provider.browserTool === true ? { DISABLE_AUTOUPDATER: "1", USER: userInfo().username } : {};
-    const env = { ...safeEnvironment(process.env), TEST_BENCH_AGENT_CAPABILITY: capability, ...browserEnv, ...run.env };
+    // The macOS sign-in of the Claude CLI needs USER (keychain lookup), taken from the account, never from the parent
+    // environment. The browser provider also stops the CLI updating itself between its probe and a job. Never an API key
+    // or a model gateway (ADR 0076 decision 5).
+    const providerEnv: Record<string, string> =
+      request.provider.browserTool === true
+        ? { DISABLE_AUTOUPDATER: "1", USER: userInfo().username }
+        : request.provider.agent === "claude" && process.platform !== "win32"
+          ? { USER: userInfo().username }
+          : {};
+    const env = { ...safeEnvironment(process.env), TEST_BENCH_AGENT_CAPABILITY: capability, ...providerEnv, ...run.env };
     const stdout = await new Promise<string>((resolve, reject) => {
       const child = spawn(run.argv[0]!, run.argv.slice(1), {
         cwd,

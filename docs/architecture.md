@@ -1290,8 +1290,10 @@ Only the authoring job below runs on it, and no other job ever does; today's pro
   own, `<data>/tmp/tb-agent-<random>/` (0700), as `mcp.json` (0600) holding the tool's URL and bearer token; the token is
   never on the command line, and the start-up cleanup of `tb-agent-*` removes a leftover. Without the file the run
   ends `browser-tool-required` before the spawn. The environment is the safe environment plus
-  `TEST_BENCH_AGENT_CAPABILITY`, `DISABLE_AUTOUPDATER=1` and `USER` from the operating system's account (the macOS CLI
-  is not signed in without it); never an API key, a token or a model gateway. The live stream goes line by line to the
+  `TEST_BENCH_AGENT_CAPABILITY` and `DISABLE_AUTOUPDATER=1`; never an API key, a token or a model gateway. `USER`,
+  from the operating system's account (`os.userInfo()`), goes to every Claude provider child on macOS and Linux, not
+  only this one, because the CLI cannot find its sign-in without it (TB-054a-4); Codex children and Windows are
+  unchanged, and `safeEnvironment` itself is unchanged. The live stream goes line by line to the
   caller, and a code returned for a line stops the agent as a timeout does. A Claude result also reports tokens in and
   out (`null` when the CLI gives none).
 - Start check (`browserStartCheck`). The `system/init` event must list exactly the five file tools plus

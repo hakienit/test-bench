@@ -138,3 +138,10 @@ The code is accepted as built. These points change or add to the Decision above
   layer. Route and fetch lines are de-duplicated too, one per layer, origin and hop kind, with a closing line that
   carries the `count` when the browser ends, as for proxy lines. The block line the browser emits is unchanged.
 - **Job log cap and CLI denials.** These narrow ADR 0075 decision 3; see its amendment.
+
+## Amendment (2026-12-08, TB-054a-4): `USER` for every Claude provider child
+Decision 5 gives `USER` "for the browser candidate only". This is widened: `USER`, from `os.userInfo().username`, goes
+to every Claude provider child on macOS and Linux, because the CLI cannot find its sign-in without it. Codex children
+and Windows are unchanged. `DISABLE_AUTOUPDATER=1` stays with the browser candidate. `safeEnvironment` is unchanged,
+and no `ANTHROPIC_*` variable, API key or token is ever passed. The Decision text above is kept as written
+([architecture](../architecture.md), section 5 "AI jobs").

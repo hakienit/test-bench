@@ -270,6 +270,8 @@ const PREFERENCES = JSON.stringify({
   credentials_enable_service: false,
   profile: { password_manager_enabled: false, password_manager_leak_detection: false },
   autofill: { enabled: false, profile_enabled: false, credit_card_enabled: false },
+  // Second control next to the launch switch: WebRTC sends no UDP around the proxy.
+  webrtc: { ip_handling_policy: "disable_non_proxied_udp" },
 });
 
 class Failure extends Error {
@@ -334,8 +336,8 @@ export async function drive(run: string, signal: AbortSignal, target: Target): P
         executablePath: target.executablePath,
         // `<-loopback>` sends loopback through the proxy too; set here so no variable of Playwright's can turn it off.
         proxy: { server: proxy.server, bypass: "<-loopback>" },
-        // WebRTC may not send UDP around the proxy.
-        args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+        // WebRTC may not send UDP around the proxy. The `--force-` form has no effect on Chrome 158 (measured).
+        args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp"],
         headless: true,
         chromiumSandbox: true,
         artifactsDir: join(run, "artifacts"),

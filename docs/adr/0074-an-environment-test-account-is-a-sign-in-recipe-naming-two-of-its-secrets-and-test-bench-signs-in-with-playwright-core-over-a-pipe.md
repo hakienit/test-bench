@@ -66,7 +66,7 @@ From playwright-core 1.63.0, already in the lockfile through `@playwright/test`:
 8. **An allowlist proxy covers what `Fetch` cannot see.** An in-process proxy, listening on loopback only, forwards
    a connection only to the host and port of an allowed origin. It carries the traffic of WebSockets, workers and
    shared workers, which neither `route` nor the page's `Fetch` reaches. A Chromium flag keeps WebRTC from sending
-   outside the proxy. (The flag as shipped does not; see the amendment.)
+   outside the proxy. (The flag first shipped did not; the fix names the flag that does. See both amendments.)
 9. **The profile carries a Preferences file.** It is written into each profile before the launch and turns off
    Chrome's password leak check (which sends a hash of the typed credentials to the browser vendor) and autofill.
    A saved password and an autofill entry never exist for the check's browser.
@@ -134,3 +134,17 @@ From playwright-core 1.63.0, already in the lockfile through `@playwright/test`:
 - **Effect.** The last sentence of decision 8 is not true for the shipped flag. The sign-in browser can be reached
   by page script over WebRTC while it holds the typed secrets. The fix, the unprefixed flag with a test, is its own
   bugfix ticket. It is not tied to TB-054b.
+
+## Amendment (2026-12-08, TB-054a-3): decision 8 names the flag that holds
+- **Decision 8 now reads.** The sign-in browser launches with `--webrtc-ip-handling-policy=disable_non_proxied_udp`.
+  The profile's Preferences file (decision 9) also sets `webrtc.ip_handling_policy` to `disable_non_proxied_udp`, a
+  second control next to the switch. The `--force-webrtc-ip-handling-policy` form is not honoured by Chrome 158 on
+  macOS and is no longer passed.
+- **Measured.** On macOS with Chrome 158 only. An allowed page's `RTCPeerConnection`, with a STUN server at an off-list
+  UDP port, sends 0 packets to a collector on loopback and to one on the machine's LAN address. The test fails with the
+  old switch.
+- **Not measured.** Windows, Edge, Linux, Chrome versions other than 158, WebTransport (QUIC over UDP), DNS prefetch
+  and other name lookups, HTTP/3 (QUIC), and the packet contents. TURN over TCP goes through the proxy, which refuses
+  an off-list host; that rests on reading the code, with no test.
+- **Effect.** The last sentence of decision 8 holds for the measured case only. A Chrome release that stops honouring
+  the switch is caught by the test on the OS where it runs.

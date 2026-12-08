@@ -701,8 +701,12 @@ confirmation that the environment holds no real personal data. Never on producti
   `307` on the password post cannot carry the body away. A document inside a frame must have the page's own origin, so
   a frame from another listed origin (a sign-in provider's) is blocked too and that environment answers
   `field-not-found`. A proxy inside the server, listening on loopback, forwards only to the host and port of an
-  allowed origin; it carries what `Fetch` does not see (WebSockets, workers, shared workers). A Chromium flag keeps WebRTC
-  inside it. Service workers are blocked, downloads off, the Chromium sandbox on, the pipe replaces the debugging port.
+  allowed origin; it carries what `Fetch` does not see (WebSockets, workers, shared workers). The switch
+  `--webrtc-ip-handling-policy=disable_non_proxied_udp`, with the same policy in the profile's Preferences file, keeps
+  WebRTC inside it; the `--force-` form is not honoured by Chrome 158. Measured on macOS with Chrome 158 only: 0 STUN
+  packets to off-list UDP ports on loopback and the LAN address. Not measured: Windows, Edge, Linux, other Chrome
+  versions, WebTransport, DNS prefetch, HTTP/3 (QUIC), the packet contents; TURN over TCP is held by the proxy by
+  code reading only (ADR 0074, amendments). Service workers are blocked, downloads off, the Chromium sandbox on, the pipe replaces the debugging port.
 
 ### Starter tests (local mode)
 

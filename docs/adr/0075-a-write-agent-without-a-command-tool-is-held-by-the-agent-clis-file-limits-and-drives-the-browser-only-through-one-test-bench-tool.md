@@ -111,8 +111,8 @@ Ticket: TB-054w (for TB-054b)
 
 - The browser channel on macOS: re-measure TB-054w criterion 18 with the unprefixed switch in the shipped launch, on both
   CLI versions.
-- The shipped sign-in browser has the same WebRTC leak (`sign-in.ts` line 338; ADR 0074 amendment). It is high
-  severity and gets its own bugfix ticket, not tied to TB-054b.
+- The sign-in browser's WebRTC leak is fixed by TB-054a-3 (on its branch until merged; ADR 0074 second amendment),
+  measured on macOS with Chrome 158 only. TB-054b still re-proves the switch against its own product code.
 - Linux: the full run.
 - Windows: the full run, after `security-reviewer` passes the Windows scripts. The TB-054a-2 Windows hand check is
   folded into that run.
@@ -135,7 +135,8 @@ Ticket: TB-054w (for TB-054b)
     - User-level CLI configuration under the real HOME is unproven. No positive hook control ran, and restricted mode
       drops `--setting-sources ""`. The start check and probe revision 3 (decisions 2 and 4) cover this.
     - Every verdict run used one model (haiku).
-  - The shipped sign-in browser leaks over WebRTC until its bugfix ships (ADR 0074 amendment).
+  - The sign-in browser's WebRTC leak is fixed by TB-054a-3 (on its branch until merged; ADR 0074 second amendment),
+    on macOS with Chrome 158 only. TB-054b re-proves it against its own product code.
   - `ANTHROPIC_BASE_URL` sends model traffic wherever the server's environment points it, so `security-reviewer` checks it.
   - The tool listener can be reached by any local process. The token check is its gate.
 - **Migration and rollback.** No schema change. Raising the probe revision unverifies write providers until they are

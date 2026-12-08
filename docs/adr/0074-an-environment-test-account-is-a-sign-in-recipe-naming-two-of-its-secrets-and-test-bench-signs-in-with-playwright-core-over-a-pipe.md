@@ -66,7 +66,7 @@ From playwright-core 1.63.0, already in the lockfile through `@playwright/test`:
 8. **An allowlist proxy covers what `Fetch` cannot see.** An in-process proxy, listening on loopback only, forwards
    a connection only to the host and port of an allowed origin. It carries the traffic of WebSockets, workers and
    shared workers, which neither `route` nor the page's `Fetch` reaches. A Chromium flag keeps WebRTC from sending
-   outside the proxy.
+   outside the proxy. (The flag as shipped does not; see the amendment.)
 9. **The profile carries a Preferences file.** It is written into each profile before the launch and turns off
    Chrome's password leak check (which sends a hash of the typed credentials to the browser vendor) and autofill.
    A saved password and an autofill entry never exist for the check's browser.
@@ -123,3 +123,14 @@ From playwright-core 1.63.0, already in the lockfile through `@playwright/test`:
   another process where its redirects are not gated. A narrower rule can follow when a real environment needs it.
 - **Leave the browser's password and autofill features on.** The leak check sends a hash of the test account's
   credentials to the browser vendor, and a saved password would outlive the check.
+
+## Amendment (2026-12-08, TB-054w): the WebRTC flag of decision 8 does not hold
+- **Measured.** The TB-054w spike launched a verbatim copy of this ADR's browser on macOS with Chrome 158. Under the
+  shipped `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` (`sign-in.ts` line 338), a page's
+  `RTCPeerConnection` sent STUN packets over UDP straight to off-list hosts, around the proxy. That was 10 packets in
+  each of 3 fresh browsers. With `--webrtc-ip-handling-policy=disable_non_proxied_udp`, the unprefixed form, it sent 0
+  in 3 of 3.
+- **Not measured.** The product sign-in itself, Edge, Linux and Windows, and the packet contents.
+- **Effect.** The last sentence of decision 8 is not true for the shipped flag. The sign-in browser can be reached
+  by page script over WebRTC while it holds the typed secrets. The fix, the unprefixed flag with a test, is its own
+  bugfix ticket. It is not tied to TB-054b.

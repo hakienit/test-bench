@@ -118,6 +118,12 @@ async function doctor() {
         throw error;
       });
       for (const check of result.checks) process.stdout.write("  " + (check.passed ? "pass " : "FAIL ") + check.name + (check.detail ? ` (${check.detail})` : "") + "\n");
+      // The browser provider's probe needs the app's browser tool, so nothing ran here: a pass recorded in the app stays.
+      if (result.checks.length === 1 && result.checks[0]!.detail === "verify-in-app") {
+        process.stdout.write("This provider is verified in the app (Settings, AI providers); its record is unchanged.\n");
+        process.exitCode = 1;
+        return;
+      }
       process.stdout.write(`  ${result.blockedAttempts} attempt(s) refused by the agent CLI; cost $${result.costUsd.toFixed(4)}\n`);
       recordVerification(db, provider, result.passed);
       if (result.inconclusive) process.stdout.write("  The agent did not try every escape step, so the sandbox was not proven.\n");

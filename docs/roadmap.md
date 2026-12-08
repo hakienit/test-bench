@@ -92,8 +92,10 @@ Planned build order; it may change as tickets are specified. Each line is the sc
    - TB-086: public API with scoped tokens, an OpenAPI description, signed webhooks and rate limits.
 6. Code generation
    - TB-054: a manual case becomes a reviewed browser test. 054a (done): an environment's test account, a sign-in check
-     in Test Bench's own browser and a project AI budget ceiling (ADR 0074); 054b (the job) waits for TB-054w
-     (read confinement, Windows).
+     in Test Bench's own browser and a project AI budget ceiling (ADR 0074); TB-054w proved read confinement on macOS
+     only (ADR 0075). 054b-1: the macOS-only browser write provider, Test Bench's browser tool, the agent browser, the start
+     check and probe revision 3, verified in the app; no job uses it yet (ADR 0076). 054b-2: the authoring job, its
+     per-project queue and its screens. Linux and Windows wait for their own runs.
    - TB-053b: a recorded manual session becomes a browser test.
 7. AI governance
    - TB-087: provider data terms on the hosted switch, model and prompt version on every AI output, one audit row per AI call.

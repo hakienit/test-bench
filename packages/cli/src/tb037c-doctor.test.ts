@@ -94,7 +94,7 @@ test("doctor --verify: a probe that throws records a failure, so an older pass d
   const after = openDb(data);
   try {
     const record = JSON.parse(getMeta(after, "isolation.claude-restricted")!);
-    assert.deepEqual([record.version, record.probe, typeof record.failedAt], [null, 2, "string"], JSON.stringify(record));
+    assert.deepEqual([record.version, record.probe, typeof record.failedAt], [null, 3, "string"], JSON.stringify(record));
   } finally {
     after.close();
   }

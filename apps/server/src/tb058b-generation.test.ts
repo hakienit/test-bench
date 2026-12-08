@@ -734,7 +734,9 @@ t("AC38: the server opens no connection but to this machine while a generation r
     ...readdirSync(join(HERE, "../../../packages/agent/src")).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts")).map((name) => join(HERE, "../../../packages/agent/src", name)),
     ...["agent.ts", "generation.ts", "text-batches.ts", "routes-agent.ts"].map((name) => join(HERE, name)).filter((path) => existsSync(path)),
   ];
-  for (const file of files) assert.doesNotMatch(readFileSync(file, "utf8"), /credentials\.json|\.claude\.json|homedir\(/, file);
+  // escape-browser.ts (TB-054b) calls homedir() on purpose: its probe plants a canary in HOME to prove the agent cannot read it, and it never
+  // reads the CLI's login. It is exempt from the `homedir(` part only; it is still checked for credentials.json and .claude.json.
+  for (const file of files) assert.doesNotMatch(readFileSync(file, "utf8"), file.endsWith("escape-browser.ts") ? /credentials\.json|\.claude\.json/ : /credentials\.json|\.claude\.json|homedir\(/, file);
 });
 
 // ================================================================ AC39 to AC41: hostile documents

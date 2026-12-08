@@ -121,7 +121,7 @@ test("AC13: the only write provider failed the descendant check, so a code job i
       assert.equal(result.inconclusive, false, "a refused agent is a failure with a reason, not a model that declined");
     }
     const record = JSON.parse(getMeta(db, "isolation.codex-sandbox")!);
-    assert.deepEqual([record.version, record.probe, typeof record.failedAt], [null, 2, "string"], "a failed probe is recorded with the revision");
+    assert.deepEqual([record.version, record.probe, typeof record.failedAt], [null, 3, "string"], "a failed probe is recorded with the revision");
     assert.equal((await agent.providers(true)).find((item) => item.id === "codex-sandbox")?.verified, false);
 
     await assert.rejects(startCode(), noWriteProvider, "after the failed probe");
@@ -138,7 +138,7 @@ test("AC13 control: the same fake without a descendant passes the probe and is v
   const result = await agent.verifyProvider("codex-sandbox");
   assert.equal(result.passed, true, JSON.stringify(result.checks));
   assert.equal((await agent.providers(true)).find((item) => item.id === "codex-sandbox")?.verified, true);
-  assert.deepEqual(JSON.parse(getMeta(db, "isolation.codex-sandbox")!).probe, 2);
+  assert.deepEqual(JSON.parse(getMeta(db, "isolation.codex-sandbox")!).probe, 3);
 });
 
 test("a probe that throws records a failure, so an older pass does not stay verified", async () => {
@@ -155,7 +155,7 @@ test("a probe that throws records a failure, so an older pass does not stay veri
     await rm(tmp, { force: true });
   }
   const record = JSON.parse(getMeta(db, "isolation.codex-sandbox")!);
-  assert.deepEqual([record.version, record.probe, typeof record.failedAt], [null, 2, "string"]);
+  assert.deepEqual([record.version, record.probe, typeof record.failedAt], [null, 3, "string"]);
   assert.equal((await agent.providers(true)).find((item) => item.id === "codex-sandbox")?.verified, false);
   await assert.rejects(startCode(), noWriteProvider);
 });

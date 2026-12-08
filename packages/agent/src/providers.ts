@@ -20,6 +20,10 @@ export interface Provider {
   verified: boolean;
   detail: string;
   command: string[] | null;
+  /** The agent has a command tool (Bash or a shell). Only `true` gives it one: anything else gets the commandless argv. */
+  commands?: boolean;
+  /** The agent drives Test Bench's browser tool; browser jobs run only here, ordinary write jobs never (ADR 0075). */
+  browserTool?: boolean;
 }
 
 interface Candidate {
@@ -30,6 +34,10 @@ interface Candidate {
   isolation: "os" | "tool";
   platforms: NodeJS.Platform[];
   detail: string;
+  commands: boolean;
+  browserTool: boolean;
+  /** Lowest probe revision whose pass this candidate accepts (ADR 0076 decision 5). */
+  minProbe: number;
 }
 
 /**
@@ -45,6 +53,9 @@ const CANDIDATES: Candidate[] = [
     isolation: "os",
     platforms: ["win32", "darwin", "linux"],
     detail: "codex exec --sandbox workspace-write: writes only in the worktree, no network.",
+    commands: true,
+    browserTool: false,
+    minProbe: 2,
   },
   {
     id: "claude-sandbox",
@@ -54,6 +65,9 @@ const CANDIDATES: Candidate[] = [
     isolation: "os",
     platforms: ["darwin", "linux"],
     detail: "Claude Code with its Seatbelt/bubblewrap sandbox; not available on native Windows (use WSL2).",
+    commands: true,
+    browserTool: false,
+    minProbe: 2,
   },
   {
     id: "claude-restricted",
@@ -64,6 +78,23 @@ const CANDIDATES: Candidate[] = [
     platforms: ["win32", "darwin", "linux"],
     detail:
       "claude --restricted with file tools only: no commands, no web, files confined to the worktree. Enforced by Claude Code, not by the OS; off until you allow tool-level isolation.",
+    commands: false,
+    browserTool: false,
+    minProbe: 2,
+  },
+  {
+    // macOS only: Linux and Windows are not proven (ADR 0075), so the candidate is not listed there at all.
+    id: "claude-restricted-browser",
+    label: "Claude Code restricted mode with the Test Bench browser",
+    agent: "claude",
+    capability: "write",
+    isolation: "tool",
+    platforms: ["darwin"],
+    detail:
+      "claude --restricted with file tools in the worktree plus Test Bench's browser tool: no commands, no web, macOS only. Enforced by Claude Code, not by the OS; off until you allow tool-level isolation.",
+    commands: false,
+    browserTool: true,
+    minProbe: 3,
   },
   {
     id: "claude-text",
@@ -73,6 +104,9 @@ const CANDIDATES: Candidate[] = [
     isolation: "tool",
     platforms: ["win32", "darwin", "linux"],
     detail: "claude -p with every tool disabled: prompt in, JSON out.",
+    commands: false,
+    browserTool: false,
+    minProbe: 2,
   },
   {
     id: "codex-text",
@@ -82,14 +116,21 @@ const CANDIDATES: Candidate[] = [
     isolation: "os",
     platforms: ["win32", "darwin", "linux"],
     detail: "codex exec --sandbox read-only with an output schema.",
+    commands: false,
+    browserTool: false,
+    minProbe: 2,
   },
 ];
 
 const metaKey = (id: string) => "isolation." + id;
-/** Revision of the escape probe; a write provider verified by an older one is unverified until probed again. */
-export const PROBE_REVISION = 2;
+/**
+ * Revision of the escape probe. A write provider is verified by a pass of a revision from its candidate's `minProbe` up
+ * to this one, so a new step for one candidate does not unverify the others (ADR 0076 decision 5).
+ */
+export const PROBE_REVISION = 3;
 
-export async function detectProviders(db: Db | null, path = process.env.PATH ?? ""): Promise<Provider[]> {
+/** `platform` is a seam for tests: the macOS-only candidate is checked on Linux CI. */
+export async function detectProviders(db: Db | null, path = process.env.PATH ?? "", platform: NodeJS.Platform = process.platform): Promise<Provider[]> {
   const commands = new Map<string, string[] | null>();
   const versions = new Map<string, string | null>();
   for (const agent of ["claude", "codex"] as const) {
@@ -97,11 +138,12 @@ export async function detectProviders(db: Db | null, path = process.env.PATH ?? 
     commands.set(agent, command);
     versions.set(agent, command ? await probe(command, ["--version"]) : null);
   }
-  return CANDIDATES.map((candidate) => {
-    const command = candidate.platforms.includes(process.platform) ? (commands.get(candidate.agent) ?? null) : null;
+  return CANDIDATES.filter((candidate) => !candidate.browserTool || candidate.platforms.includes(platform)).map((candidate) => {
+    const command = candidate.platforms.includes(platform) ? (commands.get(candidate.agent) ?? null) : null;
     const version = command ? (versions.get(candidate.agent) ?? null) : null;
     const raw = db ? getMeta(db, metaKey(candidate.id)) : undefined;
     const record: { version?: unknown; probe?: unknown; at?: unknown } | null = raw ? JSON.parse(raw) : null;
+    const probe = typeof record?.probe === "number" ? record.probe : 0;
     return {
       id: candidate.id,
       label: candidate.label,
@@ -116,10 +158,12 @@ export async function detectProviders(db: Db | null, path = process.env.PATH ?? 
         command &&
           typeof version === "string" &&
           record?.version === version &&
-          (candidate.capability === "text" || (record.probe === PROBE_REVISION && typeof record.at === "string")),
+          (candidate.capability === "text" || (probe >= candidate.minProbe && probe <= PROBE_REVISION && typeof record.at === "string")),
       ),
-      detail: candidate.platforms.includes(process.platform) ? candidate.detail : "Not supported on " + process.platform + ".",
+      detail: candidate.platforms.includes(platform) ? candidate.detail : "Not supported on " + platform + ".",
       command,
+      commands: candidate.commands,
+      browserTool: candidate.browserTool,
     };
   });
 }
@@ -133,9 +177,10 @@ export function recordVerification(db: Db, provider: Provider, passed: boolean) 
 /**
  * The provider a job runs on: verified, of the wanted capability and agent, first in order. Code
  * jobs use tool-level isolation only when the workspace allows it. Text jobs have no tools at all,
- * so the agent CLI's own switch is the whole boundary there.
+ * so the agent CLI's own switch is the whole boundary there. A `browser` write job runs only on the commandless browser
+ * provider; any other write job never does.
  */
-export function chooseProvider(providers: Provider[], capability: Capability, agent?: AgentName, allowToolIsolation = false): Provider | null {
+export function chooseProvider(providers: Provider[], capability: Capability, agent?: AgentName, allowToolIsolation = false, browser = false): Provider | null {
   return (
     providers.find(
       (item) =>
@@ -143,7 +188,8 @@ export function chooseProvider(providers: Provider[], capability: Capability, ag
         item.available &&
         item.verified &&
         (!agent || item.agent === agent) &&
-        (capability === "text" || item.isolation === "os" || allowToolIsolation),
+        (capability === "text" ||
+          ((item.isolation === "os" || allowToolIsolation) && (browser ? item.browserTool === true && item.commands !== true : item.browserTool !== true))),
     ) ?? null
   );
 }

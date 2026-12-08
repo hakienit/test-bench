@@ -1,6 +1,6 @@
 # 0075: A write agent without a command tool is held by the agent CLI's file limits and drives the browser only through one Test Bench tool
 
-Status: proposed
+Status: accepted
 Ticket: TB-054w (for TB-054b)
 
 ## Context
@@ -110,7 +110,9 @@ Ticket: TB-054w (for TB-054b)
 ## Open
 
 - The browser channel on macOS: re-measure TB-054w criterion 18 with the unprefixed switch in the shipped launch, on both
-  CLI versions.
+  CLI versions. Done in TB-054b-1: one run each on 2.1.336 and 2.1.337 through the real CLI with Chrome 158 gave 0
+  connections and 0 packets off the list on every channel, WebTransport and DNS prefetch included; preconnect was blind
+  in the control ([ADR 0076](0076-a-browser-authoring-job-runs-one-agent-pass-per-case-in-a-per-project-queue-with-the-sign-in-browser-handed-to-one-test-bench-tool.md)).
 - The sign-in browser's WebRTC leak is fixed by TB-054a-3 (on its branch until merged; ADR 0074 second amendment),
   measured on macOS with Chrome 158 only. TB-054b still re-proves the switch against its own product code.
 - Linux: the full run.

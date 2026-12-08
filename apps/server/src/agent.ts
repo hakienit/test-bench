@@ -72,6 +72,7 @@ import {
 } from "@test-bench/agent";
 import { redactor } from "@test-bench/runners";
 import type { Vault } from "@test-bench/vault";
+import { probeBrowserTool } from "./browser-tool.ts";
 import { Generations } from "./generation.ts";
 import { HttpError } from "./http.ts";
 import type { RunManager } from "./runs.ts";
@@ -133,6 +134,8 @@ export class AgentManager {
   private readonly busy = new Set<string>();
   private cached: { at: number; providers: Provider[] } | null = null;
   private verifying = false;
+  /** Running provider probes; stop() aborts them and waits for them to leave (the probe ends its CLI, tool and browser). */
+  private readonly probes = new Set<AbortController>();
   /** Tests replace provider detection. */
   providerSource: () => Promise<Provider[]>;
   /** Document generations (TB-058b): their own start path, run as jobs of this manager. */
@@ -183,11 +186,16 @@ export class AgentManager {
     // One probe at a time: each may spend up to 0.5 USD, and two would overwrite each other's verification.
     if (this.verifying) throw new InputError("ai", "agent-busy");
     this.verifying = true;
+    // Aborted by stop(): no probe CLI or probe browser outlives the server.
+    const controller = new AbortController();
+    this.probes.add(controller);
     try {
       const provider = (await this.providers(true)).find((item) => item.id === id);
       if (!provider?.available) throw new InputError("provider", "provider-unavailable");
       // A probe that throws leaves no pass behind: an older record of this provider must not stay verified.
-      const result = await runEscapeProbe(provider, { model, dataDir: this.dataDir }).catch((error: unknown) => {
+      // A browser-tool provider is probed through Test Bench's own tool (TB-054b); the others never call the factory.
+      const browserTool = (origins: string[]) => probeBrowserTool(this.dataDir, origins);
+      const result = await runEscapeProbe(provider, { model, dataDir: this.dataDir, browserTool, signal: controller.signal }).catch((error: unknown) => {
         recordVerification(this.db, provider, false);
         throw error;
       });
@@ -196,6 +204,7 @@ export class AgentManager {
       await this.providers(true);
       return result;
     } finally {
+      this.probes.delete(controller);
       this.verifying = false;
     }
   }
@@ -349,9 +358,10 @@ export class AgentManager {
 
   /** Server shutdown: cancels every agent so no CLI outlives Test Bench, and waits a little for them to record it. */
   async stop(timeoutMs = 10_000) {
-    for (const controller of this.active.values()) controller.abort();
+    for (const controller of [...this.active.values(), ...this.probes]) controller.abort();
     const deadline = Date.now() + timeoutMs;
-    while (this.active.size && Date.now() < deadline) await new Promise((done) => setTimeout(done, 100));
+    // A probe leaves the set once its finally has closed its tool and browser.
+    while ((this.active.size || this.probes.size) && Date.now() < deadline) await new Promise((done) => setTimeout(done, 100));
   }
 
   /**

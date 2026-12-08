@@ -7,7 +7,7 @@ import { join, win32 } from "node:path";
 import type { Duplex } from "node:stream";
 import { audit, getEnvironment, getTestAccount, requireTestAccountSecrets, safeEnvironment, type TestAccount } from "@test-bench/core";
 import { findBrowser } from "@test-bench/reports";
-import type { BrowserContext } from "playwright-core";
+import type { BrowserContext, Page } from "playwright-core";
 import type { Handler } from "./api.ts";
 import { HttpError } from "./http.ts";
 import { localOnly } from "./share.ts";
@@ -79,7 +79,8 @@ export async function claimed(dataDir: string, prepare: () => Promise<Drive>): P
   }
 }
 
-async function inRunFolder(dataDir: string, run: Drive, controller: AbortController): Promise<Outcome> {
+/** A fresh `<data>/sign-in/<16 hex>/` (0700), made before any launch: the start sweep finds a crashed run by that token. */
+async function runFolder(dataDir: string) {
   const root = join(dataDir, "sign-in");
   await mkdir(root, { recursive: true, mode: 0o700 });
   // On Windows the data directory's owner-only ACL is inherited.
@@ -87,6 +88,22 @@ async function inRunFolder(dataDir: string, run: Drive, controller: AbortControl
   const token = randomBytes(8).toString("hex");
   const folder = join(root, token);
   await mkdir(folder, { mode: 0o700 });
+  return { token, folder };
+}
+
+/** Removes a run folder once its browsers are gone; one that may still live (`closed: false`) is killed by its token first. */
+async function settleRun(folder: string, token: string, closed: boolean) {
+  // A browser that may still live would keep its profile in use: end it before removing the folder.
+  if (!closed) await killTokens([token]);
+  if (await removeRun(folder)) return true;
+  await killTokens([token]);
+  if (await removeRun(folder)) return true;
+  leftover(token);
+  return false;
+}
+
+async function inRunFolder(dataDir: string, run: Drive, controller: AbortController): Promise<Outcome> {
+  const { token, folder } = await runFolder(dataDir);
   const timer = setTimeout(() => controller.abort("timeout"), SIGN_IN_LIMITS.totalMs);
   // A drive still stuck a grace period after the abort is left behind as unclosed: the kill below ends its browser, so
   // Playwright's pipe closes and its calls fail. A hung browser never holds the slot or the server's stop.
@@ -106,12 +123,7 @@ async function inRunFolder(dataDir: string, run: Drive, controller: AbortControl
   } finally {
     clearTimeout(timer);
     clearTimeout(grace);
-    // A browser that may still live would keep its profile in use: end it before removing the folder.
-    if (!closed) await killTokens([token]);
-    if (!(await removeRun(folder))) {
-      await killTokens([token]);
-      if (!(await removeRun(folder))) leftover(token);
-    }
+    await settleRun(folder, token, closed);
   }
 }
 
@@ -204,8 +216,9 @@ function endpoint(url: string) {
  * The browser's only way out (`--proxy-server`): plain HTTP is forwarded and CONNECT tunnelled only to the host:port of a
  * listed origin; anything else, the browser's own background traffic included, answers 403 and opens no connection.
  * Catches what the route and CDP gates do not see: WebSockets, workers and shared workers. Listens on 127.0.0.1; logs nothing.
+ * `onBlock` gets the refused `host:port` only (`unknown` when there is none), never a path or query.
  */
-export async function originProxy(origins: string[]): Promise<{ server: string; close: () => void }> {
+export async function originProxy(origins: string[], onBlock?: (endpoint: string) => void): Promise<{ server: string; close: () => void }> {
   const allowed = new Set(origins.flatMap((origin) => endpoint(origin)?.key ?? []));
   const sockets = new Set<Duplex>();
   const track = (socket: Duplex) => {
@@ -215,12 +228,14 @@ export async function originProxy(origins: string[]): Promise<{ server: string; 
   };
   const target = (url: string) => {
     const found = endpoint(url);
-    return found && allowed.has(found.key) ? found : null;
+    if (found && allowed.has(found.key)) return found;
+    onBlock?.(found?.key ?? "unknown");
+    return null;
   };
   const server = createServer((request, response) => {
     response.on("error", () => undefined);
     const url = request.url ?? "";
-    const to = url.startsWith("http://") ? target(url) : null;
+    const to = target(url.startsWith("http://") ? url : "");
     if (!to) return void response.writeHead(403).end();
     const { "proxy-connection": _, "proxy-authorization": __, ...headers } = request.headers;
     const { pathname, search } = new URL(url);
@@ -272,9 +287,18 @@ const PREFERENCES = JSON.stringify({
   autofill: { enabled: false, profile_enabled: false, credit_card_enabled: false },
   // Second control next to the launch switch: WebRTC sends no UDP around the proxy.
   webrtc: { ip_handling_policy: "disable_non_proxied_udp" },
+  // No prefetch or preconnect: the browser opens no connection the page did not ask for.
+  net: { network_prediction_options: 2 },
 });
 
-class Failure extends Error {
+/**
+ * A request a gate refused: the layer, the origin (`host:port` for the proxy) and whether it was a redirect hop; never a
+ * path or query. `count` is only on the agent browser's closing line for a proxy `host:port` refused more than once: the total.
+ */
+export type BlockLine = { layer: "route" | "fetch" | "proxy"; origin: string; redirect: boolean; count?: number };
+
+/** The check's failure codes (and `field`), thrown by the launch and by `openAgentBrowser`. */
+export class SignInFailure extends Error {
   readonly code: string;
   readonly field?: string;
   constructor(code: string, field?: string) {
@@ -295,17 +319,127 @@ interface Target {
 
 const originOf = (url: string) => (URL.canParse(url) ? new URL(url).origin : "null");
 
-/** The two phases with playwright-core. Exported for its own browser test; the route calls it through `claimed`. */
-export async function drive(run: string, signal: AbortSignal, target: Target): Promise<{ outcome: Outcome; closed: boolean }> {
+type Launched = Awaited<ReturnType<typeof launch>>;
+
+/**
+ * The one launch of the check and of the agent's browser (ADR 0076 decision 3), so arguments and Preferences cannot drift
+ * apart. `started` gets the context as soon as it runs, before the gates are set: a failure after it is closed by the caller.
+ */
+async function launch(
+  run: string,
+  profile: string,
+  o: { executablePath: string; allowedOrigins: string[]; proxy: string; signal: AbortSignal; started: (context: BrowserContext) => void; onBlock?: (line: BlockLine) => void },
+) {
   // Loaded here, never at start: main.ts has removed DEBUG and every other variable by then, so no Playwright log prints a value.
   const { chromium } = await import("playwright-core");
-  const allowed = new Set(target.allowedOrigins);
+  // Nothing more is written to the run folder once the run is stopped: it may already be removed.
+  if (o.signal.aborted) throw new SignInFailure("browser-failed");
+  const allowed = new Set(o.allowedOrigins);
+  await mkdir(join(run, profile, "Default"), { recursive: true, mode: 0o700 });
+  await writeFile(join(run, profile, "Default", "Preferences"), PREFERENCES, { mode: 0o600 });
+  const context = await chromium
+    .launchPersistentContext(join(run, profile), {
+      executablePath: o.executablePath,
+      // `<-loopback>` sends loopback through the proxy too; set here so no variable of Playwright's can turn it off.
+      proxy: { server: o.proxy, bypass: "<-loopback>" },
+      // WebRTC may not send UDP around the proxy. The `--force-` form has no effect on Chrome 158 (measured).
+      args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp"],
+      headless: true,
+      chromiumSandbox: true,
+      artifactsDir: join(run, "artifacts"),
+      env: safeEnvironment(process.env),
+      // The server's own shutdown closes the browser; Playwright's handlers would kill and exit first.
+      handleSIGINT: false,
+      handleSIGTERM: false,
+      handleSIGHUP: false,
+      serviceWorkers: "block",
+      acceptDownloads: false,
+      timeout: SIGN_IN_LIMITS.navigationMs,
+    })
+    .catch(() => {
+      throw new SignInFailure("browser-failed");
+    });
+  o.started(context);
+  // A launch that ends after a stop or the timer: closed by the caller.
+  if (o.signal.aborted) throw new SignInFailure("browser-failed");
+  const page = context.pages()[0] ?? (await context.newPage());
+  context.on("page", (other) => void (other !== page && other.close().catch(() => undefined)));
+  let blocked = false;
+  // A frame inside the page may load only the page's own origin: a frame of another site runs in another process,
+  // where the gate below does not see its redirects.
+  const allowedFor = (url: string, document: boolean, mainFrame: boolean) =>
+    allowed.has(originOf(url)) && (!document || mainFrame || originOf(url) === originOf(page.url()));
+  // First request of every page and frame: only the first page, only listed origins.
+  await context.route("**/*", (route) => {
+    const request = route.request();
+    let frame = null;
+    try {
+      frame = request.frame();
+    } catch {
+      // A service worker's request has no frame; they are blocked anyway.
+    }
+    const mainFrame = frame === page.mainFrame();
+    const ok = frame?.page() === page && allowedFor(request.url(), request.isNavigationRequest(), mainFrame);
+    if (!ok && mainFrame && request.isNavigationRequest()) blocked = true;
+    if (!ok) o.onBlock?.({ layer: "route", origin: originOf(request.url()), redirect: false });
+    (ok ? route.continue() : route.abort("blockedbyclient")).catch(() => undefined);
+  });
+  // Every hop of the page's requests: `route` does not see redirects, so a 307 on the password POST to an origin off
+  // the list would carry the body there. A failure here fails the check before anything is typed.
+  const cdp = await context.newCDPSession(page);
+  const main = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
+  cdp.on("Fetch.requestPaused", (event) => {
+    const document = event.resourceType === "Document";
+    const ok = event.request.url.startsWith("data:") || allowedFor(event.request.url, document, event.frameId === main);
+    if (!ok && document && event.frameId === main) blocked = true;
+    if (!ok) o.onBlock?.({ layer: "fetch", origin: originOf(event.request.url), redirect: event.redirectedRequestId !== undefined });
+    void cdp
+      .send(ok ? "Fetch.continueRequest" : "Fetch.failRequest", ok ? { requestId: event.requestId } : { requestId: event.requestId, errorReason: "BlockedByClient" })
+      .catch(() => undefined);
+  });
+  await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+  /** Before each typed value, the click and the saved state: the page is on a listed origin and never left them. */
+  const gate = () => {
+    if (blocked || !allowed.has(originOf(page.url()))) throw new SignInFailure("origin-blocked");
+  };
+  const goto = (url: string) =>
+    page.goto(url, { waitUntil: "domcontentloaded", timeout: SIGN_IN_LIMITS.navigationMs }).catch(() => {
+      throw new SignInFailure(blocked ? "origin-blocked" : "environment-unreachable");
+    });
+  const marker = (selector: string, code: string) =>
+    page
+      .locator(selector)
+      .waitFor({ state: "visible", timeout: SIGN_IN_LIMITS.markerMs })
+      .catch(() => {
+        throw new SignInFailure(blocked ? "origin-blocked" : code);
+      });
+  return {
+    context,
+    page,
+    gate,
+    goto,
+    marker,
+    blocked: () => blocked,
+    // The latch starts again with each navigate the agent asks for (ADR 0076 decision 3); the check never resets it.
+    resetBlocked: () => void (blocked = false),
+    allowedHere: () => !blocked && allowed.has(originOf(page.url())),
+  };
+}
+
+type Session = ReturnType<typeof session>;
+
+/**
+ * The browsers of one run folder and their proxy. Each close is bounded (a close that hangs counts as failed, and the
+ * token kill ends that browser) and runs once: Playwright's second `close()` returns at once, before the browser is gone.
+ * A browser closed by anything else marks the run lost. An abort closes the proxy and every browser; `stuck` runs when one
+ * of those closes failed, so the caller can kill by token and a pending call fails with the browser's pipe.
+ */
+function session(run: string, signal: AbortSignal, executablePath: string, allowedOrigins: string[], onBlock?: (line: BlockLine) => void, stuck?: () => void) {
   const contexts = new Set<BrowserContext>();
-  // One close per context: Playwright's second `close()` returns at once, before the browser is gone.
   const ending = new Map<BrowserContext, Promise<boolean>>();
   let lost = false;
   let unclosed = false;
-  // Bounded: a close that hangs counts as failed, and the token kill ends that browser.
+  let proxy: { server: string; close: () => void } | undefined;
   const closing = async (context: BrowserContext) => {
     let timer: NodeJS.Timeout | undefined;
     const ok = await Promise.race([
@@ -322,133 +456,206 @@ export async function drive(run: string, signal: AbortSignal, target: Target): P
     return ending.get(context)!;
   };
   const closeAll = () => Promise.all([...contexts].map(close));
-  let proxy: { server: string; close: () => void } | undefined;
-  const onAbort = () => (proxy?.close(), void closeAll());
+  const onAbort = () => (proxy?.close(), void closeAll().then((done) => done.includes(false) && stuck?.()));
   signal.addEventListener("abort", onAbort, { once: true });
-
-  const open = async (profile: string) => {
-    // Nothing more is written to the run folder once the check is stopped: it may already be removed.
-    if (signal.aborted || !proxy) throw new Failure("browser-failed");
-    await mkdir(join(run, profile, "Default"), { recursive: true, mode: 0o700 });
-    await writeFile(join(run, profile, "Default", "Preferences"), PREFERENCES, { mode: 0o600 });
-    const context = await chromium
-      .launchPersistentContext(join(run, profile), {
-        executablePath: target.executablePath,
-        // `<-loopback>` sends loopback through the proxy too; set here so no variable of Playwright's can turn it off.
-        proxy: { server: proxy.server, bypass: "<-loopback>" },
-        // WebRTC may not send UDP around the proxy. The `--force-` form has no effect on Chrome 158 (measured).
-        args: ["--webrtc-ip-handling-policy=disable_non_proxied_udp"],
-        headless: true,
-        chromiumSandbox: true,
-        artifactsDir: join(run, "artifacts"),
-        env: safeEnvironment(process.env),
-        // The server's own shutdown closes the browser; Playwright's handlers would kill and exit first.
-        handleSIGINT: false,
-        handleSIGTERM: false,
-        handleSIGHUP: false,
-        serviceWorkers: "block",
-        acceptDownloads: false,
-        timeout: SIGN_IN_LIMITS.navigationMs,
-      })
-      .catch(() => {
-        throw new Failure("browser-failed");
+  return {
+    close,
+    lost: () => lost,
+    /** False once any close failed or timed out. */
+    closed: () => !unclosed,
+    start: async () => {
+      proxy = await originProxy(allowedOrigins, onBlock && ((origin) => onBlock({ layer: "proxy", origin, redirect: false })));
+    },
+    open: async (profile: string) => {
+      if (!proxy) throw new SignInFailure("browser-failed");
+      return launch(run, profile, {
+        executablePath,
+        allowedOrigins,
+        proxy: proxy.server,
+        signal,
+        onBlock,
+        started: (context) => {
+          contexts.add(context);
+          context.on("close", () => {
+            if (!ending.has(context)) lost = true;
+          });
+        },
       });
-    contexts.add(context);
-    context.on("close", () => {
-      if (!ending.has(context)) lost = true;
-    });
-    // A launch that ends after a stop or the timer: closed by the caller's closeAll.
-    if (signal.aborted) throw new Failure("browser-failed");
-    const page = context.pages()[0] ?? (await context.newPage());
-    context.on("page", (other) => void (other !== page && other.close().catch(() => undefined)));
-    let blocked = false;
-    // A frame inside the page may load only the page's own origin: a frame of another site runs in another process,
-    // where the gate below does not see its redirects.
-    const allowedFor = (url: string, document: boolean, mainFrame: boolean) =>
-      allowed.has(originOf(url)) && (!document || mainFrame || originOf(url) === originOf(page.url()));
-    // First request of every page and frame: only the first page, only listed origins.
-    await context.route("**/*", (route) => {
-      const request = route.request();
-      let frame = null;
-      try {
-        frame = request.frame();
-      } catch {
-        // A service worker's request has no frame; they are blocked anyway.
-      }
-      const mainFrame = frame === page.mainFrame();
-      const ok = frame?.page() === page && allowedFor(request.url(), request.isNavigationRequest(), mainFrame);
-      if (!ok && mainFrame && request.isNavigationRequest()) blocked = true;
-      (ok ? route.continue() : route.abort("blockedbyclient")).catch(() => undefined);
-    });
-    // Every hop of the page's requests: `route` does not see redirects, so a 307 on the password POST to an origin off
-    // the list would carry the body there. A failure here fails the check before anything is typed.
-    const cdp = await context.newCDPSession(page);
-    const main = (await cdp.send("Page.getFrameTree")).frameTree.frame.id;
-    cdp.on("Fetch.requestPaused", (event) => {
-      const document = event.resourceType === "Document";
-      const ok = event.request.url.startsWith("data:") || allowedFor(event.request.url, document, event.frameId === main);
-      if (!ok && document && event.frameId === main) blocked = true;
-      void cdp
-        .send(ok ? "Fetch.continueRequest" : "Fetch.failRequest", ok ? { requestId: event.requestId } : { requestId: event.requestId, errorReason: "BlockedByClient" })
-        .catch(() => undefined);
-    });
-    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
-    /** Before each typed value, the click and the saved state: the page is on a listed origin and never left them. */
-    const gate = () => {
-      if (blocked || !allowed.has(originOf(page.url()))) throw new Failure("origin-blocked");
-    };
-    const goto = (url: string) =>
-      page.goto(url, { waitUntil: "domcontentloaded", timeout: SIGN_IN_LIMITS.navigationMs }).catch(() => {
-        throw new Failure(blocked ? "origin-blocked" : "environment-unreachable");
-      });
-    const marker = (code: string) =>
-      page
-        .locator(target.account.signedInMarker)
-        .waitFor({ state: "visible", timeout: SIGN_IN_LIMITS.markerMs })
-        .catch(() => {
-          throw new Failure(blocked ? "origin-blocked" : code);
-        });
-    return { context, page, gate, goto, marker };
+    },
+    detach: () => signal.removeEventListener("abort", onAbort),
+    /** Closes every browser still open, then the proxy. */
+    shut: async () => {
+      await closeAll();
+      proxy?.close();
+    },
   };
+}
 
+/** Phase one signs in and saves the state (0600); phase two is a fresh browser, signed in only by that state (criterion 19). */
+async function signIn(s: Session, run: string, target: { baseUrl: string; account: TestAccount; username: string; password: string }) {
+  const { account } = target;
   const step = (field: "usernameField" | "passwordField" | "submitButton", work: () => Promise<unknown>) =>
     work().catch(() => {
-      throw new Failure("field-not-found", field);
+      throw new SignInFailure("field-not-found", field);
     });
+  const one = await s.open("a");
+  await one.goto(new URL(account.signInPath, target.baseUrl).href);
+  one.gate();
+  await step("usernameField", () => one.page.locator(account.usernameField).fill(target.username, { timeout: SIGN_IN_LIMITS.fieldMs }));
+  one.gate();
+  await step("passwordField", () => one.page.locator(account.passwordField).fill(target.password, { timeout: SIGN_IN_LIMITS.fieldMs }));
+  one.gate();
+  // Not waiting for the navigation the click starts: a slow landing page is the marker's wait, not a missing button.
+  await step("submitButton", () => one.page.locator(account.submitButton).click({ timeout: SIGN_IN_LIMITS.fieldMs, noWaitAfter: true }));
+  await one.marker(account.signedInMarker, "marker-not-found");
+  one.gate();
+  const state = join(run, "state.json");
+  const saved = await one.context.storageState();
+  // Owner-only: it holds the session.
+  await writeFile(state, JSON.stringify(saved), { mode: 0o600 });
+  const landing = one.page.url();
+  if (!(await s.close(one.context))) throw new SignInFailure("browser-failed");
+  const two = await s.open("b");
+  await two.context.setStorageState(state);
+  await two.goto(landing);
+  await two.marker(account.signedInMarker, "state-not-accepted");
+  two.gate();
+  return { two, saved };
+}
 
+/** The two phases with playwright-core. Exported for its own browser test; the route calls it through `claimed`. */
+export async function drive(run: string, signal: AbortSignal, target: Target): Promise<{ outcome: Outcome; closed: boolean }> {
+  const s = session(run, signal, target.executablePath, target.allowedOrigins);
   let outcome: Outcome;
   try {
-    const { account } = target;
-    proxy = await originProxy(target.allowedOrigins);
-    const one = await open("a");
-    await one.goto(new URL(account.signInPath, target.baseUrl).href);
-    one.gate();
-    await step("usernameField", () => one.page.locator(account.usernameField).fill(target.username, { timeout: SIGN_IN_LIMITS.fieldMs }));
-    one.gate();
-    await step("passwordField", () => one.page.locator(account.passwordField).fill(target.password, { timeout: SIGN_IN_LIMITS.fieldMs }));
-    one.gate();
-    // Not waiting for the navigation the click starts: a slow landing page is the marker's wait, not a missing button.
-    await step("submitButton", () => one.page.locator(account.submitButton).click({ timeout: SIGN_IN_LIMITS.fieldMs, noWaitAfter: true }));
-    await one.marker("marker-not-found");
-    one.gate();
-    const state = join(run, "state.json");
-    // Owner-only: it holds the session.
-    await writeFile(state, JSON.stringify(await one.context.storageState()), { mode: 0o600 });
-    const landing = one.page.url();
-    if (!(await close(one.context))) throw new Failure("browser-failed");
-    // Phase two (criterion 19): a fresh browser, signed in only by the saved state.
-    const two = await open("b");
-    await two.context.setStorageState(state);
-    await two.goto(landing);
-    await two.marker("state-not-accepted");
-    two.gate();
+    await s.start();
+    await signIn(s, run, target);
     outcome = { signedIn: true };
   } catch (error) {
-    outcome = !lost && error instanceof Failure ? failed(error.code, error.field) : failed("browser-failed");
+    outcome = !s.lost() && error instanceof SignInFailure ? failed(error.code, error.field) : failed("browser-failed");
   } finally {
-    signal.removeEventListener("abort", onAbort);
+    s.detach();
   }
-  await closeAll();
-  proxy?.close();
-  return { outcome, closed: !unclosed };
+  await s.shut();
+  return { outcome, closed: s.closed() };
+}
+
+export interface AgentBrowser {
+  page: Page;
+  /** The page is on a listed origin and no main-frame hop was blocked since the last resetBlocked(). */
+  allowedHere(): boolean;
+  blocked(): boolean;
+  /** Called by the tool at the start of each navigate (ADR 0076 decision 3). */
+  resetBlocked(): void;
+  /**
+   * Values of the saved state's cookies and storage items that are 8 characters or longer, for the redactor; empty
+   * without an account. The floor keeps values like "dark" or "false" from masking page text.
+   */
+  stateValues: string[];
+  /** Fires once when the browser or its page closes without end(): the job ends `browser-crashed`. */
+  onLost(listener: () => void): void;
+  /** Closes the browser (bounded 10 s), closes the proxy, kills by token when the close failed, removes the run folder. */
+  end(): Promise<{ closed: boolean; removed: boolean }>;
+}
+
+/**
+ * The browser's own background traffic hits the proxy again and again (measured: about 9 refusals at launch, then 2 every
+ * 4 s), which would push real blocks out of a capped log: one line per proxy host:port, then `totals()` writes one line
+ * with the count for each refused more than once. Route and fetch lines pass as they come.
+ */
+export function proxyLines(onBlock: (line: BlockLine) => void) {
+  const refused = new Map<string, number>();
+  return {
+    report: (line: BlockLine) => {
+      if (line.layer !== "proxy") return onBlock(line);
+      const seen = refused.get(line.origin) ?? 0;
+      refused.set(line.origin, seen + 1);
+      if (!seen) onBlock(line);
+    },
+    totals: () => {
+      for (const [origin, count] of refused) if (count > 1) onBlock({ layer: "proxy", origin, redirect: false, count });
+      refused.clear();
+    },
+  };
+}
+
+/**
+ * The agent's browser (TB-054b, ADR 0076 decision 3): with an account, phase two of the sign-in, left open once
+ * `state.json` is deleted; without one (the probe), one browser that is not signed in. Same launch, gates and run folder
+ * as the check, so `sweepSignIn` also ends a browser a crash left. Bounded by `SIGN_IN_LIMITS.totalMs` until it returns.
+ * Throws `SignInFailure` with the check's codes once every browser, the proxy and the folder are gone.
+ */
+export async function openAgentBrowser(
+  dataDir: string,
+  target: { executablePath: string; baseUrl: string; allowedOrigins: string[]; account?: TestAccount; username?: string; password?: string },
+  signal: AbortSignal,
+  onBlock: (line: BlockLine) => void,
+): Promise<AgentBrowser> {
+  const { token, folder } = await runFolder(dataDir);
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), SIGN_IN_LIMITS.totalMs);
+  const both = AbortSignal.any([signal, limit.signal]);
+  const { report, totals } = proxyLines(onBlock);
+  // A browser that does not close after the limit or a stop is killed: every pending Playwright call then fails.
+  const s = session(folder, both, target.executablePath, target.allowedOrigins, report, () => void killTokens([token]));
+  const state = join(folder, "state.json");
+  let opened: Launched;
+  let stateValues: string[] = [];
+  try {
+    await s.start();
+    if (target.account) {
+      const { account, baseUrl, username = "", password = "" } = target;
+      const { two, saved } = await signIn(s, folder, { account, baseUrl, username, password });
+      stateValues = [...saved.cookies.map((cookie) => cookie.value), ...saved.origins.flatMap((origin) => origin.localStorage.map((item) => item.value))].filter(
+        (value) => value.length >= 8,
+      );
+      opened = two;
+    } else opened = await s.open("a");
+    // From here the session lives only in the open browser.
+    await rm(state, { force: true });
+    if (both.aborted || s.lost()) throw new SignInFailure("browser-failed");
+  } catch (error) {
+    const timedOut = limit.signal.aborted;
+    clearTimeout(timer);
+    s.detach();
+    await s.shut();
+    totals();
+    await rm(state, { force: true }).catch(() => undefined);
+    await settleRun(folder, token, s.closed());
+    if (timedOut) throw new SignInFailure("timeout");
+    throw !s.lost() && !signal.aborted && error instanceof SignInFailure ? error : new SignInFailure("browser-failed");
+  }
+  clearTimeout(timer);
+  s.detach();
+  const listeners: Array<() => void> = [];
+  let lost = false;
+  let ending = false;
+  const lose = () => {
+    if (lost || ending) return;
+    lost = true;
+    for (const listener of listeners) listener();
+  };
+  opened.context.on("close", lose);
+  opened.page.on("close", lose);
+  let ended: Promise<{ closed: boolean; removed: boolean }> | undefined;
+  return {
+    page: opened.page,
+    allowedHere: opened.allowedHere,
+    blocked: opened.blocked,
+    resetBlocked: opened.resetBlocked,
+    stateValues,
+    onLost: (listener) => {
+      listeners.push(listener);
+      if (lost) listener();
+    },
+    end: () =>
+      (ended ??= (async () => {
+        ending = true;
+        await s.shut();
+        totals();
+        // A browser that went away by itself may have left processes: they are found by the token.
+        const closed = s.closed() && !lost;
+        return { closed, removed: await settleRun(folder, token, closed) };
+      })()),
+  };
 }

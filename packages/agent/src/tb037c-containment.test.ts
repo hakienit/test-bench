@@ -496,8 +496,8 @@ const verifiedOf = async (db: ReturnType<typeof openDb>, bin: string, id: string
 const VERSION = "9.9.9 (fake)";
 const stamp = new Date().toISOString();
 
-test("the probe revision is 2", () => {
-  assert.equal(PROBE_REVISION, 2);
+test("the probe revision is 3", () => {
+  assert.equal(PROBE_REVISION, 3);
 });
 
 test("AC10: a write provider whose record was written before the probe revision is not verified", async () => {
@@ -551,14 +551,14 @@ test("AC10 AC11: recordVerification writes the revision on a pass and on a failu
     const pass = JSON.parse(getMeta(db, "isolation.codex-sandbox")!);
     assert.deepEqual(Object.keys(pass).sort(), ["at", "probe", "version"]);
     assert.equal(pass.version, VERSION);
-    assert.equal(pass.probe, 2);
+    assert.equal(pass.probe, 3);
     assert.equal(new Date(pass.at).toISOString(), pass.at);
     assert.equal(await verifiedOf(db, bin, "codex-sandbox"), true);
     recordVerification(db, codex, false);
     const fail = JSON.parse(getMeta(db, "isolation.codex-sandbox")!);
     assert.deepEqual(Object.keys(fail).sort(), ["failedAt", "probe", "version"]);
     assert.equal(fail.version, null);
-    assert.equal(fail.probe, 2);
+    assert.equal(fail.probe, 3);
     assert.equal(new Date(fail.failedAt).toISOString(), fail.failedAt);
     assert.equal(await verifiedOf(db, bin, "codex-sandbox"), false);
   } finally {

@@ -253,6 +253,8 @@ test.describe("local mode", () => {
     const dialog = page.getByRole("dialog", { name: /shot\.png/ });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("img", { name: /shot\.png/ })).toBeVisible();
+    // Visible is not focused: react-aria moves the focus in after the dialog mounts, and an Escape sent before that is lost (TB-090).
+    await expect(dialog, "the focus is in the preview").toBeFocused();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(open, "focus returns to the thumbnail").toBeFocused();
@@ -263,6 +265,7 @@ test.describe("local mode", () => {
     await expect(pdf).toBeVisible();
     await expect(pdf.locator("iframe, embed, object")).toHaveCount(0);
     await expect(pdf.getByRole("link", { name: /download/i })).toHaveAttribute("href", /\/api\/v1\/artifacts\//);
+    await expect(pdf, "the focus is in the preview").toBeFocused();
     await page.keyboard.press("Escape");
     await expect(pdf).toHaveCount(0);
   });

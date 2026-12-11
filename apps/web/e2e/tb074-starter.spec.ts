@@ -130,7 +130,9 @@ test("AC48: keyboard only: the row button opens the dialog, Tab reaches the fiel
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   expect(existsSync(target)).toBe(false);
-  // Opened again, the full path and Enter create the files.
+  // Opened again, the full path and Enter create the files. After the dialog closes the table moves the focus to the row (react-aria
+  // table behaviour, TB-090): wait for that, then put the focus on the button, or the row takes it back after the Enter is sent.
+  await expect(page.getByRole("row").filter({ has: row }), "the table settles the focus on the row").toBeFocused();
   await row.focus();
   await page.keyboard.press("Enter");
   await expect(folder).toBeFocused();

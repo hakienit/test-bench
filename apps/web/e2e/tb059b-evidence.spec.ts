@@ -347,6 +347,8 @@ test("AC34, AC35: a case's Evidence tab lists a step's files when its row is ope
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: "whole.txt" })).toHaveCount(0);
   await expect(drawer).toBeVisible();
+  // The drawer never left, so "visible" is no proof: an Escape sent before the focus is back in it is lost (TB-090).
+  await expect(drawer.getByRole("button", { name: "whole.txt" }).last(), "the focus is back in the drawer").toBeFocused();
 
   // A case with no file past its steps has no Extra step row.
   await page.keyboard.press("Escape");

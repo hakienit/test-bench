@@ -10,6 +10,9 @@ export async function chooseProject(page: Page, name: string) {
 
 /** The WCAG 2.2 AA axe sweep; fails with the rule ids and selectors. */
 export async function axe(page: Page) {
+  // A class swap runs a 150 ms colour transition (Button, `transition-colors`) and axe would sample a blend of the two colours: wait
+  // for the transitions to end (CSSTransition only, a looping animation never ends) (TB-090).
+  await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a instanceof CSSTransition).length), { timeout: 5000, message: "the CSS transitions on the page have ended" }).toBe(0);
   const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
   expect(result.violations.map((v) => v.id + ": " + v.nodes.map((n) => n.target).join(", "))).toEqual([]);
 }

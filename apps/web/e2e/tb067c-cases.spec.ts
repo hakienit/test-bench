@@ -8,7 +8,8 @@ import { axe, caller, setProject } from "./helpers";
 async function start(page: Page, name: string) {
   await page.goto("/?token=" + TOKEN);
   const call = caller(page);
-  const project = (await call("POST", "/projects", { name })) as { id: string };
+  // A unique name: a second run of the test on one server must not meet the project of the first (TB-090).
+  const project = (await call("POST", "/projects", { name: name + " " + Math.random().toString(36).slice(2, 7) })) as { id: string };
   await setProject(page, project.id);
   await page.reload(); // the init script runs on a load, not on the hash change that follows
   return { call, project: project.id };
@@ -192,6 +193,8 @@ test("AC45: after Link cases, editing the case from the catalog keeps the new li
   await link.getByRole("button", { name: "Link 1 case" }).click();
   await expect(link).toBeHidden();
   await expect(drawer.getByRole("link", { name: "LOGIN-01" })).toBeVisible();
+  // The drawer never left, so "visible" is no proof: an Escape sent before the focus is back on "Link cases" goes to the body and is lost (TB-090).
+  await expect(drawer.getByRole("button", { name: "Link cases" }), "the focus is back in the drawer").toBeFocused();
   await page.keyboard.press("Escape");
   await expect(drawer).toBeHidden();
 

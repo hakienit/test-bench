@@ -261,8 +261,9 @@ test("AC32, AC34, AC37, AC39, AC42: the three forms of the dialog are completed 
   await tabTo(page, forms.owner.getByRole("textbox", { name: /^Owner/ }), "the owner field");
   await page.keyboard.type("Ana Lee");
   await tabTo(page, forms.owner.getByLabel(/^Due date/), "the due date field");
-  await page.keyboard.type("12242031");
-  await expect(forms.owner.getByLabel(/^Due date/)).toHaveValue("2031-12-24");
+  // The digit order of a date field follows the OS region (day first or month first): day equal to month reads the same in both (TB-090).
+  await page.keyboard.type("12122031");
+  await expect(forms.owner.getByLabel(/^Due date/)).toHaveValue("2031-12-12");
   await tabTo(page, forms.owner.getByRole("button", { name: "Save owner and due date" }), "the owner form's button");
   await page.keyboard.press("Enter");
   await expect(box.getByText("Owner and due date saved.")).toBeVisible();
@@ -272,7 +273,7 @@ test("AC32, AC34, AC37, AC39, AC42: the three forms of the dialog are completed 
   await tabTo(page, forms.accept.getByRole("textbox", { name: /^Reason/ }), "the accept reason");
   await page.keyboard.type("Compensating control is in place");
   await tabTo(page, forms.accept.getByRole("spinbutton", { name: /^Days/ }), "the days field");
-  await page.keyboard.press("Control+a");
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("45");
   await tabTo(page, forms.accept.getByRole("button", { name: "Accept risk" }), "the accept button");
   await page.keyboard.press("Enter");

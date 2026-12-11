@@ -91,7 +91,7 @@ test("TB-081b: a finding is linked to requirements and risks by keyboard; an unk
 
   // Corrected, with a risk key, by keyboard alone.
   await tabTo(page, form.getByRole("textbox", { name: /^Requirement keys/ }), "the requirement keys field again");
-  await page.keyboard.press("Control+a");
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("REQ-2, REQ-1");
   await tabTo(page, form.getByRole("textbox", { name: /^Risk keys/ }), "the risk keys field");
   await page.keyboard.type("payments, data-leak");

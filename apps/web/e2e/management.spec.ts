@@ -2,16 +2,19 @@ import { expect, test } from "@playwright/test";
 import { TOKEN } from "../playwright.config";
 import { axe, chooseProject } from "./helpers";
 
+const unique = () => Math.random().toString(36).slice(2, 7);
 
 test("cases, requirements, a keyboard-driven manual cycle and an ingested run with quarantine", async ({ page }) => {
   test.setTimeout(120_000);
   await page.goto("/?token=" + TOKEN);
   const origin = new URL(page.url()).origin;
-  const project = await (await page.request.post("/api/v1/projects", { data: { name: "Management" }, headers: { Origin: origin } })).json();
+  // A unique name: a second run on one server must not find the project of the first (TB-090).
+  const name = "Management " + unique();
+  const project = await (await page.request.post("/api/v1/projects", { data: { name }, headers: { Origin: origin } })).json();
 
   // Case repository: requirement, a case linked to it, and an XLSX import.
   await page.goto("/#/cases");
-  await chooseProject(page, "Management");
+  await chooseProject(page, name);
   await page.getByRole("radio", { name: "Requirements" }).click();
   await page.getByRole("button", { name: "Add requirement" }).click();
   const requirement = page.getByRole("dialog", { name: "Add requirement" });
@@ -75,10 +78,14 @@ test("cases, requirements, a keyboard-driven manual cycle and an ingested run wi
   await page.locator("body").press("g");
   await page.locator("body").press("s");
   await expect(page).toHaveURL(/#\/settings/);
+  // The address changes before the page does: going back at once keeps the cycle page and its unsaved mark alive, and every later key
+  // lands one step early (TB-090). Wait for the Settings page, then for the cycle page to come back without the lost mark.
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
   await page.goBack();
   await expect(page.getByRole("heading", { level: 1, name: "Sprint 1" })).toBeVisible();
   // Recording Skip on the last step would have saved L01 and moved on to the next case.
   await expect(list.getByRole("button").first()).toContainText("current");
+  await expect(list.getByRole("button").first(), "leaving dropped the unsaved mark").not.toContainText("unsaved");
   await page.locator("body").press("p");
   await page.locator("body").press("p");
   await expect(list.getByRole("button").first()).toContainText("pass");

@@ -75,12 +75,18 @@ export function PlanPage({ planId }: { planId: string }) {
   const region = useRef<HTMLDivElement>(null);
   const refocus = useRef(false);
   // By name: the panel's help button comes first in the region.
-  const focusRegion = () =>
-    setTimeout(() => [...(region.current?.querySelectorAll<HTMLElement>("button") ?? [])].find((button) => button.textContent?.trim() === "Create revision")?.focus(), 50);
+  const focusRegion = () => [...(region.current?.querySelectorAll<HTMLElement>("button") ?? [])].find((button) => button.textContent?.trim() === "Create revision")?.focus();
+  // One delayed refocus at a time: a new one replaces the pending one, it runs only while nothing else holds the focus, and unmounting cancels it.
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const refocusLater = (focus: () => void) => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => document.activeElement === document.body && focus(), 50);
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
     if (!refocus.current || !frozen) return;
     refocus.current = false;
-    focusRegion();
+    refocusLater(focusRegion);
   }, [frozen]);
   // The same once decided: "Record decision" is gone, so the decision's own box takes the focus.
   const decisionBox = useRef<HTMLDivElement>(null);
@@ -93,13 +99,13 @@ export function PlanPage({ planId }: { planId: string }) {
   useEffect(() => {
     if (!refocusDecision.current || !decided) return;
     refocusDecision.current = false;
-    setTimeout(focusDecision, 50);
+    refocusLater(focusDecision);
   }, [decided]);
   const closed = (open: boolean) => {
     if (!open) {
       const was = dialog;
       setDialog(null);
-      setTimeout(() => document.activeElement === document.body && (was === "decide" ? focusDecision() : focusRegion()), 50);
+      refocusLater(was === "decide" ? focusDecision : focusRegion);
     }
   };
   // A second press while the request runs shares its answer instead of sending another.

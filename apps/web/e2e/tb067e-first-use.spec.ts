@@ -139,6 +139,15 @@ test("AC86 (F-29): at 1366x768 a refused start puts a red message on the Generat
   await page.getByText("I confirm the text goes to Claude", { exact: true }).click();
   const startButton = page.getByRole("button", { name: "Start generating" });
   await expect(startButton).toBeEnabled();
+  // The page scroller is main#main, not the document. The earlier clicks scrolled it into view and the browser delivers that scroll
+  // event a frame later: let three frames pass so only the events of the refused start are counted (TB-090).
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    let frames = 3;
+    const tick = () => (--frames ? requestAnimationFrame(tick) : resolve());
+    requestAnimationFrame(tick);
+  }));
+  const mainTop = () => page.evaluate(() => document.querySelector("main")!.scrollTop);
+  const mainTopBefore = await mainTop();
   // Count every scroll event of the document and of any element from now on.
   await page.evaluate(() => {
     (window as unknown as { __scrolls: number }).__scrolls = 0;
@@ -154,6 +163,7 @@ test("AC86 (F-29): at 1366x768 a refused start puts a red message on the Generat
     overflow: document.documentElement.scrollHeight - innerHeight,
   }));
   expect({ scrollY: after.scrollY, root: after.root, top: after.top }, "the document did not scroll and the top bar kept y = 0").toEqual({ scrollY: 0, root: 0, top: 0 });
+  expect(await mainTop(), "the page scroller kept its position").toBe(mainTopBefore);
   expect(after.scrolls, "no scroll event fired").toBe(0);
   expect(await call("GET", P + "/jobs"), "a refused start leaves no job").toEqual([]);
 });

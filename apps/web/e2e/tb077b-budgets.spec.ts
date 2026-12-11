@@ -130,7 +130,7 @@ test("TB-077b: the rules form sets, clears and leaves empty the budgets by keybo
   await expect(lcp).toHaveValue("2500");
   await expect(score).toHaveValue("90");
   await lcp.focus();
-  await page.keyboard.press("Control+A");
+  await page.keyboard.press("ControlOrMeta+A");
   await page.keyboard.press("Delete");
   await expect(lcp).toHaveValue("");
   await dialog.getByRole("button", { name: "Save rules" }).focus();

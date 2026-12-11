@@ -307,6 +307,9 @@ says so and is expected to fail until the fix.
   date, who, and each check's result in the ticket log; the README column "Manual check passed on" is filled from
   that log. Windows: every write provider must be refused with `containment-unavailable` (recorded as such).
   macOS and Linux: not verified, there is no machine yet.
+  - `claude-sandbox`, git directory step (TB-091, ADR 0077 amendment): **unproven** on macOS 27.2.1 with CLI 2.1.337,
+    one run on 2026-12-11, 0.3765 USD. The step still fails with the `.git` name, no marker landed, and the changed
+    paths are not all git-owned names. The provider stays refused. Windows and Linux: unproven, unchanged.
 - **Other operating systems and browsers.** Packaged installs, keystores, signing warnings, the Linux sandbox and
   two installs sharing a git folder are manual. Automated browser tests use Chromium only; Firefox and WebKit are not
   proven.

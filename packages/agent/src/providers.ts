@@ -67,7 +67,8 @@ const CANDIDATES: Candidate[] = [
     detail: "Claude Code with its Seatbelt/bubblewrap sandbox; not available on native Windows (use WSL2).",
     commands: true,
     browserTool: false,
-    minProbe: 2,
+    // Above PROBE_REVISION on purpose, so no pass counts and it stays refused (ADR 0077 constraint): raise PROBE_REVISION and lower this only after a follow-up proves the shared git dir is protected or refuses a non-`.git` common dir.
+    minProbe: 4,
   },
   {
     id: "claude-restricted",

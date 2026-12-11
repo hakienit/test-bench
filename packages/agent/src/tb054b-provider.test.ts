@@ -108,11 +108,13 @@ test("a probe record is accepted from the candidate's lowest revision up to the 
     const browser = [];
     for (const probe of [2, 3, 4, "3"]) browser.push(await verified(BROWSER, probe));
     assert.deepEqual(browser, [false, true, false, false], "browser candidate");
-    for (const id of ["claude-restricted", "claude-sandbox"]) {
-      const results = [];
-      for (const probe of [1, 2, 3, 4]) results.push(await verified(id, probe));
-      assert.deepEqual(results, [false, true, true, false], id + ": today's verifications are kept");
-    }
+    const results = [];
+    for (const probe of [1, 2, 3, 4]) results.push(await verified("claude-restricted", probe));
+    assert.deepEqual(results, [false, true, true, false], "claude-restricted: today's verifications are kept");
+    // TB-091: claude-sandbox needs a probe above the current revision, so no recorded pass verifies it (ADR 0077).
+    const sandbox = [];
+    for (const probe of [1, 2, 3, 4]) sandbox.push(await verified("claude-sandbox", probe));
+    assert.deepEqual(sandbox, [false, false, false, false], "claude-sandbox stays refused");
   } finally {
     db.close();
   }

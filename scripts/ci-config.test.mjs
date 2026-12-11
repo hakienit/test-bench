@@ -99,6 +99,16 @@ const workflows = new Map(files.map((f) => {
 const ci = workflows.get("ci.yml")?.doc;
 const nightly = workflows.get("nightly.yml")?.doc;
 // [file, name, job] of every job in every workflow
+// A container is `image` plus `options: --init`: without an init process the container's PID 1 never reaps, and a killed
+// process stays a zombie that a liveness check still counts. The tests below read the image as `container`.
+for (const { doc } of workflows.values()) {
+  for (const j of Object.values(doc.jobs ?? {})) {
+    if (j.container && typeof j.container === "object") {
+      assert.equal(j.container.options, "--init", "a job container runs with --init");
+      j.container = j.container.image;
+    }
+  }
+}
 const allJobs = [...workflows].flatMap(([file, { doc }]) => Object.entries(doc.jobs ?? {}).map(([name, job]) => [file, name, job]));
 const job = (doc, name) => {
   assert.ok(doc?.jobs?.[name], `job ${name} missing`);

@@ -19,7 +19,9 @@ jobs:
   policy:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    container: node:24.22.1
+    container:
+      image: node:24.22.1
+      options: --init
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -47,7 +49,9 @@ jobs:
           node scripts/check-commit-msg.mjs --range "$range"
   check:
     runs-on: ubuntu-24.04
-    container: node:24.22.1
+    container:
+      image: node:24.22.1
+      options: --init
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -79,7 +83,9 @@ jobs:
   desktop-e2e:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    container: node:24.22.1
+    container:
+      image: node:24.22.1
+      options: --init
     timeout-minutes: 60
     env:
       TB_E2E_NO_SANDBOX: "1"

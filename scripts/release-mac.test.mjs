@@ -255,9 +255,15 @@ test("a signal stops the running child and its own children before the worktree 
   const alive = (pid) => {
     try {
       process.kill(pid, 0);
-      return true;
     } catch {
       return false;
+    }
+    // A killed process whose parent is gone stays a zombie where PID 1 never reaps (a CI container); it is dead.
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+    } catch {
+      return true;
     }
   };
   for (const [signal, code] of [["SIGINT", 130], ["SIGHUP", 129], ["SIGTERM", 143]]) {

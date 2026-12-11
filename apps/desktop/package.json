@@ -4,7 +4,7 @@
   "description": "Test Bench desktop app: an Electron shell around the local-mode server (ADR 0016).",
   "version": "0.1.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "author": "Test Bench",
   "type": "module",
   "main": "dist/main/main.js",

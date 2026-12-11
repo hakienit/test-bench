@@ -1,7 +1,7 @@
 {
   "name": "@test-bench/server",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/server.ts",

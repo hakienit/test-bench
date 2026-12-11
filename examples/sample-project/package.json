@@ -1,7 +1,7 @@
 {
   "name": "sample-project",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "test": "vitest run",

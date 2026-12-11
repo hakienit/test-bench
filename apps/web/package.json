@@ -1,7 +1,7 @@
 {
   "name": "@test-bench/web",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",

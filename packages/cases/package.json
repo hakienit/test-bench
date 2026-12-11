@@ -1,7 +1,7 @@
 {
   "name": "@test-bench/cases",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

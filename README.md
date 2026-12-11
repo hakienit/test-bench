@@ -403,5 +403,5 @@ repository:
 
 ## License
 
-Proprietary; see [LICENSE](LICENSE). Third-party components keep their own licences, listed with
+MIT; see [LICENSE](LICENSE). Third-party components keep their own licences, listed with
 their texts in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

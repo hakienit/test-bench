@@ -424,11 +424,19 @@ test("TB-045 A4: a server that ends by itself shows the stopped screen with a Re
   await expect(page.locator("#error-retry")).toHaveText("Restart");
   expect(app.windows().some((window) => window.url().startsWith("http")), "the dashboard is gone").toBe(false);
   await page.locator("#error-retry").click();
-  // Restart began a new start: it runs as the first launch did, with no passphrase. In this dev fixture that start meets
-  // the computer's own keystore, which has no key for the new data directory, so it ends with a different cause.
-  await expect(page.locator("#error-message")).not.toHaveText("Test Bench stopped unexpectedly.");
-  await expect(page.locator("#error-advice")).not.toHaveText(/Restart Test Bench to continue/);
-  await expect(page.locator("#error-retry")).toHaveText("Try again");
+  // Restart began a new start: it runs as the first launch did, with no passphrase. Where the computer has a keystore
+  // (a Mac), that start meets a keystore with no key for the new data directory and ends with a different cause. Where it
+  // has none (a CI container), the server says so and the launcher asks for the passphrase instead.
+  await expect
+    .poll(async () => (await page.getByRole("heading", { name: "Enter your passphrase" }).isVisible()) || (await page.locator("#error-retry").textContent()) === "Try again", {
+      message: "the restart began a new start",
+      timeout: 30_000,
+    })
+    .toBe(true);
+  if (!(await page.getByRole("heading", { name: "Enter your passphrase" }).isVisible())) {
+    await expect(page.locator("#error-message")).not.toHaveText("Test Bench stopped unexpectedly.");
+    await expect(page.locator("#error-advice")).not.toHaveText(/Restart Test Bench to continue/);
+  }
 });
 
 test("TB-045 A4: quitting shows the stopping screen while the server ends, and never the error screen", async () => {

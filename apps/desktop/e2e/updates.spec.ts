@@ -15,6 +15,7 @@ import {
   clickClosing,
   dashboard,
   dialogs,
+  dialogsIn,
   ELECTRON,
   endSession,
   exitWithin,
@@ -31,9 +32,10 @@ import {
   type Options,
   type Session,
 } from "./fixtures/launch";
-import { checksumOf, HAS_INSTALLER, installerName, MB, minorAbove, OS_NAME, ReleaseHost, type Release } from "./fixtures/release-host";
+import { checksumOf, downloadPath, HAS_INSTALLER, installerName, MB, minorAbove, OS_NAME, PAGE, ReleaseHost, type Release } from "./fixtures/release-host";
 
-// TB-033 acceptance (ADR 0020) on the unpackaged shell with a loopback release host (`--release-source`, a dev argument).
+// TB-033 acceptance (ADR 0020) and TB-093a (ADR 0080: the GitHub feed, no token, the failure notice) on the unpackaged shell with a
+// loopback release host that answers as GitHub does (`--release-source`, a dev argument).
 // The packaged build, the real installers and the OS warnings are in MANUAL.md and RELEASE-CHECKLIST.md. Each test names its
 // criterion. Pure rules (24 h, version order, suffix map, command quoting, source rules) are in src/acceptance.test.ts.
 // "Nothing happens" is shown by `expectQuiet`: a bounded watch (about 2 s) over windows, menu and dialogs, because no event marks a non-event.
@@ -72,6 +74,8 @@ const newRelease = (extra: Partial<Release> = {}) => (host.releases = [{ tag: "v
 interface StartOptions extends Options {
   /** The `--release-source` value; `null` passes none; default the loopback host. */
   source?: string | null;
+  /** A file that records every message box (`dialogsIn` reads it, also after the app has exited). */
+  dialogFile?: string;
 }
 
 /** Starts the app with the release source argument and the quit/install confirmations answered "keep running". */
@@ -92,7 +96,7 @@ async function start(options: StartOptions = {}): Promise<Session> {
     closed: whenClosed(app),
   };
   sessions.push(session);
-  await stubDialogs(app, "decline");
+  await stubDialogs(app, "decline", options.dialogFile);
   return session;
 }
 
@@ -328,7 +332,7 @@ test("AC1: with no attempt in the last 24 hours, one check request is made, afte
   await expect.poll(() => host.releasesRequests().length, { message: "the check request" }).toBe(1);
   expect(shown, "the dashboard was visible when the request arrived").toBe(true);
   const [request] = host.releasesRequests();
-  expect([request!.method, request!.query]).toEqual(["GET", "per_page=100"]);
+  expect([request!.method, request!.query]).toEqual(["GET", "per_page=30"]);
   await updatesWindow(session.app);
   expect(host.requests.filter((item) => !item.path.endsWith("/SHA256SUMS")), "one check, nothing else yet").toHaveLength(1);
   expect(readSettings(session.userData).lastAttempt, "the attempt is recorded").toBeGreaterThan(Date.now() - 5 * 60_000);
@@ -407,6 +411,20 @@ test("AC7: a shell with no release source makes no automatic or manual request",
   expect(other.requests).toEqual([]);
 });
 
+test("TB-093 AC2: a release source that is not the GitHub form (the old GitLab form, a trailing slash, a query) is refused and the app checks nothing", async () => {
+  newRelease();
+  const refused = [`${host.origin}/api/v4/projects/1`, `${host.source}/`];
+  let session = await start({ source: refused[0]! });
+  for (const [index, source] of refused.entries()) {
+    if (index > 0) session = await restart(session, { source });
+    await dashboard(session.app);
+    await expectQuiet(session);
+    const win = await manualCheck(session.app);
+    await expectHeading(win, "Updates are not set up in this build");
+    expect(host.requests, `no request for ${source}`).toEqual([]);
+  }
+});
+
 // =====================================================================================================================
 // What the check finds
 // =====================================================================================================================
@@ -458,7 +476,7 @@ test("AC11 and AC13: versions compare as numbers per part, and the highest is ch
   const { win } = await toAvailable();
   await expect(win.getByText("0.10.0", { exact: true })).toBeVisible();
   expect(host.sumsRequests().map((request) => request.path), "only the chosen release's checksums were read").toEqual(
-    [expect.stringContaining("/test-bench-desktop/0.10.0/SHA256SUMS")],
+    [downloadPath("0.10.0", "SHA256SUMS")],
   );
 });
 
@@ -475,7 +493,7 @@ test("AC12: a published version lower than or equal to the installed one is up t
   await recheck(win, [{ tag: "v0.0.1" }, { tag: "v" + NEW }]);
   await expectHeading(win, "Update available");
   expect(host.installerRequests(), "no installer file was requested").toEqual([]);
-  expect(host.sumsRequests().every((request) => request.path.includes(`/${NEW}/`)), "the older release was not looked at").toBe(true);
+  expect(host.sumsRequests().every((request) => request.path.includes(`/v${NEW}/`)), "the older release was not looked at").toBe(true);
 });
 
 test("AC14: a pre-release is not offered unless the option is on", async () => {
@@ -514,8 +532,8 @@ test("AC15: with the option on, an rc of a higher X.Y.Z is offered as a pre-rele
   await expect(win.getByText("Pre-release", { exact: true })).toBeHidden();
   await expect(win.getByText(NEWER, { exact: true })).toBeVisible();
 
-  // Untagged, upcoming and odd tags are ignored.
-  await recheck(win, [{ tag: `v${NEWER}`, upcoming: true }, { tag: NEWER }, { tag: "v9.9" }, { tag: "v9.9.9-beta.1" }, { tag: "v" + NEW }]);
+  // Untagged, draft and odd tags are ignored.
+  await recheck(win, [{ tag: `v${NEWER}`, draft: true }, { tag: NEWER }, { tag: "v9.9" }, { tag: "v9.9.9-beta.1" }, { tag: "v" + NEW }]);
   await expectHeading(win, "Update available");
   await expect(win.getByText(NEW, { exact: true })).toBeVisible();
 });
@@ -538,7 +556,7 @@ test("AC15: the pre-release switch is saved, and a tester who turns it on sees t
 test("AC16: a release without the installer link, or without its line in SHA256SUMS, is not offered; a manual check says so", async () => {
   needInstaller();
   // Automatic: nothing shown.
-  newRelease({ links: [`test-bench-${NEW}-other.bin`] });
+  newRelease({ assets: [`test-bench-${NEW}-other.bin`, "SHA256SUMS"] });
   writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo() });
   const session = await start();
   await dashboard(session.app);
@@ -549,6 +567,11 @@ test("AC16: a release without the installer link, or without its line in SHA256S
   const no = `Test Bench ${NEW} has no installer for this computer yet`;
   await expectHeading(win, no);
   await expect(button(win, "Download")).toHaveCount(0);
+
+  // The dmg is there and the SHA256SUMS asset is not (criterion 4): nothing is offered, and the sums are not even asked for.
+  await recheck(win, [{ tag: "v" + NEW, assets: [NAME] }]);
+  await expectHeading(win, no);
+  expect(host.sumsRequests(), "the SHA256SUMS asset is missing: its file is not requested").toEqual([]);
 
   await recheck(win, [{ tag: "v" + NEW }]);
   await expectHeading(win, "Update available");
@@ -575,7 +598,7 @@ test("AC17: where no installer is built, the window offers no Download", async (
 test("AC18: release notes are shown as plain text; markup and script in them do not run; notes are cut at 4000 characters", async () => {
   needInstaller();
   const markup = `<script>window.__pwned = 1</script><img src=x onerror="window.__pwned = 2"><b>bold</b> [link](http://127.0.0.1:1/)`;
-  newRelease({ notes: markup + "\n" + "\u03a9".repeat(5000), self: "http://127.0.0.1:1/release" });
+  newRelease({ notes: markup + "\n" + "\u03a9".repeat(5000), htmlUrl: "http://127.0.0.1:1/release" });
   const { win } = await toAvailable();
   const text = await win.locator("#notes").innerText();
   expect(text).toContain("<script>window.__pwned = 1</script>");
@@ -660,12 +683,16 @@ test("AC22: a manual check shows a skipped version as available again and clears
 // Offline and failures of the check
 // =====================================================================================================================
 
+const RATE_LIMITED = /GitHub is limiting requests from this network\. Try again in a few minutes\./;
 type Failure = { name: string; arrange: () => Promise<string | void>; ended: () => boolean | undefined; text: RegExp };
 const failures: Failure[] = [
-  { name: "no network", arrange: async () => `http://127.0.0.1:${await freePort()}/api/v4/projects/1`, ended: () => true, text: /cannot reach the release page/i },
+  { name: "no network", arrange: async () => `http://127.0.0.1:${await freePort()}/repos/hakienit/test-bench-releases`, ended: () => true, text: /cannot reach the release page/i },
   { name: "HTTP 500", arrange: async () => void (host.cfg.releasesStatus = 500), ended: () => host.releasesRequests()[0]?.done, text: /unexpected answer/i },
-  { name: "HTTP 401", arrange: async () => void (host.cfg.releasesStatus = 401), ended: () => host.releasesRequests()[0]?.done, text: /needs sign-in/i },
-  { name: "HTTP 403", arrange: async () => void (host.cfg.releasesStatus = 403), ended: () => host.releasesRequests()[0]?.done, text: /needs sign-in/i },
+  { name: "HTTP 401", arrange: async () => void (host.cfg.releasesStatus = 401), ended: () => host.releasesRequests()[0]?.done, text: /unexpected answer/i },
+  { name: "HTTP 403 without the rate limit header", arrange: async () => void (host.cfg.releasesStatus = 403), ended: () => host.releasesRequests()[0]?.done, text: /unexpected answer/i },
+  { name: "HTTP 403 with x-ratelimit-remaining above 0", arrange: async () => void Object.assign(host.cfg, { releasesStatus: 403, releasesHeaders: { "x-ratelimit-remaining": "7" } }), ended: () => host.releasesRequests()[0]?.done, text: /unexpected answer/i },
+  { name: "HTTP 429", arrange: async () => void (host.cfg.releasesStatus = 429), ended: () => host.releasesRequests()[0]?.done, text: RATE_LIMITED },
+  { name: "HTTP 403 with x-ratelimit-remaining 0", arrange: async () => void Object.assign(host.cfg, { releasesStatus: 403, releasesHeaders: { "x-ratelimit-remaining": "0" } }), ended: () => host.releasesRequests()[0]?.done, text: RATE_LIMITED },
   { name: "HTTP 404", arrange: async () => void (host.cfg.releasesStatus = 404), ended: () => host.releasesRequests()[0]?.done, text: /unexpected answer/i },
   { name: "an answer over 1 MB", arrange: async () => void (host.cfg.releasesOversize = true), ended: () => host.releasesRequests()[0]?.done || host.releasesRequests()[0]?.aborted, text: /unexpected answer/i },
   { name: "text that is not JSON", arrange: async () => void (host.cfg.releasesBody = "<html>not json"), ended: () => host.releasesRequests()[0]?.done, text: /unexpected answer/i },
@@ -706,28 +733,9 @@ for (const failure of failures) {
     await expect(win.locator("#failed-text")).toHaveText(failure.text);
     await expect(button(win, "Try again")).toBeVisible();
     await expect(button(win, "Download")).toBeHidden();
+    expect(await win.evaluate(() => document.body.textContent), "no wording about signing in or a token (criterion 12)").not.toMatch(/token|\bsign[ -]?in\b/i);
   });
 }
-
-test("TB-045 B4: a sign-in failure offers Add a token, which opens Settings and puts the focus in the token field", async () => {
-  newRelease();
-  host.cfg.releasesStatus = 401;
-  writeSettings(join(scratch, "user-data"), recently());
-  const session = await start();
-  await dashboard(session.app);
-  const win = await manualCheck(session.app);
-  await expectHeading(win, "Could not check for updates", 60_000);
-  await expect(win.locator("#failed-text")).toHaveText(/needs sign-in/i);
-  await expect(win.locator("#failed-text")).toHaveAttribute("role", "alert");
-  await expect(button(win, "Try again")).toBeVisible();
-  await expect(win.locator("details#settings")).not.toHaveAttribute("open", "");
-  const add = button(win, "Add a token");
-  // A computer with no OS keystore cannot store a token: the page offers no button then.
-  if ((await win.getByText("Token: unavailable").count()) > 0) return void (await expect(add).toBeHidden());
-  await add.click();
-  await expect(win.locator("details#settings")).toHaveAttribute("open", "");
-  await expect(win.getByLabel("GitLab access token")).toBeFocused();
-});
 
 test("AC24: Try again checks again and shows the result", async () => {
   needInstaller();
@@ -999,7 +1007,7 @@ test("AC34: after the download the window shows the step Check, then Ready to in
   await expectHeading(win, "Ready to install");
   await expect(win.locator('[aria-current="step"]')).toHaveText("Install");
   const sums = host.sumsRequests().map((request) => request.path);
-  expect(sums, "checksums read at check time and again at verify time, from the same tag").toEqual(Array(2).fill(expect.stringContaining(`/test-bench-desktop/${NEW}/SHA256SUMS`)));
+  expect(sums, "checksums read at check time and again at verify time, from the same tag").toEqual(Array(2).fill(downloadPath(NEW, "SHA256SUMS")));
 });
 
 test("AC35 and AC36: a wrong hash, a missing line, a missing or unreadable SHA256SUMS delete the file, open nothing and offer no Install; `hash *name` is accepted", async () => {
@@ -1243,7 +1251,7 @@ test("AC47: the flow writes only the updates folder and the settings file: the d
   expect(foreign, "no other file in the profile").toEqual([]);
   expect(added.filter((file) => /\.tmp$/.test(file)), "no temporary settings file is left").toEqual([]);
   expect((await relativeFiles(updatesDir(session))).join()).toBe(NAME);
-  expect(Object.keys(readSettings(session.userData)).sort().every((key) => ["autoCheck", "includePrerelease", "skipped", "lastAttempt", "token"].includes(key))).toBe(true);
+  expect(Object.keys(readSettings(session.userData)).sort().every((key) => ["autoCheck", "includePrerelease", "skipped", "lastAttempt", "failingSince", "failureNotified"].includes(key))).toBe(true);
 });
 
 test("AC49: the requests are plain GETs to the three paths, with no cookie, body, identifying query or header", async () => {
@@ -1251,16 +1259,15 @@ test("AC49: the requests are plain GETs to the three paths, with no cookie, body
   const { session, win } = await toAvailable();
   await button(win, "Download").click();
   await expectHeading(win, "Ready to install");
-  const label = `/test-bench-desktop/${NEW}/`;
-  const allowedPath = new RegExp(`^/api/v4/projects/1(/releases|/packages/generic${label.replace(/[.]/g, "\\.")}(SHA256SUMS|${NAME.replace(/[.]/g, "\\.")}))$`);
+  const allowedPath = host.allowedPath(NEW);
   expect(host.requests.length).toBeGreaterThanOrEqual(4);
   const identifying = [scratch, hostname(), userInfo().username, session.userData, session.dataDir, "Electron", "TestBench", "Test Bench", INSTALLED].filter((value) => value.length >= 4);
   for (const request of host.requests) {
     const text = `${request.path}?${request.query} ${JSON.stringify(request.headers)}`;
     expect(request.method, text).toBe("GET");
-    expect(request.path, "only the three paths").toMatch(allowedPath);
+    expect(request.path, "only the three paths of GitHub's shape").toMatch(allowedPath);
     expect(request.bodyLength, "no body").toBe(0);
-    expect(request.query, "only per_page on the check").toBe(request.path.endsWith("/releases") ? "per_page=100" : "");
+    expect(request.query, "only per_page on the check").toBe(request.path.endsWith("/releases") ? "per_page=30" : "");
     const names = request.rawHeaders.map((name) => name.toLowerCase());
     for (const forbidden of ["cookie", "authorization", "referer", "origin", "private-token", "x-forwarded-for", "range"]) expect(names, `header ${forbidden}`).not.toContain(forbidden);
     expect(names.filter((name) => name.startsWith("x-") || name.startsWith("sec-ch")), "no custom headers").toEqual([]);
@@ -1270,32 +1277,48 @@ test("AC49: the requests are plain GETs to the three paths, with no cookie, body
   expect(other.requests).toEqual([]);
 });
 
-test("AC50: a redirect to another host or port fails and nothing is sent there; same-origin redirects are followed up to three", async () => {
+/** The headers a request carried, lower case; a redirect must carry no state of the first host (criterion 15). */
+const headerNames = (request: { rawHeaders: string[] }) => request.rawHeaders.map((name) => name.toLowerCase());
+const noState = (request: { rawHeaders: string[] }) => headerNames(request).filter((name) => ["cookie", "authorization", "private-token", "referer", "origin"].includes(name) || name.startsWith("x-"));
+
+test("TB-093 AC50: up to three redirect hops are followed, for the check and for the download", async () => {
   needInstaller();
   newRelease();
-  // Three same-origin redirects are followed.
   host.cfg.releasesRedirects = 3;
+  host.cfg.installerRedirects = 3;
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Update available");
+  expect(host.seen(/\/hop\/\d+$/), "three hops of the check").toHaveLength(3);
+  await button(win, "Download").click();
+  await expectHeading(win, "Ready to install", 60_000);
+  expect(host.seen(/\/dhop\/\d+\//), "three hops of the download").toHaveLength(3);
+  expect(await names(session)).toEqual([NAME]);
+});
+
+test("TB-093 AC50: a fourth hop fails, for the check and for the download, and no file is left", async () => {
+  needInstaller();
+  newRelease();
   writeSettings(join(scratch, "user-data"), recently());
   const session = await start();
   await dashboard(session.app);
   const win = await manualCheck(session.app);
   await expectHeading(win, "Update available");
   const bridge = () => win.evaluate(() => (window as any).testBenchUpdates.check());
+  host.cfg.releasesRedirects = 4;
+  const before = host.releasesRequests().length;
+  await bridge();
+  // The refused redirect fails before the host's answer, so no gate holds "Checking": wait on the request instead.
+  await expect.poll(() => host.seen(/\/hop\/\d+$/).length, { message: "three hops were followed" }).toBe(3);
+  await expectHeading(win, "Could not check for updates");
+  await expect(win.locator("#failed-text")).toContainText(/unexpected answer/i);
+  expect(host.seen(/\/hop\/0$/), "the fourth hop's target was never requested").toHaveLength(0);
+  expect(host.releasesRequests().length).toBeGreaterThan(before);
 
-  // A fourth fails; so does one to another port.
-  for (const change of [{ releasesRedirects: 4, releasesRedirectTo: undefined }, { releasesRedirects: 0, releasesRedirectTo: `${other.source}/releases` }]) {
-    Object.assign(host.cfg, change);
-    // The refused redirect fails before the host's answer, so no gate holds "Checking": wait on the request instead.
-    const before = host.seen(/\/releases$/).length;
-    await bridge();
-    await expect.poll(() => host.seen(/\/releases$/).length, { message: "the check reached the host" }).toBe(before + 1);
-    await expectHeading(win, "Could not check for updates");
-    await expect(win.locator("#failed-text")).toContainText(/unexpected answer/i);
-  }
-  expect(other.requests, "nothing was sent to the other port").toEqual([]);
-
-  // The download: the installer's address redirects elsewhere.
-  Object.assign(host.cfg, { releasesRedirects: 0, releasesRedirectTo: undefined, installerRedirectTo: `${other.origin}/api/v4/projects/1/packages/generic/test-bench-desktop/${NEW}/${NAME}` });
+  host.cfg.releasesRedirects = 0;
+  host.cfg.installerRedirects = 4;
   host.hold("releases");
   await bridge();
   await expectHeading(win, "Checking for updates…");
@@ -1303,26 +1326,89 @@ test("AC50: a redirect to another host or port fails and nothing is sent there; 
   await expectHeading(win, "Update available");
   await button(win, "Download").click();
   await expectHeading(win, "Download interrupted");
-  expect(other.requests, "the download sent nothing to the other port").toEqual([]);
+  expect(host.seen(/\/dhop\/0\//), "the fourth hop's target was never requested").toHaveLength(0);
+  expect(await names(session), "nothing is left").toEqual([]);
+});
+
+test("TB-093 AC50: a redirect to a second loopback server is followed, and that request carries no cookie, authorization or x- header", async () => {
+  needInstaller();
+  newRelease();
+  other.releases = [{ tag: "v" + NEW }];
+  Object.assign(host.cfg, { releasesRedirectTo: `${other.source}/releases?per_page=30`, installerRedirectTo: `${other.origin}${downloadPath(NEW, NAME)}` });
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Update available");
+  await button(win, "Download").click();
+  await expectHeading(win, "Ready to install", 60_000);
+  expect(other.releasesRequests(), "the check followed the redirect").toHaveLength(1);
+  expect(other.installerRequests(), "the download followed the redirect").toHaveLength(1);
+  expect(await names(session)).toEqual([NAME]);
+  expect(other.requests.length).toBeGreaterThanOrEqual(2);
+  for (const request of other.requests) {
+    expect(request.method).toBe("GET");
+    expect(noState(request), `headers of ${request.path}`).toEqual([]);
+    expect(request.bodyLength).toBe(0);
+  }
+});
+
+test("TB-093 AC50: a redirect to a host that is not allowed, to https on the test host or to a name for the same machine fails and nothing is sent there", async () => {
+  needInstaller();
+  newRelease();
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Update available");
+  const bridge = () => win.evaluate(() => (window as any).testBenchUpdates.check());
+  const targets = [`http://localhost:${other.port}`, `https://127.0.0.1:${other.port}`, `http://127.0.0.2:${other.port}`, "https://evil.test"];
+  for (const target of targets) {
+    Object.assign(host.cfg, { releasesRedirectTo: `${target}${new URL(other.source).pathname}/releases?per_page=30` });
+    const before = host.releasesRequests().length;
+    await bridge();
+    await expect.poll(() => host.releasesRequests().length, { message: `the check reached the host (${target})` }).toBe(before + 1);
+    await expectHeading(win, "Could not check for updates");
+    await expect(win.locator("#failed-text")).toContainText(/unexpected answer/i);
+  }
+  expect(other.requests, "nothing was sent to the other server").toEqual([]);
+
+  // The download: the installer's address redirects elsewhere.
+  host.cfg.releasesRedirectTo = undefined;
+  host.hold("releases");
+  await bridge();
+  await expectHeading(win, "Checking for updates…");
+  host.open("releases");
+  await expectHeading(win, "Update available");
+  for (const target of targets) {
+    host.cfg.installerRedirectTo = `${target}${downloadPath(NEW, NAME)}`;
+    const attempts = host.installerRequests().length;
+    await button(win, "Download").or(button(win, "Try again")).click();
+    await expect.poll(() => host.installerRequests().length, { message: `the download reached the host (${target})` }).toBe(attempts + 1);
+    await expectHeading(win, "Download interrupted");
+    expect(await names(session), `nothing is left (${target})`).toEqual([]);
+  }
+  expect(other.requests, "the download sent nothing to the other server").toEqual([]);
 });
 
 test("AC51: an asset whose name is not the expected one is refused, and no address from the answer is ever requested", async () => {
   needInstaller();
   host.trap = other.origin;
   writeSettings(join(scratch, "user-data"), recently());
-  host.releases = [{ tag: "v" + NEW, links: ["evil.exe", `test-bench-${NEW}-windows-x64.zip`, `../test-bench-${NEW}-${installerName(NEW).split("-").pop()}`] }];
+  host.releases = [{ tag: "v" + NEW, assets: ["evil.exe", "SHA256SUMS", `test-bench-${NEW}-windows-x64.zip`, `../test-bench-${NEW}-${installerName(NEW).split("-").pop()}`] }];
   const session = await start();
   await dashboard(session.app);
   const win = await manualCheck(session.app);
   await expectHeading(win, `Test Bench ${NEW} has no installer for this computer yet`);
   expect(host.installerRequests(), "no download").toEqual([]);
   // The right name listed, with an address on another host: the app builds its own address.
-  await recheck(win, [{ tag: "v" + NEW, links: [NAME] }]);
+  await recheck(win, [{ tag: "v" + NEW, assets: [NAME, "SHA256SUMS"] }]);
   await expectHeading(win, "Update available");
   await button(win, "Download").click();
   await expectHeading(win, "Ready to install", 60_000);
   expect(other.requests, "no address of the answer was requested").toEqual([]);
   expect(host.installerRequests()).toHaveLength(1);
+  expect(host.installerRequests()[0]!.path, "the address is built from owner, repository, tag and name").toBe(downloadPath(NEW, NAME));
   expect((await names(session)).join()).toBe(NAME);
 });
 
@@ -1358,104 +1444,54 @@ test("AC53: the dashboard page has no require, process or bridge; the Updates wi
     process: "undefined",
     testBench: "undefined",
     ipc: "undefined",
-    methods: ["cancel", "check", "copyCommand", "download", "install", "later", "onState", "openReleasePage", "removeToken", "setOptions", "skip", "storeToken"],
+    methods: ["cancel", "check", "copyCommand", "download", "install", "later", "onState", "openReleasePage", "setOptions", "skip"],
   });
   expect(session.app.windows().length).toBeGreaterThanOrEqual(2);
 });
 
 // =====================================================================================================================
-// Token
+// No token (TB-093a, ADR 0080)
 // =====================================================================================================================
 
-test("AC54 and AC55: a stored token is kept encrypted, shown only as `stored`, sent only to the release host, and appears in no log or window text", async () => {
+test("TB-093 AC26: a token left in settings.json is never sent, is gone from the file after start, and the window has no token field", async () => {
   needInstaller();
-  const token = "glpat-" + createHash("sha256").update(String(Math.random())).digest("hex").slice(0, 26);
+  const token = ["glpat", "x".repeat(20)].join("-");
   newRelease();
-  writeSettings(join(scratch, "user-data"), recently());
+  writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo(), token, skipped: "0.0.1" });
   const session = await start();
   await dashboard(session.app);
-  const win = await manualCheck(session.app);
+  const win = await updatesWindow(session.app);
   await expectHeading(win, "Update available");
-  await openSettings(win);
-  const unavailable = await win.getByText("Token: unavailable").count();
-  if (unavailable > 0) {
-    // A computer with no OS keystore (a Linux runner): the token cannot be stored, and nothing leaks.
-    await expect(win.getByLabel("GitLab access token")).toBeDisabled();
-    await expect(win.getByText(/no system keystore/i)).toBeVisible();
-    expect(readSettings(session.userData).token).toBeUndefined();
-    for (const request of host.requests) expect(request.headers["private-token"]).toBeUndefined();
-    return;
-  }
-  await win.getByLabel("GitLab access token").fill(token);
-  await expect(button(win, "Save token"), "enabled once the field has text").toBeEnabled();
-  await button(win, "Save token").click();
-  await expect(win.getByText("Token: stored")).toBeVisible();
-  await expect(win.locator("#token-saved")).toHaveText("Token saved");
-  await expect(button(win, "Remove token")).toBeVisible();
-  await expect.poll(() => readSettings(session.userData).token, { message: "the encrypted token is in settings.json" }).toBeTruthy();
-
-  // Not in the settings file as text, nor as plain base64.
+  await expect.poll(() => readSettings(session.userData).token, { message: "the field is gone after start" }).toBeUndefined();
   const file = readFileSync(settingsFile(session.userData), "utf8");
-  expect(file).not.toContain(token);
+  expect(file, "the value is not in the file").not.toContain(token);
   expect(file).not.toContain(Buffer.from(token).toString("base64"));
-  expect(Buffer.from(readSettings(session.userData).token, "base64").toString("latin1"), "the stored value is not the token").not.toContain(token);
-  // Not in the window, not in the field.
-  expect(await win.locator("html").evaluate((html) => html.outerHTML + html.innerText)).not.toContain(token);
-  expect(await win.getByLabel("GitLab access token").inputValue(), "the field is cleared").toBe("");
+  expect(readSettings(session.userData).skipped, "other settings are kept").toBe("0.0.1");
 
-  // Sent with every request to the release host (check, SHA256SUMS, installer), to no one else.
-  host.requests.length = 0;
-  await win.evaluate(() => (window as any).testBenchUpdates.check());
-  await expect.poll(() => host.sumsRequests().length).toBeGreaterThan(0);
-  await expectHeading(win, "Update available");
   await button(win, "Download").click();
   await expectHeading(win, "Ready to install", 60_000);
   expect(host.requests.length).toBeGreaterThanOrEqual(4);
-  for (const request of host.requests) expect(request.headers["private-token"], `${request.path}`).toBe(token);
+  for (const request of host.requests) {
+    const text = JSON.stringify([request.path, request.query, request.headers]);
+    expect(text, request.path).not.toContain(token);
+    expect(headerNames(request), request.path).not.toEqual(expect.arrayContaining(["private-token"]));
+    expect(request.headers.authorization, request.path).toBeUndefined();
+  }
 
-  // Not in the output or any log of the app or the data directory.
+  // The window.
+  expect(await win.locator("#token-form, #add-token, #token-input").count(), "no token element").toBe(0);
+  await expect(win.getByText("Add a token")).toHaveCount(0);
+  await openSettings(win);
+  await expect(win.getByLabel(/token/i)).toHaveCount(0);
+  expect(await win.evaluate(() => document.body.textContent), "no wording about a token or signing in").not.toMatch(/token|\bsign[ -]?in\b|keystore/i);
+  expect(await win.locator('[id*="token" i]').count(), "no element named for a token").toBe(0);
+  expect(await win.evaluate(() => Object.keys((window as any).testBenchUpdates).sort()), "no token method on the bridge").not.toEqual(expect.arrayContaining(["storeToken"]));
+
+  // Not in the output or any log.
   await quit(session);
   const texts = [session.output.text];
   for (const log of await logFiles(session.userData, session.dataDir)) texts.push(await readFile(log, "latin1"));
   for (const text of texts) expect(text).not.toContain(token);
-});
-
-test("AC54: a token that is not valid is refused, and Remove token deletes a stored one so that no later request carries it", async () => {
-  needInstaller();
-  newRelease();
-  writeSettings(join(scratch, "user-data"), recently());
-  const session = await start();
-  await dashboard(session.app);
-  const win = await manualCheck(session.app);
-  await expectHeading(win, "Update available");
-  await openSettings(win);
-  test.skip((await win.getByText("Token: unavailable").count()) > 0, "this computer has no OS keystore (see the previous test)");
-  await expect(button(win, "Save token"), "disabled while the field is empty").toBeDisabled();
-  await win.getByLabel("GitLab access token").fill("has a space");
-  await button(win, "Save token").click();
-  await expect(win.getByRole("alert")).toContainText(/not valid/i);
-  await expect(win.getByLabel("GitLab access token")).toHaveAttribute("aria-invalid", "true");
-  await expect(win.locator("#token-saved"), "a refused token is not saved").toHaveText("");
-  await expect(win.getByText("Token: stored")).toHaveCount(0);
-  expect(readSettings(session.userData).token).toBeUndefined();
-
-  await win.getByLabel("GitLab access token").fill("glpat-abc123");
-  await button(win, "Save token").click();
-  await expect(win.getByText("Token: stored")).toBeVisible();
-  await button(win, "Remove token").click();
-  // Removing asks first, in place: nothing is removed until the answer.
-  await expect(button(win, "Yes, remove it")).toBeVisible();
-  await button(win, "Keep it").click();
-  await expect(win.getByText("Token: stored")).toBeVisible();
-  expect(readSettings(session.userData).token, "Keep it removes nothing").toBeTruthy();
-  await button(win, "Remove token").click();
-  await button(win, "Yes, remove it").click();
-  await expect(win.getByText("Token: stored")).toHaveCount(0);
-  await expect.poll(() => readSettings(session.userData).token).toBeUndefined();
-  host.requests.length = 0;
-  await win.evaluate(() => (window as any).testBenchUpdates.check());
-  await expect.poll(() => host.releasesRequests().length).toBe(1);
-  expect(host.releasesRequests()[0]!.headers["private-token"]).toBeUndefined();
 });
 
 // =====================================================================================================================
@@ -1491,11 +1527,7 @@ test("AC56: every control is reachable by keyboard in a sensible order and focus
   await win.locator("details#settings > summary").focus();
   await win.keyboard.press("Enter");
   await expect(win.locator("details#settings")).toHaveAttribute("open", "");
-  // Without an OS keystore (the Linux CI job; AC54 skips for the same reason) the token field is disabled, so it is no tab stop
-  // and its callout says why.
-  const keystore = await win.locator("#token-input").isEnabled();
-  if (!keystore) await expect(win.locator("#token-unavailable"), "a disabled token field says why").toBeVisible();
-  const expected = ["Check for updates automatically", "Include pre-release versions", ...(keystore ? ["GitLab access token"] : [])];
+  const expected = ["Check for updates automatically", "Include pre-release versions"];
   const inside: string[] = [];
   for (let i = 0; i < expected.length; i++) {
     await win.keyboard.press("Tab");
@@ -1527,4 +1559,128 @@ test("TB-030 F5: quitting while the server's status cannot be read still asks be
   } finally {
     process.kill(server!.pid, "SIGCONT");
   }
+});
+
+// =====================================================================================================================
+// TB-093a: what the feed may hold, the release page, the failure notice
+// =====================================================================================================================
+
+test("TB-093 AC5: a draft and a tag that is not vX.Y.Z or vX.Y.Z-rc.N are ignored", async () => {
+  needInstaller();
+  host.releases = [{ tag: `v${NEWER}`, draft: true }, { tag: "v9.9" }, { tag: "9.9.9" }, { tag: "v9.9.9-beta.1" }, { tag: "v" + NEW }];
+  writeSettings(join(scratch, "user-data"), recently({ includePrerelease: true }));
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Update available");
+  await expect(win.getByText(NEW, { exact: true })).toBeVisible();
+  await expect(win.getByText(NEWER, { exact: true })).toBeHidden();
+  expect(host.sumsRequests().map((request) => request.path), "only the published release's checksums were read").toEqual([expect.stringContaining(`/v${NEW}/SHA256SUMS`)]);
+  await recheck(win, [{ tag: `v${NEWER}`, draft: true }]);
+  await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
+});
+
+test("TB-093 AC6: a final tag with prerelease: true is not offered while the pre-release switch is off, and is when it is on", async () => {
+  needInstaller();
+  host.releases = [{ tag: "v" + NEW, prerelease: true }];
+  writeSettings(join(scratch, "user-data"), recently());
+  const session = await start();
+  await dashboard(session.app);
+  const win = await manualCheck(session.app);
+  await expectHeading(win, `Test Bench ${INSTALLED} is up to date`);
+  expect(host.sumsRequests(), "not even looked at").toEqual([]);
+  await openSettings(win);
+  await win.getByLabel("Include pre-release versions").check();
+  await expect.poll(() => readSettings(session.userData).includePrerelease).toBe(true);
+  await recheck(win, host.releases);
+  await expectHeading(win, "Update available");
+  await expect(win.getByText("Pre-release", { exact: true })).toBeVisible();
+});
+
+test("TB-093 AC9: Open release page shows and opens the page for https on github.com only", async () => {
+  needInstaller();
+  newRelease();
+  const { session, win } = await toAvailable();
+  const file = join(scratch, "external.log");
+  await session.app.evaluate(({ shell }, { file }) => {
+    (shell as any).openExternal = (url: string) => {
+      process.getBuiltinModule("node:fs").appendFileSync(file, url + "\n");
+      return Promise.resolve();
+    };
+  }, { file });
+  const opened = () => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : []);
+  await button(win, "Open release page").click();
+  await expect.poll(opened, { message: "the page was handed to the system browser" }).toEqual([PAGE + "v" + NEW]);
+  for (const htmlUrl of [`http://github.com/hakienit/test-bench-releases/releases/tag/v${NEW}`, "https://example.test/releases", "https://github.com.evil.test/x", `https://github.com:8443/x`, "https://api.github.com/repos/hakienit/test-bench-releases/releases/1"]) {
+    await recheck(win, [{ tag: "v" + NEW, htmlUrl }]);
+    await expectHeading(win, "Update available");
+    await expect(button(win, "Open release page"), htmlUrl).toBeHidden();
+  }
+  expect(opened(), "no other page was opened").toEqual([PAGE + "v" + NEW]);
+});
+
+test("TB-093 AC28 and AC29: after 7 days of failed automatic checks one message box says so; Later keeps the flag and a later failure shows none", async () => {
+  newRelease();
+  host.cfg.releasesStatus = 500;
+  const dialogFile = join(scratch, "notice-boxes.log");
+  const boxes = () => dialogsIn(dialogFile);
+  const answered = () => expect.poll(() => host.releasesRequests()[0]?.done, { message: "the check was answered", timeout: 60_000 }).toBe(true);
+
+  // 6 days of failures: no box, and the start of the run is kept.
+  const sixDays = Date.now() - 6 * 24 * HOUR;
+  writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo(), failingSince: sixDays });
+  const first = await start({ dialogFile });
+  await dashboard(first.app);
+  await answered();
+  await expectQuiet(first);
+  expect(await boxes(), "6 days: no box").toEqual([]);
+  expect(readSettings(first.userData).failingSince, "the start of the run is kept").toBe(sixDays);
+  expect(readSettings(first.userData).failureNotified).toBeUndefined();
+
+  // 8 days: exactly one box; Later is chosen.
+  host.requests.length = 0;
+  const second = await restart(first, { dialogFile }, () => patchSettings(first.userData, { lastAttempt: longAgo(), failingSince: Date.now() - 8 * 24 * HOUR }));
+  await dashboard(second.app);
+  await expect.poll(async () => (await boxes()).length, { message: "the notice", timeout: 60_000 }).toBe(1);
+  const [box] = await boxes();
+  expect(box).toMatchObject({
+    type: "warning",
+    title: "Update checks keep failing",
+    message: "Test Bench could not check for updates for 7 days.",
+    buttons: ["Check for Updates…", "Later"],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  expect(box.detail).toContain("Check for Updates…");
+  await expect.poll(() => readSettings(second.userData).failureNotified, { message: "the flag is saved" }).toBe(true);
+  expect(await updatesWindows(second.app), "Later opens nothing").toBe(0);
+  expect((await windowUrls(second.app)).some((url) => url.startsWith("http://127.0.0.1:")), "the dashboard is shown").toBe(true);
+
+  // The flag is set: a later failure shows no second box.
+  host.requests.length = 0;
+  const third = await restart(second, { dialogFile }, () => patchSettings(second.userData, { lastAttempt: longAgo() }));
+  await dashboard(third.app);
+  await answered();
+  for (let i = 0; i < 10; i++) {
+    expect(await dialogs(third.app), "no second box").toEqual([]);
+    await tick(200);
+  }
+  expect(await boxes(), "still the one box").toHaveLength(1);
+  expect(readSettings(third.userData).failureNotified, "the flag stays").toBe(true);
+});
+
+test("TB-093 AC29: a manual success after the notice clears the failure start and the flag", async () => {
+  newRelease();
+  host.cfg.releasesStatus = 500;
+  const dialogFile = join(scratch, "notice-open.log");
+  writeSettings(join(scratch, "user-data"), { lastAttempt: longAgo(), failingSince: Date.now() - 8 * 24 * HOUR });
+  const session = await start({ dialogFile });
+  await dashboard(session.app);
+  await expect.poll(async () => (await dialogsIn(dialogFile)).length, { message: "the notice", timeout: 60_000 }).toBe(1);
+  // The host is back: a manual check succeeds and clears the count and the flag.
+  host.cfg.releasesStatus = 200;
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Update available");
+  await expect.poll(() => readSettings(session.userData).failingSince, { message: "a success clears the start" }).toBeUndefined();
+  expect(readSettings(session.userData).failureNotified).toBeUndefined();
 });

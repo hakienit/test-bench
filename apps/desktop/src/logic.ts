@@ -37,7 +37,7 @@ export function devArgs(argv: string[], packaged: boolean): DevArgs {
 
 /**
  * Node reads NODE_TLS_REJECT_UNAUTHORIZED at every TLS connection: "0" would let anyone on the network answer the
- * update check and take the token (TB-034). NODE_EXTRA_CA_CERTS stays: it only adds trust anchors (company proxies).
+ * update check with a forged feed or installer (TB-034). NODE_EXTRA_CA_CERTS stays: it only adds trust anchors (company proxies).
  */
 export const keepTlsChecks = (env: NodeJS.ProcessEnv) => void delete env.NODE_TLS_REJECT_UNAUTHORIZED;
 

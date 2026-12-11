@@ -108,30 +108,31 @@ On the computer with the repository install and Node 24.15+. The app must be clo
 2. `test-bench ingest` with a JUnit file, `test-bench mcp` (an MCP client lists runs) and `test-bench secrets import` work while the app is open on the same data directory.
 3. With the app open, `pnpm start` refuses with "Another Test Bench is using this data directory"; with `pnpm start` running, the app shows the same message in its window and offers Quit.
 
-## Updates (TB-033, ADR 0020)
+## Updates (TB-033, ADR 0020; the feed since TB-093, ADR 0080)
 
 The check, the download, the checksum, the confirmations and the window are automated in `e2e/updates.spec.ts` (criteria 1-3, 5-10,
 12-34, 35-42, 47, 49-56; pure rules, including 4, 11, 15, 17, 45, 51 and 52, in `src/acceptance.test.ts`). They run on the unpackaged shell against a
 loopback release host, with `shell.openPath` stubbed. What no automated test can show, because it needs a packaged build, a real
 installer, a real release host over https, or the OS itself, is below. Run it on each platform with a packaged, unsigned build that carries a
-release source (`desktop-package --release-source`), a published newer release for this OS (installer and `SHA256SUMS` in the generic
-package, linked from the release; `docs/install.md` and `deploy/README.md` section 9 say how), and a clean user.
+release source (`desktop-package --release-source https://api.github.com/repos/hakienit/test-bench-releases`), a published newer release
+for this OS in the public releases repository (installer and `SHA256SUMS` as assets of the release; a throwaway public repository with the
+same source form does for a rehearsal; `docs/install.md` says how a tester installs), and a clean user.
 
 Build and file under test: record the installed build and the offered file (name and SHA-256) in the results table with each step.
 
 ### U1. Packaged build checks by itself (criteria 1, 7, 52)
 1. Install the older packaged build. Open it: the dashboard shows at once; within a few seconds the Updates window opens with `Update available`, the installed and the new version, notes, Download, Later, Skip this version.
 2. Quit and open again within 24 hours: no window, no request (watch the release host's access log, or the Updates menu item: it still reads `Update available: <version>` only after Later).
-3. Open the app with `TEST_BENCH_RELEASE_SOURCE=http://127.0.0.1:1/api/v4/projects/1` and the argument `--release-source http://127.0.0.1:1/api/v4/projects/1` set: the packaged app ignores both (the release host's log still shows only the address built into the app).
+3. Open the app with `TEST_BENCH_RELEASE_SOURCE=http://127.0.0.1:1/repos/hakienit/test-bench-releases` and the argument `--release-source http://127.0.0.1:1/repos/hakienit/test-bench-releases` set: the packaged app ignores both (the release host's log still shows only the address built into the app).
 
 ### U2. The release page and its link over https (criteria 17, 18)
-1. In the window, `Open release page` is shown only when the release answers a page on the same https host; the click opens the system browser at that page, not a window of the app.
+1. In the window, `Open release page` is shown only when the release page is https on `github.com`; the click opens the system browser at that page, not a window of the app.
 2. Release notes that contain markup, a script tag or a link show as text; nothing runs, no link in the notes is clickable.
 3. On an Intel Mac, Windows on ARM or Linux arm64 (any one that is at hand) the window offers no Download, only the release page.
 
 ### U3. Windows: Install starts the setup, no administrator prompt from the app (criterion 43)
 1. Windows 11 x64, a standard user. `Ready to install` says the setup starts and Test Bench closes, that the app is unsigned and that Windows may warn.
-2. Before Install, run `Get-Content -Stream Zone.Identifier "<userData>\updates\<name>.exe"` (the folder is `%APPDATA%\Test Bench\updates`). It must show `ZoneId=3` and `HostUrl=` with only the release origin (scheme and host, no path or query, no token). Record the output.
+2. Before Install, run `Get-Content -Stream Zone.Identifier "<userData>\updates\<name>.exe"` (the folder is `%APPDATA%\Test Bench\updates`). It must show `ZoneId=3` and `HostUrl=` with only the download origin (`https://github.com`: scheme and host, no path or query). Record the output.
 3. Click Install. Test Bench closes and the NSIS setup of the new version starts. SmartScreen must show its unknown-publisher warning on the update installer: record its wording and whether it differs from the first install (finding F6).
 4. The elevation prompt, if any, comes from the setup (a per-machine install); Test Bench itself asked for no administrator rights before that.
 5. Finish the setup, open Test Bench: About shows the new version.
@@ -159,11 +160,11 @@ Build and file under test: record the installed build and the offered file (name
 3. Open the new build: the project, the case, the run and the secret are all present (the secret value is usable: run a suite that lists it, as step 12), and Settings and About show the new version.
 4. `backups/` in the data directory holds a file written before a migration if the new version migrated the database.
 
-### U8. Token in the real keystore (criteria 54, 55)
-1. In the Updates window store a read-only GitLab token. The window shows `Token: stored` and never the value; `settings.json` in the Electron profile (`%APPDATA%\Test Bench`, `~/Library/Application Support/Test Bench`, `~/.config/Test Bench`) holds no readable token.
-2. macOS: the keychain may ask once (record its wording and whether the choice sticks). A refusal must leave the app working with no token. Linux with no Secret Service: the window says there is no system keystore and the field is disabled.
-3. On a private project the check now succeeds; Remove token deletes it and the next check sends no `PRIVATE-TOKEN` header.
-4. A redirect from the release host to object storage on another host makes the download fail by design (ADR 0020): record whether this GitLab does it. If it does, this is a finding for the ticket log, not a pass.
+### U8. Real release host and the keychain after an update (criteria 15, 16)
+1. With the packaged build, check and download from the real releases repository. Record the hosts the app contacts (`nettop -m tcp -p <pid>` or `lsof -i -a -p <pid>`): only `api.github.com`, `github.com` and the download host GitHub redirects to.
+2. Record the host name the download is redirected to. It must be in the app's allowed host list; if it is not, the download fails by design and this is a finding for the ticket log (a one-line change to the list), not a pass.
+3. macOS: after the first update the keychain may ask once about the stored key (record its wording and whether "Always Allow" sticks). A refusal must leave the app working with the same data, and no second `test-bench` keychain item exists.
+4. The window shows no field for a token and `settings.json` in the Electron profile (`%APPDATA%\Test Bench`, `~/Library/Application Support/Test Bench`, `~/.config/Test Bench`) holds no `token` key.
 
 ### U9. Failures that need the real machine (criteria 29, 42)
 1. A full disk: with a small test volume as the Electron profile (or a quota) the download ends in `Download interrupted` naming the disk, nothing is left in `updates/`, and Try again works after space is freed.

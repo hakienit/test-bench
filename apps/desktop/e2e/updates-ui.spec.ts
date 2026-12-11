@@ -18,14 +18,13 @@ const state = (view: View, extra: Record<string, unknown> = {}) => ({
   configured: true,
   os: "windows",
   options: { autoCheck: true, includePrerelease: false },
-  token: "none",
   view,
   ...extra,
 });
 const heading = (h: Harness) => h.win.locator("h1:visible");
 
 const notes = Array.from({ length: 160 }, (_, i) => `Line ${i + 1} of long release notes that wrap on a narrow window.`).join("\n").slice(0, 4000);
-const REASONS = ["offline", "timeout", "sign-in", "unexpected", "interrupted", "stalled", "disk-full", "not-writable", "mismatch", "unchecked"];
+const REASONS = ["offline", "timeout", "rate-limited", "unexpected", "interrupted", "stalled", "disk-full", "not-writable", "mismatch", "unchecked"];
 const available = { screen: "available", version: "0.2.0", prerelease: false, notes, notesCut: true, releasePage: true, installable: true };
 const downloading = { screen: "downloading", version: "0.2.0", received: 5 * MB, total: 20 * MB, bytesPerSecond: 2 * MB, secondsLeft: 8 };
 
@@ -47,9 +46,6 @@ const everyState = (): Array<[string, ReturnType<typeof state>]> => [
   ["ready (Linux)", state({ screen: "ready", version: "0.2.0" }, { os: "linux" })],
   ["installer-opened", state({ screen: "installer-opened", version: "0.2.0", command: "sudo apt install /home/someone/.config/Test Bench/updates/test-bench-0.2.0-linux-x64.deb" }, { os: "linux" })],
   ...REASONS.map((reason): [string, ReturnType<typeof state>] => [`failed ${reason}`, state({ screen: "failed", step: reason === "mismatch" || reason === "unchecked" ? "verify" : reason === "interrupted" || reason === "stalled" || reason === "disk-full" || reason === "not-writable" ? "download" : "check", version: "0.2.0", reason })]),
-  ["failed sign-in with a stored token", state({ screen: "failed", step: "check", reason: "sign-in" }, { token: "stored" })],
-  ["token invalid", state({ screen: "up-to-date" }, { tokenError: "invalid" })],
-  ["token unavailable", state({ screen: "up-to-date" }, { token: "unavailable" })],
 ];
 
 for (const scheme of ["light", "dark"] as const) {
@@ -81,7 +77,7 @@ test("TB-045 B1/B6: Settings is a closed details element in every state", async 
     await h.push(value);
     await expect(h.win.locator("details#settings"), name).not.toHaveAttribute("open", "");
     await expect(h.win.locator("details#settings > summary"), name).toHaveText("Settings");
-    await expect(h.win.getByLabel("GitLab access token"), name).toBeHidden();
+    await expect(h.win.getByLabel(/token/i), name).toHaveCount(0);
   }
 });
 
@@ -212,7 +208,6 @@ test("TB-045 B4: a failed check is an alert with #failed-text; each reason has i
   await expect(win.locator("#failed-text")).toHaveAttribute("role", "alert");
   await expect(win.locator("#failed-text")).toHaveClass(/danger/);
   await expect(win.locator("#failed-text")).toContainText("cannot reach the release page");
-  await expect(win.locator("#add-token")).toBeHidden();
   await win.getByRole("button", { name: "Try again", exact: true }).click();
   await h.push(state({ screen: "failed", step: "download", version: "0.2.0", reason: "interrupted" }));
   await expect(heading(h)).toHaveText("Download interrupted");
@@ -227,104 +222,33 @@ test("TB-045 B4: a failed check is an alert with #failed-text; each reason has i
   expect(texts.size, "ten reasons, ten texts").toBe(REASONS.length);
 });
 
-test("TB-045 B4: a sign-in failure offers Add a token, which opens Settings and focuses the token field", async () => {
+test("TB-093 AC11: a rate-limited check says GitHub is limiting requests from this network and offers Try again as the primary button", async () => {
   const { win } = h;
-  await h.push(state({ screen: "failed", step: "check", reason: "sign-in" }));
-  await expect(win.locator("#failed-text")).toContainText("needs sign-in");
-  const add = win.getByRole("button", { name: "Add a token", exact: true });
-  await expect(add).toBeVisible();
-  await expect(win.locator("details#settings")).not.toHaveAttribute("open", "");
-  await add.click();
-  await expect(win.locator("details#settings")).toHaveAttribute("open", "");
-  await expect(win.getByLabel("GitLab access token")).toBeVisible();
-  await expect(win.getByLabel("GitLab access token")).toBeFocused();
+  await h.push(state({ screen: "failed", step: "check", reason: "rate-limited" }));
+  await expect(heading(h)).toHaveText("Could not check for updates");
+  await expect(win.locator("#failed-text")).toHaveAttribute("role", "alert");
+  await expect(win.locator("#failed-text")).toHaveText("GitHub is limiting requests from this network. Try again in a few minutes.");
+  const retry = win.getByRole("button", { name: "Try again", exact: true });
+  await expect(retry).toBeVisible();
+  await expect(retry, "Try again is the primary button").not.toHaveClass(/secondary/);
+  await retry.click();
+  expect(await h.calls()).toEqual([["check"]]);
 });
 
-test("TB-045 B4: without a keystore a sign-in failure offers no Add a token (a token cannot be stored)", async () => {
-  await h.push(state({ screen: "failed", step: "check", reason: "sign-in" }, { token: "unavailable" }));
-  await expect(h.win.locator("#add-token")).toBeHidden();
-  await expect(h.win.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
-});
-
-test("TB-045 B5: Save token is disabled while the field is empty, sends the value once, clears the field and shows Token saved", async () => {
+test("TB-093 AC12 and AC26: no state names a token or signing in, and the page has no token form", async () => {
   const { win } = h;
+  const bad: string[] = [];
+  for (const [name, value] of everyState()) {
+    await h.push(value);
+    const text = await win.evaluate(() => document.body.textContent ?? "");
+    if (/token|\bsign[ -]?in\b/i.test(text)) bad.push(`${name}: ${text.match(/.{0,20}(token|sign.?in).{0,20}/i)?.[0]}`);
+    expect(await win.locator("#token-form, #add-token, #token-input, #token-state").count(), name).toBe(0);
+  }
+  expect(bad, "states that name a token or signing in").toEqual([]);
   await h.push(state({ screen: "up-to-date" }));
   await win.locator("summary", { hasText: "Settings" }).click();
-  const input = win.getByLabel("GitLab access token");
-  const save = win.getByRole("button", { name: "Save token", exact: true });
-  await expect(input).toHaveAttribute("type", "password");
-  await expect(save).toBeDisabled();
-  await input.fill("glpat-abc123");
-  await expect(save).toBeEnabled();
-  await input.fill("");
-  await expect(save, "emptied again").toBeDisabled();
-  await input.fill("glpat-abc123");
-  await save.click();
-  expect(await h.calls()).toEqual([["storeToken", "glpat-abc123"]]);
-  await expect(input).toHaveValue("");
-  await expect(save).toBeDisabled();
-  expect(await win.locator("html").evaluate((html) => html.outerHTML + html.innerText), "the token is nowhere on the page").not.toContain("glpat-abc123");
-  await expect(win.locator("#token-saved")).toHaveText("");
-  // The shell answers: the token is stored.
-  await h.push(state({ screen: "up-to-date" }, { token: "stored" }));
-  await expect(win.locator("#token-saved")).toHaveText("Token saved");
-  await expect(win.locator("#token-saved")).toHaveAttribute("role", "status");
-  await expect(win.locator("#token-state")).toHaveText("stored");
-  await expect(win.getByRole("button", { name: "Remove token", exact: true })).toBeVisible();
-  await input.fill("x");
-  await expect(win.locator("#token-saved"), "typing again clears the status").toHaveText("");
-});
-
-test("TB-045 B5: a token the shell refuses shows an alert, aria-invalid and no Token saved", async () => {
-  const { win } = h;
-  await h.push(state({ screen: "up-to-date" }));
-  await win.locator("summary", { hasText: "Settings" }).click();
-  await win.getByLabel("GitLab access token").fill("has a space");
-  await win.getByRole("button", { name: "Save token", exact: true }).click();
-  await h.push(state({ screen: "up-to-date" }, { tokenError: "invalid" }));
-  await expect(win.locator("#token-error")).toHaveAttribute("role", "alert");
-  await expect(win.locator("#token-error")).toContainText("not valid");
-  await expect(win.getByLabel("GitLab access token")).toHaveAttribute("aria-invalid", "true");
-  await expect(win.locator("#token-saved")).toHaveText("");
-  await h.push(state({ screen: "up-to-date" }));
-  await expect(win.getByLabel("GitLab access token")).toHaveAttribute("aria-invalid", "false");
-});
-
-test("TB-045 B5: Remove token confirms inline; Keep it cancels, Yes, remove it removes", async () => {
-  const { win } = h;
-  await h.push(state({ screen: "up-to-date" }, { token: "stored" }));
-  await win.locator("summary", { hasText: "Settings" }).click();
-  const remove = win.getByRole("button", { name: "Remove token", exact: true });
-  await remove.click();
-  await expect(win.locator("#token-confirm")).toBeVisible();
-  await expect(win.locator("#token-confirm-text")).toContainText("Remove the stored token?");
-  expect(await h.calls(), "asking removes nothing").toEqual([]);
-  await expect(win.getByRole("button", { name: "Keep it", exact: true })).toBeFocused();
-  await win.getByRole("button", { name: "Keep it", exact: true }).click();
-  await expect(win.locator("#token-confirm")).toBeHidden();
-  await expect(remove).toBeVisible();
-  await expect(remove, "the focus goes back").toBeFocused();
-  expect(await h.calls()).toEqual([]);
-  await remove.click();
-  await win.getByRole("button", { name: "Yes, remove it", exact: true }).click();
-  expect(await h.calls()).toEqual([["removeToken"]]);
-  await h.push(state({ screen: "up-to-date" }, { token: "none" }));
-  await expect(win.locator("#token-state")).toHaveText("not set");
-  await expect(remove).toBeHidden();
-  await expect(win.locator("#token-confirm")).toBeHidden();
-  await expect(win.locator("#token-actions")).toBeVisible();
-});
-
-test("TB-045 B5: with no system keystore the field is disabled, Save stays disabled and the page says why", async () => {
-  const { win } = h;
-  await h.push(state({ screen: "up-to-date" }, { token: "unavailable" }));
-  await win.locator("summary", { hasText: "Settings" }).click();
-  await expect(win.getByLabel("GitLab access token")).toBeDisabled();
-  await expect(win.getByRole("button", { name: "Save token", exact: true })).toBeDisabled();
-  await expect(win.locator("#token-unavailable")).toBeVisible();
-  await expect(win.locator("#token-unavailable")).toContainText("no system keystore");
-  await expect(win.locator("#token-state")).toHaveText("unavailable");
-  await expect(win.getByRole("button", { name: "Remove token", exact: true })).toBeHidden();
+  await expect(win.getByLabel(/token/i)).toHaveCount(0);
+  await expect(win.getByRole("button", { name: /token/i })).toHaveCount(0);
 });
 
 test("TB-045 B6: the page has no inline style attribute and sets none, whatever it shows", async () => {

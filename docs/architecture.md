@@ -100,7 +100,7 @@ flowchart TB
 | `packages/agent` | AI providers (Claude Code, Codex), escape probe, git worktrees, commit and branch policy, merge requests | Agents get a credential-free environment |
 | `packages/cli` | `test-bench start, doctor, ingest, secrets import, import-legacy, mcp` | MCP is read-only over stdio (local mode) |
 | `packages/ui` | Design system with Storybook and visual tests | |
-| `apps/desktop` | Electron shell: starts the server on the bundled Node over an IPC channel, launcher page (starting, passphrase, error), dashboard window, quit confirmation, Updates window (check of the GitLab release, download, SHA-256 check, start of the installer), OS notifications and the unread badge on the app icon (TB-047) | Imports no `@test-bench/*` package; the dashboard has no Node, no preload, no other origin (ADR 0016); the update check runs in the main process, only the Updates and launcher pages have a bridge (ADR 0020) |
+| `apps/desktop` | Electron shell: starts the server on the bundled Node over an IPC channel, launcher page (starting, passphrase, error), dashboard window, quit confirmation, Updates window (check of the GitHub releases repository, download, SHA-256 check, start of the installer), OS notifications and the unread badge on the app icon (TB-047) | Imports no `@test-bench/*` package; the dashboard has no Node, no preload, no other origin (ADR 0016); the update check runs in the main process, only the Updates and launcher pages have a bridge (ADR 0020, feed and token rules ADR 0080) |
 
 ### Server request pipeline
 
@@ -1195,7 +1195,9 @@ route and no migration.
   leave question leaves the entry unread). A summary click only brings the dashboard forward.
 - Update notice. The automatic update check (ADR 0020) raises "Update available" itself when it finds a version to
   announce or hold, under the same switch, focus and stopping rules, outside the burst and without the badge. A click
-  opens the Updates window, or brings the launcher forward when only the launcher is open.
+  opens the Updates window, or brings the launcher forward when only the launcher is open. After 7 days of automatic
+  checks that fail `unexpected` or `rate-limited`, the shell shows one "Update checks keep failing" message box (not an
+  OS notice, so focus and the switch do not mute it); a successful check clears the count (ADR 0080).
 - Badge. Every message sets it, also while a window is focused; 0 while the switch is off. macOS and Linux use
   `app.setBadgeCount`. On Windows the dashboard gets an overlay icon instead: a 16x16 bitmap the shell draws ("1" to
   "99", "99+" above) with the description "N unread", set again when the dashboard first shows. An unexpected server

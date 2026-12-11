@@ -20,7 +20,7 @@ const READY_TEXT = {
 const FAILED_TEXT = {
   offline: "Test Bench cannot reach the release page. Check your network connection and try again.",
   timeout: "Test Bench cannot reach the release page: it did not answer within 10 seconds. Try again later.",
-  "sign-in": "The release page needs sign-in. Store a GitLab access token under Settings, then try again.",
+  "rate-limited": "GitHub is limiting requests from this network. Try again in a few minutes.",
   unexpected: "The release page gave an unexpected answer. Try again later.",
   interrupted: "The download was interrupted. Nothing was installed. Try again: it starts from zero.",
   stalled: "No data arrived for 30 seconds, so the download stopped. Nothing was installed. Try again: it starts from zero.",
@@ -35,7 +35,6 @@ const FAILED_TEXT = {
 
 let current = null;
 let failedStep = "check";
-let saving = false; // a token was sent and its result has not come back yet
 let stallTimer = null;
 let lastBytes = -1;
 let lastMove = 0;
@@ -168,20 +167,6 @@ function renderSettings(state) {
   $("installed").textContent = state.installed;
   $("auto-check").checked = state.options.autoCheck;
   $("prerelease").checked = state.options.includePrerelease;
-  const unavailable = state.token === "unavailable";
-  $("token-state").textContent = state.token === "stored" ? "stored" : unavailable ? "unavailable" : "not set";
-  $("token-unavailable").hidden = !unavailable;
-  $("token-input").disabled = unavailable;
-  $("token-save").disabled = unavailable || $("token-input").value === "";
-  $("token-remove").hidden = state.token !== "stored";
-  if (state.token !== "stored") endRemove();
-  const invalid = state.tokenError === "invalid";
-  $("token-error").textContent = invalid ? "That token is not valid. Use 1 to 512 characters, with no spaces." : "";
-  $("token-input").setAttribute("aria-invalid", String(invalid));
-  if (saving && (invalid || state.token === "stored")) {
-    $("token-saved").textContent = invalid ? "" : "Token saved";
-    saving = false;
-  }
 }
 
 function render(state) {
@@ -203,8 +188,6 @@ function render(state) {
     if (current !== key) $("copied").textContent = "";
   } else if (view.screen === "failed") {
     failedStep = view.step;
-    $("add-token").hidden = view.reason !== "sign-in" || state.token === "unavailable";
-    $("retry").classList.toggle("secondary", !$("add-token").hidden);
     $("failed-text").textContent = FAILED_TEXT[view.reason] ?? FAILED_TEXT.unexpected;
   }
   renderSettings(state);
@@ -227,10 +210,6 @@ const ACTIONS = {
     $("copied").textContent = "Command copied";
   },
   retry: () => (failedStep === "check" ? api.check() : api.download()),
-  "add-token": () => {
-    $("settings").open = true;
-    $("token-input").focus();
-  },
 };
 
 for (const button of document.querySelectorAll("[data-action]")) {
@@ -239,42 +218,5 @@ for (const button of document.querySelectorAll("[data-action]")) {
 
 $("auto-check").addEventListener("change", (event) => api.setOptions({ autoCheck: event.target.checked }));
 $("prerelease").addEventListener("change", (event) => api.setOptions({ includePrerelease: event.target.checked }));
-
-// Removing asks first, in place, instead of a dialog.
-function endRemove() {
-  $("token-confirm").hidden = true;
-  $("token-actions").hidden = false;
-}
-
-$("token-remove").addEventListener("click", () => {
-  $("token-actions").hidden = true;
-  $("token-confirm").hidden = false;
-  $("token-remove-no").focus();
-});
-$("token-remove-no").addEventListener("click", () => {
-  endRemove();
-  $("token-remove").focus();
-});
-$("token-remove-yes").addEventListener("click", () => {
-  endRemove();
-  $("token-saved").textContent = "";
-  api.removeToken();
-  $("token-input").focus(); // the Remove button disappears
-});
-$("token-input").addEventListener("input", (event) => {
-  $("token-save").disabled = event.target.value === "";
-  $("token-saved").textContent = "";
-});
-$("token-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const input = $("token-input");
-  const value = input.value;
-  if (value === "") return;
-  input.value = "";
-  $("token-save").disabled = true;
-  saving = true;
-  api.storeToken(value);
-  input.focus();
-});
 
 api.onState(render);

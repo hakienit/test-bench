@@ -1,4 +1,4 @@
-// Pure decisions of the update check (TB-033, ADR 0020): versions, file names, the release choice, progress.
+// Pure decisions of the update check (TB-033, ADR 0020, ADR 0080): versions, file names, the release choice, progress.
 // No Electron and no I/O, so that they can be tested alone (updater.ts does the requests and the files).
 
 export interface Version {
@@ -26,6 +26,16 @@ export function parseInstalled(version: string): Version {
   return m ? { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) } : { major: 0, minor: 0, patch: 0 };
 }
 
+/**
+ * The installed version: the build's `release.json` label (`X.Y.Z` or `X.Y.Z-rc.N`) when its X.Y.Z is the app's
+ * version, else the final of the app's version (ADR 0080). A missing or bad label never throws.
+ */
+export function installedVersion(appVersion: string, label: unknown): Version {
+  const app = parseInstalled(appVersion);
+  const labelled = typeof label === "string" ? parseTag(`v${label}`) : undefined;
+  return labelled && labelled.major === app.major && labelled.minor === app.minor && labelled.patch === app.patch ? labelled : app;
+}
+
 /** Numbers per part; a final beats an rc of the same X.Y.Z; rcs by N. */
 export function compareVersions(a: Version, b: Version): number {
   return a.major - b.major || a.minor - b.minor || a.patch - b.patch || (a.rc ?? Infinity) - (b.rc ?? Infinity) || 0;
@@ -42,17 +52,40 @@ export function installerSuffix(platform: string, arch: string, translated: bool
 
 export const installerName = (label: string, suffix: string) => `test-bench-${label}-${suffix}`;
 
+const SOURCE = /^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)$/;
+const TEST_SOURCE = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/repos\/([^/]+)\/([^/]+)$/;
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const REPO = /^[A-Za-z0-9._-]{1,100}$/;
+
 /**
- * The release source when it is acceptable: https, no query, fragment or credentials, the path ending
- * `/api/v4/projects/<one segment>`. An unpackaged shell also takes `http://127.0.0.1:<port>` (the test host).
+ * The release source when it is exactly `https://api.github.com/repos/<owner>/<repo>`: no port, query, fragment,
+ * credentials or trailing slash (ADR 0080). An unpackaged shell also takes `http://127.0.0.1:<port>/repos/<owner>/<repo>`
+ * (the test host). The text is checked as written, so a port or slash that URL parsing would drop is refused.
  */
 export function validateReleaseSource(url: unknown, packaged: boolean): string | undefined {
-  if (typeof url !== "string" || url.includes("?") || url.includes("#") || !URL.canParse(url)) return undefined;
-  const parsed = new URL(url);
-  const local = !packaged && parsed.protocol === "http:" && parsed.hostname === "127.0.0.1" && parsed.port !== "";
-  if (parsed.protocol !== "https:" && !local) return undefined;
-  if (parsed.username || parsed.password || !/\/api\/v4\/projects\/[^/]+$/.test(parsed.pathname)) return undefined;
-  return parsed.href;
+  if (typeof url !== "string") return undefined;
+  const real = SOURCE.exec(url);
+  const local = packaged ? null : TEST_SOURCE.exec(url);
+  const [owner, repo] = real ? [real[1]!, real[2]!] : local && Number(local[1]) <= 65535 ? [local[2]!, local[3]!] : [];
+  if (owner === undefined || repo === undefined || !OWNER.test(owner) || !REPO.test(repo) || repo === "." || repo === "..") return undefined;
+  return url;
+}
+
+/**
+ * The address of a release file, built from the source only (never from the answer): `https://github.com/<owner>/<repo>/releases/download/v<label>/<file>`,
+ * or the same path on the loopback test host.
+ */
+export function downloadUrl(source: string, label: string, file: string): string {
+  const parsed = new URL(source);
+  const base = parsed.protocol === "http:" ? parsed.origin : "https://github.com";
+  return `${base}${parsed.pathname.slice("/repos".length)}/releases/download/v${encodeURIComponent(label)}/${encodeURIComponent(file)}`;
+}
+
+/** The release page, only when https on exactly `github.com` with no port or credentials. */
+export function releasePage(page: unknown): string | undefined {
+  if (typeof page !== "string" || !URL.canParse(page)) return undefined;
+  const parsed = new URL(page);
+  return parsed.protocol === "https:" && parsed.hostname === "github.com" && parsed.port === "" && !parsed.username && !parsed.password ? parsed.href : undefined;
 }
 
 export const NOTES_LIMIT = 4000;
@@ -72,50 +105,47 @@ export type Pick =
       prerelease: boolean;
       notes: string;
       notesCut: boolean;
-      /** The release page, only when https on the source's host. */
+      /** The release page, only when https on `github.com` (releasePage). */
       releasePage?: string;
       /** The expected installer name for this computer; absent when none is built for it. */
       name?: string;
-      /** The expected name is among the release's asset links. */
+      /** The expected name and `SHA256SUMS` are both among the release's asset names. */
       listed: boolean;
     };
 
 interface Release {
   tag_name?: unknown;
-  upcoming_release?: unknown;
-  description?: unknown;
-  assets?: { links?: unknown };
-  _links?: { self?: unknown };
+  draft?: unknown;
+  prerelease?: unknown;
+  body?: unknown;
+  html_url?: unknown;
+  assets?: unknown;
 }
 
 /**
- * The highest eligible release of a GitLab `releases` answer (contract B), or undefined when the answer is not a
- * list. Finals are eligible; an rc only with `includePrerelease` and a higher X.Y.Z than the installed one.
+ * The highest eligible release of a GitHub `releases` answer (ADR 0080), or undefined when the answer is not a list.
+ * Drafts and other tags are skipped; an rc tag or `prerelease: true` is eligible only with `includePrerelease`.
+ * `found` only when it is above the installed version.
  */
-export function pickRelease(releases: unknown, installed: string, options: { includePrerelease: boolean; suffix: string | null; source: string }): Pick | undefined {
+export function pickRelease(releases: unknown, installed: Version, options: { includePrerelease: boolean; suffix: string | null }): Pick | undefined {
   if (!Array.isArray(releases)) return undefined;
-  const current = parseInstalled(installed);
-  let best: { version: Version; release: Release } | undefined;
+  let best: { version: Version; release: Release; prerelease: boolean } | undefined;
   for (const item of releases as unknown[]) {
     if (typeof item !== "object" || item === null) continue;
     const release = item as Release;
     const version = parseTag(release.tag_name);
-    if (!version || release.upcoming_release === true) continue;
-    if (version.rc !== undefined && (!options.includePrerelease || compareVersions({ ...version, rc: undefined }, current) <= 0)) continue;
-    if (!best || compareVersions(version, best.version) > 0) best = { version, release };
+    if (!version || release.draft === true) continue;
+    const prerelease = version.rc !== undefined || release.prerelease === true;
+    if (prerelease && !options.includePrerelease) continue;
+    if (!best || compareVersions(version, best.version) > 0) best = { version, release, prerelease };
   }
-  if (!best || compareVersions(best.version, current) <= 0) return { kind: "up-to-date" };
+  if (!best || compareVersions(best.version, installed) <= 0) return { kind: "up-to-date" };
   const label = (best.release.tag_name as string).slice(1);
   const name = options.suffix === null ? undefined : installerName(label, options.suffix);
-  const links = Array.isArray(best.release.assets?.links) ? (best.release.assets.links as unknown[]) : [];
-  const listed = name !== undefined && links.some((link) => typeof link === "object" && link !== null && (link as { name?: unknown }).name === name);
-  return { kind: "found", label, prerelease: best.version.rc !== undefined, ...plainNotes(best.release.description), releasePage: releasePage(best.release._links?.self, options.source), name, listed };
-}
-
-function releasePage(page: unknown, source: string): string | undefined {
-  if (typeof page !== "string" || !URL.canParse(page)) return undefined;
-  const parsed = new URL(page);
-  return parsed.protocol === "https:" && parsed.host === new URL(source).host && !parsed.username && !parsed.password ? parsed.href : undefined;
+  const assets = Array.isArray(best.release.assets) ? (best.release.assets as unknown[]) : [];
+  const names = new Set(assets.map((asset) => (typeof asset === "object" && asset !== null ? (asset as { name?: unknown }).name : undefined)));
+  const listed = name !== undefined && names.has(name) && names.has("SHA256SUMS");
+  return { kind: "found", label, prerelease: best.prerelease, ...plainNotes(best.release.body), releasePage: releasePage(best.release.html_url), name, listed };
 }
 
 /** The lower-case SHA-256 for `name` in a SHA256SUMS text (`<hex>  <name>` or `<hex> *<name>`). */
@@ -132,18 +162,39 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 /** An automatic check is due 24 hours after the last attempt (a clock set back makes it due too). */
 export const due = (lastAttempt: number | undefined, now: number) => lastAttempt === undefined || now - lastAttempt >= DAY_MS || lastAttempt > now;
 
-/** The token the Updates window may store: 1-512 printable ASCII characters, no space. */
-export const validToken = (value: unknown): value is string => typeof value === "string" && /^[\x21-\x7e]{1,512}$/.test(value);
+export type CheckReason = "offline" | "timeout" | "rate-limited" | "unexpected";
+
+/** Automatic checks that keep failing are named once after this long (ADR 0080). */
+export const NOTICE_AFTER_MS = 7 * DAY_MS;
+
+export interface FailureState {
+  /** When the first automatic check of the current failing stretch failed, epoch ms. */
+  failingSince?: number;
+  /** The notice of this stretch was shown. */
+  failureNotified?: boolean;
+}
+
+/**
+ * The failure state after a check (ADR 0080): success clears it; an automatic `unexpected` or `rate-limited` starts it
+ * (again, when the clock was set back); anything else keeps it. `notify` asks the caller to show the notice and set the flag.
+ */
+export function nextFailureState(state: FailureState, outcome: "ok" | CheckReason, automatic: boolean, now: number): FailureState & { notify: boolean } {
+  if (outcome === "ok") return { notify: false };
+  const next: FailureState = {};
+  if (state.failingSince !== undefined) next.failingSince = state.failingSince;
+  if (state.failureNotified !== undefined) next.failureNotified = state.failureNotified;
+  if (!automatic || (outcome !== "unexpected" && outcome !== "rate-limited")) return { ...next, notify: false };
+  if (next.failingSince === undefined || next.failingSince > now) next.failingSince = now;
+  return { ...next, notify: !next.failureNotified && now - next.failingSince >= NOTICE_AFTER_MS };
+}
 
 /** What the Updates page shows (static/updates.html, contract D of TB-033). */
 export interface UpdatesState {
+  /** The installed label (`0.1.0-rc.7`) when the build names a valid one, else the app's version. */
   installed: string;
   configured: boolean;
   os: "windows" | "macos" | "linux";
   options: { autoCheck: boolean; includePrerelease: boolean };
-  /** Never the value (AC54). */
-  token: "none" | "stored" | "unavailable";
-  tokenError?: "invalid";
   view: View;
 }
 
@@ -162,7 +213,7 @@ export type View =
       screen: "failed";
       step: "check" | "download" | "verify";
       version?: string;
-      reason: "offline" | "timeout" | "sign-in" | "unexpected" | "interrupted" | "stalled" | "disk-full" | "not-writable" | "mismatch" | "unchecked";
+      reason: "offline" | "timeout" | "rate-limited" | "unexpected" | "interrupted" | "stalled" | "disk-full" | "not-writable" | "mismatch" | "unchecked";
     };
 
 export interface Progress {

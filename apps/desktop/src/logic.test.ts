@@ -5,8 +5,8 @@ import { readFileSync } from "node:fs";
 import { activeWork, debugRequested, devArgs, EXIT, externalUrl, keepTlsChecks, LOGIN_ENV_SCRIPT, parseLoginEnv, pickedFolder, sameOrigin, serverEnvironment, sshAuthSockArgs, startFailure, stopConfirmation } from "./logic.ts";
 
 test("dev switches are read after the first --, and never from a packaged app", () => {
-  const argv = ["electron", "app", "--user-data-dir=x", "--", "--data-dir", "d", "--insecure-memory-key", "--insecure-agent-scripts", "a", "--passphrase", "--release-source", "http://127.0.0.1:9/api/v4/projects/1"];
-  assert.deepEqual(devArgs(argv, false), { dataDir: "d", memoryKey: true, agentScripts: "a", passphrase: true, releaseSource: "http://127.0.0.1:9/api/v4/projects/1" });
+  const argv = ["electron", "app", "--user-data-dir=x", "--", "--data-dir", "d", "--insecure-memory-key", "--insecure-agent-scripts", "a", "--passphrase", "--release-source", "http://127.0.0.1:9/repos/hakienit/test-bench-releases"];
+  assert.deepEqual(devArgs(argv, false), { dataDir: "d", memoryKey: true, agentScripts: "a", passphrase: true, releaseSource: "http://127.0.0.1:9/repos/hakienit/test-bench-releases" });
   assert.deepEqual(devArgs(argv, true), { memoryKey: false, passphrase: false });
   assert.deepEqual(devArgs(["electron", "app"], false), { memoryKey: false, passphrase: false });
 });

@@ -1,6 +1,6 @@
 # 0020: The desktop update check is a hand-built check of the GitLab release in the shell
 
-Status: accepted
+Status: superseded by 0080 (release source, requests, redirects, token and settings); the in-app install part stands until TB-093b
 Ticket: TB-033
 
 ## Context

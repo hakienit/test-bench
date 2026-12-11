@@ -28,6 +28,14 @@ export const OS_TEXT: Partial<Record<NoticeKind, { title: string; body: string }
 
 export const UPDATE_TEXT = { title: "Update available", body: "A new version of Test Bench is available." };
 
+/** The message box after 7 days of failing automatic checks (ADR 0080): not an OS notice, so focus does not mute it. */
+export const CHECKS_FAILING_BOX = {
+  type: "warning", title: "Update checks keep failing",
+  message: "Test Bench could not check for updates for 7 days.",
+  detail: "Choose Check for Updates… to try now and see what failed.",
+  buttons: ["Check for Updates…", "Later"], defaultId: 0, cancelId: 1,
+} as const;
+
 const count = (value: unknown, min: number): value is number => Number.isSafeInteger(value) && (value as number) >= min;
 
 /**

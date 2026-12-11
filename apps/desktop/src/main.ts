@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, session, shell, WebContentsView, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, session, shell, WebContentsView, type MenuItemConstructorOptions } from "electron";
 import {
   addHidingStyle, allowedTop, blockedOrigin, type Bounds, type BrowserCommand, type BrowserEnvironment, Buffers, fitJpeg, HIDE_PASSWORDS, loadError,
   placeBounds, REMOVE_HIDING_STYLE, testBenchRequest,
@@ -16,14 +16,17 @@ import {
   debugRequested, devArgs, EXIT, externalUrl, FIRST_PORT, LAST_PORT, type LauncherState, LOGIN_ENV_SCRIPT, MIN_PASSPHRASE,
   keepTlsChecks, parseLoginEnv, pickedFolder, sameOrigin, serverEnvironment, sshAuthSockArgs, startFailure, stopConfirmation,
 } from "./logic.ts";
-import { badgeText, Burst, OS_TEXT, overlayBitmap, parseNotifications, shouldShow, UPDATE_TEXT } from "./notices.ts";
+import { badgeText, Burst, CHECKS_FAILING_BOX, OS_TEXT, overlayBitmap, parseNotifications, shouldShow, UPDATE_TEXT } from "./notices.ts";
 import { IDLE, Server, type Ready } from "./server.ts";
 import { serveTrace } from "./trace.ts";
 import {
-  check, type CheckReason, type CheckResult, clearFolder, download, encryptToken, fetchSums, loadSettings, markDownloaded, saveSettings, type Settings, sha256,
-  storedToken, UpdateError, verify,
+  check, type CheckReason, type CheckResult, clearFolder, download, fetchSums, holdsToken, loadSettings, markDownloaded, saveSettings, type Settings, sha256,
+  UpdateError, verify,
 } from "./updater.ts";
-import { aptCommand, due, installerSuffix, percent, type UpdatesState, validateReleaseSource, validToken, type View } from "./updates.ts";
+import {
+  aptCommand, downloadUrl, due, installedVersion, installerSuffix, nextFailureState, percent, type UpdatesState, validateReleaseSource, type Version,
+  type View,
+} from "./updates.ts";
 
 // First, before any request: the update check uses Node's fetch, which obeys this variable (TB-034).
 keepTlsChecks(process.env);
@@ -764,19 +767,21 @@ async function confirmStop(action: "quit" | "install"): Promise<boolean> {
   return response === 0;
 }
 
-// Update check (TB-033, ADR 0020): one Updates window with its own preload; requests and files in updater.ts.
+// Update check (TB-033, ADR 0020, ADR 0080): one Updates window with its own preload; requests and files in updater.ts.
 
 const HOUR_MS = 60 * 60 * 1000;
 const OS: UpdatesState["os"] = process.platform === "darwin" ? "macos" : WINDOWS ? "windows" : "linux";
 const CHECK_LABEL = "Check for Updates…";
 
 let source: string | undefined;
+let installed: Version = { major: 0, minor: 0, patch: 0 };
+/** What the Updates page names as installed: the build's label when valid, else the app's version. */
+let installedText = "";
 let suffix: string | null = null;
 let settingsFile = "";
 let updatesDir = "";
 let settings: Settings = { autoCheck: true, includePrerelease: false };
 let view: View = { screen: "idle" };
-let tokenError = false;
 /** The release on offer; its page address and installer name stay in this process. */
 let offer: Extract<CheckResult, { kind: "found" }> | undefined;
 let releasePage: string | undefined;
@@ -792,18 +797,25 @@ let scheduled = false;
 let menuLabel = CHECK_LABEL;
 let updatesWindow: BrowserWindow | undefined;
 
-/** Only a packaged app's build file names the release host; an unpackaged shell takes its dev argument (AC52). */
-function releaseSource(): string | undefined {
-  if (!app.isPackaged) return validateReleaseSource(dev.releaseSource, false);
+/**
+ * Only a packaged app's build file names the release host and the build's label; an unpackaged shell takes its dev
+ * argument and has no label (AC52, ADR 0080).
+ */
+function releaseSource(): { source?: string; label?: unknown } {
+  if (!app.isPackaged) return { source: validateReleaseSource(dev.releaseSource, false) };
   try {
-    return validateReleaseSource((JSON.parse(readFileSync(join(root, "dist", "main", "release.json"), "utf8")) as { source?: unknown }).source, true);
+    const build = JSON.parse(readFileSync(join(root, "dist", "main", "release.json"), "utf8")) as { source?: unknown; label?: unknown };
+    return { source: validateReleaseSource(build.source, true), label: build.label };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
 function setupUpdates() {
-  source = releaseSource();
+  const build = releaseSource();
+  source = build.source;
+  installed = installedVersion(app.getVersion(), build.label);
+  installedText = installed.rc === undefined ? app.getVersion() : `${installed.major}.${installed.minor}.${installed.patch}-rc.${installed.rc}`;
   suffix = installerSuffix(process.platform, process.arch, app.runningUnderARM64Translation);
   const userData = app.getPath("userData");
   settingsFile = join(userData, "settings.json");
@@ -814,6 +826,8 @@ function setupUpdates() {
     // A file held open by another program: the next start empties the folder; a download then fails with its cause.
   }
   settings = loadSettings(settingsFile);
+  // A token kept by an older version is never read; this save removes it from the file now (ADR 0080).
+  if (holdsToken(settingsFile)) save();
   view = source ? { screen: "idle" } : { screen: "not-configured" };
 
   const on = (name: string, handle: (value: unknown) => unknown) =>
@@ -830,22 +844,6 @@ function setupUpdates() {
     const { autoCheck, includePrerelease } = value as Record<string, unknown>;
     if (typeof autoCheck === "boolean") settings.autoCheck = autoCheck;
     if (typeof includePrerelease === "boolean") settings.includePrerelease = includePrerelease;
-    save();
-    sendState();
-  });
-  on("updates:token", (value) => {
-    if (tokenState() !== "unavailable") {
-      tokenError = !validToken(value);
-      if (validToken(value)) {
-        settings.token = encryptToken(value, (plain) => safeStorage.encryptString(plain));
-        save();
-      }
-    }
-    sendState();
-  });
-  on("updates:token-remove", () => {
-    delete settings.token;
-    tokenError = false;
     save();
     sendState();
   });
@@ -866,21 +864,15 @@ function save() {
   }
 }
 
-/** The OS keystore protects the token; Linux `basic_text` is no keystore (AC54). */
-const keystore = () => safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text");
-const tokenState = (): UpdatesState["token"] => (!keystore() ? "unavailable" : settings.token ? "stored" : "none");
-const token = () => (keystore() ? storedToken(settings, (cipher) => safeStorage.decryptString(cipher)) : undefined);
-const host = () => ({ source: source!, token: token() });
+const host = () => ({ source: source! });
 
 function sendState() {
   if (!updatesWindow || updatesWindow.isDestroyed()) return;
   const state: UpdatesState = {
-    installed: app.getVersion(),
+    installed: installedText,
     configured: source !== undefined,
     os: OS,
     options: { autoCheck: settings.autoCheck, includePrerelease: settings.includePrerelease },
-    token: tokenState(),
-    ...(tokenError ? { tokenError: "invalid" as const } : {}),
     view,
   };
   updatesWindow.webContents.send("updates:state", state);
@@ -954,10 +946,29 @@ async function runCheck(): Promise<CheckResult> {
   save();
   checks++;
   try {
-    return await check(host(), app.getVersion(), { includePrerelease: settings.includePrerelease, suffix });
+    return await check(host(), installed, { includePrerelease: settings.includePrerelease, suffix });
   } finally {
     checks--;
   }
+}
+
+/** A check's failure as a reason the window names; anything else is `unexpected`. */
+const checkReason = (error: unknown): CheckReason =>
+  error instanceof UpdateError && ["offline", "timeout", "rate-limited"].includes(error.reason) ? (error.reason as CheckReason) : "unexpected";
+
+/**
+ * Records a check's outcome (ADR 0080). After 7 days of failing automatic checks, one message box says so: not an OS
+ * notice, which focus and the desktop switch would mute. The flag is set when the box shows, so one skipped while
+ * halting is tried again on the next failure.
+ */
+function recordOutcome(outcome: "ok" | CheckReason, automatic: boolean) {
+  const { failingSince: _since, failureNotified: _notified, ...rest } = settings;
+  const { notify, ...failure } = nextFailureState(settings, outcome, automatic, Date.now());
+  settings = { ...rest, ...failure };
+  const show = notify && !halting();
+  if (show) settings.failureNotified = true;
+  save();
+  if (show) void dialog.showMessageBox({ ...CHECKS_FAILING_BOX, buttons: [...CHECKS_FAILING_BOX.buttons] }).then(({ response }) => response === 0 && !halting() && openUpdates(), () => undefined);
 }
 
 function availableView(found: Extract<CheckResult, { kind: "found" }>): Extract<View, { screen: "available" }> {
@@ -970,8 +981,15 @@ function availableView(found: Extract<CheckResult, { kind: "found" }>): Extract<
 /** Shows nothing unless a newer version that is not skipped was found (AC8, 16, 20, 23). */
 async function automaticCheck() {
   if (!source || !settings.autoCheck || checks > 0 || busy() || !due(settings.lastAttempt, Date.now())) return;
+  let found: CheckResult;
   try {
-    const found = await runCheck();
+    found = await runCheck();
+  } catch (error) {
+    // An automatic check fails quietly (AC23); only a long run of failures is named.
+    return recordOutcome(checkReason(error), true);
+  }
+  recordOutcome("ok", true);
+  try {
     if (found.kind !== "found" || found.label === settings.skipped || announced.has(found.label) || busy()) return;
     offer = found;
     releasePage = found.releasePage;
@@ -990,7 +1008,7 @@ async function automaticCheck() {
     setView(availableView(found));
     showUpdates();
   } catch {
-    // An automatic check fails quietly (AC23).
+    // The work status could not be read: nothing shows.
   }
 }
 
@@ -1006,6 +1024,7 @@ async function manualCheck() {
   setView({ screen: "checking" });
   try {
     const found = await runCheck();
+    recordOutcome("ok", false);
     if (busy()) return;
     releasePage = found.kind === "up-to-date" ? undefined : found.releasePage;
     if (found.kind === "found") {
@@ -1020,9 +1039,9 @@ async function manualCheck() {
     held = undefined;
     setView(found.kind === "up-to-date" ? { screen: "up-to-date" } : { screen: "no-installer", version: found.label, releasePage: releasePage !== undefined });
   } catch (error) {
+    // A manual failure leaves the failure state as it is (ADR 0080).
     if (busy()) return;
-    const reason: CheckReason = error instanceof UpdateError && ["offline", "timeout", "sign-in"].includes(error.reason) ? (error.reason as CheckReason) : "unexpected";
-    setView({ screen: "failed", step: "check", reason });
+    setView({ screen: "failed", step: "check", reason: checkReason(error) });
   }
 }
 
@@ -1094,7 +1113,8 @@ async function install() {
     // Hashed again: the confirmation can stay open for any length of time. The pages and server are gone now,
     // so a failure from here on ends the app instead of leaving it without a dashboard.
     // Marked before the hash, which reads the content only, so the check still covers what the OS opens.
-    const marked = await markDownloaded(file, source!).then(() => true, () => false);
+    // The download's origin (https://github.com), not the API's (ADR 0080).
+    const marked = await markDownloaded(file, downloadUrl(source!, version, basename(file))).then(() => true, () => false);
     const changed = marked && (await sha256(file)) !== hash;
     if (changed) rmSync(file, { force: true });
     // Through the module object, so that a test can replace it.

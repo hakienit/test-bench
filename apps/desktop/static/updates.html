@@ -195,7 +195,6 @@
         </div>
         <p id="failed-text" class="callout danger" role="alert"></p>
         <div class="actions">
-          <button type="button" data-action="add-token" id="add-token" hidden>Add a token</button>
           <button type="button" data-action="retry" id="retry">Try again</button>
         </div>
       </section>
@@ -216,35 +215,6 @@
             projects.
           </p>
 
-          <form id="token-form" novalidate>
-            <label for="token-input">GitLab access token</label>
-            <input
-              id="token-input"
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-              aria-describedby="token-help token-unavailable token-error"
-            />
-            <p id="token-help" class="hint">
-              Optional. Only needed when the release page asks you to sign in. Use a read-only token. It is kept in the
-              system keystore and never shown again.
-            </p>
-            <p id="token-unavailable" class="callout info" hidden>
-              This computer has no system keystore, so a token cannot be stored here.
-            </p>
-            <p id="token-error" class="callout danger" role="alert"></p>
-            <p class="token-line">Token: <span id="token-state"></span></p>
-            <p id="token-saved" class="notice" role="status"></p>
-            <div id="token-actions" class="actions">
-              <button type="submit" id="token-save" disabled>Save token</button>
-              <button type="button" class="secondary" id="token-remove" hidden>Remove token</button>
-            </div>
-            <div id="token-confirm" class="actions" hidden>
-              <span id="token-confirm-text">Remove the stored token? Update checks will no longer sign in.</span>
-              <button type="button" class="danger" id="token-remove-yes">Yes, remove it</button>
-              <button type="button" class="secondary" id="token-remove-no">Keep it</button>
-            </div>
-          </form>
         </div>
       </details>
     </main>

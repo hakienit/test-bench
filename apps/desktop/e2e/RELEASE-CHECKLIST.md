@@ -18,8 +18,8 @@ tester follows is [docs/install.md](../../../docs/install.md).
 
 Steps (the same for each OS; the proof path of acceptance criteria 6, 8, 10 to 12, 19, 21 and 22 of TB-031):
 
-1. Checksum matched: download the installer and `SHA256SUMS` from the generic package `test-bench-desktop/<label>` (the
-   files the release page will link; deploy/README.md section 9 step 4) and run the check from docs/install.md
+1. Checksum matched: download the installer and `SHA256SUMS` from the release page of the public releases repository
+   (`https://github.com/hakienit/test-bench-releases/releases`, the draft before it is published) and run the check from docs/install.md
    (`shasum -a 256 -c` on macOS, `Get-FileHash` on Windows, `sha256sum -c` on Linux). Result: OK for this file.
 2. Checksum mismatch shown: on a copy of the installer with one byte changed, the same check reports `FAILED`
    (macOS, Linux) or `MISMATCH` (Windows), as the guide shows.
@@ -32,17 +32,16 @@ Steps (the same for each OS; the proof path of acceptance criteria 6, 8, 10 to 1
    prevents a half-replaced install. Then the upgraded app shows the same data.
 9. Uninstall the normal way for the OS: the data folder stays, the OS keystore entry stays, and a reinstall shows the same projects.
 
-## Update path (TB-033, ADR 0020)
+## Update path (TB-033, ADR 0020; the feed since TB-093, ADR 0080)
 
 Run after steps 1 to 9, on each OS, with the packaged build that is to be published. The in-app check and download are
 automated (`e2e/updates.spec.ts`); this block proves the part that needs the real installer, the real release host and the
 OS. The steps are written out in [MANUAL.md](MANUAL.md) (U1 to U10).
 
 Setup: the older build (the previous release, or a build of this release's code under an earlier `--label`) installed
-for a clean user, carrying the release source (`desktop-package --release-source`; CI and `desktop-release.mjs mac` pass
-it), and a newer release published or staged with its installers and `SHA256SUMS` (a throwaway GitLab project does for a
-rehearsal). The two versions must differ in `X.Y.Z`: an rc with the same `X.Y.Z` as the installed build is not offered
-(TB-033 criterion 15), so rc.N to rc.N+1 cannot be rehearsed this way. While no second release exists, say "not run: no
+for a clean user, carrying the release source (`desktop-package --release-source https://api.github.com/repos/hakienit/test-bench-releases`; pass it by hand until TB-094 builds with it), and a newer release published with its installers and `SHA256SUMS` as assets (a throwaway public repository on GitHub, with the same source form,
+does for a rehearsal). An installed rc build is offered the next rc of the same `X.Y.Z` (with Include pre-release versions on) and its final
+(TB-093 criteria 31-32); a final build is offered only a higher `X.Y.Z`. While no second release exists, say "not run: no
 previous release" in the ticket log.
 
 10. The old build announces the newer one once, with notes, and Download shows percent, size, speed, time left; the file
@@ -56,11 +55,15 @@ previous release" in the ticket log.
     the marked installer (finding F6) (U3, U4, U6).
 13. After the install: About and Settings show the new version, and the project, the case, the run and the secret from
     before are present (criterion 48, U7).
-14. Release-host redirects and tokens: the download is not redirected to another host by this GitLab (if it is, the
-    update fails by design; record it), and a stored token is shown only as `stored` (U8). Proxy-only networks are listed
-    in the ticket log as unsupported for the check (U10).
+14. Release host: the checks and downloads reach only `api.github.com`, `github.com` and the download host GitHub redirects to; record that
+    host name, which must be in the app's allowed list (otherwise the update fails by design; record it). The window offers no token field
+    and `settings.json` holds no `token` key (U8). Proxy-only networks are listed in the ticket log as unsupported for the check (U10).
+14a. Full disk or unwritable `updates` folder (TB-093 criterion 22): the download ends in `Download interrupted` naming the disk, nothing
+    is left in `updates/`, and Try again works after space is freed (U9.1).
 
-Result per OS, in the ticket log: steps 10 to 14, each `pass`, `fail` or `not run`, with the date, OS version, the old
+Steps 15 and later, and the rehearsal rows (the install command on a clean user, the update from one release to the next), are added by TB-093c.
+
+Result per OS, in the ticket log: steps 10 to 14a, each `pass`, `fail` or `not run`, with the date, OS version, the old
 and the new file name and SHA-256.
 
 ## macOS arm64 14+

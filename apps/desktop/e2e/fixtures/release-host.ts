@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-// A loopback stand-in for the GitLab release host (TB-033, ADR 0020): serves the releases list, SHA256SUMS and the
-// installer under `/api/v4/projects/1`, records every request, and misbehaves on demand. Tests change `host.cfg` and
-// `host.releases` between steps; `hold` / `open` stop and release an answer at a point the test chooses, so no test sleeps.
+// A loopback stand-in for the GitHub release host (TB-033, ADR 0020, ADR 0080): serves the releases list under
+// `/repos/hakienit/test-bench-releases/releases` (GitHub's API shape, only `?per_page=30` is answered) and SHA256SUMS and the
+// installer under `/hakienit/test-bench-releases/releases/download/v<label>/`, records every request, and misbehaves on
+// demand. Tests change `host.cfg` and `host.releases` between steps; `hold` / `open` stop and release an answer at a point the
+// test chooses, so no test sleeps.
 
 /** The end of the installer name for this computer, or undefined where no installer is built (Intel Mac, Windows on ARM, Linux arm64). */
 export const SUFFIX =
@@ -21,20 +23,25 @@ export const OS_NAME = process.platform === "win32" ? "windows" : process.platfo
 /** `label` is the tag without `v`. */
 export const installerName = (label: string, suffix = SUFFIX ?? "none") => `test-bench-${label}-${suffix}`;
 
-const ROOT = "/api/v4/projects/1";
-const PACKAGE = ROOT + "/packages/generic/test-bench-desktop/";
+const ROOT = "/repos/hakienit/test-bench-releases";
+/** Where GitHub serves the files of a release: `<base>/<owner>/<repo>/releases/download/v<label>/<file>`. */
+const DOWNLOAD = "/hakienit/test-bench-releases/releases/download/";
+/** The path of a release file on the host: `downloadPath("0.2.0", "SHA256SUMS")`. */
+export const downloadPath = (label: string, file: string) => `${DOWNLOAD}v${label}/${file}`;
+export const PAGE = "https://github.com/hakienit/test-bench-releases/releases/tag/";
 export const MB = 1024 * 1024;
 
 export interface Release {
   /** With the `v`. */
   tag: string;
-  /** The GitLab description; default none. */
+  /** The `body`; default none. */
   notes?: string;
-  upcoming?: boolean;
-  /** Names of the asset links; default the installer for this computer. */
-  links?: string[];
-  /** `_links.self`; default an https address on another host. */
-  self?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  /** Names of the assets; default the installer for this computer and `SHA256SUMS`. */
+  assets?: string[];
+  /** `html_url`; default the release page on github.com. */
+  htmlUrl?: string;
 }
 
 export interface Recorded {
@@ -58,6 +65,8 @@ export type Gate = "releases" | "sums" | "installer";
 
 export interface Config {
   releasesStatus: number;
+  /** Extra headers of the answer to the releases request (`x-ratelimit-remaining: 0` with a 403). */
+  releasesHeaders?: Record<string, string>;
   /** Sent as the body instead of the list (bad JSON, not a list). */
   releasesBody?: string;
   /** A valid list whose answer is over 1 MB. */
@@ -83,6 +92,8 @@ export interface Config {
   /** Chunked answer without `Content-Length`. */
   installerNoLength: boolean;
   installerRedirectTo?: string;
+  /** Same-origin 302 hops before the installer is served (`n` hops: the app follows at most 3). */
+  installerRedirects: number;
   /** The file name the host suggests in `Content-Disposition`; the app must not use it. */
   installerSuggests: string;
 }
@@ -98,6 +109,7 @@ const defaults = (): Config => ({
   installerChunk: 64 * 1024,
   installerEveryMs: 0,
   installerNoLength: false,
+  installerRedirects: 0,
   installerSuggests: "evil-name.exe",
 });
 
@@ -113,7 +125,7 @@ export const checksumOf = (label: string, size: number) => sha256(payload(label,
 export class ReleaseHost {
   readonly requests: Recorded[] = [];
   releases: Release[] = [];
-  /** Where the asset links of every release point (a second host a test watches); default a path on this host. */
+  /** Where `browser_download_url` and `url` of every asset point (a second host a test watches); default a path on this host. */
   trap?: string;
   cfg: Config = defaults();
   /** Called for every request before it is answered (after it is recorded); awaited. */
@@ -157,7 +169,9 @@ export class ReleaseHost {
 
   releasesRequests = () => this.seen(ROOT + "/releases");
   sumsRequests = () => this.seen(/\/SHA256SUMS$/);
-  installerRequests = () => this.requests.filter((request) => request.path.startsWith(PACKAGE) && !request.path.endsWith("/SHA256SUMS"));
+  installerRequests = () => this.requests.filter((request) => request.path.startsWith(DOWNLOAD) && !request.path.endsWith("/SHA256SUMS"));
+  /** The releases request and the files of the release, in the paths the app may ask for (criterion 13). */
+  allowedPath = (label: string) => new RegExp(`^(${ROOT}/releases|${DOWNLOAD}v${label.replaceAll(".", "\\.")}/(SHA256SUMS|${installerName(label).replaceAll(".", "\\.")}))$`);
 
   /** Stops answers of this kind until `open`. */
   hold(gate: Gate) {
@@ -190,19 +204,26 @@ export class ReleaseHost {
     return new Promise((done) => entry.waiting.push(done));
   }
 
-  /** The release list as GitLab words it. */
+  /** The release list as GitHub words it; the two asset addresses point at `other`, which the app must never request (criterion 8). */
   private list(other: string): string {
-    const rows = this.releases.map((release) => {
+    const rows = this.releases.map((release, index) => {
       const label = release.tag.replace(/^v/, "");
-      const links = (release.links ?? [installerName(label)]).map((name, index) => ({ id: index + 1, name, url: `${other}/${name}`, link_type: "package" }));
+      const assets = (release.assets ?? [installerName(label), "SHA256SUMS"]).map((name, at) => ({
+        id: index * 100 + at + 1,
+        name,
+        size: 1,
+        browser_download_url: `${other}/${name}`,
+        url: `${other}/asset/${index * 100 + at + 1}`,
+      }));
       return {
         tag_name: release.tag,
         name: release.tag,
-        description: release.notes ?? "",
-        upcoming_release: release.upcoming === true,
-        released_at: "2026-11-01T00:00:00Z",
-        assets: { count: links.length, sources: [], links },
-        _links: { self: release.self ?? `https://gitlab.example.test/team/test-bench/-/releases/${release.tag}` },
+        draft: release.draft === true,
+        prerelease: release.prerelease === true,
+        body: release.notes ?? null,
+        html_url: release.htmlUrl ?? PAGE + release.tag,
+        published_at: "2026-11-01T00:00:00Z",
+        assets,
       };
     });
     return JSON.stringify(rows);
@@ -259,8 +280,8 @@ export class ReleaseHost {
     }
   }
 
-  private send(res: ServerResponse, status: number, body: string | Buffer, type = "application/json") {
-    res.writeHead(status, { "content-type": type, "content-length": Buffer.byteLength(body) });
+  private send(res: ServerResponse, status: number, body: string | Buffer, type = "application/json", headers: Record<string, string> = {}) {
+    res.writeHead(status, { "content-type": type, "content-length": Buffer.byteLength(body), ...headers });
     res.end(body);
   }
 
@@ -273,19 +294,28 @@ export class ReleaseHost {
     const { cfg } = this;
     const path = record.path;
     // Same-origin redirect hops of the releases request.
-    const hop = /^\/api\/v4\/projects\/1\/hop\/(\d+)$/.exec(path);
+    const hop = /^\/repos\/hakienit\/test-bench-releases\/hop\/(\d+)$/.exec(path);
     if (hop) {
       const left = Number(hop[1]);
       return left > 0 ? this.redirect(res, `${this.origin}${ROOT}/hop/${left - 1}`) : this.serveReleases(res);
     }
+    const dhop = /^\/hakienit\/test-bench-releases\/dhop\/(\d+)\/(.+)$/.exec(path);
+    if (dhop) {
+      const left = Number(dhop[1]);
+      const label = dhop[2]!;
+      return left > 0 ? this.redirect(res, `${this.origin}/hakienit/test-bench-releases/dhop/${left - 1}/${label}`) : this.serveInstaller(label, res, closed, true);
+    }
     if (path === ROOT + "/releases") {
+      // Only the query the app is meant to send is answered; any other is a 400 that the test sees as a failed check.
+      if (record.query !== "per_page=30") return this.send(res, 400, '{"message":"expected per_page=30"}');
       if (cfg.releasesRedirectTo) return this.redirect(res, cfg.releasesRedirectTo);
       if (cfg.releasesRedirects > 0) return this.redirect(res, `${this.origin}${ROOT}/hop/${cfg.releasesRedirects - 1}`);
       return this.serveReleases(res);
     }
-    if (path.startsWith(PACKAGE)) {
-      const [label, file] = path.slice(PACKAGE.length).split("/");
-      if (!label || !file) return this.send(res, 404, "{}");
+    if (path.startsWith(DOWNLOAD)) {
+      const [tagDir, file] = path.slice(DOWNLOAD.length).split("/");
+      if (!tagDir?.startsWith("v") || !file) return this.send(res, 404, "{}");
+      const label = tagDir.slice(1);
       if (file === "SHA256SUMS") {
         await this.passGate("sums");
         if (cfg.sumsRedirectTo) return this.redirect(res, cfg.sumsRedirectTo);
@@ -300,19 +330,20 @@ export class ReleaseHost {
   private async serveReleases(res: ServerResponse) {
     const { cfg } = this;
     await this.passGate("releases");
-    if (cfg.releasesStatus !== 200) return this.send(res, cfg.releasesStatus, "{}");
+    if (cfg.releasesStatus !== 200) return this.send(res, cfg.releasesStatus, "{}", "application/json", cfg.releasesHeaders);
     if (cfg.releasesBody !== undefined) return this.send(res, 200, cfg.releasesBody);
     if (cfg.releasesOversize) {
       const rows = JSON.parse(this.list(this.trap ?? this.origin + "/elsewhere")) as unknown[];
-      rows.push({ tag_name: "v0.0.0", description: "x".repeat(MB + 4096) });
+      rows.push({ tag_name: "v0.0.0", body: "x".repeat(MB + 4096) });
       return this.send(res, 200, JSON.stringify(rows));
     }
     return this.send(res, 200, this.list(this.trap ?? this.origin + "/elsewhere"));
   }
 
-  private async serveInstaller(label: string, res: ServerResponse, closed: Promise<void>) {
+  private async serveInstaller(label: string, res: ServerResponse, closed: Promise<void>, hopped = false) {
     const { cfg } = this;
-    if (cfg.installerRedirectTo) return this.redirect(res, cfg.installerRedirectTo);
+    if (!hopped && cfg.installerRedirectTo) return this.redirect(res, cfg.installerRedirectTo);
+    if (!hopped && cfg.installerRedirects > 0) return this.redirect(res, `${this.origin}/hakienit/test-bench-releases/dhop/${cfg.installerRedirects - 1}/${label}`);
     if (cfg.installerStatus !== 200) return this.send(res, cfg.installerStatus, "{}");
     const bytes = payload(label, cfg.installerSize);
     res.writeHead(200, {

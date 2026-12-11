@@ -1,6 +1,6 @@
 "use strict";
 // The Updates page's only bridge to the shell (static/updates.html, ADR 0020): fixed message names, values coerced
-// before they are sent. The token is write-only: no method returns it.
+// before they are sent.
 const { contextBridge, ipcRenderer } = require("electron");
 
 const send = (name, value) => (value === undefined ? ipcRenderer.send(name) : ipcRenderer.send(name, value));
@@ -24,8 +24,6 @@ contextBridge.exposeInMainWorld("testBenchUpdates", {
     if ("includePrerelease" in value) next.includePrerelease = Boolean(value.includePrerelease);
     send("updates:options", next);
   },
-  storeToken: (value) => send("updates:token", String(value)),
-  removeToken: () => send("updates:token-remove"),
   openReleasePage: () => send("updates:release-page"),
   copyCommand: () => send("updates:copy-command"),
 });

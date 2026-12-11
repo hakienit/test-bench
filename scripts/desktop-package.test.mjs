@@ -6,7 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   NODE_VERSION, PLATFORMS, checkReleaseSource, checkTarget, electronChecksums, findLinks, includeInStage, installerArgs, installerFileName,
-  nodeRuntime, removeWorkspaceLinks,
+  nodeRuntime, releaseFile, releaseHomepage, removeWorkspaceLinks,
 } from "./desktop-package.mjs";
 
 const read = (name) => readFile(fileURLToPath(new URL(`../${name}`, import.meta.url)), "utf8");
@@ -117,23 +117,29 @@ test("AC1: electron-builder gets the platform, the format and the CPU of each ta
   assert.throws(() => installerArgs("win32-arm64"), /No desktop build for win32-arm64/);
 });
 
-// TB-033 AC52: the release address is baked in at build time, only when valid.
-test("the release source is https, has no query, fragment or credentials and ends /api/v4/projects/<one segment>", () => {
+// TB-033 AC52, TB-093 AC1: the release address is baked in at build time, only when it is the GitHub API form.
+test("TB-093 AC1: the release source is exactly https://api.github.com/repos/<owner>/<repo>", () => {
+  const api = "https://api.github.com/repos";
   for (const ok of [
-    "https://gitlab.example.test/api/v4/projects/42",
-    "https://gitlab.example.test/api/v4/projects/group%2Ftest-bench",
-    "https://example.test/gitlab/api/v4/projects/42",
-    "https://example.test:8443/api/v4/projects/42",
+    `${api}/hakienit/test-bench-releases`, `${api}/a/b`, `${api}/A-1/r.e_p-o`, `${api}/${"o".repeat(39)}/${"r".repeat(100)}`,
+    `${api}/o/.r`, `${api}/o/...`,
   ]) assert.equal(checkReleaseSource(ok), ok);
   for (const bad of [
-    "", undefined, "gitlab.example.test/api/v4/projects/42", "http://gitlab.example.test/api/v4/projects/42",
-    "http://127.0.0.1:4000/api/v4/projects/42", "https://u:p@gitlab.example.test/api/v4/projects/42",
-    "https://u@gitlab.example.test/api/v4/projects/42", "https://gitlab.example.test/api/v4/projects/42?x=1",
-    "https://gitlab.example.test/api/v4/projects/42?", "https://gitlab.example.test/api/v4/projects/42#a",
-    "https://gitlab.example.test/api/v4/projects/", "https://gitlab.example.test/api/v4/projects/42/",
-    "https://gitlab.example.test/api/v4/projects/a/b", "https://gitlab.example.test/api/v4/projects/42/releases",
-    "https://gitlab.example.test/v4/projects/42", "https://gitlab.example.test/api/v4/projects/4 2",
-  ]) assert.throws(() => checkReleaseSource(bad), /^Error: Not a release source/, String(bad));
+    "", undefined, 42, `http://api.github.com/repos/o/r`, "https://api.github.com:443/repos/o/r", "https://u:p@api.github.com/repos/o/r",
+    "https://u@api.github.com/repos/o/r", `${api}/o/r?x=1`, `${api}/o/r?`, `${api}/o/r#a`, `${api}/o/r/`, `${api}/o/r/releases`,
+    `${api}/o`, `${api}/o/`, `${api}//r`, `${api}/o/r r`, `${api}/o/.`, `${api}/o/..`, `${api}/-o/r`, `${api}/o_x/r`,
+    `${api}/${"o".repeat(40)}/r`, `${api}/o/${"r".repeat(101)}`, "https://github.com/repos/o/r", "https://API.GITHUB.COM/repos/o/r",
+    "https://api.github.com.example.test/repos/o/r", "https://api.github.com/repos/o/r\n", "http://127.0.0.1:4000/repos/o/r",
+    "https://gitlab.example.test/api/v4/projects/42", "https://gitlab.example.test/api/v4/projects/group%2Ftest-bench",
+  ]) assert.throws(() => checkReleaseSource(bad), /^Error: Not a release source: expected https:\/\/api\.github\.com\/repos\/<owner>\/<repo>/, String(bad));
+});
+
+test("TB-093 AC31-34: release.json holds the source and the build's label; the homepage is the repository page", () => {
+  const source = "https://api.github.com/repos/hakienit/test-bench-releases";
+  assert.deepEqual(JSON.parse(releaseFile(source, "0.1.0-rc.7")), { source, label: "0.1.0-rc.7" });
+  assert.ok(releaseFile(source, "0.1.0").endsWith("}\n"));
+  assert.equal(releaseHomepage(source), "https://github.com/hakienit/test-bench-releases");
+  assert.throws(() => releaseFile("https://gitlab.example.test/api/v4/projects/42", "0.1.0"), /^Error: Not a release source/);
 });
 
 test("AC1: a target builds on itself, Windows also on Linux x64, macOS only on a Mac", () => {

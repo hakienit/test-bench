@@ -3,18 +3,28 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { devArgs, stopConfirmation } from "./logic.ts";
 import {
-  aptCommand, compareVersions, DAY_MS, due, installerName, installerSuffix, Meter, parseInstalled, parseTag, percent, pickRelease, plainNotes, sumsLine,
-  validateReleaseSource, validToken,
+  aptCommand, compareVersions, DAY_MS, due, installedVersion, installerName, installerSuffix, Meter, parseTag, percent, pickRelease, plainNotes, sumsLine,
+  validateReleaseSource,
 } from "./updates.ts";
 
 // TB-033 acceptance, the rules that need no Electron (ADR 0020). The flow with a real window and a local release host is in
 // e2e/updates.spec.ts; each test here names its criterion.
 
-const SOURCE = "https://gitlab.example.test/api/v4/projects/7";
-const LINK = (label: string, suffix = "linux-x64.deb") => ({ name: installerName(label, suffix) });
-const release = (tag: string, extra: Record<string, unknown> = {}) => ({ tag_name: tag, description: "", assets: { links: [LINK(tag.slice(1))] }, ...extra });
-const options = (extra: Partial<Parameters<typeof pickRelease>[2]> = {}) => ({ includePrerelease: false, suffix: "linux-x64.deb" as string | null, source: SOURCE, ...extra });
-const pick = (releases: unknown, installed: string, extra: Partial<Parameters<typeof pickRelease>[2]> = {}) => pickRelease(releases, installed, options(extra));
+const SOURCE = "https://api.github.com/repos/hakienit/test-bench-releases";
+const PAGE = "https://github.com/hakienit/test-bench-releases/releases/tag/";
+const ASSET = (name: string) => ({ name, browser_download_url: "https://evil.test/" + name, url: "https://evil.test/asset/" + name });
+const release = (tag: string, extra: Record<string, unknown> = {}) => ({
+  tag_name: tag,
+  draft: false,
+  prerelease: false,
+  body: "",
+  html_url: PAGE + tag,
+  assets: [ASSET(installerName(tag.slice(1), "linux-x64.deb")), ASSET("SHA256SUMS")],
+  ...extra,
+});
+const options = (extra: Partial<Parameters<typeof pickRelease>[2]> = {}) => ({ includePrerelease: false, suffix: "linux-x64.deb" as string | null, ...extra });
+/** `installed` is the app's X.Y.Z as `app.getVersion()` reports it; the build has no `release.json` label. */
+const pick = (releases: unknown, installed: string, extra: Partial<Parameters<typeof pickRelease>[2]> = {}) => pickRelease(releases, installedVersion(installed, undefined), options(extra));
 const found = (result: ReturnType<typeof pickRelease>) => {
   assert.equal(result?.kind, "found");
   return result as Extract<NonNullable<ReturnType<typeof pickRelease>>, { kind: "found" }>;
@@ -38,7 +48,7 @@ test("AC11: versions compare as numbers per part", () => {
   assert.ok(order("1.0.0", "0.99.99") > 0);
   assert.ok(order("0.1.10", "0.1.9") > 0);
   assert.equal(order("1.2.3", "1.2.3"), 0);
-  assert.deepEqual(parseInstalled("0.9.0"), { major: 0, minor: 9, patch: 0 });
+  assert.deepEqual(installedVersion("0.9.0", undefined), { major: 0, minor: 9, patch: 0 });
   const result = found(pick([release("v0.10.0")], "0.9.0"));
   assert.equal(result.label, "0.10.0");
   assert.equal(pick([release("v0.9.0")], "0.10.0")?.kind, "up-to-date");
@@ -72,19 +82,20 @@ test("AC14 and AC15: an rc is offered only with the option and a higher X.Y.Z; a
   assert.equal(found(pick([release("v0.3.0-rc.1"), release("v0.2.0")], "0.1.0")).label, "0.2.0", "option off: the final below the rc");
 });
 
-test("AC13: tags that are not release tags, and upcoming releases, are ignored", () => {
+test("AC13: tags that are not release tags, and drafts, are ignored", () => {
   for (const tag of ["0.5.0", "v0.5", "v0.5.0-beta.1", "v0.5.0-rc", "v0.5.0-rc.1-x", "V0.5.0", "v1.2.3.4", "v-1.0.0", "vx", "", undefined, 5, null]) {
     assert.equal(parseTag(tag), undefined, String(tag));
   }
-  const releases = [release("v0.9.0", { upcoming_release: true }), release("0.8.0"), release("v0.7.0-beta.1"), null, "text", release("v0.2.0")];
+  const releases = [release("v0.9.0", { draft: true }), release("0.8.0"), release("v0.7.0-beta.1"), null, "text", release("v0.2.0")];
   assert.equal(found(pick(releases, "0.1.0")).label, "0.2.0");
 });
 
-test("AC16: a release without its installer link has no installer name listed; one with it is listed", () => {
-  const without = found(pick([release("v0.2.0", { assets: { links: [{ name: "test-bench-0.2.0-other.bin" }] } })], "0.1.0"));
+test("AC16: a release without its installer asset or its SHA256SUMS asset is not listed; one with both is listed", () => {
+  const without = found(pick([release("v0.2.0", { assets: [ASSET("test-bench-0.2.0-other.bin"), ASSET("SHA256SUMS")] })], "0.1.0"));
   assert.equal(without.listed, false);
   assert.equal(without.name, "test-bench-0.2.0-linux-x64.deb");
-  assert.equal(found(pick([release("v0.2.0", { assets: {} })], "0.1.0")).listed, false, "no links at all");
+  assert.equal(found(pick([release("v0.2.0", { assets: [ASSET("test-bench-0.2.0-linux-x64.deb")] })], "0.1.0")).listed, false, "no SHA256SUMS");
+  assert.equal(found(pick([release("v0.2.0", { assets: [] })], "0.1.0")).listed, false, "no assets at all");
   assert.equal(found(pick([release("v0.2.0")], "0.1.0")).listed, true);
 });
 
@@ -110,12 +121,13 @@ test("AC18: release notes are plain text cut at 4000 characters", () => {
   for (const value of [undefined, null, 5, {}, []]) assert.deepEqual(plainNotes(value), { notes: "", notesCut: false });
 });
 
-test("AC18: the release page link is used only when it is https on the release host", () => {
-  const page = (self: unknown) => found(pick([release("v0.2.0", { _links: { self } })], "0.1.0")).releasePage;
-  assert.equal(page("https://gitlab.example.test/team/test-bench/-/releases/v0.2.0"), "https://gitlab.example.test/team/test-bench/-/releases/v0.2.0");
-  assert.equal(page("http://gitlab.example.test/team/test-bench/-/releases/v0.2.0"), undefined, "http");
+test("AC18: the release page link is used only when it is https on github.com", () => {
+  const page = (html_url: unknown) => found(pick([release("v0.2.0", { html_url })], "0.1.0")).releasePage;
+  assert.equal(page(PAGE + "v0.2.0"), PAGE + "v0.2.0");
+  assert.equal(page("http://github.com/hakienit/test-bench-releases/releases/tag/v0.2.0"), undefined, "http");
   assert.equal(page("https://evil.example.test/releases"), undefined, "another host");
-  assert.equal(page("https://user:pass@gitlab.example.test/x"), undefined, "credentials");
+  assert.equal(page("https://api.github.com/repos/hakienit/test-bench-releases/releases/1"), undefined, "the API host is not the page host");
+  assert.equal(page("https://user:pass@github.com/x"), undefined, "credentials");
   assert.equal(page("javascript:alert(1)"), undefined);
   assert.equal(page("/releases/v0.2.0"), undefined, "relative");
   assert.equal(page(undefined), undefined);
@@ -183,31 +195,31 @@ test("TB-030 F5: the quit confirmation also asks when the status cannot be read,
 });
 
 test("AC52: a packaged shell ignores a release source argument; an unpackaged one takes it", () => {
-  const argv = ["electron", "app", "--", "--data-dir", "d", "--release-source", "http://127.0.0.1:4400/api/v4/projects/1"];
+  const argv = ["electron", "app", "--", "--data-dir", "d", "--release-source", "http://127.0.0.1:4400/repos/hakienit/test-bench-releases"];
   const unpackaged = devArgs(argv, false) as unknown as { releaseSource?: string };
-  assert.equal(unpackaged.releaseSource, "http://127.0.0.1:4400/api/v4/projects/1");
+  assert.equal(unpackaged.releaseSource, "http://127.0.0.1:4400/repos/hakienit/test-bench-releases");
   const packaged = devArgs(argv, true) as unknown as { releaseSource?: string };
   assert.equal(packaged.releaseSource, undefined);
   assert.deepEqual(devArgs(argv, true), { memoryKey: false, passphrase: false });
-  assert.equal((devArgs(["electron", "app", "--release-source", "http://127.0.0.1:1/api/v4/projects/1"], false) as unknown as { releaseSource?: string }).releaseSource, undefined, "only after the first --");
+  assert.equal((devArgs(["electron", "app", "--release-source", "http://127.0.0.1:1/repos/o/r"], false) as unknown as { releaseSource?: string }).releaseSource, undefined, "only after the first --");
 });
 
-test("AC52: a packaged shell accepts only an https source; an unpackaged one also the loopback test host", () => {
-  const good = "https://gitlab.example.test/api/v4/projects/7";
+test("AC52: a packaged shell accepts only the GitHub API address of a repository; an unpackaged one also the loopback test host", () => {
+  const good = "https://api.github.com/repos/hakienit/test-bench-releases";
   assert.equal(validateReleaseSource(good, true), good);
-  assert.equal(validateReleaseSource("https://gitlab.example.test/gitlab/api/v4/projects/team%2Ftest-bench", true), "https://gitlab.example.test/gitlab/api/v4/projects/team%2Ftest-bench", "a relative root and an encoded path");
   for (const bad of [
-    "http://gitlab.example.test/api/v4/projects/7",
-    "http://127.0.0.1:4400/api/v4/projects/1",
-    "https://gitlab.example.test/api/v4/projects/7?x=1",
-    "https://gitlab.example.test/api/v4/projects/7#frag",
-    "https://user:pass@gitlab.example.test/api/v4/projects/7",
-    "https://gitlab.example.test/api/v4/projects/7/",
-    "https://gitlab.example.test/api/v4/projects/7/releases",
-    "https://gitlab.example.test/api/v4/projects",
-    "https://gitlab.example.test/projects/7",
-    "ftp://gitlab.example.test/api/v4/projects/7",
-    "file:///api/v4/projects/7",
+    "http://api.github.com/repos/hakienit/test-bench-releases",
+    "http://127.0.0.1:4400/repos/hakienit/test-bench-releases",
+    "https://api.github.com/repos/hakienit/test-bench-releases?x=1",
+    "https://api.github.com/repos/hakienit/test-bench-releases#frag",
+    "https://user:pass@api.github.com/repos/hakienit/test-bench-releases",
+    "https://api.github.com/repos/hakienit/test-bench-releases/",
+    "https://api.github.com/repos/hakienit/test-bench-releases/releases",
+    "https://api.github.com/repos/hakienit",
+    "https://github.com/repos/hakienit/test-bench-releases",
+    "https://gitlab.example.test/api/v4/projects/7",
+    "ftp://api.github.com/repos/hakienit/test-bench-releases",
+    "file:///repos/hakienit/test-bench-releases",
     "not a url",
     "",
     undefined,
@@ -215,19 +227,11 @@ test("AC52: a packaged shell accepts only an https source; an unpackaged one als
   ]) {
     assert.equal(validateReleaseSource(bad, true), undefined, String(bad));
   }
-  const local = "http://127.0.0.1:4400/api/v4/projects/1";
+  const local = "http://127.0.0.1:4400/repos/hakienit/test-bench-releases";
   assert.equal(validateReleaseSource(local, false), local, "unpackaged: the test host");
-  for (const bad of ["http://127.0.0.1/api/v4/projects/1", "http://example.test:4400/api/v4/projects/1", "http://localhost:4400/api/v4/projects/1", "http://127.0.0.1:4400/api/v4/projects/1?x=1"]) {
+  for (const bad of ["http://127.0.0.1/repos/o/r", "http://example.test:4400/repos/o/r", "http://localhost:4400/repos/o/r", "http://127.0.0.1:4400/repos/o/r?x=1", "http://127.0.0.1:4400/api/v4/projects/1"]) {
     assert.equal(validateReleaseSource(bad, false), undefined, bad);
   }
-});
-
-test("AC54: only 1 to 512 printable ASCII characters without a space are a token", () => {
-  assert.equal(validToken("a"), true);
-  assert.equal(validToken("glpat-" + "x".repeat(20)), true);
-  assert.equal(validToken("a".repeat(512)), true);
-  assert.equal(validToken("a".repeat(513)), false);
-  for (const bad of ["", " ", "has space", "tab\t", "new\nline", "café", "\u0000", "\u007f", undefined, null, 5, {}]) assert.equal(validToken(bad), false, JSON.stringify(bad));
 });
 
 test("AC25 and AC26: the percent is whole and capped; without a size there is none; the meter gives speed and time left", () => {

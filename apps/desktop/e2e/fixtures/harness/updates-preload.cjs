@@ -17,8 +17,6 @@ contextBridge.exposeInMainWorld("testBenchUpdates", {
   skip: record("skip"),
   install: record("install"),
   setOptions: record("setOptions"),
-  storeToken: (value) => void calls.push(["storeToken", String(value)]),
-  removeToken: record("removeToken"),
   openReleasePage: record("openReleasePage"),
   copyCommand: record("copyCommand"),
 });

@@ -63,8 +63,52 @@ program, none of the steps here needs you to change a security setting.
 
 Needs a Mac with Apple silicon (M1 or newer) and macOS 14 or newer.
 
+Paste this one line in Terminal. It downloads the latest release, checks it against `SHA256SUMS`, copies Test Bench
+into `/Applications` and removes the download mark, so macOS shows no first-open warning:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hakienit/test-bench-releases/main/install.sh | bash
+```
+
+The command needs no administrator password and never runs `sudo`. If you cannot write to `/Applications`, it says so;
+run it again with `TB_INSTALL_DIR="$HOME/Applications"` before `bash` to install for your user only (it creates that
+folder under your home folder when it is missing). Quit Test Bench first: the command stops when the app is running.
+It installs only a final release, never a release candidate, and refuses to install an older version over a newer one.
+
+### What this install means
+
+- The app is ad-hoc signed only: it has no Apple Developer ID and is not notarized. Apple has not scanned it.
+- The command removes the download mark that makes macOS run its first-open check. So you get no warning, and no
+  Apple check of the app. That is intended, and it is also a loss of a safety net.
+- Your trust rests on three things: the `hakienit` GitHub account and its two repositories, GitHub's HTTPS, and
+  `SHA256SUMS`. You trust the GitHub account that publishes the release. `SHA256SUMS` and the installer come from the
+  same host, so the checksum finds a damaged or swapped file but gives no protection if the release repository
+  itself is compromised.
+Piping a script into `bash` runs whatever the address returns. Read the script before you run it: download it, read
+it, then run it.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/hakienit/test-bench-releases/main/install.sh
+less install.sh
+bash install.sh
+```
+
+To pin an exact release, put the release tag in the script address and set `TB_VERSION` to the same version, so a
+later release changes nothing for you.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hakienit/test-bench-releases/v0.1.0/install.sh | TB_VERSION=0.1.0 bash
+```
+
+The first time, the keychain may ask whether Test Bench may use its stored key. Choose Always Allow or Allow.
+
+### Install from a browser download
+
+If you want macOS to check the app, download the `.dmg` in a browser as described in
+[Download and check](#download-and-check) and follow these steps. This keeps the first-open warning.
+
 1. Open the `.dmg` and drag Test Bench into Applications. Eject the disk image.
-2. Open Test Bench from Applications. The app is unsigned (no Apple Developer certificate), so macOS stops it with
+2. Open Test Bench from Applications. The app is unsigned (no Apple Developer certificate) and not notarized, so macOS stops it with
    a message such as "Test Bench cannot be opened because the developer cannot be verified" or "Apple could not
    verify Test Bench is free of malware". There is no Open button yet. Click Done (or OK).
 3. Open System Settings, Privacy & Security, scroll to Security. It says Test Bench was blocked. Click Open Anyway
@@ -74,10 +118,9 @@ Needs a Mac with Apple silicon (M1 or newer) and macOS 14 or newer.
 5. If your Mac shows no Open Anyway button, run this once in Terminal. It removes the quarantine mark from the
    Test Bench app only, not from other files or from the system:
 
-   ```sh
-   xattr -dr com.apple.quarantine "/Applications/Test Bench.app"
-   ```
-6. The first time, the keychain may ask whether Test Bench may use its stored key. Choose Always Allow or Allow.
+```sh
+xattr -dr com.apple.quarantine "/Applications/Test Bench.app"
+```
 
 ## Windows
 
@@ -139,11 +182,13 @@ active, stops them as Quit does, and opens the installer:
 Updates window you can turn off **Check for updates automatically**, or turn on **Include pre-release versions**
 (off by default).
 
-If the release page asks you to sign in, ask the release owner for a project access token of the Test Bench project
-(role Reporter, scope `read_api` only, with an expiry date) and save it under **GitLab access token** in the Updates
-window. Avoid a personal token: it can read every project you can see. It is kept in the system keystore and never shown
-again. On a Linux computer without a system keystore a token cannot be stored, and the check cannot reach a
-release page that needs one. The check does not use a system proxy.
+The check asks GitHub: `api.github.com` for the list, then `github.com` and GitHub's download host for the files. It
+needs no account and nothing to paste. GitHub allows 60 such requests an hour for each network address, so a shared office
+network can reach the limit; the Updates window then says so and you try again later. If every automatic check fails
+for 7 days, Test Bench shows one notice; a check you start yourself shows its own result. The check does not use a
+system proxy.
+
+The update path of Windows and Linux is not verified in this release.
 
 ## Back up your data
 
@@ -211,13 +256,18 @@ install.
 
 Then check the new file as described in Download and check, and install over the old one. Your data stays.
 
-- macOS: drag the new Test Bench into Applications and choose Replace. The first-open warning may show again for
-  the new file; follow the macOS steps.
+- macOS: run the install command again. It replaces the app, keeps your data and refuses to install an older
+  version than the one installed. Or drag the new Test Bench from a browser download into Applications and choose
+  Replace; the first-open warning may show again for that file.
 - Windows: run the new installer. It replaces the old version. The SmartScreen steps apply again.
 - Linux: run `sudo apt install ./test-bench-<new version>-linux-x64.deb`. A release candidate and its final release
   have the same version for apt; to go from one to the other, run `sudo apt install --reinstall ./<file>.deb`.
 
-Settings shows `Test Bench <version>`: check it after the upgrade.
+Settings shows `Test Bench <version>`: check it after the upgrade. The Windows and Linux upgrade steps above are
+not verified in this release.
+
+To go back to an older version, restore the backup you made before the upgrade (see [Restore](#restore)); the
+database copy `backups/bench.db.v<N>-<date and time>.bak` is inside the data folder.
 
 ## Uninstall
 

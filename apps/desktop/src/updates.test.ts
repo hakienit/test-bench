@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  aptCommand, compareVersions, DAY_MS, due, installerName, installerSuffix, Meter, NOTES_LIMIT, parseTag, percent, pickRelease,
-  plainNotes, sumsLine, validateReleaseSource, validToken,
+  aptCommand, compareVersions, DAY_MS, downloadUrl, due, installedVersion, installerName, installerSuffix, Meter, nextFailureState, NOTES_LIMIT,
+  NOTICE_AFTER_MS, parseTag, percent, pickRelease, plainNotes, releasePage, sumsLine, validateReleaseSource,
 } from "./updates.ts";
 
-const SOURCE = "https://git.example.test/api/v4/projects/42";
-const linux = { includePrerelease: false, suffix: "linux-x64.deb", source: SOURCE };
+const SOURCE = "https://api.github.com/repos/hakienit/test-bench-releases";
+const linux = { includePrerelease: false, suffix: "linux-x64.deb" };
+const v = (label: string) => parseTag(`v${label}`)!;
+const asset = (name: string) => ({ name, browser_download_url: "https://elsewhere.test/x", url: "https://elsewhere.test/y" });
 const release = (tag: string, extra: Record<string, unknown> = {}) => ({
   tag_name: tag,
-  description: `Notes of ${tag}`,
-  assets: { links: [{ name: `test-bench-${tag.slice(1)}-linux-x64.deb`, url: "https://elsewhere.test/x" }] },
-  _links: { self: `https://git.example.test/group/project/-/releases/${tag}` },
+  draft: false,
+  prerelease: false,
+  body: `Notes of ${tag}`,
+  html_url: `https://github.com/hakienit/test-bench-releases/releases/tag/${tag}`,
+  assets: [asset(`test-bench-${tag.slice(1)}-linux-x64.deb`), asset("SHA256SUMS")],
   ...extra,
 });
 
@@ -27,45 +31,102 @@ test("versions compare as numbers per part; a final beats its rc; rcs go by N", 
 
 test("the highest eligible release wins, not the latest published", () => {
   const releases = [release("v0.9.0"), release("v0.10.0"), release("v0.2.0")];
-  const pick = pickRelease(releases, "0.1.0", linux);
+  const pick = pickRelease(releases, v("0.1.0"), linux);
   assert.equal(pick?.kind === "found" && pick.label, "0.10.0");
-  assert.deepEqual(pickRelease(releases, "0.10.0", linux), { kind: "up-to-date" });
-  assert.deepEqual(pickRelease(releases, "0.11.0", linux), { kind: "up-to-date" }, "a lower published version is never offered");
-  assert.equal(pickRelease({ message: "x" }, "0.1.0", linux), undefined, "not a list");
+  assert.equal(pick?.kind === "found" && pick.notes, "Notes of v0.10.0", "the body is the notes");
+  assert.deepEqual(pickRelease(releases, v("0.10.0"), linux), { kind: "up-to-date" });
+  assert.deepEqual(pickRelease(releases, v("0.11.0"), linux), { kind: "up-to-date" }, "a lower published version is never offered");
+  assert.equal(pickRelease({ message: "x" }, v("0.1.0"), linux), undefined, "not a list");
 });
 
-test("bad tags and upcoming releases are ignored", () => {
-  const releases = [release("v9.0.0", { upcoming_release: true }), release("latest"), release("v0.2.0"), null, "x"];
-  const pick = pickRelease(releases, "0.1.0", linux);
+test("drafts and bad tags are ignored", () => {
+  const releases = [release("v9.0.0", { draft: true }), release("latest"), release("v0.2.0"), null, "x"];
+  const pick = pickRelease(releases, v("0.1.0"), linux);
   assert.equal(pick?.kind === "found" && pick.label, "0.2.0");
 });
 
-test("an rc is offered only with the option on and for a higher X.Y.Z", () => {
+test("an rc tag or a prerelease final is offered only with the option on, when above the installed version", () => {
+  const on = { ...linux, includePrerelease: true };
   const releases = [release("v0.1.0"), release("v0.2.0-rc.1"), release("v0.2.0-rc.3")];
-  assert.deepEqual(pickRelease(releases, "0.1.0", linux), { kind: "up-to-date" });
-  const pick = pickRelease(releases, "0.1.0", { ...linux, includePrerelease: true });
+  assert.deepEqual(pickRelease(releases, v("0.1.0"), linux), { kind: "up-to-date" });
+  const pick = pickRelease(releases, v("0.1.0"), on);
   assert.equal(pick?.kind === "found" && `${pick.label} ${pick.prerelease}`, "0.2.0-rc.3 true");
-  assert.deepEqual(pickRelease([release("v0.2.0-rc.4")], "0.2.0", { ...linux, includePrerelease: true }), { kind: "up-to-date" }, "same X.Y.Z");
-  const final = pickRelease([...releases, release("v0.2.0")], "0.1.0", { ...linux, includePrerelease: true });
+  const final = pickRelease([...releases, release("v0.2.0")], v("0.1.0"), on);
   assert.equal(final?.kind === "found" && `${final.label} ${final.prerelease}`, "0.2.0 false");
+  const marked = [release("v0.1.0"), release("v0.3.0", { prerelease: true })];
+  const off = pickRelease(marked, v("0.0.9"), linux);
+  assert.equal(off?.kind === "found" && off.label, "0.1.0", "prerelease: true is skipped with the option off");
+  const offered = pickRelease(marked, v("0.0.9"), on);
+  assert.equal(offered?.kind === "found" && `${offered.label} ${offered.prerelease}`, "0.3.0 true");
 });
 
-test("the expected installer must be listed; another name or no suffix means no installer", () => {
-  const unlisted = pickRelease([release("v0.2.0", { assets: { links: [{ name: "test-bench-0.2.0-linux-x64.deb.zip" }] } })], "0.1.0", linux);
-  assert.equal(unlisted?.kind === "found" && unlisted.listed, false);
-  const listed = pickRelease([release("v0.2.0")], "0.1.0", linux);
+test("an installed rc is offered its final and a later rc, never an earlier rc; a final is never offered its rc", () => {
+  const rc7 = installedVersion("0.1.0", "0.1.0-rc.7");
+  const found = (releases: unknown[], installed: ReturnType<typeof v>, includePrerelease: boolean) => {
+    const pick = pickRelease(releases, installed, { ...linux, includePrerelease });
+    return pick?.kind === "found" ? `${pick.label} ${pick.prerelease}` : pick?.kind;
+  };
+  assert.equal(found([release("v0.1.0-rc.6"), release("v0.1.0")], rc7, false), "0.1.0 false");
+  assert.equal(found([release("v0.1.0-rc.6"), release("v0.1.0-rc.8")], rc7, true), "0.1.0-rc.8 true");
+  assert.equal(found([release("v0.1.0-rc.6")], rc7, true), "up-to-date");
+  assert.equal(found([release("v0.1.0-rc.9")], v("0.1.0"), true), "up-to-date");
+});
+
+test("the installed version is the build's label when its X.Y.Z is the app's, else the app's final", () => {
+  assert.deepEqual(installedVersion("0.1.0", "0.1.0-rc.7"), { major: 0, minor: 1, patch: 0, rc: 7 });
+  assert.deepEqual(installedVersion("0.1.0", "0.1.0"), { major: 0, minor: 1, patch: 0 });
+  for (const label of [undefined, null, 7, "", "v0.1.0", "0.1.0-beta.1", "0.2.0-rc.1", "0.1.0-rc.7 "]) {
+    assert.deepEqual(installedVersion("0.1.0", label), { major: 0, minor: 1, patch: 0 }, String(label));
+  }
+});
+
+test("listed needs both the installer and SHA256SUMS among the asset names; no suffix means no installer", () => {
+  const listedWith = (assets: unknown) => {
+    const pick = pickRelease([release("v0.2.0", { assets })], v("0.1.0"), linux);
+    return pick?.kind === "found" && pick.listed;
+  };
+  assert.equal(listedWith([asset("test-bench-0.2.0-linux-x64.deb.zip"), asset("SHA256SUMS")]), false);
+  assert.equal(listedWith([asset("test-bench-0.2.0-linux-x64.deb")]), false, "no SHA256SUMS asset");
+  assert.equal(listedWith([asset("SHA256SUMS")]), false, "no installer asset");
+  assert.equal(listedWith({ links: [asset("test-bench-0.2.0-linux-x64.deb"), asset("SHA256SUMS")] }), false, "not an array");
+  const listed = pickRelease([release("v0.2.0")], v("0.1.0"), linux);
   assert.equal(listed?.kind === "found" && `${listed.name} ${listed.listed}`, "test-bench-0.2.0-linux-x64.deb true");
-  const none = pickRelease([release("v0.2.0")], "0.1.0", { ...linux, suffix: null });
+  const none = pickRelease([release("v0.2.0")], v("0.1.0"), { ...linux, suffix: null });
   assert.equal(none?.kind === "found" && `${none.name} ${none.listed}`, "undefined false");
 });
 
-test("the release page is kept only when https on the source's host", () => {
-  const page = (self: unknown) => {
-    const pick = pickRelease([release("v0.2.0", { _links: { self } })], "0.1.0", linux);
+test("the release page is kept only when https on exactly github.com", () => {
+  const page = (html_url: unknown) => {
+    const pick = pickRelease([release("v0.2.0", { html_url })], v("0.1.0"), linux);
     return pick?.kind === "found" ? pick.releasePage : "none";
   };
-  assert.equal(page("https://git.example.test/g/p/-/releases/v0.2.0"), "https://git.example.test/g/p/-/releases/v0.2.0");
-  for (const bad of ["http://git.example.test/g/p", "https://evil.test/g/p", "https://u:p@git.example.test/g", "javascript:alert(1)", 3]) assert.equal(page(bad), undefined, String(bad));
+  const good = "https://github.com/hakienit/test-bench-releases/releases/tag/v0.2.0";
+  assert.equal(page(good), good);
+  assert.equal(releasePage(good), good);
+  for (const bad of ["http://github.com/o/r", "https://evil.test/o/r", "https://api.github.com/o/r", "https://github.com.evil.test/o", "https://github.com:8443/o",
+    "https://u:p@github.com/o", "javascript:alert(1)", 3, undefined]) assert.equal(page(bad), undefined, String(bad));
+});
+
+test("download addresses are built from the source only", () => {
+  assert.equal(downloadUrl(SOURCE, "0.2.0-rc.1", "SHA256SUMS"), "https://github.com/hakienit/test-bench-releases/releases/download/v0.2.0-rc.1/SHA256SUMS");
+  assert.equal(downloadUrl("http://127.0.0.1:5123/repos/o/r", "1.0.0", "a b#?.dmg"), "http://127.0.0.1:5123/o/r/releases/download/v1.0.0/a%20b%23%3F.dmg");
+});
+
+test("the failure state: automatic unexpected or rate-limited count; offline, timeout and manual keep; success clears", () => {
+  const now = 100 * DAY_MS;
+  assert.deepEqual(nextFailureState({}, "unexpected", true, now), { failingSince: now, notify: false });
+  assert.deepEqual(nextFailureState({ failingSince: now - NOTICE_AFTER_MS + 1 }, "rate-limited", true, now), { failingSince: now - NOTICE_AFTER_MS + 1, notify: false });
+  assert.deepEqual(nextFailureState({ failingSince: now - NOTICE_AFTER_MS }, "unexpected", true, now), { failingSince: now - NOTICE_AFTER_MS, notify: true });
+  const notified = { failingSince: now - 8 * DAY_MS, failureNotified: true };
+  assert.deepEqual(nextFailureState(notified, "unexpected", true, now), { ...notified, notify: false }, "one notice per failing stretch");
+  assert.deepEqual(nextFailureState({ failingSince: now + DAY_MS }, "unexpected", true, now), { failingSince: now, notify: false }, "clock set back");
+  for (const outcome of ["offline", "timeout"] as const) {
+    assert.deepEqual(nextFailureState({}, outcome, true, now), { notify: false }, outcome);
+    assert.deepEqual(nextFailureState({ failingSince: now - 8 * DAY_MS }, outcome, true, now), { failingSince: now - 8 * DAY_MS, notify: false }, outcome);
+  }
+  assert.deepEqual(nextFailureState({ failingSince: now - 8 * DAY_MS }, "unexpected", false, now), { failingSince: now - 8 * DAY_MS, notify: false }, "manual");
+  assert.deepEqual(nextFailureState(notified, "ok", true, now), { notify: false });
+  assert.deepEqual(nextFailureState(notified, "ok", false, now), { notify: false });
 });
 
 test("installer suffix per OS and CPU; none under translation or elsewhere", () => {
@@ -77,14 +138,22 @@ test("installer suffix per OS and CPU; none under translation or elsewhere", () 
   assert.equal(installerName("0.2.0-rc.1", "linux-x64.deb"), "test-bench-0.2.0-rc.1-linux-x64.deb");
 });
 
-test("the release source is https on a projects path, without query, fragment or credentials", () => {
+test("the release source is exactly https://api.github.com/repos/<owner>/<repo>", () => {
   assert.equal(validateReleaseSource(SOURCE, true), SOURCE);
-  assert.equal(validateReleaseSource("https://h.test/gitlab/api/v4/projects/group%2Fproject", true), "https://h.test/gitlab/api/v4/projects/group%2Fproject");
-  for (const bad of ["http://h.test/api/v4/projects/1", "https://h.test/api/v4/projects/1?x=1", "https://h.test/api/v4/projects/1#a", "https://u:p@h.test/api/v4/projects/1",
-    "https://h.test/api/v4/projects/1/releases", "https://h.test/api/v4/projects/", "https://h.test/", "not a url", undefined, 3]) assert.equal(validateReleaseSource(bad, false), undefined, String(bad));
-  assert.equal(validateReleaseSource("http://127.0.0.1:5123/api/v4/projects/1", false), "http://127.0.0.1:5123/api/v4/projects/1");
-  assert.equal(validateReleaseSource("http://127.0.0.1:5123/api/v4/projects/1", true), undefined, "packaged: https only");
-  assert.equal(validateReleaseSource("http://localhost:5123/api/v4/projects/1", false), undefined);
+  assert.equal(validateReleaseSource("https://api.github.com/repos/a-b/x.y_z-1", true), "https://api.github.com/repos/a-b/x.y_z-1");
+  assert.equal(validateReleaseSource(`https://api.github.com/repos/${"o".repeat(39)}/r`, true), `https://api.github.com/repos/${"o".repeat(39)}/r`);
+  const oldForm = ["https://git.example.test", "api", "v4", "projects", "42"].join("/");
+  for (const bad of [`http://api.github.com/repos/o/r`, `${SOURCE}?x=1`, `${SOURCE}#a`, "https://u:p@api.github.com/repos/o/r", "https://api.github.com:443/repos/o/r",
+    "https://evil.test/repos/o/r", "https://API.github.com/repos/o/r", "https://api.github.com/repos/o", `${SOURCE}/`, `${SOURCE}/releases`, `https://api.github.com/repos/${"o".repeat(40)}/r`,
+    "https://api.github.com/repos/-o/r", "https://api.github.com/repos/o/..", "https://api.github.com/repos/o/.", "https://api.github.com/repos/o%2Fx/r", oldForm, "not a url", undefined, 3]) {
+    assert.equal(validateReleaseSource(bad, false), undefined, String(bad));
+    assert.equal(validateReleaseSource(bad, true), undefined, String(bad));
+  }
+  assert.equal(validateReleaseSource("http://127.0.0.1:5123/repos/o/r", false), "http://127.0.0.1:5123/repos/o/r");
+  assert.equal(validateReleaseSource("http://127.0.0.1:5123/repos/o/r", true), undefined, "packaged: https only");
+  for (const bad of ["http://localhost:5123/repos/o/r", "http://127.0.0.1/repos/o/r", "http://127.0.0.1:70000/repos/o/r", "http://127.0.0.1:5123/repos/o/r/", "http://127.0.0.1:5123/repos/o/.."]) {
+    assert.equal(validateReleaseSource(bad, false), undefined, bad);
+  }
 });
 
 test("SHA256SUMS lines in both forms, hex compared case-insensitively", () => {
@@ -129,10 +198,4 @@ test("speed over a short window, time left only with a size", () => {
 test("the apt command single-quotes the path", () => {
   assert.equal(aptCommand("/home/a/.config/Test Bench/updates/x.deb"), "sudo apt install '/home/a/.config/Test Bench/updates/x.deb'");
   assert.equal(aptCommand("/home/o'neil/x.deb"), `sudo apt install '/home/o'\\''neil/x.deb'`);
-});
-
-test("a token is 1-512 printable characters without spaces", () => {
-  assert.equal(validToken("glpat-abc_123"), true);
-  assert.equal(validToken("x".repeat(512)), true);
-  for (const bad of ["", "x".repeat(513), "a b", "a\nb", "é", 3, undefined]) assert.equal(validToken(bad), false, String(bad));
 });

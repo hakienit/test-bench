@@ -3,7 +3,8 @@
 // 4 electron-builder into apps/desktop/dist/app: unpacked (default) or, with `--installer`, the release file.
 // `--stage-only` stops after step 3. `--target` defaults to this computer; the one cross build is win32-x64 on
 // linux-x64 (CI, Wine). `--label` (X.Y.Z or X.Y.Z-rc.N) defaults to the version in apps/desktop/package.json.
-// `--release-source <url>` writes dist/main/release.json for the app's update check (ADR 0020); without it none.
+// `--release-source <url>` writes dist/main/release.json (source and label) for the app's update check (ADR 0080);
+// without it none.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -63,19 +64,29 @@ export function installerFileName(target, label) {
   return `test-bench-${label}-${INSTALLERS[target].suffix}`;
 }
 
-// The release address baked into the app (ADR 0020): https, no query, fragment or credentials, ending in
-// /api/v4/projects/<one segment>. The app applies the same rule and treats a bad file as missing.
+// The release address baked into the app (ADR 0080): exactly https://api.github.com/repos/<owner>/<repo>, matched
+// on the text as given (no port, query, fragment, credentials or trailing slash). The app applies the same rule
+// and treats a bad file as missing.
+const RELEASE_SOURCE = /^https:\/\/api\.github\.com\/repos\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/;
+
 export function checkReleaseSource(source) {
-  const bad = new Error("Not a release source: expected https://<host>[/<path>]/api/v4/projects/<id or encoded path>, no query, fragment or credentials.");
-  if (typeof source !== "string" || /[?#\s]/.test(source)) throw bad;
-  let url;
-  try {
-    url = new URL(source);
-  } catch {
-    throw bad;
+  const match = typeof source === "string" ? RELEASE_SOURCE.exec(source) : null;
+  if (!match || match[2] === "." || match[2] === "..") {
+    throw new Error("Not a release source: expected https://api.github.com/repos/<owner>/<repo>, no port, query, fragment, credentials or trailing slash.");
   }
-  if (url.protocol !== "https:" || url.username || url.password || !/\/api\/v4\/projects\/[^/]+$/.test(url.pathname)) throw bad;
   return source;
+}
+
+// The repository page for a checked source (a .deb needs a homepage).
+export function releaseHomepage(source) {
+  const [, owner, repo] = RELEASE_SOURCE.exec(checkReleaseSource(source));
+  return `https://github.com/${owner}/${repo}`;
+}
+
+// dist/main/release.json: the update source and this build's label (X.Y.Z or X.Y.Z-rc.N), which the app reads as
+// its installed version.
+export function releaseFile(source, label) {
+  return `${JSON.stringify({ source: checkReleaseSource(source), label })}\n`;
 }
 
 export function installerArgs(target) {
@@ -275,11 +286,11 @@ export async function main(argv = process.argv.slice(2)) {
   pnpm(["--filter", "@test-bench/web", "build"], root);
   pnpm(["--filter", "@test-bench/desktop", "build"], root);
   // Only a release build carries an address; a stale file from an earlier run must not leak into a dev build.
-  const releaseFile = join(desktop, "dist", "main", "release.json");
-  rmSync(releaseFile, { force: true });
+  const releaseJson = join(desktop, "dist", "main", "release.json");
+  rmSync(releaseJson, { force: true });
   if (values["release-source"] !== undefined) {
-    mkdirSync(dirname(releaseFile), { recursive: true });
-    writeFileSync(releaseFile, `${JSON.stringify({ source: values["release-source"] })}\n`);
+    mkdirSync(dirname(releaseJson), { recursive: true });
+    writeFileSync(releaseJson, releaseFile(values["release-source"], label));
   }
 
   const server = join(stage, "server");
@@ -316,8 +327,8 @@ export async function main(argv = process.argv.slice(2)) {
     writeFileSync(config, `${JSON.stringify({ extends: "file:electron-builder.yml", electronDownload: { checksums } }, null, 2)}\n`);
   }
   const args = values.installer ? installerArgs(target) : ["--dir", ...installerArgs(target).filter((arg) => arg.startsWith("--"))];
-  // A .deb needs a homepage; the release host's origin, never a value in tracked files.
-  if (values["release-source"] !== undefined) electron.push(`-c.extraMetadata.homepage=${new URL(values["release-source"]).origin}`);
+  // A .deb needs a homepage; the releases repository's page, never a value in tracked files.
+  if (values["release-source"] !== undefined) electron.push(`-c.extraMetadata.homepage=${releaseHomepage(values["release-source"])}`);
   const out = join(desktop, "dist", "app");
   const installer = join(out, fileName);
   if (values.installer) rmSync(installer, { force: true }); // "produced" means by this run

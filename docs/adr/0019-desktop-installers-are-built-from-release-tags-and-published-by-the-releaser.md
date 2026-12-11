@@ -1,6 +1,6 @@
 # 0019: Desktop installers are built from release tags and published by the releaser after the checklist
 
-Status: superseded by 0079 (CI and publishing); the formats, the version rule and the checklist stand
+Status: superseded by 0079 (CI and publishing) and 0080 (the GitLab release, package and token); the formats, the version rule and the checklist stand
 Ticket: TB-031
 
 ## Context

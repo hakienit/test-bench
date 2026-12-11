@@ -1248,6 +1248,17 @@ asks nothing and uploads nothing: it builds the dmg in a worktree of the tag (`p
 --ignore-scripts`, then `desktop-package.mjs --installer --target darwin-arm64` with the origin project as release
 source), copies it to `~/Downloads` and prints its path and SHA-256.
 
+**Hand checks before a tag exists** (ADR 0078): `pnpm release --local` with no version builds the `origin/main` commit at
+the version in its `apps/desktop/package.json`, with the same steps (fresh worktree, `pnpm install --frozen-lockfile
+--ignore-scripts`, `desktop-package.mjs --installer --target darwin-arm64`, origin project as release source). It needs
+no token, asks nothing, uploads nothing and pushes nothing. It writes the dmg and a one-line `SHA256SUMS` to
+`~/Downloads/test-bench-<version>-<commit 7 hex>/` (an existing folder of that name is replaced) and prints the dmg
+path, the full commit, the release source and the SHA-256. `--rc`, `--minor` and `--major` are refused with it. The
+build is ad-hoc signed and not notarized, as for a release, and the command neither adds nor removes the macOS
+quarantine mark. It has the file name of the future release, so tell the two apart by the folder name and the SHA-256.
+It does not replace the checklist: `apps/desktop/e2e/RELEASE-CHECKLIST.md` still runs on the published rc files, and a
+step not run there is "not verified" in the release notes.
+
 The checklist is not run by the command. Run `apps/desktop/e2e/RELEASE-CHECKLIST.md` on each OS from fresh downloads;
 the default release notes say it was not run. To state otherwise, write the notes file first and pass `--notes`, or
 delete the release page in GitLab and run the command again with `--notes`.

@@ -75,6 +75,10 @@ test("gitlabFromRemote: https and ssh remotes give the https API and the encoded
   ]) assert.deepEqual(gitlabFromRemote(url), expected, url);
   assert.deepEqual(gitlabFromRemote("https://gitlab.example.test:8443/g/p.git"), { api: "https://gitlab.example.test:8443/api/v4", project: "g%2Fp" });
   assert.throws(() => gitlabFromRemote("http://gitlab.example.test/g/p.git"), /http/);
+  for (const url of ["git@github.com:org/p.git", "https://github.com/org/p.git", "https://token@www.github.com/org/p", "ssh://git@github.com/org/p.git",
+    "https://github.com./org/p.git", "https://gist.github.com/org/p.git", "git@github.com.:o/p.git", "git@gist.github.com:o/p.git", "ssh://git@GitHub.com.:22/o/p.git", "https://GITHUB.COM.:443/o/p"]) {
+    assert.throws(() => gitlabFromRemote(url), /github\.com.*never sent there/, url);
+  }
   assert.throws(() => gitlabFromRemote("file:///srv/repo.git"));
   assert.throws(() => gitlabFromRemote("/srv/repo"));
 });

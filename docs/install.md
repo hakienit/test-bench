@@ -146,7 +146,65 @@ window. Avoid a personal token: it can read every project you can see. It is kep
 again. On a Linux computer without a system keystore a token cannot be stored, and the check cannot reach a
 release page that needs one. The check does not use a system proxy.
 
+## Back up your data
+
+Your projects, cases, run logs and settings live in one data folder. On macOS it is
+`~/Library/Application Support/TestBench`; for Windows and Linux see the table under [Uninstall](#uninstall).
+A copy of this folder is your backup. Make one before an upgrade and before you try anything you may want to undo.
+
+1. Quit Test Bench first: press Cmd+Q or choose Test Bench, Quit Test Bench. A copy taken while the app runs can be
+   inconsistent.
+2. Copy the folder with `ditto`, which keeps the permissions. The backup folder must not exist yet: `ditto` merges
+   into an existing folder, so the name carries the date and time:
+
+   ```sh
+   ditto "$HOME/Library/Application Support/TestBench" "$HOME/TestBench-backup-$(date +%Y%m%d-%H%M%S)"
+   ```
+
+3. Keep the backup private. It holds your projects, cases and run logs. Secret values in it stay encrypted.
+
+The key that opens those secrets is not in the folder. It stays in your login keychain (service `test-bench`), one
+item for each data folder path. So a backup opens only for the same macOS user, at the same folder path, while that
+keychain item exists. On another Mac, for another user or at another path, the app stops with "The vault key for this
+data directory is missing from the OS keystore; secrets cannot be read." Moving data to another computer is not
+supported in 0.1.0. A backup's secrets need this keychain item: keep it while you keep a backup.
+
+### Restore
+
+1. Quit Test Bench.
+2. Move the current folder aside, so nothing is lost. The new name must not exist yet, so it carries the date and
+   time; note it for step 5:
+
+   ```sh
+   mv "$HOME/Library/Application Support/TestBench" "$HOME/TestBench-before-restore-$(date +%Y%m%d-%H%M%S)"
+   ```
+
+3. Copy the backup back to the same path (use the exact name of your backup folder), then make the folder yours alone. The
+   app refuses a folder that other accounts can read:
+
+   ```sh
+   ditto "$HOME/TestBench-backup-<date-time>" "$HOME/Library/Application Support/TestBench"
+   chmod 700 "$HOME/Library/Application Support/TestBench"
+   ```
+
+4. Open Test Bench and check your projects.
+5. When you are satisfied, delete the folder you moved aside.
+
+### Quit during a run, a crash or a full disk
+
+- Quit with a run, an AI job or a clone active: Test Bench asks `Quit Test Bench?` and lists the work. Choose Keep
+  running, or Stop and quit. Stopped work is recorded as `cancelled`.
+- After a crash or a forced end: the next start marks a run that did not finish as an error with
+  `server-restarted`, and an interrupted clone as `failed: interrupted`. Start the run or the clone again.
+- Full disk: a save is refused and the page shows the generic line `The request failed (request-failed).` There is no
+  message about the disk. Nothing is half-written: free some space and save again. A run on a full disk was not
+  tested, so free space before you run suites.
+
 ## Upgrade
+
+Back up your data first (see [Back up your data](#back-up-your-data)). The first start of a newer version upgrades
+the data folder and first copies the database to `backups/bench.db.v<N>-<date and time>.bak` inside it. A data folder
+written by a newer version is refused and left unchanged; install that version or a newer one.
 
 Quit Test Bench first, on every system. Closing the window quits the app on Windows and Linux; on macOS press
 Cmd+Q or choose Test Bench, Quit Test Bench. An installer that runs while the app is open can leave a half-replaced
@@ -172,8 +230,9 @@ the system keystore stay, so a reinstall shows the same projects.
 - Linux: `sudo apt remove test-bench`.
 
 To remove the data as well, quit Test Bench, then delete the data folder and the keystore entry. Both are
-yours to delete; without the keystore entry the stored secrets can no longer be read, so delete it only together
-with the data folder.
+yours to delete. A backup's secrets need the keystore entry (see [Back up your data](#back-up-your-data)): keep it
+while you keep a backup, and delete it only when you also delete every backup. Without the entry the stored secrets
+can no longer be read, so never delete it while the data folder stays.
 
 | System | Data folder | Keystore entry (service `test-bench`) |
 | ------ | ----------- | ------------------------------------- |

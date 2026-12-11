@@ -10,6 +10,10 @@
 //   5. release  the tag's own `desktop-release.mjs release`, unless the release exists; then the links are printed
 // Every step is skipped when its result already exists, so running the same command again resumes after a failure.
 //   --local  no token, no upload: builds the dmg of an existing tag and copies it to ~/Downloads
+//   --local with no version  for hand checks before any tag (ADR 0078): builds the origin/main commit at the version in its
+//            apps/desktop/package.json, writes the dmg and SHA256SUMS to ~/Downloads/test-bench-<version>-<commit 7>/ and
+//            prints the commit and the SHA-256. No version check, no token, no prompt, no upload; it never touches the
+//            quarantine mark of any file.
 // Builds run from fresh detached worktrees under the OS temp folder, so the PM's own checkout (dirty, on another branch)
 // is never read or changed; they are removed at the end, also on failure. Node built-ins only (plus the helpers of the
 // sibling scripts, which use built-ins too), so it runs before any `pnpm install`. The token (GITLAB_TOKEN, else the one
@@ -24,7 +28,7 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { installerFileName } from "./desktop-package.mjs";
-import { bumpVersion, gitlab, gitlabFromRemote } from "./desktop-release.mjs";
+import { bumpVersion, formatSums, gitlab, gitlabFromRemote } from "./desktop-release.mjs";
 
 const PACKAGE = "test-bench-desktop";
 const VERSION = /^\d+\.\d+\.\d+(-rc\.\d+)?$/;
@@ -50,7 +54,7 @@ export function parseRelease(argv) {
   if (version && !VERSION.test(version)) throw new Error(`Not a version: ${version} (expected X.Y.Z or X.Y.Z-rc.N, without the v). ${USAGE}`);
   if (version && (values.rc || values.minor || values.major)) throw new Error(`A version and --rc, --minor or --major do not go together. ${USAGE}`);
   if (values.minor && values.major) throw new Error(`--minor and --major do not go together. ${USAGE}`);
-  if (values.local && !version) throw new Error(`--local needs the version of an existing tag. ${USAGE}`);
+  if (values.local && !version && (values.rc || values.minor || values.major)) throw new Error(`--local with no version builds origin/main and does not go with --rc, --minor or --major. ${USAGE}`);
   return {
     version, tag: version && `v${version}`, local: Boolean(values.local), rc: Boolean(values.rc), minor: Boolean(values.minor),
     major: Boolean(values.major), yes: Boolean(values.yes), notes: values.notes,
@@ -126,16 +130,17 @@ export function releaseSubjects(log) {
 // except npm_execpath, which the build uses to find the same pnpm.
 export function cleanEnv(env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) =>
-    key !== "GITLAB_TOKEN" && key !== "INIT_CWD" && (!key.toLowerCase().startsWith("npm_") || key === "npm_execpath")));
+    key !== "GITLAB_TOKEN" && key !== "GH_TOKEN" && key !== "GITHUB_TOKEN" && key !== "INIT_CWD" && (!key.toLowerCase().startsWith("npm_") || key === "npm_execpath")));
 }
 
 // The steps inside the worktree. `token` never appears here: it goes only into the environment of the release step.
+// `source` may be undefined for a local build: then the app is built with no release source (no update check).
 export function steps({ tag, version, local, source }) {
   if (!local) return [{ what: "Release build", args: ["scripts/desktop-release.mjs", "mac", "--tag", tag], token: true }];
   return [
     { what: "Version check", args: ["scripts/desktop-release.mjs", "check", "--tag", tag] },
     { what: "Install", pnpm: ["install", "--frozen-lockfile", "--ignore-scripts"] },
-    { what: "Build", args: ["scripts/desktop-package.mjs", "--installer", "--target", "darwin-arm64", "--label", version, "--release-source", source] },
+    { what: "Build", args: ["scripts/desktop-package.mjs", "--installer", "--target", "darwin-arm64", "--label", version, ...(source === undefined ? [] : ["--release-source", source])] },
   ];
 }
 
@@ -223,10 +228,23 @@ async function prompt(question) {
   }
 }
 
+// Children still running. Each one leads its own process group (macOS), so a signal stops pnpm and everything it started.
+const running = new Set();
+export function stopChildren() {
+  for (const child of running) {
+    try {
+      process.kill(-child.pid, "SIGTERM");
+    } catch {
+      child.kill("SIGTERM");
+    }
+  }
+}
+
 // Streams the child's output live and keeps the last 4000 characters for the failure message.
-function exec(command, args, { cwd, env, what, quiet = false }) {
+export function exec(command, args, { cwd, env, what, quiet = false }) {
   return new Promise((resolveDone, reject) => {
-    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    running.add(child);
     let out = "";
     for (const [stream, sink] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
       stream.on("data", (chunk) => {
@@ -234,8 +252,12 @@ function exec(command, args, { cwd, env, what, quiet = false }) {
         out = (out + chunk).slice(-4000);
       });
     }
-    child.on("error", (error) => reject(new Error(`${what}: cannot start ${command}: ${error.message}`)));
+    child.on("error", (error) => {
+      running.delete(child);
+      reject(new Error(`${what}: cannot start ${command}: ${error.message}`));
+    });
     child.on("close", (code) => {
+      running.delete(child);
       if (code === 0) resolveDone(out);
       else reject(new Error(`${what} failed (${code === null ? "killed" : `exit ${code}`}). Last lines:\n${tailLines(out)}`));
     });
@@ -270,13 +292,31 @@ export async function run(argv, deps = {}) {
   if (ctx.git(["fetch", "--tags", "origin"]) === null) throw new Error("Cannot fetch tags from origin (see the git message above).");
   const origin = ctx.git(["remote", "get-url", "origin"]);
   if (!origin) throw new Error("No origin remote; cannot find the GitLab project.");
-  const { api: apiUrl, project } = gitlabFromRemote(origin);
+  // A local build needs the origin project only for the app's update check. When origin is not a GitLab remote (GitHub comes
+  // with TB-093/TB-094), build with no release source instead of a wrong one; the publish path needs the project, so it fails.
+  let apiUrl;
+  let project;
+  let noSource = false;
+  try {
+    ({ api: apiUrl, project } = gitlabFromRemote(origin));
+  } catch (error) {
+    if (!opts.local) throw error;
+    noSource = true;
+    ctx.log(`Notice: building with no release source, so the update check is not configured (${error.message})`);
+  }
   const mainCommit = ctx.git(["rev-parse", "--verify", "--quiet", `${MAIN}^{commit}`]);
   if (!mainCommit) throw new Error("Cannot find origin/main after the fetch; is the default branch named main?");
 
   const tags = (ctx.git(["tag", "--merged", MAIN, "--list", "v[0-9]*"]) ?? "").split("\n").filter(Boolean);
+  const fromMain = opts.local && !opts.version; // hand checks: build origin/main, no tag (ADR 0078)
   let version = opts.version;
-  if (!version) {
+  if (fromMain) {
+    const package_ = ctx.git(["show", `${MAIN}:apps/desktop/package.json`]);
+    version = package_ ? JSON.parse(package_).version : undefined;
+    // The folder name is built from these two only, so nothing in it can leave ~/Downloads.
+    if (!VERSION.test(version ?? "")) throw new Error("No valid version (X.Y.Z) in apps/desktop/package.json on origin/main.");
+    if (!/^[0-9a-f]{40}$/.test(mainCommit)) throw new Error("origin/main is not a full commit hash.");
+  } else if (!version) {
     const package_ = ctx.git(["show", `${MAIN}:apps/desktop/package.json`]);
     version = nextVersion({ tags, mainVersion: package_ ? JSON.parse(package_).version : undefined, ...opts });
   }
@@ -294,7 +334,7 @@ export async function run(argv, deps = {}) {
   };
   // An explicit version is checked now; a computed one is higher by construction.
   if (opts.version) choose(version);
-  else {
+  else if (!fromMain) {
     tag = `v${version}`;
     tagCommit = ctx.git(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`]);
   }
@@ -314,7 +354,7 @@ export async function run(argv, deps = {}) {
     }
   }
   const token = opts.local ? undefined : (ctx.env.GITLAB_TOKEN || fromGlab() || await ctx.askToken());
-  const source = `${apiUrl}/projects/${project}`;
+  const source = noSource ? undefined : `${apiUrl}/projects/${project}`;
   function fromGlab() {
     const found = ctx.glabToken(new URL(apiUrl).host);
     if (found) ctx.log("Using the GitLab token glab stores for this host.");
@@ -346,20 +386,23 @@ export async function run(argv, deps = {}) {
       drop(dir);
     }
   };
-  const onSigint = () => {
+  const onSignals = { SIGINT: 130, SIGHUP: 129, SIGTERM: 143 };
+  const handlers = Object.entries(onSignals).map(([signal, code]) => [signal, () => {
+    stopChildren();
     cleanup();
-    process.exit(130);
-  };
-  process.on("SIGINT", onSigint);
+    process.exit(code);
+  }]);
+  for (const [signal, handler] of handlers) process.on(signal, handler);
   let pushed = false;
   try {
-    if (opts.local) await buildLocal({ ctx, env, tree, tag, version, tagCommit, source });
+    if (fromMain) await buildMain({ ctx, env, tree, version, commit: mainCommit, source });
+    else if (opts.local) await buildLocal({ ctx, env, tree, tag, version, tagCommit, source });
     else await publish();
   } catch (error) {
     const message = token ? error.message.replaceAll(token, "[token]") : error.message;
     throw new Error(pushed ? `${message}\nThe tag ${tag} is on origin. Fix the cause, then run \`pnpm release ${version}\` again: it continues where it stopped.` : message);
   } finally {
-    process.off("SIGINT", onSigint);
+    for (const [signal, handler] of handlers) process.off(signal, handler);
     cleanup();
   }
 
@@ -449,6 +492,31 @@ async function buildLocal({ ctx, env, tree, tag, version, tagCommit, source }) {
     copyFileSync(join(dir, "apps", "desktop", "dist", "app", name), target);
     ctx.log(`Local build, not uploaded: ${target}`);
     ctx.log(`SHA-256: ${createHash("sha256").update(readFileSync(target)).digest("hex")}`);
+  });
+}
+
+// ADR 0078: the dmg of the origin/main commit, in its own folder with SHA256SUMS, for hand checks before a tag exists.
+async function buildMain({ ctx, env, tree, version, commit, source }) {
+  const downloads = join(ctx.home, "Downloads");
+  const folder = join(downloads, `test-bench-${version}-${commit.slice(0, 7)}`);
+  if (dirname(folder) !== downloads) throw new Error("The output folder is outside Downloads.");
+  await tree(commit, async (dir) => {
+    ctx.log(`Building origin/main ${commit.slice(0, 7)} (version ${version}) in ${dir} (your checkout is not touched).`);
+    for (const step of steps({ version, local: true, source }).filter((step) => step.what !== "Version check")) {
+      const [command, args] = step.pnpm ? ["pnpm", step.pnpm] : [process.execPath, step.args];
+      await ctx.exec(command, args, { cwd: dir, env, what: step.what });
+    }
+    const name = installerFileName("darwin-arm64", version);
+    const target = join(folder, name);
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    copyFileSync(join(dir, "apps", "desktop", "dist", "app", name), target);
+    const sha256 = createHash("sha256").update(readFileSync(target)).digest("hex");
+    writeFileSync(join(folder, "SHA256SUMS"), formatSums([{ sha256, name }]));
+    ctx.log(`Local build of origin/main, not uploaded: ${target}`);
+    ctx.log(`Commit: ${commit}`);
+    ctx.log(`Release source: ${source ?? "none (the update check is not configured)"}`);
+    ctx.log(`SHA-256: ${sha256}`);
   });
 }
 

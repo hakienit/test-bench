@@ -29,9 +29,9 @@ const install = (() => {
   }
 })();
 
-test("AC9: docs/install.md has the seven headings in order", () => {
+test("AC9: docs/install.md has the nine headings in order", () => {
   const headings = install.split("\n").filter((line) => line.startsWith("## "));
-  assert.deepEqual(headings, ["## Download and check", "## macOS", "## Windows", "## Linux", "## Updates", "## Upgrade", "## Uninstall", "## Not supported in 0.1.0"]);
+  assert.deepEqual(headings, ["## Download and check", "## macOS", "## Windows", "## Linux", "## Updates", "## Back up your data", "## Upgrade", "## Uninstall", "## Not supported in 0.1.0"]);
 });
 
 test("AC9: the guide names SHA256SUMS, the GitLab release page and the check command for macOS, Windows and Linux", () => {
@@ -52,7 +52,20 @@ test("AC8: the guide shows what a mismatch looks like: FAILED on macOS and Linux
 test("AC13: the macOS section says unsigned, names Privacy & Security and Open Anyway, and the xattr fallback for the app only", () => {
   const mac = section(install, "## macOS");
   containsAll(mac, ["unsigned", "Privacy & Security", "Open Anyway", "xattr -dr com.apple.quarantine"], "## macOS");
-  assert.match(mac, /unidentified developer|cannot be opened|can.t be opened/i, "the warning text");
+  assert.match(mac, /unidentified developer|cannot be opened|can.t be opened|could not verify|not opened/i, "the warning text");
+});
+
+test("TB-092 AC64: the guide has Back up your data (backup, restore, keychain, quit, crash, full disk) and the upgrade note, and never loosens or leaks", () => {
+  const backup = section(install, "## Back up your data");
+  containsAll(backup, ["~/Library/Application Support/TestBench", "Quit Test Bench", "keychain", "ditto"], "## Back up your data");
+  const restore = section(backup, "### Restore");
+  containsAll(restore, ["chmod 700"], "### Restore");
+  containsAll(section(backup, "### Quit during a run, a crash or a full disk"), ["Quit Test Bench?", "cancelled", "server-restarted", "request-failed"], "### Quit during a run, a crash or a full disk");
+  containsAll(section(install, "## Upgrade"), ["backups/", "Back up your data"], "## Upgrade");
+  for (const forbidden of ["security find-generic-password", "security dump-keychain", " -w", "chmod 755", "chmod 777", "chmod -R 7", "chmod a+", "chmod o+", "chmod g+", "spctl --master-disable", "spctl --global-disable", "spctl --disable"]) {
+    assert.ok(!install.includes(forbidden), `docs/install.md must not contain: ${forbidden}`);
+  }
+  assert.ok(!/chmod\s+(-R\s+)?[0-7]{3}/.test(install.replaceAll("chmod 700", "")), "no chmod other than 700");
 });
 
 test("AC14: the Windows section shows the SmartScreen screen and the steps More info, Run anyway", () => {

@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  applyKey, checkExplicit, checkPlatform, cleanEnv, downloadLinks, nextVersion, parseRelease, releaseSubjects, run, steps, tailLines, waitForPipeline,
+  applyKey, checkExplicit, checkPlatform, cleanEnv, downloadLinks, exec as realExec, nextVersion, parseRelease, releaseSubjects, run, steps, tailLines, waitForPipeline,
 } from "./release-mac.mjs";
+import { parseSums } from "./desktop-release.mjs";
 
 const TOKEN = "glpat-SECRET-0123456789";
 const API = "https://git.example.test/api/v4/projects/group%2Ftest-bench";
@@ -17,8 +18,9 @@ test("parseRelease: the version is optional; flags combine as documented; bad in
   assert.deepEqual(parseRelease([]), base);
   assert.deepEqual(parseRelease(["0.1.0-rc.2"]), { ...base, version: "0.1.0-rc.2", tag: "v0.1.0-rc.2" });
   assert.deepEqual(parseRelease(["--local", "1.2.3"]), { ...base, version: "1.2.3", tag: "v1.2.3", local: true });
+  assert.deepEqual(parseRelease(["--local"]), { ...base, local: true });
   assert.deepEqual(parseRelease(["--rc", "--minor", "--yes", "--notes", "n.md"]), { ...base, rc: true, minor: true, yes: true, notes: "n.md" });
-  const bad = [["1.2.3", "1.2.4"], ["v1.2.3"], ["1.2"], ["1.2.3-beta.1"], ["1.2.3-rc"], ["1.2.3/../x"], ["--remote"], ["1.2.3", "--rc"], ["--minor", "--major"], ["--local"]];
+  const bad = [["1.2.3", "1.2.4"], ["v1.2.3"], ["1.2"], ["1.2.3-beta.1"], ["1.2.3-rc"], ["1.2.3/../x"], ["--remote"], ["1.2.3", "--rc"], ["--minor", "--major"], ["--local", "--rc"], ["--local", "--minor"], ["--local", "--major"]];
   for (const args of bad) assert.throws(() => parseRelease(args), Error, JSON.stringify(args));
 });
 
@@ -73,7 +75,7 @@ test("downloadLinks lists dmg, exe, deb and SHA256SUMS of the generic package", 
 
 test("cleanEnv drops the token and the npm_* variables of the pnpm run, keeps npm_execpath and the rest", () => {
   assert.deepEqual(cleanEnv({
-    PATH: "/bin", HOME: "/h", GITLAB_TOKEN: TOKEN, INIT_CWD: "/x", npm_execpath: "/pnpm.cjs", npm_package_json: "/x/package.json", NPM_CONFIG_X: "1", npm_config_y: "2",
+    PATH: "/bin", HOME: "/h", GITLAB_TOKEN: TOKEN, GH_TOKEN: "gh", GITHUB_TOKEN: "gh2", INIT_CWD: "/x", npm_execpath: "/pnpm.cjs", npm_package_json: "/x/package.json", NPM_CONFIG_X: "1", npm_config_y: "2",
   }), { PATH: "/bin", HOME: "/h", npm_execpath: "/pnpm.cjs" });
 });
 
@@ -538,6 +540,179 @@ test("--local: no question, no token, no push; the dmg of an existing tag is cop
   assert.ok(gitLines(h).includes(`worktree remove --force ${h.calls.dirs[0]}`));
   nothingLeft(h);
   done(h);
+});
+
+const MAIN_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+function mainBuild(overrides = {}) {
+  const h = harness({ main: MAIN_COMMIT, ...overrides });
+  h.deps.askToken = async () => assert.fail("asked for a token in --local mode");
+  h.deps.glabToken = () => assert.fail("read the glab token in --local mode");
+  const exec = h.deps.exec;
+  h.deps.exec = async (command, args, options) => {
+    if (args.includes("--installer")) {
+      if (h.state.failBuild) throw new Error("Build failed (exit 1). Last lines:\nhdiutil refused");
+      mkdirSync(join(options.cwd, "apps", "desktop", "dist", "app"), { recursive: true });
+      writeFileSync(join(options.cwd, "apps", "desktop", "dist", "app", "test-bench-0.1.0-macos-arm64.dmg"), "dmg");
+    }
+    return exec(command, args, options);
+  };
+  return h;
+}
+
+test("--local with no version: builds the origin/main commit with Install and Build only, asks and reads no token, writes the folder", async () => {
+  const h = mainBuild({ env: { GITLAB_TOKEN: TOKEN } });
+  await run(["--local"], h.deps);
+  assert.deepEqual(h.calls.prompts, []);
+  assert.equal(h.calls.fetch.length, 0);
+  const lines = gitLines(h);
+  assert.ok(lines.every((line) => !line.startsWith("push") && !line.startsWith("tag v") && !line.startsWith("commit")));
+  assert.ok(lines.includes(`worktree add --detach ${h.calls.dirs[0]} ${MAIN_COMMIT}`));
+  assert.ok(lines.includes(`worktree remove --force ${h.calls.dirs[0]}`));
+  const built = h.calls.exec.slice(1);
+  assert.deepEqual(built.map((call) => call.args[0]), ["install", "scripts/desktop-package.mjs"]);
+  assert.deepEqual(built[1].args.slice(1), ["--installer", "--target", "darwin-arm64", "--label", "0.1.0", "--release-source", API]);
+  for (const call of built) assert.equal(call.options.env.GITLAB_TOKEN, undefined);
+  const folder = join(h.deps.home, "Downloads", "test-bench-0.1.0-0123456");
+  const sha256 = createHash("sha256").update("dmg").digest("hex");
+  assert.equal(readFileSync(join(folder, "test-bench-0.1.0-macos-arm64.dmg"), "utf8"), "dmg");
+  assert.deepEqual(parseSums(readFileSync(join(folder, "SHA256SUMS"), "utf8")), [{ sha256, name: "test-bench-0.1.0-macos-arm64.dmg" }]);
+  assert.deepEqual(h.calls.log.slice(-4), [
+    `Local build of origin/main, not uploaded: ${join(folder, "test-bench-0.1.0-macos-arm64.dmg")}`, `Commit: ${MAIN_COMMIT}`, `Release source: ${API}`, `SHA-256: ${sha256}`,
+  ]);
+  nothingLeft(h);
+  done(h);
+});
+
+test("--local with no version and a GitHub origin: builds with no release source and prints one notice", async () => {
+  const h = mainBuild({ remote: "git@github.com:org/test-bench.git" });
+  await run(["--local"], h.deps);
+  const built = h.calls.exec.slice(1);
+  assert.deepEqual(built[1].args.slice(1), ["--installer", "--target", "darwin-arm64", "--label", "0.1.0"]);
+  assert.equal(h.calls.log.filter((line) => line.startsWith("Notice: building with no release source")).length, 1);
+  assert.match(h.calls.log.at(-2), /^Release source: none/);
+  assert.equal(h.calls.fetch.length, 0);
+  nothingLeft(h);
+  done(h);
+});
+
+test("a GitHub origin stops the publish path before any token is read or sent", async () => {
+  const h = harness({ remote: "https://github.com/org/test-bench.git", env: { GITLAB_TOKEN: TOKEN } });
+  h.deps.askToken = async () => assert.fail("asked for a token");
+  await assert.rejects(run(["0.1.0", "--yes"], h.deps), /github\.com.*never sent there/);
+  assert.equal(h.calls.fetch.length, 0);
+  done(h);
+});
+
+test("SIGTERM, SIGHUP and SIGINT remove the worktree and exit with the signal's code, then the handlers are gone", async () => {
+  const before = ["SIGINT", "SIGHUP", "SIGTERM"].map((signal) => process.listenerCount(signal));
+  for (const [signal, code] of [["SIGINT", 130], ["SIGHUP", 129], ["SIGTERM", 143]]) {
+    const h = mainBuild();
+    const realExit = process.exit;
+    const exits = [];
+    const exec = h.deps.exec;
+    h.deps.exec = async (command, args, options) => {
+      if (args[0] === "install") {
+        process.exit = (c) => exits.push(c);
+        try {
+          process.emit(signal);
+        } finally {
+          process.exit = realExit;
+        }
+        throw new Error("stop after the signal");
+      }
+      return exec(command, args, options);
+    };
+    await assert.rejects(run(["--local"], h.deps), /stop after the signal/);
+    assert.deepEqual(exits, [code], signal);
+    assert.ok(gitLines(h).includes(`worktree remove --force ${h.calls.dirs[0]}`), signal);
+    nothingLeft(h);
+    done(h);
+  }
+  assert.deepEqual(["SIGINT", "SIGHUP", "SIGTERM"].map((signal) => process.listenerCount(signal)), before);
+});
+
+test("a signal stops the running child and its own children before the worktree goes", async () => {
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const [signal, code] of [["SIGINT", 130], ["SIGHUP", 129], ["SIGTERM", 143]]) {
+    const h = mainBuild();
+    const base = mkdtempSync(join(tmpdir(), "test-bench-sig-"));
+    const pids = [];
+    const realExit = process.exit;
+    const exits = [];
+    const exec = h.deps.exec;
+    let started;
+    h.deps.exec = async (command, args, options) => {
+      if (args[0] !== "install") return exec(command, args, options);
+      // A child that starts a grandchild, as pnpm starts electron-builder; both write their pid.
+      const script = `const {spawn}=require("node:child_process"),fs=require("node:fs");
+        const g=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});
+        fs.writeFileSync(${JSON.stringify(join(base, "g"))},String(g.pid));fs.writeFileSync(${JSON.stringify(join(base, "c"))},String(process.pid));
+        setInterval(()=>{},1000)`;
+      started = realExec(process.execPath, ["-e", script], { env: process.env, what: "child", quiet: true });
+      started.catch(() => {});
+      for (let i = 0; i < 200 && !existsSync(join(base, "c")); i++) await new Promise((r) => setTimeout(r, 25));
+      await new Promise((r) => setTimeout(r, 100));
+      for (const name of ["c", "g"]) pids.push(Number(readFileSync(join(base, name), "utf8")));
+      process.exit = (c) => exits.push(c);
+      try {
+        process.emit(signal);
+      } finally {
+        process.exit = realExit;
+      }
+      throw new Error("stop after the signal");
+    };
+    try {
+      await assert.rejects(run(["--local"], h.deps), /stop after the signal/);
+      const outcome = await Promise.race([started.then(() => "exited", (error) => error.message), new Promise((r) => setTimeout(r, 3000, "still running"))]);
+      assert.match(outcome, /killed/, signal);
+      for (let i = 0; i < 100 && pids.some(alive); i++) await new Promise((r) => setTimeout(r, 25));
+      assert.deepEqual(pids.map(alive), [false, false], signal);
+      assert.deepEqual(exits, [code], signal);
+    } finally {
+      for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
+      rmSync(base, { recursive: true, force: true });
+    }
+    done(h);
+  }
+});
+
+test("--local with no version replaces an existing folder of the same name and keeps nothing outside Downloads", async () => {
+  const h = mainBuild();
+  const folder = join(h.deps.home, "Downloads", "test-bench-0.1.0-0123456");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "old.txt"), "old");
+  await run(["--local"], h.deps);
+  assert.ok(!existsSync(join(folder, "old.txt")));
+  assert.ok(existsSync(join(folder, "SHA256SUMS")));
+  done(h);
+});
+
+test("--local with no version: a failed build removes the worktree and leaves no folder", async () => {
+  const h = mainBuild({ failBuild: true });
+  await assert.rejects(run(["--local"], h.deps), /hdiutil refused/);
+  assert.ok(gitLines(h).includes(`worktree remove --force ${h.calls.dirs[0]}`));
+  assert.ok(!existsSync(join(h.deps.home, "Downloads")));
+  nothingLeft(h);
+  done(h);
+});
+
+test("--local with no version refuses a version in origin/main that could name a path, and a commit that is not a full hash", async () => {
+  const bad = mainBuild({ files: { ...FILES, "apps/desktop/package.json": '{"version": "../../x"}' } });
+  await assert.rejects(run(["--local"], bad.deps), /No valid version/);
+  const short = mainBuild({ main: "m1" });
+  await assert.rejects(run(["--local"], short.deps), /not a full commit hash/);
+  for (const h of [bad, short]) {
+    assert.equal(h.calls.dirs.length, 0);
+    done(h);
+  }
 });
 
 test("--local refuses a tag that does not exist", async () => {

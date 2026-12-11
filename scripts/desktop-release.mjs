@@ -96,6 +96,8 @@ export function gitlabFromRemote(url) {
   } else {
     throw new Error("Cannot read the GitLab project from the origin remote.");
   }
+  // ponytail: GitHub support comes with TB-093/TB-094; until then a GitLab token must never be sent to github.com.
+  if (/(^|\.)github\.com\.?$/i.test(host.replace(/:\d+$/, ""))) throw new Error("The origin remote is on github.com, which this release command does not support yet (GitHub comes with TB-093 and TB-094); a GitLab token is never sent there.");
   path = path.replace(/^\/+/, "").replace(/\.git$/, "").replace(/\/+$/, "");
   if (!path.includes("/")) throw new Error("Cannot read the GitLab project from the origin remote.");
   return { api: `https://${host}/api/v4`, project: encodeURIComponent(path) };

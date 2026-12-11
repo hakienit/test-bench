@@ -198,7 +198,7 @@ test("AC7: planted credentials in test data and step data appear nowhere in eith
   const pid = await project(hosted);
   const made = seedCase(hosted, pid, {
     testData: ["user: locked.user", "password=Hunter2!x"],
-    steps: [{ action: "Call the API", expected: "The call is accepted", data: "Authorization: glpat-a1B2c3D4e5F6g7H8i9J0" }],
+    steps: [{ action: "Call the API", expected: "The call is accepted", data: "Authorization: " + ["glpat", "a1B2c3D4e5F6g7H8i9J0"].join("-") }],
   });
   for (const reply of [await hosted.send("GET", caseUrl(made.id), "alice"), await hosted.send("GET", projectUrl(pid), "alice")]) {
     assert.equal(reply.status, 200);

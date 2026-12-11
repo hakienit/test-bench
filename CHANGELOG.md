@@ -2,7 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
-First release. Test Bench is a desktop app that runs on each tester's computer (local mode): unsigned installers for macOS arm64, Windows x64 and Ubuntu LTS x64, with a `SHA256SUMS` file, on the release page. Install, upgrade and uninstall steps are in [docs/install.md](docs/install.md).
+First release. Test Bench is a desktop app that runs on each tester's computer (local mode): an unsigned installer for macOS arm64 (Apple silicon) only, with a `SHA256SUMS` file, on the [release page](https://github.com/hakienit/test-bench-releases/releases). A release carries no Windows or Linux installer. Install, upgrade and uninstall steps are in [docs/install.md](docs/install.md).
 
 ### Features
 
@@ -27,7 +27,7 @@ First release. Test Bench is a desktop app that runs on each tester's computer (
 - PDF export prints up to 1000 rows (run results, cycle items or cases) and stops a print after 60 s;
   larger reports export as HTML, DOCX or XLSX.
 - Push in the AI workbench is disabled while a push runs.
-- The hosted team instance (accounts and roles, connected GitLab repositories, a confined container per run, PDF printing in its own service) is not part of 0.1.0; its code, `deploy/` and CI jobs stay in the repository.
+- The hosted team instance (accounts and roles, connected GitLab repositories, a confined container per run, PDF printing in its own service) is not part of 0.1.0; its code and `deploy/` stay in the repository. The hosted pipeline is not defined in this repository; the last commit that held it is `03060ff`.
 
 ### Known issues
 
@@ -37,7 +37,7 @@ First release. Test Bench is a desktop app that runs on each tester's computer (
   and should be turned on only for trusted repositories and models. The verification run uses a fresh checkout
   of the reviewed files.
 
-- The installers are unsigned. macOS (Gatekeeper) and Windows (SmartScreen) warn on first open; docs/install.md shows the steps past each warning. Intel Macs, Windows on ARM and Linux arm64 have no installer.
+- The installer is unsigned (ad-hoc signed, not notarized). macOS (Gatekeeper) warns on first open; docs/install.md shows the steps past the warning. Windows, Linux, Intel Macs and Linux arm64 have no installer.
 - The installers were checked by hand with apps/desktop/e2e/RELEASE-CHECKLIST.md on macOS 14, Windows 11 and Ubuntu 24; the OS versions used and each step not verified are listed in that release's checklist record.
 - Upgrade from an earlier release is not verified: there is no earlier release to upgrade from.
 - The run memory limit (3 GiB) and the 1000-row PDF limit were not measured; the hosted stack is not part of 0.1.0 and was not tested for this release.

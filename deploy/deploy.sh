@@ -1,14 +1,15 @@
 #!/bin/sh
-# Runs on the VM as root (GitLab CI calls it through `az vm run-command invoke`):
-#   deploy.sh <registry>/test-bench@sha256:<digest>   (CI, ADR 0004)
+# Runs on the VM as root. The removed hosted pipeline called it through `az vm run-command invoke` (ADR 0004).
+# The hosted pipeline is not defined in this repository; the last commit that held it is `03060ff`.
+#   deploy.sh <registry>/test-bench@sha256:<digest>   (a pipeline, ADR 0004)
 #   deploy.sh <registry>/test-bench:<tag>             (by hand; a tag can be pushed again, so unprotected)
 # Pulls the image, takes the compose files from it, restarts the stack and waits until app, runner and pdf are healthy.
-# Prints `DEPLOY OK <reference>` as the last stdout line on success; the CI job checks that exact line
+# Prints `DEPLOY OK <reference>` as the last stdout line on success; a pipeline job checks that exact line
 # (scripts/check-deploy-output.sh). Logs and errors go to stderr.
 set -eu
 IMAGE="${1:-}"
-# The injection control is the DEPLOY_IMAGE check in .gitlab-ci.yml (.deploy): the VM shell parses the
-# `--scripts` command line before this script runs. This check is a second layer, for runs by hand and
+# Any caller that passes the reference through `az vm run-command --scripts` must validate it first: the VM shell
+# parses that command line before this script runs. This check is the second layer, for runs by hand and
 # wrong values: the character set first (a newline cannot slip past the line-based grep), then the exact form.
 invalid() { echo "DEPLOY FAILED: invalid image reference" >&2; exit 2; }
 case "$IMAGE" in "" | *[!A-Za-z0-9._:@/-]*) invalid ;; esac

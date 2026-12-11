@@ -2,6 +2,7 @@
 
 Status: accepted
 Ticket: TB-009
+The hosted pipeline is not defined in this repository; the last commit that held it is `03060ff`.
 
 ## Context
 `build-image` builds, checks (TB-004, `scripts/check-image-pdf.mjs`) and pushes the release image through a

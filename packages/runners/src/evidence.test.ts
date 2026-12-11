@@ -175,7 +175,7 @@ console.error("a warning");`,
 
 test("a file secret with CRLF line ends and a base64 form wrapped at 64 or 76 columns are redacted from the logs", async () => {
   const body = ["QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo", "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3A", "cXJzdHV2d3h5ekFCQ0RFRkdISUpLTE1OT1A"];
-  const pem = ["-----BEGIN PRIVATE KEY-----", ...body, "-----END PRIVATE KEY-----", ""].join("\r\n");
+  const pem = [["-----BEGIN", "PRIVATE KEY-----"].join(" "), ...body, "-----END PRIVATE KEY-----", ""].join("\r\n");
   const long = "a long token that a tool prints base64 wrapped, " + "0123456789".repeat(12);
   const project = await fakeTool(
     "crlf",

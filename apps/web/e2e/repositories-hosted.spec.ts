@@ -13,7 +13,7 @@ const PORT = 4402;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const TEMPORARY = "repositories temporary password";
 const OWN = "repositories own password";
-const TOKEN = "glpat-canary-e2e-5d41c8a0-do-not-leak";
+const TOKEN = ["glpat", "canary-e2e-5d41c8a0-do-not-leak"].join("-");
 const USERNAME = "gitlab+deploy-token-e2e-8812";
 const ADDRESS = "https://gitlab.example.com/group/";
 

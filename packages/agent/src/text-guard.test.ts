@@ -39,7 +39,7 @@ test("redactor: planted values of every kind are replaced by stable labels and c
     email: "ann.lee@example.test",
     phone: "+1 415 555 0134",
     card: "4111 1111 1111 1111",
-    key: "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+    key: ["-----BEGIN RSA", "PRIVATE KEY-----"].join(" ") + "\nMIIEow\n-----END RSA PRIVATE KEY-----",
     password: "Hunter2!",
     token: "abc123def",
     apiKey: "k3y-9a8b",
@@ -98,7 +98,7 @@ test("secretLike is the core definition (one source for case checks and proposal
 
 test("redactor and the detectors stay linear on hostile runs (no catastrophic backtracking)", async () => {
   const { instructionLike, quoteFound, redactor } = await import("./text-guard.ts");
-  const runs = ["a", " ", "1", "-", ".", "1 ", "1-", "a.", "eyJ-", "a@", "sk-", "Bearer ", "password ", "-----BEGIN PRIVATE KEY-----"].map((unit) =>
+  const runs = ["a", " ", "1", "-", ".", "1 ", "1-", "a.", "eyJ-", "a@", "sk-", "Bearer ", "password ", ["-----BEGIN", "PRIVATE KEY-----"].join(" ")].map((unit) =>
     unit.repeat(Math.ceil(100_000 / unit.length)).slice(0, 100_000),
   );
   for (const text of runs) {

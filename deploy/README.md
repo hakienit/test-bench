@@ -27,7 +27,7 @@ Replace `<env>` with `dev`, `staging` or `production`.
    - NSG: 443 and 80 from users (internal and, if they are invited, external) and CI runners, no public SSH;
    - DNS record for the hostname;
    - `AcrPull` on the registry and `get` on the Key Vault secrets for the VM identity;
-   - a service principal for GitLab CI with `Virtual Machine Contributor` on the resource group.
+   - a service principal for the deploy pipeline with `Virtual Machine Contributor` on the resource group.
 2. **Key Vault**: create `vault-passphrase` (`openssl rand -base64 32`) and `admin-password` (12+
    characters, temporary). **Losing the vault passphrase makes every secret stored in Test Bench
    unrecoverable; never change it.**
@@ -89,117 +89,30 @@ Replace `<env>` with `dev`, `staging` or `production`.
    chmod 700 /opt/test-bench/deploy.sh
    ```
 
-6. **GitLab**: add the CI/CD variables from architecture section 9.6 (masked where GitLab allows it), each
-   with the environment scope of the only job type that uses it (ADR 0003).
+6. **CI.** The hosted pipeline is not defined in this repository; the last commit that held it is `03060ff`.
+   To deploy again, restore a pipeline from that commit in a CI system, as ADRs 0001, 0003, 0004 and 0006 describe.
+   The checks that run on every pull request and push (`.github/workflows/ci.yml`) and the nightly ones
+   (`nightly.yml`) are architecture section 9.6; they deploy nothing and use no secret.
 
-   **The hosted jobs are off by default.** No hosted stack is deployed yet (PM decision 2026-11-06), so
-   `.gitlab-ci.yml` sets `HOSTED_PIPELINE: "false"` and `build-image`, `deploy-dev`, `deploy-staging`,
-   `deploy-production`, `smoke-dev`, `smoke-staging` and `smoke-production` start with a
-   `- if: $HOSTED_PIPELINE != "true"` / `when: never` rule: they are not in any pipeline. `check`, `policy`
-   (merge requests), `visual` (manual), `perf` (scheduled, or manual on a branch; allowed to fail, nothing needs it) and the desktop jobs (section 9) run as before. To switch the hosted
-   path back on, a Maintainer sets the project CI/CD variable `HOSTED_PIPELINE=true` (Settings, CI/CD,
-   Variables; a project variable beats the file's default; no commit needed). Before that, finish this
-   section (variables, runner `/certs/client`, protected tags and environments). Rollback of the switch:
-   delete the variable or set it to `false`. The rest of this section and sections 2 to 6 apply only once
-   the switch is on.
-
-   The variables:
-
-   - `DEV_`, `STG_`, `PROD_` + `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`,
-     `VM_RESOURCE_GROUP`, `VM_NAME`: protected, scope `dev`, `staging` or `production` (the prefix's
-     environment; `DEV_` too);
-   - `ACR_USERNAME`, `ACR_PASSWORD`: protected, scope `registry`;
-   - `DEV_URL`, `STG_URL`, `PROD_URL` and `ACR_LOGIN_SERVER`: protected, scope `*`;
-   - `TEST_BENCH_DENYLIST` (optional): NOT protected, scope `*`. Without it `check` runs the generic coupling
-     checks only and client names are checked only by the pre-commit hook.
-
-   A URL or a registry host is not a secret, and `check` and the smoke jobs declare no `environment:`, so
-   a scoped value would never reach them.
-
-   `build-image` reaches its dind service over TLS (ADR 0006). The runner must make `/certs/client`
-   visible to the job (self-managed Docker executor: `volumes = ["/certs/client"]` in `config.toml`).
-   Without it the job fails at its first `docker` call on a missing `ca.pem` or `cert.pem`; nothing is
-   pushed. No project variable may be named `DOCKER_HOST`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH` or
-   `DOCKER_TLS_CERTDIR`: it would override the job's value. Root
-   `package.json` pins `packageManager` with a sha512 hash, which corepack checks in every CI job and
+   Root `package.json` pins `packageManager` with a sha512 hash, which corepack checks in every CI job and
    locally. To get it, run `corepack use pnpm@<version>` in an empty scratch directory (never in the
    repository) and copy the `+sha512.<hex>` it writes. Cross-check it against the registry:
    ``node -e "console.log(Buffer.from(process.argv[1].replace(/^sha512-/, ''), 'base64').toString('hex'))" "$(npm view pnpm@<version> dist.integrity)"``
    must print the same hex. A new pnpm
    version needs its new hash in the same commit.
 
-   Each job then sees only the secrets it uses: a `deploy-<env>` job its own environment's
-   `<ENV>_AZURE_*` and `<ENV>_VM_*`; `build-image` `ACR_USERNAME` and `ACR_PASSWORD`, through
-   `environment: { name: registry, action: access }` (GitLab records no deployment; if the instance
-   rejects `access`, use `prepare`); `check`, `policy`, `visual` and the smoke jobs none of them. Do not make
-   `registry` a protected environment and give it no deployment approvals: otherwise `build-image` needs
-   the "allowed to deploy" role or turns manual. As a second layer, every CI install runs
-   `pnpm install --frozen-lockfile --ignore-scripts`, so no dependency lifecycle script runs in CI.
-
-   Protect `v*` tags. Make `dev`, `staging` and `production` protected environments with "Allowed to
-   deploy: Maintainers"; `dev` and `staging` have no approval rules, `production` requires approval. The
-   default branch and every protected branch pattern allow push and merge for Maintainers only: otherwise
-   anyone who can push a protected ref can add a job with `environment: { name: staging, action: access }`
-   and read that environment's secrets. Also set Settings > CI/CD >
-   Variables "Minimum role to use pipeline variables" to "No one allowed" (GitLab 17.1+); otherwise whoever
-   runs a pipeline or plays a manual job can override `CI_COMMIT_SHORT_SHA`, `DEPLOY_IMAGE`, `DEPLOYED_IMAGE`
-   or the target VM and get around the staging gate. `DEPLOY_IMAGE` and `DEPLOYED_IMAGE` come from dotenv
-   artifacts (ADR 0004), which rank below project and pipeline variables: no project variable may use
-   either name. A smoke job shares the `resource_group` of its deploy job, but GitLab's default process
-   mode (`unordered`) can start another pipeline's deploy between a deploy and its smoke job. Set the
-   process mode once per group (needs a token with `api` scope; `<id>` is the project ID):
-
-   ```sh
-   for key in test-bench-dev test-bench-staging test-bench-production; do
-     curl --request PUT --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
-       "https://<gitlab-host>/api/v4/projects/<id>/resource_groups/$key" --data "process_mode=oldest_first"
-   done
-   ```
-
-   **Node image pin.** One Node version, `24.22.1`, is used in five lines: `check`, `policy` and `.smoke` in
-   `.gitlab-ci.yml` (`image: node:24.22.1`), and both `FROM` lines of the `Dockerfile` (build and final stage,
-   `node:24.22.1-bookworm-slim`, the same version in the `-bookworm-slim` variant); the `probe-none` example below follows
-   it too. The tag fixes the Node version, not the image bytes (Docker Hub rebuilds patch tags for Debian
-   updates); what runs is fixed per release by the deploy digest (ADR 0004). Update the five lines
-   together, in one commit, on each Node.js 24 security release and at least once a quarter: take the newest
-   `24.x.y` from the Node.js release list, confirm the tags with `docker manifest inspect node:24.x.y` and
-   `docker manifest inspect node:24.x.y-bookworm-slim`, and keep it at or above `engines.node` in
-   `package.json`. Then run `pnpm check`, rebuild the image (`docker build -t test-bench .`) and run
-   `node scripts/check-image-pdf.mjs <image>`. `scripts/ci-config.test.mjs` (the TB-007 tests) fails when
-   one of the five lines is missed or a tag has no full version.
-
-   **Moving existing variables to these scopes** (once; until then they were `*`). Keep this order:
-
-   1. Merge the CI change first; it works while the variables are still `*`.
-   2. Set the scopes above.
-   3. Probe: on a temporary protected branch, replace `.gitlab-ci.yml` with the four jobs below and push.
-      They print variable names only, never values. `probe-none` must print nothing; `probe-registry` only
-      `ACR_PASSWORD` and `ACR_USERNAME`; `probe-dev` only `DEV_` names; `probe-staging` only `STG_AZURE_*`
-      and `STG_VM_*` names, no `DEV_` or `PROD_` name. Record the names and the result in the
-      ticket log, then delete the branch.
-
-      ```yaml
-      probe-none:
-        image: node:24.22.1
-        script:
-          - node -e 'console.log(Object.keys(process.env).filter((k) => /AZURE|_VM_|ACR_USERNAME|ACR_PASSWORD/.test(k)).sort().join("\n"))'
-      probe-registry:
-        extends: probe-none
-        environment: { name: registry, action: access }
-      probe-dev:
-        extends: probe-none
-        environment: { name: dev, action: access }
-      probe-staging:
-        extends: probe-none
-        environment: { name: staging, action: access }
-      ```
-
-   4. Rotate `ACR_PASSWORD` and each environment's service principal secret (`<ENV>_AZURE_CLIENT_SECRET`)
-      once, so the new values were never visible to `check`. The next `vX.Y.Z` tag pipeline must pass every
-      job (`check`, `build-image`, `deploy-*`, `smoke-*`).
-
-   Rollback: set the scopes back to `*`; the CI change needs no revert.
-7. **First deploy**: run the pipeline's deploy job (or `sudo /opt/test-bench/deploy.sh <image>` on the VM).
+   **Node image pin.** One Node version, `24.22.1`, is used in these places: the `container: node:24.22.1` line
+   of `policy`, `check` and `desktop-e2e` in `.github/workflows/ci.yml` and of `perf` in
+   `.github/workflows/nightly.yml`, and both `FROM` lines of the `Dockerfile` (build and final stage,
+   `node:24.22.1-bookworm-slim`, the same version in the `-bookworm-slim` variant). The tag fixes the Node
+   version, not the image bytes (Docker Hub rebuilds patch tags for Debian updates); what runs is fixed per
+   release by the deploy digest (ADR 0004). Update all of them together, in one commit, on each Node.js 24
+   security release and at least once a quarter: take the newest `24.x.y` from the Node.js release list, confirm
+   the tags with `docker manifest inspect node:24.x.y` and `docker manifest inspect node:24.x.y-bookworm-slim`,
+   and keep it at or above `engines.node` in `package.json`. Then run `pnpm check`, rebuild the image
+   (`docker build -t test-bench .`) and run `node scripts/check-image-pdf.mjs <image>`.
+   `scripts/ci-config.test.mjs` (the TB-007 tests) fails when one of them is missed or a tag has no full version.
+7. **First deploy**: run `sudo /opt/test-bench/deploy.sh <image>` on the VM (or the deploy job of a restored pipeline).
 8. **First sign-in**: open `https://<hostname>`, sign in as `TB_ADMIN_USERNAME` with the temporary
    password, and set a new one. Then:
    - **Settings → Users**: create the accounts. Internal for staff, External (with an end date) for
@@ -211,7 +124,7 @@ Replace `<env>` with `dev`, `staging` or `production`.
 
 ## 2. Routine operations
 
-The CI rows below need the hosted jobs on (`HOSTED_PIPELINE=true`, section 1 step 6); by default they are skipped.
+The CI rows below describe the hosted pipeline, which is not defined in this repository (section 1 step 6): they apply only to a pipeline restored from the commit named there. The commands on the VM work as written.
 
 | Task | How |
 | ---- | --- |
@@ -221,7 +134,7 @@ The CI rows below need the hosted jobs on (`HOSTED_PIPELINE=true`, section 1 ste
 | Roll back code | Rerun the deploy job of an earlier pipeline: it deploys that pipeline's digest, while its artifacts are kept (90 days; production also needs that pipeline's `deploy-staging` artifact). A retry runs the job definition stored with its pipeline, so a pipeline from before ADR 0004 still deploys by its `:<sha>` tag with the old loose `DEPLOY OK` check (unprotected) until it ages out. Or on the VM `sudo /opt/test-bench/deploy.sh <acr>.azurecr.io/test-bench@sha256:<digest>`, the reference taken from the old deploy job's `DEPLOY OK <ref>` line or from `/opt/test-bench/release.previous/image.env` (`TB_IMAGE`). A rollback to an image from before ADR 0009 makes updates of every repository that holds a full commit id fail (the old launcher refuses it). Fix: `cd /opt/test-bench && docker compose --project-directory . --env-file .env --env-file release/image.env -f release/compose.yaml stop app`, then `docker compose --project-directory . --env-file .env --env-file release/image.env -f release/compose.yaml run --rm -T --no-deps --entrypoint node app -e "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('/data/test-bench/bench.db');console.log(db.prepare('UPDATE repository_git SET commit_id = substr(commit_id, 1, 12) WHERE length(commit_id) > 12').run().changes)"`, then the same prefix with `start app`; or disconnect and connect each repository again. The tag form `<acr>.azurecr.io/test-bench:<old-sha>` still works but is unprotected: anyone with registry push rights can have pushed another image to the tag |
 | Status | `cd /opt/test-bench && docker compose --project-directory . --env-file .env --env-file release/image.env -f release/compose.yaml ps` |
 | Logs | Same prefix, `logs -f app` (or `caddy`) |
-| Smoke test | Runs automatically after each deploy (`smoke-dev`, `smoke-staging`, `smoke-production`): `node scripts/smoke.mjs <VAR>` checks health, the page, one asset and the sign-in gate (`<VAR>` is the name of the variable holding the URL: `DEV_URL`, `STG_URL` or `PROD_URL`; run it by hand for the same check). Tunable with `SMOKE_RETRY_SECONDS` / `SMOKE_TIMEOUT_SECONDS` / `SMOKE_INTERVAL_SECONDS` (defaults 120 / 10 / 5). A red job does not roll back; read its last line (section 6) |
+| Smoke test | A restored pipeline runs it after each deploy; by hand, `node scripts/smoke.mjs <VAR>` checks health, the page, one asset and the sign-in gate (`<VAR>` is the name of the variable holding the URL: `DEV_URL`, `STG_URL` or `PROD_URL`; the same check as the pipeline's). Tunable with `SMOKE_RETRY_SECONDS` / `SMOKE_TIMEOUT_SECONDS` / `SMOKE_INTERVAL_SECONDS` (defaults 120 / 10 / 5). A red run does not roll back; read its last line (section 6) |
 | Health from outside | `curl https://<hostname>/healthz` returns `{"status":"ok"}`; the full check is the smoke test above |
 | Restart | Same prefix, `restart app` |
 
@@ -366,10 +279,7 @@ missing folder. A failed update keeps the last good commit: runs start on it and
 | `Account locked` | Five wrong passwords; wait 15 minutes or reset the password |
 | A user sees `forbidden` or does not see a project | Their role in that project lacks the permission, or they are no member; external accounts only view |
 | CI ingest (`/api/v1/ingest`, `/api/v1/ingest/load`, `/api/v1/ingest/findings` or `/api/v1/ingest/accessibility`) gets `401` | The upload token is missing, wrong or was deleted; ingest needs no account. A request with no `Authorization` header, or with a token that is not `tbi_` + 32 characters (`[A-Za-z0-9_-]`), gets the same `401` from the app: fix the token in the CI job, do not touch any proxy rule. A `403` `{"error":"same-origin-required"}` is different: the app refused a foreign `Origin` header (CI clients send none), not a token problem. Behind Cloudflare Access an Access login page, a redirect or an Access `403` HTML page (not that JSON) means the path has no bypass rule; test with no token or a well-formed dummy token, expect `401` `token-invalid` (section 8 step 5 of the Mac setup) |
-| Smoke job ends with `SMOKE FAILED: <check>` | `healthz`: the app or Caddy is down; read `deploy.sh` output and `logs app`. `page` or `asset`: the web build is missing from the image or the proxy does not serve it. `auth`: the sign-in gate is open (`/api/v1/projects` answered without a login), treat as an incident. Lines above it show `<check> <status or error code>` per attempt |
-| Deploy job ends with `DEPLOY_IMAGE is missing or invalid` | The job has no digest from `build-image` of its pipeline: an expired artifact (90 days), a failed `build-image` or a wrong `ACR_LOGIN_SERVER`. A pipeline from before ADR 0004 never shows this: a retry runs its stored job, which deploys by tag. Nothing was deployed. Retry `build-image`, run a newer pipeline, or roll back on the VM by digest (section 2) |
-| Deploy job ends with `DEPLOY CHECK FAILED: <reason>` | The last line of the script's stdout section was not exactly `DEPLOY OK <DEPLOY_IMAGE>`. Read the job log above it: a `DEPLOY FAILED` line (row above), an empty output (`az` failed: login, VM name, VM stopped) or a changed `az vm run-command` output format (no `[stdout]` section). The deploy may have half run; check `ps` on the VM |
-| `deploy-production` ends with `DEPLOYED_IMAGE from deploy-staging differs from DEPLOY_IMAGE (build-image ran again); rerun deploy-staging in this pipeline first` | `build-image` was retried after staging and resolved another digest. Nothing was deployed. Rerun `deploy-staging`, check staging again, then `deploy-production` |
+| `node scripts/smoke.mjs` ends with `SMOKE FAILED: <check>` | `healthz`: the app or Caddy is down; read `deploy.sh` output and `logs app`. `page` or `asset`: the web build is missing from the image or the proxy does not serve it. `auth`: the sign-in gate is open (`/api/v1/projects` answered without a login), treat as an incident. Lines above it show `<check> <status or error code>` per attempt |
 | PDF export fails (`pdf-failed`) | `app` prints through the `pdf` service (ADR 0002). First the status prefix of section 2 with `ps pdf`: it must be `healthy`; then `logs --tail 50 pdf` (chromium's "No usable sandbox" means the service lost `release/pdf-seccomp.json` or the VM blocks user namespaces, next row; `Check failed: sys_chroot` means it lost `cap_add: [SYS_CHROOT]`, which keeps the profile's `chroot` rule). `restart pdf` if it is stopped. `app` mounts `/run/pdf` read-only; `pdf` must keep it read-write. Then check the image from a checkout: `node scripts/check-image-pdf.mjs <image>` starts `pdf` as compose does, prints from a second container and ends with `PDF bytes <n> %PDF-` (exit 0); `chromium --version` succeeding proves nothing. Passes there but fails on the VM: the VM's Docker or AppArmor differs. `pdf-seccomp.json` is a copy of Docker's default profile at the moby tag named in `compose.yaml`: refresh it from the new tag when the VMs' Docker Engine is upgraded |
 | PDF export answers `pdf-too-large` | The report has more than 1000 rows (run results, cycle items or cases; exactly 1000 still prints), so it is refused before any print starts (ADR 0014). Nothing to fix on the VM: the user exports another format, which the dialog names (HTML, DOCX or XLSX) |
 | PDF export answers `pdf-timeout` | The print took longer than 60 s and the `pdf` service stopped it (ADR 0014). Check memory: `docker stats --no-stream` (the `pdf` line near its 2g limit) and the status prefix of section 2 with `logs --tail 50 pdf`; a memory kill is reported as `pdf-failed` (row `PDF export fails`). Raising `mem_limit` is a deploy decision, not a routine step, and must still fit the VM memory budget of section 4 |
@@ -721,7 +631,7 @@ typecheck, tests and the web build; without `private/denylist.txt` or `TEST_BENC
 `generic checks only`, which is expected on the Mac. `pnpm test:e2e` is optional (it runs the browser suites, which
 need Playwright browsers for arm64; not verified). It skips the desktop suite and prints a `desktop e2e:` line.
 `pnpm test:e2e:desktop` runs that suite natively on the Mac and opens Electron windows; CI job `desktop-e2e` runs it
-on every merge request on Linux under xvfb. A failure on the Mac that passes in CI is a finding about the platform:
+on every pull request and push to main on Linux under xvfb. A failure on the Mac that passes in CI is a finding about the platform:
 report it, do not edit the test.
 
 ### 3. Create the instance folder and secrets
@@ -1144,193 +1054,25 @@ pass 5 GB of bandwidth.
 
 ## 9. Desktop release
 
-How the releaser (the PM or the EM) publishes the desktop installers of a tag (ADR 0019). Linux and Windows are
-built by CI, the macOS dmg on the PM's Mac; files go to the project's generic package `test-bench-desktop/<label>`
-(`<label>` is the tag without `v`), and the releaser creates the GitLab release page only after the checklist. The
-tester's side is [docs/install.md](../docs/install.md).
-
-The build bakes the release address of this project into the app (`--release-source`, from `CI_API_V4_URL` and
-`CI_PROJECT_ID` in CI, from the `origin` remote on the Mac; never from tracked source). A build made without it, such
-as a local `pnpm --filter @test-bench/desktop package`, never checks for updates (ADR 0020).
-
-**Not verified.** No tag pipeline, upload or release has run yet: the CI jobs, the Wine image, the GitLab API calls
-and the Mac step are proven only by unit tests with a fake GitLab, including the `pipelines` that the package files
-API is expected to list for a file uploaded with a job token. Record the first run in the ticket log.
-
-### Once per project
-
-- **Release tags publish only what is on `main`**: `desktop-upload` refuses a tag whose commit is not on the default
-  branch (`git merge-base --is-ancestor`), so unmerged code never becomes an installer. Protected `v*` tags are not
-  required (they need a Maintainer); protect them later for a stronger guard. Whoever can push to `main` or upload a
-  package can still change what is built; a checksum proves the file is the one published, not who built it.
-- **Packages and registries** stay enabled, with duplicates **not** allowed for generic packages (Settings, Packages
-  and registries, Duplicate packages, Generic: allow duplicates off, no exception). Every file of a label is written
-  once (CI writes the installers and `SHA256SUMS.ci`, the Mac step the dmg and `SHA256SUMS`), so nobody, a branch
-  job or a Developer included, can replace an installer or `SHA256SUMS` after it is published. A Developer can
-  still upload a file first (with a personal token or from a branch job); the Mac and release steps refuse unless
-  GitLab lists each CI file as uploaded only by a pipeline of the tag's commit in this project.
-- **Protected packages**, if this GitLab offers package protection rules for generic packages (Settings, Packages
-  and registries, Protected packages): add the pattern `test-bench-desktop`, minimum access to push: Maintainer.
-  `desktop-upload` still works only if the tag was pushed by a Maintainer (the job acts for its pusher), and the
-  token of the Mac step must be a Maintainer's. Without such rules the provenance check above is the only guard.
-- **Testers** need at least Reporter access to the project to download from the release page.
-
-### Versions
-
-The tag `vX.Y.Z` or `vX.Y.Z-rc.N` must match `version` in `apps/desktop/package.json`, `VERSION` in
-`apps/server/src/main.ts` and a `## X.Y.Z` heading in `CHANGELOG.md` (an optional ` (date)` after it). An rc and its
-final release share `X.Y.Z`: bump nothing for an rc; only the file names carry `-rc.N`. Check before tagging:
-
-```sh
-node scripts/desktop-release.mjs check --tag vX.Y.Z-rc.N
-```
-
-### One command
+Publishing moves to a GitHub Actions workflow with TB-094b (ADR 0079); until then only `pnpm release --local` works. `pnpm release` without `--local` refuses with one line before it runs any git command, and nothing is published.
 
 On the PM's Mac (Apple silicon), from any checkout of this repository (it may be dirty or on another branch; it is
 never changed):
 
 ```sh
 corepack enable                 # once, if pnpm is missing
-pnpm release                    # next version from the tags, shows it and asks
-pnpm release --rc               # the next release candidate instead
-pnpm release --minor            # or --major (add --rc for a first candidate); an explicit version works too:
-pnpm release 0.2.0-rc.1
+pnpm release --local 0.1.0      # the dmg of an existing tag v0.1.0
+pnpm release --local            # the dmg of origin/main, before any tag exists (ADR 0078)
 ```
 
-`scripts/release-mac.mjs` (`pnpm release:mac` is the same command) does everything up to a GitLab release page that
-lists the macOS, Windows and Linux installers and `SHA256SUMS`, so installed apps show the update notice:
+`pnpm release --local <version>` needs no token, asks nothing and uploads nothing. In a worktree of the tag
+`v<version>` it runs `pnpm install --frozen-lockfile --ignore-scripts`, then
+`desktop-package.mjs --installer --target darwin-arm64` with no release source (so the built app does not check for
+updates), copies the dmg to `~/Downloads` and prints its path and SHA-256.
 
-1. **Version.** Without an argument it reads the `v*` tags reachable from `origin/main` (after `git fetch --tags origin`):
-   when the newest line `X.Y.Z` has rc tags but no `vX.Y.Z`, the plain command finalizes it (`X.Y.Z`) and `--rc` gives
-   the next candidate (`X.Y.Z-rc.N+1`); otherwise it gives `X.Y.(Z+1)` (`--rc`: `-rc.1`). `--minor` gives `X.(Y+1).0`,
-   `--major` `(X+1).0.0`. With no tag at all it uses the version in `apps/desktop/package.json` on `origin/main`. An explicit
-   version must be higher than every final tag (an rc may sit on its own, not yet released, line). It prints the newest
-   tag, the version and the steps, then asks `Release <version>? [y/N, or type a version]`: `y` goes on, an empty answer or
-   `n` stops, a typed version is checked by the same rules and asked about again (three wrong answers stop it).
-   `--yes` skips the question for scripts. Nothing outward happens before the answer.
-2. **Bump** (only when `v<version>` does not exist and `origin/main` does not carry it yet; the rc and the final share
-   `X.Y.Z`, so a later rc needs none). In a temporary worktree of `origin/main`: `version` in `apps/desktop/package.json`,
-   `VERSION` in `apps/server/src/main.ts`, and the CHANGELOG heading (`## Unreleased` or `## X.Y.Z (unreleased)` becomes
-   `## X.Y.Z (date)`; with neither, a new section on top lists the Conventional Commit subjects since the previous `v*`
-   tag on main). `desktop-release.mjs check` must pass, then one commit `chore(release): X.Y.Z` is pushed to `main`. The
-   commit runs the `commit-msg` check but not the `pre-commit` hook (a fresh worktree has no `node_modules`); CI runs
-   `check` on it. If `main` moved meanwhile, it stops with one line: run the command again.
-3. **Tag.** The tag goes on that commit and only that tag is pushed. An existing tag must point to a commit on
-   `origin/main`, else it stops.
-4. **CI.** It polls the GitLab API for the tag pipeline and prints one line per change of `check`, `desktop-linux`,
-   `desktop-windows` and `desktop-upload`. A failed job stops it with the job name and URL; after 60 minutes it stops with
-   the pipeline URL.
-5. **macOS build.** In a fresh detached worktree of the tag it runs the tag's own `node scripts/desktop-release.mjs mac
-   --tag vX.Y.Z` (the dmg, then `SHA256SUMS`), unless `SHA256SUMS` is already in the package.
-6. **Release page.** In another fresh worktree of the tag, `desktop-release.mjs release --tag vX.Y.Z --notes <file>`.
-   The notes are `--notes <file>` when given, else a temporary file saying `Checked with
-   apps/desktop/e2e/RELEASE-CHECKLIST.md: not yet run for this version.` An rc is marked pre-release. It then prints
-   the release page and the four download links (Mac, Windows, Linux, `SHA256SUMS`).
-
-The token needs the `api` scope (Maintainer if the project requires it). It is `GITLAB_TOKEN` from the shell, else the
-token glab stores for the GitLab host (after `glab auth login --hostname <host>` once), else asked, with no echo, after
-the question is answered; it is sent as `Authorization: Bearer`, which takes personal and OAuth tokens. A personal
-access token made for one release should expire in 7 days or less. It goes only into the
-request headers of this process and the environment of the mac and release children: never a command line, a file,
-the output or the shell history; git and every other child get none. Do not run `pnpm install` first: the mac step
-runs `pnpm install --frozen-lockfile --ignore-scripts`, so no dependency script runs on the machine that holds the token.
-Worktrees and temporary files are removed at the end, also on failure.
-
-**Resume.** Every step is skipped when its result exists, so after a failure fix the cause and run the same command
-with the explicit version it printed (`pnpm release X.Y.Z-rc.N`; without a version it would pick the next one): the
-tag exists, so it is not created again; `SHA256SUMS` in the package skips the mac build; an existing release only
-prints the links. A mac build that failed after its dmg upload cannot be repeated (GitLab refuses a second file of the
-same name): tag the next rc.
-
-**Without publishing** (a quick local test of an existing tag), `pnpm release X.Y.Z-rc.N --local` needs no token,
-asks nothing and uploads nothing: it builds the dmg in a worktree of the tag (`pnpm install --frozen-lockfile
---ignore-scripts`, then `desktop-package.mjs --installer --target darwin-arm64` with the origin project as release
-source), copies it to `~/Downloads` and prints its path and SHA-256.
-
-**Hand checks before a tag exists** (ADR 0078): `pnpm release --local` with no version builds the `origin/main` commit at
-the version in its `apps/desktop/package.json`, with the same steps (fresh worktree, `pnpm install --frozen-lockfile
---ignore-scripts`, `desktop-package.mjs --installer --target darwin-arm64`, origin project as release source). It needs
-no token, asks nothing, uploads nothing and pushes nothing. It writes the dmg and a one-line `SHA256SUMS` to
-`~/Downloads/test-bench-<version>-<commit 7 hex>/` (an existing folder of that name is replaced) and prints the dmg
-path, the full commit, the release source and the SHA-256. `--rc`, `--minor` and `--major` are refused with it. The
-build is ad-hoc signed and not notarized, as for a release, and the command neither adds nor removes the macOS
-quarantine mark. It has the file name of the future release, so tell the two apart by the folder name and the SHA-256.
-It does not replace the checklist: `apps/desktop/e2e/RELEASE-CHECKLIST.md` still runs on the published rc files, and a
-step not run there is "not verified" in the release notes.
-
-The checklist is not run by the command. Run `apps/desktop/e2e/RELEASE-CHECKLIST.md` on each OS from fresh downloads;
-the default release notes say it was not run. To state otherwise, write the notes file first and pass `--notes`, or
-delete the release page in GitLab and run the command again with `--notes`.
-
-### Steps by hand (fallback)
-
-The same result without `pnpm release`:
-
-1. **Tag** the commit on the default branch (versions and CHANGELOG already bumped) and push only the tag
-   (`git tag vX.Y.Z-rc.N <commit>`, `git push origin refs/tags/vX.Y.Z-rc.N`). A tag that does not match `vX.Y.Z` or
-   `vX.Y.Z-rc.N` runs no desktop job.
-2. **Watch CI**: `desktop-linux` and `desktop-windows` (stage `image`, after `check`) run the version check and build
-   `test-bench-<label>-linux-x64.deb` and `test-bench-<label>-windows-x64-setup.exe`; `desktop-upload` (stage `deploy`)
-   uploads both and a two-line `SHA256SUMS.ci` (the CI half; testers never need it). It refuses a tag whose commit is
-   not on `main`. A failed job publishes nothing past what it uploaded; read its log. These three jobs need only
-   `check` and do not depend on `HOSTED_PIPELINE`, so a tag pipeline builds the installers with the hosted path off.
-3. **On the Mac**: `git fetch --tags origin`, `git checkout vX.Y.Z-rc.N`, a clean `git status`, `GITLAB_TOKEN` in
-   the shell only (`read -rs GITLAB_TOKEN && export GITLAB_TOKEN`), then
-   `node scripts/desktop-release.mjs mac --tag vX.Y.Z-rc.N`. It refuses a dirty tree (untracked files count), a HEAD that is
-   not the tag, a missing tag, a package without `SHA256SUMS.ci` yet, a package that already has `SHA256SUMS`, a package
-   that holds any file besides the two installers and `SHA256SUMS.ci`, and a CI file that GitLab does not list as
-   uploaded only by a pipeline of the tag's commit in this project (package files API); then it installs without
-   dependency scripts, builds `test-bench-<label>-macos-arm64.dmg` (ad-hoc signed, not notarized), uploads it, and writes
-   `SHA256SUMS` once: the two lines of `SHA256SUMS.ci` byte for byte, then the macOS line.
-4. **Checklist**: download the three files and `SHA256SUMS` fresh from the package `test-bench-desktop/<label>`
-   (Deploy, Package registry; not from the build folders), into a folder outside the checkout, and run
-   `apps/desktop/e2e/RELEASE-CHECKLIST.md` on each OS. Record every result in the ticket log.
-5. **Notes**: write the not-verified list to a file outside the repository, for example `~/tb-notes.md`. A step that
-   failed or did not run goes into the notes, or the release is not created. When every step passed, the file says
-   so; `--notes` is always required.
-6. **Release** (same clean checkout of the tag and `GITLAB_TOKEN` as for the Mac step; it refuses otherwise):
-
-   ```sh
-   node scripts/desktop-release.mjs release --tag vX.Y.Z-rc.N --notes ~/tb-notes.md
-   ```
-
-   It downloads `SHA256SUMS`, `SHA256SUMS.ci` and the three installers; refuses unless the package holds exactly
-   those five files, each CI file was uploaded only by a pipeline of the tag's commit in this project, `SHA256SUMS`
-   starts with the lines of `SHA256SUMS.ci` byte for byte, lists exactly the three installers and each file
-   matches; refuses when a release for the tag exists; then creates the release: name `Test Bench <label>`
-   (` (pre-release)` for an rc), the CHANGELOG section, a `Not verified` part with the notes, and four links (the
-   three installers and `SHA256SUMS`).
-7. **Revoke the token** (User settings, Access tokens), then `unset GITLAB_TOKEN` or close the shell.
-
-The final release is `pnpm release` again (it finalizes the rc line), or steps 1 to 7 by hand with `vX.Y.Z` on the commit
-the accepted rc was tagged on.
-
-### Reruns and rollback
-
-- `desktop-upload` refuses when the package already has `SHA256SUMS.ci`, and GitLab refuses a second file of any
-  name in the package. A rebuild for the same version, or a Mac step that failed after its dmg upload, needs a new rc
-  tag (`-rc.N+1`) on the fixed commit; the old package stays.
-- A wrong release page: delete the release in GitLab (Deploy, Releases); the package files stay and `release` can run
-  again. A wrong file in a package: delete the package version (Deploy, Package registry) and tag a new rc.
-- The CI artifacts of the build jobs are kept 30 days; the package is the published copy.
-
-### Troubleshooting
-
-| Message | Meaning and action |
-| ------- | ------------------ |
-| `Release check failed for vX.Y.Z: ...` | A version or the CHANGELOG heading differs from the tag. Fix them on the default branch and tag again (a new rc) |
-| `SHA256SUMS.ci already published for <label>; tag a new rc instead.` | `desktop-upload` ran before for this label. Tag `-rc.N+1` |
-| `SHA256SUMS already published for <label>; tag a new rc instead.` | The Mac step ran before for this label, or someone else wrote `SHA256SUMS`. Find out which; tag `-rc.N+1` |
-| `Tag <tag> points to a commit that is not on main; ...` (CI) or `Tag vX points to <sha>, which is not on origin/main; ...` (`pnpm release`) | The tag is on a commit outside `main`. Merge to `main`, then use the next version (`pnpm release`) |
-| `origin/main moved or refused the push of the version bump ...` | `main` changed while the command ran, or you may not push to it. Run the command again; nothing was tagged |
-| `CI job <name> failed: <url>` | Read that job's log, fix on `main`, then `pnpm release --rc` (or the next version); the failed tag stays |
-| `Timed out after 60 minutes ...`, `No pipeline for <tag> after 5 minutes ...` | The pipeline is stuck, or CI did not start for the tag. Open the URL; when it finishes, run `pnpm release X.Y.Z-rc.N` again to continue |
-| `PUT .../packages/generic/... failed with HTTP 4xx` naming a duplicate | That file name is already in the package (duplicates are denied). Do not delete it to retry; tag `-rc.N+1` |
-| `The CI upload for <label> is not finished; wait for desktop-upload.` | Run the Mac step after `desktop-upload` has passed |
-| `Uncommitted changes in the working tree; ...`, `HEAD is ..., not the commit of ...`, `Tag ... does not exist here; ...` | The Mac or release checkout is not a clean checkout of the tag (downloads and notes belong outside it). Fix it as the message says; nothing was built, uploaded or released |
-| `<file>: SHA-256 does not match SHA256SUMS; not released.` | A package file changed after its checksum was written. Do not release; find out why, then tag a new rc |
-| `<file> in test-bench-desktop/<label> was not uploaded by a pipeline of <tag> (<commit>) in this project; not trusted.` | Someone uploaded that file with a personal token or from another pipeline, or the local tag is not the tag GitLab built (`git fetch --tags origin`). Do not delete it to retry; find out who, then tag `-rc.N+1`. A GitLab that does not list `pipelines` on package files refuses every release this way |
-| `The package test-bench-desktop/<label> holds <file>, which no release step writes; not trusted.`, `<file> is not in the package ...`, `... is in the package ... 2 times` | The package does not hold exactly the files the release steps write (a file uploaded early, duplicates allowed, or `desktop-upload` not finished). Find out why; tag `-rc.N+1` |
-| `SHA256SUMS for <label> does not start with the lines of SHA256SUMS.ci; not released.` | `SHA256SUMS` was not written by the Mac step. Do not release; find out who wrote it, then tag `-rc.N+1` |
-| `... failed with HTTP 401` or `403` | Token expired, revoked, without the `api` scope, or without the role needed (Maintainer for a release on a protected tag) |
+`pnpm release --local` with no version builds the `origin/main` commit at the version in its
+`apps/desktop/package.json`, with the same steps. It pushes nothing. It writes the dmg and a one-line `SHA256SUMS`
+to `~/Downloads/test-bench-<version>-<commit 7 hex>/` (an existing folder of that name is replaced) and prints the dmg
+path, the full commit, the release source (`none`) and the SHA-256. `--rc`, `--minor` and `--major` are refused with it.
+The build is ad-hoc signed and not notarized, and the command neither adds nor removes the macOS quarantine mark. It
+has the file name of the future release, so tell the two apart by the folder name and the SHA-256.

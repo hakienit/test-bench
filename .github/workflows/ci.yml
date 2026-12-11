@@ -1,0 +1,103 @@
+# Checks of every branch push and pull request (ADR 0079). The token is read-only and no job uses a stored
+# credential, so a pull request from a fork has nothing to take. The coupling guard inside `pnpm check` runs its
+# generic checks only here; the full name check is the local pre-commit hook and the ship gate.
+# Every action is from `actions/`, pinned to the commit of the release named in its comment; re-check the commit
+# against that tag on every bump. scripts/ci-config.test.mjs reads this file with a small reader: keep `with:` and
+# `env:` in block style, and never put `${{ }}` inside a `run:` (pass values through `env:`).
+# Container jobs run as root on a checkout the runner user owns, so git needs the workspace as a safe directory.
+name: ci
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  # Clean history: the commits, branch name and description of a pull request, and the commits of a push to main.
+  # Hooks run locally too, but `--no-verify` skips them; this job does not. The description comes from the event
+  # file and the branch name through `env:`, so neither is ever parsed as workflow syntax or shell code.
+  policy:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    container: node:24.22.1
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-commit-msg.mjs --range "$PR_BASE..$PR_HEAD"
+      - if: github.event_name == 'pull_request'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: node scripts/check-branch-name.mjs --name "$HEAD_REF"
+      - if: github.event_name == 'pull_request'
+        run: node scripts/check-pr-description.mjs
+      # A new branch or a force push has no usable `before` commit: then only the pushed commit is checked.
+      - if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then range="$BEFORE..$GITHUB_SHA"; else range="$GITHUB_SHA^!"; fi
+          node scripts/check-commit-msg.mjs --range "$range"
+  check:
+    runs-on: ubuntu-24.04
+    container: node:24.22.1
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # corepack reads the pinned pnpm version and hash from packageManager in package.json.
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Each SQLite commit costs about 100 ms of fsync on the runner's disk, so tests that seed thousands of rows ran
+      # into the job timeout; eatmydata drops fsync for the tests only (the product keeps its durable writes).
+      - run: apt-get update -qq && apt-get install -y -qq eatmydata > /dev/null
+      - run: eatmydata pnpm check
+  # Desktop e2e (TB-039): the Electron suites of apps/desktop on every pull request and every push to main, on Linux
+  # under xvfb; never for another branch. Developer computers skip them in `pnpm test:e2e`; `pnpm test:e2e:desktop`
+  # is this same run, natively.
+  # Only Electron's own install script runs: it downloads the binary and checks it against the electron package's
+  # checksums. It runs under `env -i PATH HOME`: it needs only those (HOME for the ~/.cache/electron download cache),
+  # and nothing else of the runner's variables, or of anything a later `env:` adds, reaches it. A proxy or mirror (HTTPS_PROXY, ELECTRON_MIRROR) is not passed: add
+  # the name to the allowlist here and in scripts/ci-config.test.mjs if a runner ever needs one.
+  # The job runs as root in a container, where Chromium's sandbox cannot start: TB_E2E_NO_SANDBOX=1 (set here only)
+  # adds --no-sandbox. Node is the `check` container's: the unpackaged shell starts the server with the `node` on PATH.
+  # The suite runs with an allowlisted environment (`env -i` plus the names it needs): the e2e fixtures (appEnv) copy
+  # the whole job environment into Electron and the server, and the report and failure messages become an artifact
+  # that any signed-in GitHub user can download from a public repository. The allowlist keeps every other runner
+  # variable, and anything a later `env:` adds, out of it.
+  # Xvfb has no window manager (minimize and restore need one: openbox) and resets when its last client leaves
+  # (-noreset).
+  desktop-e2e:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    container: node:24.22.1
+    timeout-minutes: 60
+    env:
+      TB_E2E_NO_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: env -i PATH="$PATH" HOME="$HOME" node apps/desktop/node_modules/electron/install.js
+      - run: apt-get update -qq && apt-get install -y -qq xvfb xauth openbox libgtk-3-0 libnss3 libgbm1 libasound2 libxss1 libxtst6 > /dev/null
+      - run: xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" sh -c 'openbox >/dev/null 2>&1 & exec env -i PATH="$PATH" HOME="$HOME" DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" CI="$CI" TB_E2E_NO_SANDBOX=1 pnpm test:e2e:desktop'
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: desktop-e2e-report
+          path: |
+            apps/desktop/playwright-report/
+            apps/desktop/test-results/
+          retention-days: 14
+          if-no-files-found: ignore

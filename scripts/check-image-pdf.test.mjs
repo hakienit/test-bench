@@ -243,23 +243,6 @@ test("AC12: pdfLine accepts only a non-empty %PDF- size line", () => {
   for (const out of ["", "PDF bytes 0 %PDF-", "PDF bytes 12 %XXX-", "PDF FAILED (exit 1)", "xPDF bytes 5 %PDF-x"]) assert.equal(script.pdfLine(out), null, out);
 });
 
-test("AC12: CI build-image runs the PDF check before every docker push and cannot ignore its failure", () => {
-  const ci = readFileSync(path(".gitlab-ci.yml"), "utf8");
-  const job = ci.split(/^build-image:\n/m)[1]?.split(/^\S/m)[0];
-  assert.ok(job, "build-image job missing");
-  assert.doesNotMatch(job, /^  allow_failure:\s*true/m, "the job may not fail silently");
-  const lines = job.split("\n").map((line, at) => ({ line, at })).filter(({ line }) => /^    - /.test(line));
-  const checks = lines.filter(({ line }) => line.includes("scripts/check-image-pdf.mjs"));
-  const pushes = lines.filter(({ line }) => /\bdocker push\b/.test(line));
-  assert.ok(pushes.length >= 1, "no docker push found");
-  assert.equal(checks.length, 1, "exactly one check line");
-  assert.match(checks[0].line, /^    - node scripts\/check-image-pdf\.mjs "\$IMAGE:\$CI_COMMIT_SHORT_SHA"\s*$/, "the check takes the image it just built, on a line of its own");
-  assert.doesNotMatch(checks[0].line, /\|\||;|&&|\bif\b/, "no || true, no condition");
-  for (const push of pushes) assert.ok(checks[0].at < push.at, `the check (line ${checks[0].at}) must come before: ${push.line.trim()}`);
-  const build = lines.find(({ line }) => /\bdocker build\b/.test(line));
-  assert.ok(build && build.at < checks[0].at, "the image is built before it is checked");
-});
-
 test("AC4: pdf.ts keeps chromium's sandbox on", () => {
   const code = withoutComments(readFileSync(path("packages/reports/src/pdf.ts"), "utf8"));
   assert.doesNotMatch(code, /--no-sandbox/);

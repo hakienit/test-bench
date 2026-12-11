@@ -53,7 +53,7 @@ One workspace for the whole testing lifecycle, from one person to a regulated po
 | M3 | Runners, queue, reruns, visual compare, history, legacy history import | Done |
 | M4 | Case repository, requirements, traceability, cycles, manual execution, run comparison, quarantine, defects, CI ingest, reports, MCP server | Done |
 | M5 | AI workbench: text jobs with proposals, code jobs in worktrees with verify, commit, push and merge request | Done |
-| M6 | Push to the company GitLab repository; hosted MVP: image, compose stack, CI deploy to dev, staging and production, architecture and runbook | Ready; waiting for the repository and the Azure environments; not part of 0.1.0 |
+| M6 | Hosted MVP: image, compose stack, deploy scripts, architecture and runbook; the hosted pipeline is not defined in this repository | Ready; waiting for the Azure environments; not part of 0.1.0 |
 | M7 | Desktop app and its installers, checksums, install guide and release checklist (0.1.0) | In progress |
 | Next | Container and WSL2 isolation providers; CI matrix running escape probes on Windows, macOS and Linux; hosted team mode | Planned |
 

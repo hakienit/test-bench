@@ -2,11 +2,16 @@
 name: release
 description: >
   Promotes one Test Bench image through dev, staging and production, checks it after deploy, rolls back
-  and ships hotfixes, as deploy/README.md, deploy/deploy.sh and .gitlab-ci.yml do it. Use when releasing,
+  and ships hotfixes, as deploy/README.md and deploy/deploy.sh describe it. Use when releasing,
   rolling back or hot-fixing a hosted environment.
 ---
 
 Used by the EM and devops-engineer. Anything touching production needs the PM's go-ahead first.
+
+**Interim note.** The hosted pipeline is not defined in this repository; the last commit that held it is `03060ff`.
+The steps below describe that pipeline and apply only where one is restored from that commit (ADR 0079). The desktop
+release workflow (GitHub Releases) comes with TB-094b; until then `pnpm release --local` is the only desktop release
+command and nothing publishes a release.
 
 1. **Pre-flight.** Work is accepted (Gate 2), merged to the default branch, and the `check` and
    `build-image` jobs are green for the commit. `build-image` pushes `$ACR_LOGIN_SERVER/test-bench:<short-sha>`
@@ -17,7 +22,7 @@ Used by the EM and devops-engineer. Anything touching production needs the PM's 
 3. **Staging.** Tag `vX.Y.Z-rc.N` on the commit; in the tag pipeline run `deploy-staging` (manual).
    PM accepts on staging.
 4. **Production (PM go-ahead).** Tag `vX.Y.Z` on the same commit; run `deploy-staging` then
-   `deploy-production` (both manual; `production` environment needs approval in GitLab). CI starts
+   `deploy-production` (both manual; `production` environment needs approval in the CI system). CI starts
    production only after `deploy-staging` succeeded in this tag pipeline; staging from the `-rc` pipeline
    does not count, and there is no bypass in CI, not even for hotfixes (needs pipeline variables
    restricted, `docs/architecture.md` 9.6). Before playing `deploy-production`, compare the

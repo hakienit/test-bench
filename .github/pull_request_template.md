@@ -25,6 +25,6 @@ Closes #
 - [ ] Commits follow Conventional Commits and carry no AI attribution
 
 <!--
-Credit: merge requests carry no AI attribution. A merge request opened by Test Bench ends with one
+Credit: pull requests carry no AI attribution. A merge request opened by Test Bench ends with one
 "## Contributors" section naming Test Bench; leave it as it is.
 -->

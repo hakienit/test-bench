@@ -5,7 +5,7 @@ import { defineConfig } from "@playwright/test";
 
 // Electron tests of the unpackaged desktop shell (TB-039). They open real windows, so the default `pnpm test:e2e` skips them
 // and prints a `desktop e2e:` line. `pnpm test:e2e:desktop` builds and runs them natively, with windows. The CI job
-// `desktop-e2e` runs the same command on every merge request, on Linux under xvfb; only that job sets TB_E2E_NO_SANDBOX=1
+// `desktop-e2e` runs the same command on every pull request and push to main, on Linux under xvfb; only that job sets TB_E2E_NO_SANDBOX=1
 // (a container has no user namespace sandbox; `launch.ts` turns it into --no-sandbox). What that run does not prove stays
 // in MANUAL.md. Each test starts its own app on a temporary data directory and Electron profile. One worker: ports 4319-4338
 // are shared. With CI set the html report and the test results go to apps/desktop/playwright-report and test-results (the

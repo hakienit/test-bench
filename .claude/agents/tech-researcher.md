@@ -16,7 +16,7 @@ what the team adopts.
 
 - Read the repository first (README, `docs/architecture.md`, the code involved) so the answer fits this
   stack: Node 24, TypeScript, `node:sqlite`, React with React Aria and Tailwind v4, Playwright, Docker
-  Compose on Azure VMs, GitLab CI.
+  Compose on Azure VMs, GitHub Actions.
 - Prefer primary sources: official documentation, standards (OWASP, WCAG), release notes, the source
   repository. Note the version and date each fact applies to.
 - For published skills, follow the find-skills method: check the skills.sh leaderboard first, then search

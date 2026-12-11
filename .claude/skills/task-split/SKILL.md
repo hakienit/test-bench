@@ -14,7 +14,7 @@ Purpose: every owner can start at once, on files nobody else touches, with the m
 2. Write the API contracts first (the `contracts` field), so backend, frontend, devops and QA start together.
 3. Cut tasks by owner (CLAUDE.md table). Owners: `backend-engineer` (`apps/server/`,
    `packages/{core,vault,runners,agent,cases,reports,cli}/`), `frontend-engineer` (`apps/web/`,
-   `packages/ui/`), `devops-engineer` (`Dockerfile`, `.dockerignore`, `deploy/`, `.gitlab-ci.yml`,
+   `packages/ui/`), `devops-engineer` (`Dockerfile`, `.dockerignore`, `deploy/`, `.github/`,
    `scripts/`), `qa-engineer` (`**/*.test.ts(x)`, `apps/web/e2e/`, `packages/*/e2e/`).
 4. List the exact files per task. A file appears in one task only. Unit tests of new code belong to the
    engineer who writes the code; acceptance and e2e tests to `qa-engineer`. Docs (`README.md`, `docs/`)

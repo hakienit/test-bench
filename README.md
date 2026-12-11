@@ -10,11 +10,10 @@ operations runbook in [deploy/README.md](deploy/README.md).
 
 ## Install
 
-Test Bench 0.1.0 is a desktop app for macOS (Apple silicon), Windows 11 (x64) and Ubuntu LTS (x64). Download the
-installer and `SHA256SUMS` from the GitLab release page, check the file, then follow the steps for your system
-in the [install guide](docs/install.md#download-and-check): the installers are unsigned, so macOS and Windows
-warn on first open ([macOS](docs/install.md#macos), [Windows](docs/install.md#windows),
-[Linux](docs/install.md#linux)). Upgrade and uninstall: [docs/install.md](docs/install.md#upgrade). Not covered:
+Test Bench 0.1.0 is a desktop app for macOS (Apple silicon). Download the installer and `SHA256SUMS` from the
+[release page](https://github.com/hakienit/test-bench-releases/releases), check the file, then follow the steps in the
+[install guide](docs/install.md#download-and-check): the installer is unsigned, so macOS warns on first open
+([macOS](docs/install.md#macos)). A release carries the macOS (Apple silicon) installer only. Upgrade and uninstall: [docs/install.md](docs/install.md#upgrade). Not covered:
 [Intel Macs, Windows on ARM, Linux arm64](docs/install.md#not-supported-in-010).
 
 The hosted team instance (`deploy/`) is not part of 0.1.0.
@@ -106,7 +105,7 @@ change, run `pnpm --filter @test-bench/ui exec playwright test --update-snapshot
 
 `pnpm guard` fails when source reaches into another repository or names a pilot client or another
 testing product. The names come from a private denylist kept outside the repository
-(`private/denylist.txt` locally, the `TEST_BENCH_DENYLIST` CI variable); see [Contributing](#contributing).
+(`private/denylist.txt` locally; CI runs the generic checks only); see [Contributing](#contributing).
 
 ## Desktop app
 
@@ -388,9 +387,10 @@ repository:
 - `pnpm install` installs the git hooks (`simple-git-hooks`): **pre-commit** runs the coupling guard
   and typecheck, **commit-msg** requires Conventional Commits (`feat|fix|refactor|perf|test|docs|chore|ci`)
   and rejects AI attribution (`Co-Authored-By`, "Generated with ...", robot marks), **pre-push** requires
-  branch names `<prefix>/<kebab-description>`. CI repeats these checks on every merge request, so
-  `--no-verify` does not get around them.
-- Merge requests use [the template](.gitlab/merge_request_templates/Default.md); CI rejects a
+  branch names `<prefix>/<kebab-description>`. CI repeats these checks on every pull request and push to `main`, so
+  `--no-verify` does not get around them. CI runs the coupling guard's generic checks only; the full name check
+  is the pre-commit hook and the `/ship` gate.
+- Pull requests use [the template](.github/pull_request_template.md); CI rejects a
   description with AI credit or without its Summary and Verification sections. A merge request opened
   by Test Bench ends with one "Contributors" section naming Test Bench, and nothing else is credited.
 - Private notes (benchmarks, pilot-client material, the denylist) live outside the repository; link

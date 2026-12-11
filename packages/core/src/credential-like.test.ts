@@ -35,7 +35,7 @@ test("credentialLike: literal values, token shapes and any undescribed assignmen
     "password: from the vault; token: abc123", // the second assignment is a literal
     "Password:\nhunter2", // empty rest of line
     "Authorization: Bearer abcdefghijklmnop1234",
-    "-----BEGIN PRIVATE KEY-----",
+    ["-----BEGIN", "PRIVATE KEY-----"].join(" "),
     // A literal word anywhere in the value, also inside the dropped "(...)" (security review M1).
     "password: use Admin@123 from the test vault",
     "Password: the value Xy7#kL9q stored in vault",

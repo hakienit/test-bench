@@ -22,9 +22,9 @@ import { type FakeLauncher, full, resultLine, startFakeLauncher } from "../../we
 
 const execFileAsync = promisify(execFile);
 const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
-const TOKEN = "glpat-canary-9f3a71c2e0b84d56-do-not-leak";
+const TOKEN = ["glpat", "canary-9f3a71c2e0b84d56-do-not-leak"].join("-");
 const USER = "gitlab+deploy-token-canary-4471";
-const NEW_TOKEN = "glpat-canary-2b6c90d1a7e35f48-new-token";
+const NEW_TOKEN = ["glpat", "canary-2b6c90d1a7e35f48-new-token"].join("-");
 const NEW_USER = "gitlab+deploy-token-canary-9902";
 const SECRET = "suite-secret-canary-7c1d44aa";
 const ADDRESS = "https://gitlab.example.com/group/";

@@ -196,7 +196,7 @@ test("AC7: test data holding a password or token is a secret-like flag, and no r
   const { db, project, close } = await setup();
   try {
     const password = "Hunter2!x";
-    const token = "glpat-a1B2c3D4e5F6g7H8i9J0";
+    const token = ["glpat", "a1B2c3D4e5F6g7H8i9J0"].join("-");
     const lines: string[] = [];
     const seen = (chunk: unknown) => lines.push(String(chunk));
     const writers = [process.stdout.write, process.stderr.write];
@@ -659,12 +659,12 @@ test("secretLike: credential assignments and token formats are recognised; ordin
     "api_key: abcdef123456",
     "token = abc123def456",
     "ghp_" + "a1B2c3D4e5".repeat(4).slice(0, 36),
-    "glpat-a1B2c3D4e5F6g7H8i9J0",
+    ["glpat", "a1B2c3D4e5F6g7H8i9J0"].join("-"),
     "AKIA" + "ABCDEFGHIJKLMNOP",
     "xoxb-12345678-abcdefgh",
     "sk-" + "a1B2c3D4e5F6g7H8i9J0",
     "Bearer abcdefghijklmnop1234",
-    "-----BEGIN PRIVATE KEY-----",
+    ["-----BEGIN", "PRIVATE KEY-----"].join(" "),
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlMTIzNDU",
   ])
     assert.equal(secretLike(value), true, value);

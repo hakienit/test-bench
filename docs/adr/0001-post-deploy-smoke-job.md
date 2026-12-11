@@ -2,6 +2,7 @@
 
 Status: accepted
 Ticket: TB-002
+The hosted pipeline is not defined in this repository; the last commit that held it is `03060ff`.
 
 ## Context
 `deploy/deploy.sh` waits only for the container's own health check on the VM, so a broken proxy,

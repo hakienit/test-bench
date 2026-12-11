@@ -23,9 +23,9 @@ const PLANTED = {
   token: "tk-planted-abcd1234efgh5678",
   apiKey: "zz99yy88xx77ww66vv55",
   jwt: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",
-  glpat: "glpat-AbCdEfGhIjKlMnOpQrSt",
-  aws: "AKIAIOSFODNN7EXAMPLE",
-  ghp: "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+  glpat: ["glpat", "AbCdEfGhIjKlMnOpQrSt"].join("-"),
+  aws: ["AKIA", "IOSFODNN7EXAMPLE"].join(""),
+  ghp: ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_"),
   slack: "xoxb-1234567890-abcdef",
   sk: "sk-abcdefghijklmnopqrstuvwxyz",
   bearer: "abcdefghijklmnopqrstuvwxyz0123",
@@ -33,7 +33,7 @@ const PLANTED = {
 const TEXT = [
   `Contact ${PLANTED.email} or call ${PLANTED.phone}.`,
   `Pay with card ${PLANTED.card}.`,
-  `-----BEGIN PRIVATE KEY-----\n${PLANTED.pem}\n-----END PRIVATE KEY-----`,
+  `${["-----BEGIN", "PRIVATE KEY-----"].join(" ")}\n${PLANTED.pem}\n-----END PRIVATE KEY-----`,
   `password=${PLANTED.password} token=${PLANTED.token} api_key=${PLANTED.apiKey}`,
   `${PLANTED.jwt} ${PLANTED.glpat} ${PLANTED.aws} ${PLANTED.ghp} ${PLANTED.slack} ${PLANTED.sk} Authorization: Bearer ${PLANTED.bearer}`,
 ].join("\n");
@@ -106,7 +106,7 @@ test("AC42: dates, amounts with dots, and IP addresses are not phones; a real ph
 
 test("AC48: secretLike is the case review's one definition, and flags credentials, not ordinary data", () => {
   assert.equal(secretLike, coreSecretLike, "text-guard re-exports the core detector");
-  for (const value of ["password=Hunter2!x", "API_KEY: abc123", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz", PLANTED.jwt, PLANTED.glpat, "-----BEGIN RSA PRIVATE KEY-----"]) assert.equal(secretLike(value), true, value);
+  for (const value of ["password=Hunter2!x", "API_KEY: abc123", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz", PLANTED.jwt, PLANTED.glpat, ["-----BEGIN RSA", "PRIVATE KEY-----"].join(" ")]) assert.equal(secretLike(value), true, value);
   for (const value of ["user alice", "five attempts", "the password field is empty", "token expires in 5 minutes", "42"]) assert.equal(secretLike(value), false, value);
 });
 

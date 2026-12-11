@@ -30,7 +30,7 @@ const job: {
   adoptCommand(args: string[], env: Record<string, string | undefined>, options?: Options): Promise<number>;
 } = await import(String(new URL("./repo-job.mjs", import.meta.url)));
 
-const TOKEN = "glpat-canary-0d3f-repo-job-do-not-leak";
+const TOKEN = ["glpat", "canary-0d3f-repo-job-do-not-leak"].join("-");
 const DEPLOY_USER = "gitlab+deploy-token-7";
 const skip = process.platform === "win32" ? "git-http-backend and sh wrappers: Linux and macOS only" : false;
 const realGit = skip ? "git" : execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();

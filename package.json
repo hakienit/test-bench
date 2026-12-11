@@ -18,7 +18,7 @@
     "test:visual": "pnpm -r --if-present test:visual",
     "build": "pnpm -r --if-present build",
     "check": "pnpm guard && pnpm licences && pnpm notices --check && pnpm typecheck && pnpm test && pnpm build",
-    "test:e2e": "node -e \"console.log('desktop e2e: skipped, it opens Electron windows. Run it with pnpm test:e2e:desktop; CI runs it on every merge request (job desktop-e2e, Linux under xvfb).')\" && pnpm -r --if-present test:e2e",
+    "test:e2e": "node -e \"console.log('desktop e2e: skipped, it opens Electron windows. Run it with pnpm test:e2e:desktop; CI runs it on every pull request and push to main (job desktop-e2e, Linux under xvfb).')\" && pnpm -r --if-present test:e2e",
     "test:e2e:desktop": "pnpm build && pnpm --filter @test-bench/desktop e2e",
     "start": "pnpm --filter @test-bench/web build && node packages/cli/bin/test-bench.mjs start",
     "doctor": "node packages/cli/bin/test-bench.mjs doctor",

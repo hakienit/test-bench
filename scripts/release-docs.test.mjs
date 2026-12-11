@@ -34,9 +34,9 @@ test("AC9: docs/install.md has the nine headings in order", () => {
   assert.deepEqual(headings, ["## Download and check", "## macOS", "## Windows", "## Linux", "## Updates", "## Back up your data", "## Upgrade", "## Uninstall", "## Not supported in 0.1.0"]);
 });
 
-test("AC9: the guide names SHA256SUMS, the GitLab release page and the check command for macOS, Windows and Linux", () => {
+test("AC9: the guide names SHA256SUMS, the releases page on GitHub and the check command for macOS, Windows and Linux", () => {
   containsAll(install, ["SHA256SUMS", "shasum -a 256 -c", "sha256sum -c", "Get-FileHash"], "docs/install.md");
-  assert.match(section(install, "## Download and check"), /GitLab/);
+  assert.ok(section(install, "## Download and check").includes("https://github.com/hakienit/test-bench-releases/releases"));
   assert.match(section(install, "## Download and check"), /release page/i);
   assert.match(section(install, "## Download and check"), /SHA256SUMS/);
 });

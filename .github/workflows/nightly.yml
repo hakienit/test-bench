@@ -1,0 +1,48 @@
+# Jobs that stay out of every push and pull request (ADR 0079). A separate workflow, so a red run here never touches
+# the ci status of main, and nothing waits for it. Same rules as ci.yml: read-only token, no stored credential,
+# actions pinned to a commit, no `${{ }}` inside a `run:`, `with:` and `env:` in block style.
+# GitHub switches a schedule off after 60 days without repository activity; a stale perf run is acceptable.
+name: nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Job to run
+        type: choice
+        options: [perf, visual]
+        default: perf
+permissions:
+  contents: read
+jobs:
+  # Performance bounds (TB-066): the tests titled `PERF:` that `pnpm check` skips. A CPU bound means something on an
+  # idle runner, so this runs daily on a schedule or by hand, never for a push.
+  perf:
+    if: github.event_name == 'schedule' || inputs.job == 'perf'
+    runs-on: ubuntu-24.04
+    container: node:24.22.1
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # eatmydata drops fsync for the tests only, as in the check job of ci.yml.
+      - run: apt-get update -qq && apt-get install -y -qq eatmydata > /dev/null
+      - run: eatmydata pnpm test:perf
+  # Screenshot baselines are recorded per platform; this stays by hand only until a Linux baseline exists.
+  visual:
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'visual'
+    runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.63.0-noble
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm test:visual

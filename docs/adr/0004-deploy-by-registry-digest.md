@@ -2,6 +2,7 @@
 
 Status: accepted
 Ticket: TB-006
+The hosted pipeline is not defined in this repository; the last commit that held it is `03060ff`.
 
 ## Context
 Each deploy job pulls `$ACR_LOGIN_SERVER/test-bench:$CI_COMMIT_SHORT_SHA` at its own time, so anyone with

@@ -2,6 +2,7 @@
 
 Status: accepted
 Ticket: TB-005
+The hosted pipeline is not defined in this repository; the last commit that held it is `03060ff`.
 
 ## Context
 GitLab gives every job of a protected pipeline each protected variable with scope `*`; a job with no

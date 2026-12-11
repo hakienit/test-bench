@@ -1,7 +1,7 @@
 # Hosted Test Bench (docs/architecture.md, "Deployment"). Build: docker build -t test-bench .
 # The server runs its TypeScript sources directly (Node strips types), so only the web app is built.
 
-# Same Node as the CI node jobs (.gitlab-ci.yml); update together (deploy/README.md section 1 step 6).
+# Same Node as the CI node jobs (.github/workflows/ci.yml); update together (deploy/README.md section 1 step 6).
 FROM node:24.22.1-bookworm-slim AS build
 WORKDIR /src
 RUN corepack enable

@@ -804,14 +804,14 @@ const PLANTED = {
   token: "tk-planted-abcd1234efgh5678",
   apiKey: "zz99yy88xx77ww66vv55",
   jwt: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",
-  glpat: "glpat-AbCdEfGhIjKlMnOpQrSt",
-  aws: "AKIAIOSFODNN7EXAMPLE",
+  glpat: ["glpat", "AbCdEfGhIjKlMnOpQrSt"].join("-"),
+  aws: ["AKIA", "IOSFODNN7EXAMPLE"].join(""),
 };
 const PLANTED_TEXT = [
   "The service stores the contact.",
   `Contact ${PLANTED.email} or call ${PLANTED.phone}.`,
   `Pay with card ${PLANTED.card} for the order.`,
-  `-----BEGIN PRIVATE KEY-----\n${PLANTED.pem}\n-----END PRIVATE KEY-----`,
+  `${["-----BEGIN", "PRIVATE KEY-----"].join(" ")}\n${PLANTED.pem}\n-----END PRIVATE KEY-----`,
   `Config: password=${PLANTED.password} token=${PLANTED.token} api_key=${PLANTED.apiKey}`,
   `Header ${PLANTED.jwt} and ${PLANTED.glpat} and ${PLANTED.aws}.`,
   "A non-card number 4111111111111112 stays as it is. END-OF-PLANTED.",

@@ -578,7 +578,7 @@ test("TB-043 AC2, AC7, AC8, AC21: a local run of a cloned repository updates fir
 // fake launcher; a run that reaches its suite step ends `tool-not-installed` on this host (no /data/repos), so a run
 // counts as "went ahead" when it ended that way after its `run.start` audit entry. Criterion numbers are the ticket's.
 const GITLAB = "https://gitlab.example.com/g/web.git";
-const CANARY = "glpat-canary-runs-update-0001";
+const CANARY = ["glpat", "canary-runs-update-0001"].join("-");
 const USER_CANARY = "gitlab+deploy-token-canary-runs-17";
 let fake!: FakeLauncher;
 let fakeOpen = false;

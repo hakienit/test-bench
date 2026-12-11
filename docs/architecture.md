@@ -1710,7 +1710,7 @@ copied from production to lower environments (it holds client test data and secr
 | Public IP and DNS | A record `<hostname>` to the VM (or private DNS if the instance is internal only) |
 | Container registry | One shared ACR (`<acr>.azurecr.io/test-bench`); the VM identity has `AcrPull` |
 | Key Vault | `vault-passphrase`, `admin-password`; the VM identity can read them |
-| Deploy identity | Service principal for GitLab CI with `Virtual Machine Contributor` on the resource group (for `az vm run-command`) |
+| Deploy identity | Service principal of the hosted deploy pipeline (not defined in this repository) with `Virtual Machine Contributor` on the resource group (for `az vm run-command`) |
 | Recovery Services vault | Azure Backup policy for the VM (section 9.3) |
 
 External users need to reach the hostname: open 443 to them (or publish the instance), which the
@@ -1723,7 +1723,7 @@ account rules in section 6 are built for.
 | Vault passphrase (32+ random characters) | Key Vault `vault-passphrase` | `/opt/test-bench/secrets/vault_passphrase`, owner uid 1000, mode 400 |
 | First admin's temporary password (12+ characters) | Key Vault `admin-password` | `/opt/test-bench/secrets/admin_password`, owner uid 1000, mode 400; read only while there are no accounts |
 | Hostname, first admin's username | Infrastructure settings | `/opt/test-bench/.env` |
-| Image reference (registry digest) | GitLab CI | `/opt/test-bench/release/image.env`, written by `deploy.sh` |
+| Image reference (registry digest) | Hosted deploy pipeline (not defined in this repository) | `/opt/test-bench/release/image.env`, written by `deploy.sh` |
 | Accounts, roles, members | Admins and leads, in the UI | `bench.db` (passwords hashed) |
 | Project secrets (tokens for apps under test, trackers) | Leads, in the UI | Encrypted in `bench.db` |
 | Read-only GitLab tokens of connected repositories | Leads, in the UI | Encrypted in `bench.db` (`repository_git`) |
@@ -1738,90 +1738,42 @@ secrets as today, variables in one environment file read after the drop to uid 1
 
 ### 9.6 CI/CD
 
-The hosted path (`build-image`, `deploy-*`, `smoke-*`) is switched off while no hosted stack is deployed: the
-top-level variable `HOSTED_PIPELINE` is `"false"` in `.gitlab-ci.yml` and each of those jobs starts with a
-`when: never` rule on it. Until a Maintainer sets the CI/CD variable `HOSTED_PIPELINE=true`, a pipeline holds only
-`check`, `policy` (merge requests), `visual` (manual), `perf` (scheduled or manual, allowed to fail: the `PERF:` tests, TB-066) and the desktop jobs, which need `check` alone. The flow below
-and the notes after it describe the pipeline with the switch on.
+CI is GitHub Actions, in `.github/workflows/` ([ADR 0079](adr/0079-test-bench-is-hosted-on-github-checked-by-actions-and-released-to-a-separate-releases-repository.md)).
 
-```mermaid
-flowchart LR
-  mr[Merge request] --> policy[policy: commits, branch, description] & check
-  main[Default branch commit] --> check[check: guard, licences, typecheck, tests, build] --> build[build-image: docker build, push :sha, resolve digest] --> dev[deploy-dev: automatic]
-  rc[Tag vX.Y.Z-rc.N] --> check2[check] --> build2[build-image: reuses :sha digest] --> stg[deploy-staging: manual]
-  rel[Tag vX.Y.Z] --> check3[check] --> build3[build-image: reuses :sha digest] --> stg2[deploy-staging: manual] --> prod[deploy-production: manual, needs deploy-staging]
-  dev --> sdev[smoke-dev]
-  stg --> sstg[smoke-staging]
-  stg2 --> sstg2[smoke-staging]
-  prod --> sprod[smoke-production]
-```
-
-- One image per commit, tagged with the short commit SHA, built once and promoted unchanged.
-  `build-image` hands one registry digest (`DEPLOY_IMAGE` in `build.env`, kept 90 days) to every deploy
-  job of its pipeline, so staging and production of one tag pipeline run the same content even if the
-  tag is pushed again; production refuses a digest that staging did not deploy in that pipeline
-  ([ADR 0004](adr/0004-deploy-by-registry-digest.md)).
-- `build-image` prints a PDF with the new image (`scripts/check-image-pdf.mjs` starts its `pdf` service as
-  compose does) before `docker push`, so an image that cannot export PDF is never tagged. Merge request
-  pipelines build no image and do not run it.
-- Production starts only after `deploy-staging` succeeded in the same tag pipeline: `deploy-production`
-  `needs` it, so GitLab does not let it start before. A staging job that failed and was retried
-  successfully counts; a staging deploy from the `vX.Y.Z-rc.N` pipeline does not, so the `vX.Y.Z`
-  pipeline deploys the same image to staging again. There is no bypass in CI, not even for hotfixes,
-  once pipeline variables are restricted (below).
-- `deploy-*` jobs log in with the environment's service principal and run
-  `az vm run-command invoke … /opt/test-bench/deploy.sh <acr>/test-bench@sha256:…`. `deploy.sh` refuses
-  any other reference, pulls the image, copies `/app/deploy` from it into `/opt/test-bench/release`
-  (keeping the previous one as `release.previous`), runs `docker compose up -d` and waits up to 200 s each for
-  the `app`, `runner` and `pdf` health checks. The job passes only if the last line of the script's stdout is exactly
-  `DEPLOY OK <reference>` (`scripts/check-deploy-output.sh`).
-- After each deploy job, `smoke-<env>` (`scripts/smoke.mjs`, [ADR 0001](adr/0001-post-deploy-smoke-job.md))
-  checks the live URL from the runner without signing in: `/healthz`, the page, one asset, 401 from
-  `/api/v1/projects`. A red smoke job fails the pipeline; it does not roll back.
-- `resource_group` serialises deployments per environment.
-- Protect `v*` tags and the `production` environment in GitLab so only maintainers can release.
-- Set "Minimum role to use pipeline variables" to "No one allowed". Otherwise whoever runs a pipeline or
-  plays a manual job can override `CI_COMMIT_SHORT_SHA` or the target VM and get around the staging
-  gate.
-- Each job sees only the secrets it uses ([ADR 0003](adr/0003-ci-secrets-scoped-to-the-jobs-that-use-them.md)):
-  a `deploy-<env>` job its environment's Azure and VM variables, `build-image` the registry push
-  credentials through the `registry` environment (`action: access`, no deployment recorded), and
-  `check`, `policy`, `visual` and the smoke jobs none of them. Secrets are environment-scoped (table
-  below); the smoke jobs declare no environment, so they get only the `*` variables (the URLs,
-  registry host and denylist), no secret.
-- CI installs run `pnpm install --frozen-lockfile --ignore-scripts`; `check`, `policy` and the smoke jobs
-  use one pinned `node:24.x.y` image, updated by hand (`deploy/README.md` section 1 step 6); both
-  `Dockerfile` stages use the same version (`-bookworm-slim`). `packageManager` pins pnpm with corepack's
-  `+sha512` hash, so a changed download fails every install.
-- `build-image` reaches its Docker-in-Docker service over TLS on 2376 with client certificates; the runner
-  must share `/certs/client` ([ADR 0006](adr/0006-image-build-reaches-dind-over-tls.md)).
-- Desktop installers, release tags only ([ADR 0019](adr/0019-desktop-installers-are-built-from-release-tags-and-published-by-the-releaser.md)):
-  `desktop-linux` and `desktop-windows` build after `check`, `desktop-upload` (tags on `main` only) puts both files and
-  `SHA256SUMS.ci` into the generic package `test-bench-desktop/<tag without v>` with the job token. They declare no
-  environment and get no secret. The macOS file, `SHA256SUMS` (written once from `SHA256SUMS.ci` plus the dmg line;
-  generic duplicates are denied) and the release page come from the releaser (`scripts/desktop-release.mjs`), which
-  first checks that every CI file came from a pipeline of the tag's commit. `pnpm release [version]` on the
-  releaser's Mac runs the whole flow: version bump on `main`, tag, wait for CI, macOS build, release page.
-
-CI/CD variables (masked where GitLab allows it; all protected except `TEST_BENCH_DENYLIST`, which merge request pipelines need):
-
-| Variable | Use | Environment scope |
-| -------- | --- | ----------------- |
-| `ACR_LOGIN_SERVER` | Registry host | `*` |
-| `ACR_USERNAME`, `ACR_PASSWORD` | Push to the registry | `registry` |
-| `DEV_` / `STG_` / `PROD_` + `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` | Deploy identity per environment | `dev` / `staging` / `production` |
-| `DEV_` / `STG_` / `PROD_` + `VM_RESOURCE_GROUP`, `VM_NAME` | Target VM | `dev` / `staging` / `production` |
-| `DEV_URL`, `STG_URL`, `PROD_URL` | Environment URL for the smoke jobs | `*` |
-| `TEST_BENCH_DENYLIST` | Coupling guard in `check` | `*` |
-
-The `check` job needs the denylist: it fails in CI when the variable is missing.
+- `ci.yml` runs on every branch push and on pull requests. `policy` checks commit messages, the branch name and the
+  pull request description (read from the event file); it runs on pull requests and on pushes to `main`. `check` runs
+  the coupling guard, licence allowlist, third-party notices, typecheck, unit and integration tests and the build
+  (`pnpm check`). `desktop-e2e` runs the Electron suite under xvfb on pull requests and on pushes to `main`.
+- `nightly.yml` runs `perf` (the `PERF:` tests, TB-066) every day or by hand, and `visual` by hand only, because the
+  visual baselines are per platform and no Linux baseline exists yet. A red `perf` never changes the status of `ci`.
+- Every job runs on `ubuntu-24.04` in one pinned `node:x.y.z` container (the `visual` job uses the pinned Playwright
+  image), updated by hand together with both `Dockerfile` stages (`-bookworm-slim`). Installs run
+  `pnpm install --frozen-lockfile --ignore-scripts`. `packageManager` pins pnpm with corepack's `+sha512` hash, so a
+  changed download fails every install.
+- Both files grant `contents: read` only and use no secret. They have no `pull_request_target`, no `actions/cache`,
+  and every action is from the `actions` owner, pinned to a commit. Checkouts do not keep the token. Pull request
+  text and branch names reach a shell only through `env:` or the event file, never through `${{ }}` inside `run:`.
+  A pull request from a fork therefore runs with nothing to steal.
+- CI runs the coupling guard's generic checks only. The full name check, which needs the private list, is the
+  pre-commit hook and the `/ship` gate, so the list never goes to a third party.
+- The hosted build, deploy and smoke jobs are not carried over, and neither are the CI-side check of the deploy image
+  reference and the image PDF check before a push. `deploy.sh` still refuses a bad reference by itself. The hosted
+  pipeline is not defined in this repository; the last commit that held it is `03060ff`. Its design is in
+  [ADR 0001](adr/0001-post-deploy-smoke-job.md), [ADR 0003](adr/0003-ci-secrets-scoped-to-the-jobs-that-use-them.md),
+  [ADR 0004](adr/0004-deploy-by-registry-digest.md), [ADR 0006](adr/0006-image-build-reaches-dind-over-tls.md) and
+  [ADR 0079](adr/0079-test-bench-is-hosted-on-github-checked-by-actions-and-released-to-a-separate-releases-repository.md).
+- Desktop installers: the macOS arm64 build is made on the releaser's Mac (`pnpm release --local`). The workflow that
+  builds and publishes a release to the releases repository comes with TB-094b
+  ([ADR 0079](adr/0079-test-bench-is-hosted-on-github-checked-by-actions-and-released-to-a-separate-releases-repository.md)).
 
 ### 9.7 Release, rollback and migrations
 
+The hosted steps below describe the pipeline that section 9.6 says is not defined in this repository.
+
 - Release: merge to the default branch (dev updates itself), tag `vX.Y.Z-rc.1` and deploy staging,
   accept, tag `vX.Y.Z` on the same commit, deploy staging again in that pipeline, then production.
-- Desktop release (0.1.0 and later): the same tags; CI uploads the Linux and Windows installers, the PM's Mac adds the
-  macOS one, the releaser runs the checklist and then creates the release page (`deploy/README.md` section 9).
+- Desktop release (0.1.0 and later): the release workflow comes with TB-094b ([ADR 0079](adr/0079-test-bench-is-hosted-on-github-checked-by-actions-and-released-to-a-separate-releases-repository.md));
+  until then `pnpm release --local` builds the macOS file (`deploy/README.md` section 9).
 - Migrations run when the new container starts. The server first copies the database to
   `backups/bench.db.v<old>-<time>.bak`, then applies each step in its own transaction. A newer database
   than the code knows is refused.
@@ -1866,16 +1818,17 @@ The `check` job needs the denylist: it fails in CI when the variable is missing.
 
 ## 11. Quality gates
 
-- Merge requests: `policy` (Conventional Commits without AI attribution, branch names, MR description)
-  and `check` (coupling guard, licence allowlist, third-party notices, typecheck, unit and integration
-  tests, build); hooks run the same checks locally. Merge requests also run `desktop-e2e`, which no hook runs.
+- Pull requests and pushes to `main`: `policy` (Conventional Commits without AI attribution, branch names, pull request
+  description) and `check` (coupling guard, licence allowlist, third-party notices, typecheck, unit and integration
+  tests, build); hooks run the same checks locally. Both also run `desktop-e2e`, which no hook runs. CI runs the
+  guard's generic checks only; the full name check is the pre-commit hook and the `/ship` gate.
 - Desktop tests print the `[shutdown]` and `[stop]` lines of each session to the test's console when the session ends, so
   the `desktop-e2e` job log shows how long a stop took (TB-084).
 - Desktop tests: the default `pnpm test:e2e` skips the Electron suite and prints a `desktop e2e:` line, so no window opens
-  on a developer's computer. `pnpm test:e2e:desktop` runs it natively on request; every merge request runs it in the
+  on a developer's computer. `pnpm test:e2e:desktop` runs it natively on request; every pull request and push to `main` runs it in the
   `desktop-e2e` job on Linux under xvfb. What only a person on each OS can check is in `apps/desktop/e2e/MANUAL.md`.
 - Browser tests: `pnpm test:e2e` against a real server with a temporary data directory; visual and
-  accessibility tests: `pnpm test:visual` (manual on CI until a Linux baseline exists).
+  accessibility tests: `pnpm test:visual` (by hand only in `nightly.yml` until a Linux baseline exists).
 - Security regression tests: canary secrets that must never appear in responses, exports, the audit log
   or database files; the hosted sign-in, role and external-account rules
   (`apps/server/src/server.test.ts`); the route policy (`apps/server/src/access.test.ts`); accounts,

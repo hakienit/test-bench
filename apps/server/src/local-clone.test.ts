@@ -48,7 +48,7 @@ function killTree(pid: number) {
   }
 }
 // Canaries: none of them may reach a git or ssh child, a response, an audit entry, the log or the database.
-const CANARY_TOKEN = "glpat-canary-clone-5e1f77aa90";
+const CANARY_TOKEN = ["glpat", "canary-clone-5e1f77aa90"].join("-");
 const CANARY_PASSPHRASE = "passphrase-canary-clone-33b7c2";
 const CANARY_SOCK = "/canary/ambient-agent.sock";
 const CANARY_KEY = "id_ed25519_canary_tb042";

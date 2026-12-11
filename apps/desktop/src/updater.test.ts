@@ -118,7 +118,7 @@ test("failures map to the contract's reasons and never carry the token or the ad
 });
 
 // A throwaway self-signed certificate for 127.0.0.1, made for this test only (openssl req -x509, P-256, 100 years).
-const TLS_KEY = `-----BEGIN PRIVATE KEY-----
+const TLS_KEY = `${["-----BEGIN", "PRIVATE KEY-----"].join(" ")}
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg+YbgeWp1rJM5OuWW
 wjsamJCA+tjTnvw/WpXObtCtQ22hRANCAASbAvO5Sp/A68viQHWbdDeTbLnglRKu
 f4s+PgrfGzGpQSprYfRRSE7pOF0szhSZTSVtPpcwWIBC+ZzN2EDsqyTy

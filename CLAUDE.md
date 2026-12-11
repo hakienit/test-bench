@@ -13,7 +13,7 @@ Subagents cannot start other subagents, so all coordination goes through the EM.
 | `solution-architect` | `docs/adr/`, `docs/architecture.md`, `docs/roadmap.md` | Impact analysis, design, task split by owner, ADRs |
 | `backend-engineer` | `apps/server/`, `apps/desktop/{src,preload.cjs,package.json}`, `packages/{core,vault,runners,agent,cases,reports,cli}/` | Server, domain, storage, runners, AI engine, CLI |
 | `frontend-engineer` | `apps/web/`, `apps/desktop/static/`, `packages/ui/` | Pages, components, client API, accessibility |
-| `devops-engineer` | `Dockerfile`, `.dockerignore`, `deploy/`, `.gitlab-ci.yml`, `scripts/`, `apps/desktop/electron-builder.yml` | Image, deployment, CI, git hooks, runbook |
+| `devops-engineer` | `Dockerfile`, `.dockerignore`, `deploy/`, `.github/`, `scripts/`, `apps/desktop/electron-builder.yml` | Image, deployment, CI, git hooks, runbook |
 | `qa-engineer` | `**/*.test.ts(x)`, `apps/web/e2e/`, `apps/desktop/e2e/`, `packages/*/e2e/` | Tests from acceptance criteria, running the gates, bug reproduction |
 | `security-reviewer` | nothing (read-only) | Review of authn/authz, secrets, input handling, isolation |
 | `code-reviewer` | nothing (read-only) | Review of correctness, simplicity, missing tests |
@@ -65,7 +65,7 @@ turn, and one Gate 2 covers the goal. A single change goes through `/ticket`:
    at most) → the EM runs the gates.
 4. **Gate 2, PM accepts** the EM's report: what changed, evidence (checks, tests), risks, what was not
    verified, skills learned or changed (the EM runs a retro on the findings first).
-5. `/ship`: commit or merge request under the repository's policy.
+5. `/ship`: commit or pull request under the repository's policy.
 
 Bugs: `bugfix` workflow (reproduce with a failing test → fix → verify). Whole-branch review: `review`
 workflow.
@@ -86,7 +86,8 @@ No tables, file paths or commands unless the PM asks or needs them to decide.
 - `pnpm check` passes (the `PERF:` tier is not part of it; `pnpm test:perf` runs before a release and its failures are reported, not blocking); `pnpm test:e2e` passes when `apps/web` or the server changed.
 - New logic has a test that fails without the change.
 - The coupling guard passes with the private denylist (`private/denylist.txt`); no client, vendor or
-  other testing product names in tracked files.
+  other testing product names in tracked files. CI runs the guard's generic checks only; the full name check
+  is the pre-commit hook and the `/ship` gate, so the private list never leaves the machine.
 - Local mode behaves exactly as before unless the ticket says otherwise; accounts and roles exist only on
   hosted instances (`docs/architecture.md`, section 6). New API routes get a rule in
   `apps/server/src/access.ts` (the policy test fails otherwise).
@@ -96,9 +97,10 @@ No tables, file paths or commands unless the PM asks or needs them to decide.
 
 ## Repository rules every agent follows
 
-- Conventional Commits; no AI attribution in commits or merge requests (hooks and CI reject it).
+- Conventional Commits; no AI attribution in commits or pull requests (hooks and CI reject it).
 - LF line endings. On Windows, write files with the Edit/Write tools, not text-mode scripts.
 - Match the surrounding code: comment density, naming, long lines, no new dependency for a few lines.
 - Never commit, push, stash or rewrite history unless the EM asks; never touch `private/`, except
   that every agent may read `private/specs/` and `product-analyst` writes `private/specs/`.
+- Token-shaped values in tests and fixtures are built from parts at run time (for example `["glpat", "x".repeat(20)].join("-")`), so no tracked file holds a string that secret scanning reads as a real token; `scripts/secret-fixtures.test.mjs` enforces it.
 - Report outcomes faithfully: failing checks with their output, skipped steps as skipped.

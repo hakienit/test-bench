@@ -10,7 +10,7 @@ const read = (path: string) => readFileSync(fileURLToPath(new URL(`../../../${pa
 const scriptsOf = (path: string): Record<string, string> => JSON.parse(read(path)).scripts;
 
 const SKIP_LINE =
-  "desktop e2e: skipped, it opens Electron windows. Run it with pnpm test:e2e:desktop; CI runs it on every merge request (job desktop-e2e, Linux under xvfb).";
+  "desktop e2e: skipped, it opens Electron windows. Run it with pnpm test:e2e:desktop; CI runs it on every pull request and push to main (job desktop-e2e, Linux under xvfb).";
 const root = scriptsOf("package.json");
 const desktop = scriptsOf("apps/desktop/package.json");
 const rootE2e = root["test:e2e"] ?? "";

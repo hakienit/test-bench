@@ -1,6 +1,7 @@
 // Fails when Test Bench source refers to a specific project or names another testing product.
 // Generic patterns live here; client and vendor names come from a private denylist, so the guard
-// itself never names them: private/denylist.txt locally, TEST_BENCH_DENYLIST (one pattern per line) in CI.
+// itself never names them: private/denylist.txt locally, or TEST_BENCH_DENYLIST (one pattern per line) for the /ship gate.
+// CI has no list and runs the generic checks only.
 import { realpathSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { extname, join, relative, sep } from "node:path";

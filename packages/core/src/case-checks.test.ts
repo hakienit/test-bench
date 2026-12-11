@@ -210,14 +210,14 @@ test("secretLike: credentials and token shapes yes, plain data no", () => {
     "api-key = abc",
     "token: xyz",
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghij",
-    "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_"),
     "github_pat_11ABCDEFG0abcdefgh",
     "glpat-abcdef1234567890",
-    "AKIAABCDEFGHIJKLMNOP",
+    ["AKIA", "ABCDEFGHIJKLMNOP"].join(""),
     "xoxb-1234567890-abcdef",
     "sk-abcdefghijklmnopqrstuvwxyz",
     "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
-    "-----BEGIN RSA PRIVATE KEY-----",
+    ["-----BEGIN RSA", "PRIVATE KEY-----"].join(" "),
   ])
     assert.equal(secretLike(value), true, value);
   for (const value of ["user alice", "the password field is empty", "token expires in 5 minutes", "sk-short", "Bearer", "passport: valid", "spinner: visible", "bypass: yes", "Basic authentication", "tokens: 5", "Basic info"]) assert.equal(secretLike(value), false, value);

@@ -10,14 +10,13 @@ on purpose, add the Variable `SAMPLE_FAIL=1` to a suite that runs it; the README
 
 ## Download and check
 
-1. Open the release page of the version on GitLab (Deploy, Releases, then the version). Download the installer for
-   your computer and the file `SHA256SUMS` from the same page. Do not use a copy from another place.
+1. Open the release page of the version at <https://github.com/hakienit/test-bench-releases/releases> (choose the version). Download the installer and the
+   file `SHA256SUMS` from the same page. A release carries the macOS (Apple silicon) installer only. Do not use a
+   copy from another place.
 
    | Computer | File |
    | -------- | ---- |
    | macOS, Apple silicon | `test-bench-0.1.0-macos-arm64.dmg` |
-   | Windows 11, x64 | `test-bench-0.1.0-windows-x64-setup.exe` |
-   | Ubuntu LTS, x64 | `test-bench-0.1.0-linux-x64.deb` |
 
 2. Put the installer and `SHA256SUMS` in the same folder and check the installer there.
 

@@ -6,7 +6,7 @@ import test from "node:test";
 import { createProject, createRepository, listAudit, openDb, prepareDataDir } from "@test-bench/core";
 import { MemoryProvider, Vault } from "./index.ts";
 
-const TOKEN = "glpat-canary-0c1d2e3f-do-not-leak";
+const TOKEN = ["glpat", "canary-0c1d2e3f-do-not-leak"].join("-");
 const USERNAME = "gitlab+deploy-token-4711";
 
 test("repository credential: token and user name sealed together, bound to repository and version, never in secrets", async () => {

@@ -31,7 +31,7 @@ test("pins an official Node archive and its SHA-256 for each supported platform"
 
 test("uses the Node version of the image and the CI node jobs", async () => {
   assert.match(await read("Dockerfile"), new RegExp(`FROM node:${NODE_VERSION}-bookworm-slim AS build`));
-  assert.match(await read(".gitlab-ci.yml"), new RegExp(`image: node:${NODE_VERSION}\\n`));
+  assert.match(await read(".github/workflows/ci.yml"), new RegExp(`container: node:${NODE_VERSION}\\n`));
 });
 
 test("stages server sources and the web build, not tests, e2e, secrets or the desktop app", () => {

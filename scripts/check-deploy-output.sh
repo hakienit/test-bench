@@ -1,5 +1,5 @@
 #!/bin/sh
-# Used by the deploy jobs in .gitlab-ci.yml (ADR 0004):
+# Used by the removed hosted pipeline's deploy jobs (ADR 0004). The hosted pipeline is not defined in this repository; the last commit that held it is `03060ff`.
 #   check-deploy-output.sh <log> <ref>
 # `az vm run-command invoke` exits 0 even when deploy.sh failed. Its message holds the script's stdout after
 # a line `[stdout]` and its stderr after a line `[stderr]`; app logs of a failed deploy are on stderr and may

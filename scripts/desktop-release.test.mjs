@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { bumpVersion, checkVersions, formatSums, parseSums, parseTag, releaseBody, run } from "./desktop-release.mjs";
+import { bumpVersion, checkVersions, formatSums, parseSums, parseTag, preflight, releaseBody, run } from "./desktop-release.mjs";
 
 const hex = (c) => c.repeat(64);
 const changelog = "# Changelog\n\n## 0.1.0 (2026-11-06)\n\nThe desktop app.\n\n### Known issues\n\n- unsigned\n\n## 0.0.9\n\nOld.\n";
@@ -107,4 +108,138 @@ test("bumpVersion is a no-op when the three places already carry the version wit
   const again = bumpVersion({ tag: "v0.2.0-rc.3", desktopJson: first.desktopJson, mainTs: first.mainTs, changelog: first.changelog, date: "2026-12-01", subjects: ["feat: b"] });
   assert.deepEqual(again, { ...first, changed: false });
   assert.throws(() => bumpVersion({ tag: "v0.2.0", ...bumpFiles, mainTs: "no version here\n", date: "d", subjects: [] }), /no VERSION line/);
+});
+
+// preflight (the release workflow's first job). A fake git for the mode rules; a real temporary repository for the
+// tag, ancestor and version rules.
+const SHA = "a".repeat(40);
+const files010 = {
+  "apps/desktop/package.json": JSON.stringify({ version: "0.1.0" }),
+  "apps/server/src/main.ts": 'export const VERSION = "0.1.0";\n',
+  "CHANGELOG.md": changelog,
+};
+const fakeGit = (calls = []) => (args) => {
+  calls.push(args.join(" "));
+  if (args[0] === "rev-parse") return SHA;
+  if (args[0] === "merge-base") return "";
+  if (args[0] === "show") return files010[args[1].slice(SHA.length + 1)] ?? null;
+  throw new Error(`unexpected git ${args.join(" ")}`);
+};
+
+test("TB-094 AC20: a tag that is not vX.Y.Z or vX.Y.Z-rc.N is refused before any git call", () => {
+  for (const tag of ["v1.2", "v1.2.3-beta.1", "1.2.3"]) {
+    const calls = [];
+    assert.throws(() => preflight({ tag, event: "push", dryRunInput: "", git: fakeGit(calls), log: noLog }), {
+      message: `Not a release tag: ${tag} (expected vX.Y.Z or vX.Y.Z-rc.N).`,
+    });
+    assert.deepEqual(calls, [], tag);
+  }
+});
+
+test("TB-094: a push always publishes; workflow_dispatch is a dry run unless dry_run is exactly false; other events are refused", () => {
+  const mode = (event, dryRunInput) => preflight({ tag: "v0.1.0-rc.8", event, dryRunInput, git: fakeGit(), log: noLog }).dryRun;
+  assert.equal(mode("push", undefined), false);
+  assert.equal(mode("push", ""), false);
+  assert.equal(mode("push", "true"), false);
+  assert.equal(mode("workflow_dispatch", "true"), true);
+  assert.equal(mode("workflow_dispatch", ""), true);
+  assert.equal(mode("workflow_dispatch", undefined), true);
+  assert.equal(mode("workflow_dispatch", "FALSE"), true);
+  assert.equal(mode("workflow_dispatch", "false"), false);
+  assert.deepEqual(preflight({ tag: "v0.1.0-rc.8", event: "push", git: fakeGit(), log: noLog }), { tag: "v0.1.0-rc.8", label: "0.1.0-rc.8", sha: SHA, dryRun: false });
+  for (const event of ["pull_request", "schedule", undefined]) {
+    const calls = [];
+    assert.throws(() => preflight({ tag: "v0.1.0", event, dryRunInput: "true", git: fakeGit(calls), log: noLog }), { message: `Not a release event: ${event}.` });
+    assert.deepEqual(calls, []);
+  }
+});
+
+// The test runs as root in the CI container with no git identity, and on developer machines with any global config.
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const id = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"];
+const git = (root, ...args) => execFileSync("git", [...id, ...args], { cwd: root, env: gitEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+// main: c1 (0.1.0, tag v0.1.0, annotated), origin/main = c1; side: c2 off c1 (tag v0.1.0-rc.9).
+function releaseRepo() {
+  const root = repo({ version: "0.1.0" });
+  git(root, "init", "-q", "-b", "main");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "chore: one");
+  git(root, "tag", "-a", "v0.1.0", "-m", "v0.1.0");
+  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  git(root, "checkout", "-q", "-b", "side");
+  writeFileSync(join(root, "side.txt"), "side\n");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "chore: side");
+  git(root, "tag", "v0.1.0-rc.9");
+  git(root, "checkout", "-q", "main");
+  return { root, main: git(root, "rev-parse", "HEAD"), side: git(root, "rev-parse", "side") };
+}
+
+const preflightRun = (root, tag, env) => {
+  const lines = [];
+  return run(["preflight", "--tag", tag], { root, env, log: (l) => lines.push(l) }).then(() => lines);
+};
+
+test("TB-094 AC21: a tag whose commit is not on origin/main is refused before any build", async () => {
+  const { root, side } = releaseRepo();
+  try {
+    await assert.rejects(preflightRun(root, "v0.1.0-rc.9", { GITHUB_EVENT_NAME: "push" }), {
+      message: `Tag v0.1.0-rc.9 is not on main: ${side.slice(0, 7)} is not an ancestor of origin/main. Nothing was built.`,
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("TB-094 AC22: versions at the tag's commit that differ from the tag are all listed in one message", async () => {
+  const { root } = releaseRepo();
+  try {
+    git(root, "tag", "v0.2.0");
+    await assert.rejects(preflightRun(root, "v0.2.0", { GITHUB_EVENT_NAME: "push" }), {
+      message: 'Release check failed for v0.2.0: apps/desktop/package.json has 0.1.0; apps/server/src/main.ts has 0.1.0; CHANGELOG.md has no "## 0.2.0" heading.',
+    });
+    // The versions are read at the tag, not from the working folder.
+    writeFileSync(join(root, "apps", "desktop", "package.json"), JSON.stringify({ version: "0.2.0" }));
+    await assert.rejects(preflightRun(root, "v0.2.0", { GITHUB_EVENT_NAME: "push" }), /apps\/desktop\/package\.json has 0\.1\.0/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("TB-094: a dry run of a tag not made yet builds origin/main; a real run of it is refused", async () => {
+  const { root, main } = releaseRepo();
+  try {
+    const lines = await preflightRun(root, "v0.1.0-rc.8", { GITHUB_EVENT_NAME: "workflow_dispatch", DRY_RUN: "true" });
+    assert.deepEqual(lines, [
+      `dry run: tag v0.1.0-rc.8 does not exist yet; building origin/main ${main.slice(0, 7)} as 0.1.0-rc.8`,
+      `Release check passed: 0.1.0-rc.8 at ${main} (dry run)`,
+    ]);
+    await assert.rejects(preflightRun(root, "v0.1.0-rc.8", { GITHUB_EVENT_NAME: "workflow_dispatch", DRY_RUN: "false" }), { message: "Tag v0.1.0-rc.8 does not exist." });
+    await assert.rejects(preflightRun(root, "v0.1.0-rc.8", { GITHUB_EVENT_NAME: "push" }), { message: "Tag v0.1.0-rc.8 does not exist." });
+    git(root, "update-ref", "-d", "refs/remotes/origin/main");
+    await assert.rejects(preflightRun(root, "v0.1.0", { GITHUB_EVENT_NAME: "push" }), { message: "origin/main is missing; the checkout needs fetch-depth 0." });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("TB-094: preflight writes tag, label, sha and dry_run to GITHUB_OUTPUT only when every check passed", async () => {
+  const { root, main } = releaseRepo();
+  const out = join(root, "github-output");
+  try {
+    writeFileSync(out, "");
+    const lines = await preflightRun(root, "v0.1.0", { GITHUB_EVENT_NAME: "push", GITHUB_OUTPUT: out });
+    assert.equal(readFileSync(out, "utf8"), `tag=v0.1.0\nlabel=0.1.0\nsha=${main}\ndry_run=false\n`);
+    assert.deepEqual(lines, [`Release check passed: 0.1.0 at ${main} (publish)`]);
+    writeFileSync(out, "");
+    await preflightRun(root, "v0.1.0", { GITHUB_EVENT_NAME: "workflow_dispatch", DRY_RUN: "true", GITHUB_OUTPUT: out });
+    assert.equal(readFileSync(out, "utf8"), `tag=v0.1.0\nlabel=0.1.0\nsha=${main}\ndry_run=true\n`);
+    writeFileSync(out, "");
+    await assert.rejects(preflightRun(root, "v0.1.0-rc.9", { GITHUB_EVENT_NAME: "push", GITHUB_OUTPUT: out }), /is not on main/);
+    await assert.rejects(preflightRun(root, "v1.2", { GITHUB_EVENT_NAME: "push", GITHUB_OUTPUT: out }), /Not a release tag/);
+    assert.equal(readFileSync(out, "utf8"), "");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

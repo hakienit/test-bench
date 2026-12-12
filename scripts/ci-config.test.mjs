@@ -98,6 +98,11 @@ const workflows = new Map(files.map((f) => {
 }));
 const ci = workflows.get("ci.yml")?.doc;
 const nightly = workflows.get("nightly.yml")?.doc;
+const release = workflows.get("release.yml")?.doc;
+const STRICT = ["ci.yml", "nightly.yml"]; // the check workflows: no secret, no needs, no environment
+// The one runner that is not a Linux container: the dmg is built on Apple silicon.
+const MAC_RUNNER = "macos-26";
+const isMac = (file, name) => file === "release.yml" && name === "mac";
 // [file, name, job] of every job in every workflow
 // A container is `image` plus `options: --init`: without an init process the container's PID 1 never reaps, and a killed
 // process stays a zombie that a liveness check still counts. The tests below read the image as `container`.
@@ -143,9 +148,9 @@ test("the reader reads the subset and refuses every other style", () => {
   }
 });
 
-test("TB-094: the workflows are ci.yml and nightly.yml, each with jobs", () => {
-  for (const f of ["ci.yml", "nightly.yml"]) assert.ok(workflows.has(f), f);
-  assert.ok(allJobs.length >= 5, `jobs read: ${allJobs.map(([f, n]) => `${f} ${n}`)}`);
+test("TB-094: the workflows are ci.yml, nightly.yml and release.yml, each with jobs", () => {
+  assert.deepEqual(files, ["ci.yml", "nightly.yml", "release.yml"]);
+  assert.ok(allJobs.length >= 9, `jobs read: ${allJobs.map(([f, n]) => `${f} ${n}`)}`);
   assert.ok(allRuns.length >= 15 && allUses.length >= 5, "steps read");
 });
 
@@ -156,8 +161,12 @@ test("TB-094 AC1: ci.yml runs on push to branches only, no tags, and on pull_req
 });
 
 test("TB-094 AC2 (TB-005 AC11): policy, check, desktop-e2e and perf use one exact node:x.y.z container, at least engines.node", () => {
-  const containers = [job(ci, "policy"), job(ci, "check"), job(ci, "desktop-e2e"), job(nightly, "perf")].map((j) => j.container);
-  assert.deepEqual(containers, Array(4).fill(containers[0]));
+  const containers = [job(ci, "policy"), job(ci, "check"), job(ci, "desktop-e2e"), job(nightly, "perf"),
+    job(release, "preflight"), job(release, "check"), job(release, "publish")].map((j) => j.container);
+  // The publish job holds the releases token, so its image also carries the index digest of the same tag.
+  assert.match(job(release, "publish").container, /^node:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/);
+  containers[6] = containers[6].replace(/@sha256:[0-9a-f]{64}$/, "");
+  assert.deepEqual(containers, Array(7).fill(containers[0]));
   const version = containers[0].match(/^node:(\d+)\.(\d+)\.(\d+)$/);
   assert.ok(version, `not node:x.y.z: ${containers[0]}`);
   assert.ok(atLeast(version.slice(1).map(Number), engines), `${containers[0]} is older than engines.node ${engines}`);
@@ -240,11 +249,27 @@ test("TB-094 AC15: every action is from actions/, pinned to a 40-hex commit with
   for (const line of lines) assert.match(line, /@[0-9a-f]{40} +# v\d+\.\d+\.\d+$/, line);
 });
 
-test("TB-094 AC16: every workflow grants contents: read only and names no secrets.", () => {
+test("TB-094 AC16: every workflow grants contents: read only, no job widens it, and ci and nightly name no secrets.", () => {
   for (const [file, { text, doc }] of workflows) {
     assert.deepEqual(doc.permissions, { contents: "read" }, file);
-    assert.doesNotMatch(text, /secrets\./, file);
+    if (STRICT.includes(file)) assert.doesNotMatch(text, /secrets\./, file);
   }
+  for (const [file, name, j] of allJobs) assert.equal(j.permissions, undefined, `${file} ${name}: permissions`);
+});
+
+test("TB-094 AC35: release.yml names one secret, RELEASES_REPO_TOKEN, in the env of the last step of publish only", () => {
+  assert.equal(workflows.get("release.yml").text.match(/secrets\./g)?.length, 1);
+  const publish = job(release, "publish");
+  assert.deepEqual(steps(publish).at(-1).env, { TAG: "${{ needs.preflight.outputs.tag }}", RELEASES_REPO_TOKEN: "${{ secrets.RELEASES_REPO_TOKEN }}" });
+  assert.equal(publish.environment, "release");
+  assert.equal(publish["runs-on"], "ubuntu-24.04");
+  for (const s of steps(publish)) {
+    assert.doesNotMatch(s.run ?? "", /pnpm/, "publish runs no pnpm");
+    assert.doesNotMatch(s.uses ?? "", /^actions\/setup-node@/, "publish sets up no Node");
+  }
+  assert.deepEqual(runsOf(publish), ['node scripts/release-publish.mjs publish --tag "$TAG" --dir release']);
+  const download = steps(publish).find((s) => s.uses?.startsWith("actions/download-artifact@"));
+  assert.deepEqual(download?.with, { name: "release", path: "release" });
 });
 
 test("TB-094 AC17: no workflow has a pull_request_target or workflow_run trigger", () => {
@@ -268,14 +293,20 @@ test("TB-094 AC43: .gitlab-ci.yml and .gitlab/ are gone", () => {
 
 test("TB-094 AC43 (TB-005 AC1, AC2): every pnpm install in every workflow skips dependency scripts", () => {
   const installs = allRuns.flatMap(([where, s]) => s.run.split("\n").filter((l) => /\bpnpm (install|i|add)\b/.test(l)).map((l) => [where, l]));
-  for (const name of ["ci.yml check", "ci.yml desktop-e2e", "nightly.yml perf", "nightly.yml visual"]) {
+  for (const name of ["ci.yml check", "ci.yml desktop-e2e", "nightly.yml perf", "nightly.yml visual", "release.yml check", "release.yml mac"]) {
     assert.ok(installs.some(([where]) => where === name), `${name} has no pnpm install`);
   }
   for (const [where, line] of installs) assert.match(line, /(^|\s)--ignore-scripts(\s|$)/, `${where}: ${line}`);
 });
 
-test("TB-094 AC43 (TB-005 AC10): every container is an exact version or a digest, every runner ubuntu-24.04", () => {
+test("TB-094 AC43 (TB-005 AC10): every container is an exact version or a digest, every runner ubuntu-24.04 except release.yml mac", () => {
   for (const [file, name, j] of allJobs) {
+    assert.doesNotMatch(j["runs-on"], /-latest|-large/, `${file} ${name}`);
+    if (isMac(file, name)) {
+      assert.equal(j["runs-on"], MAC_RUNNER);
+      assert.equal(j.container, undefined, "the mac job runs without a container");
+      continue;
+    }
     assert.equal(typeof j.container, "string", `${file} ${name}: container`);
     const tag = j.container.match(/:([^:/@]+)$/)?.[1];
     assert.ok(/@sha256:[0-9a-f]{64}$/.test(j.container) || /^v?\d+\.\d+\.\d+/.test(tag ?? ""), `${file} ${name}: ${j.container}`);
@@ -296,11 +327,109 @@ test("TB-094 AC50: no workflow defines a hosted job (build-image, deploy-*, smok
 // needs, services, strategy) can soften a job or widen its token.
 test("TB-039 AC8: ci and nightly jobs use only listed keys, and nothing may continue on error", () => {
   const keys = ["if", "runs-on", "container", "timeout-minutes", "env", "steps"];
-  for (const [file, name, j] of allJobs.filter(([f]) => ["ci.yml", "nightly.yml"].includes(f))) {
+  for (const [file, name, j] of allJobs.filter(([f]) => STRICT.includes(f))) {
     for (const key of Object.keys(j)) assert.ok(keys.includes(key), `${file} ${name}: key not allowed: ${key}`);
     assert.match(j["timeout-minutes"], /^\d+$/, `${file} ${name}: timeout-minutes`);
     for (const s of steps(j)) assert.equal(s["continue-on-error"], undefined, `${file} ${name}`);
   }
+});
+
+test("TB-039 AC8 (TB-094): release jobs use only listed keys, environment only on publish, nothing continues on error", () => {
+  const keys = ["if", "needs", "runs-on", "container", "environment", "timeout-minutes", "outputs", "steps"];
+  for (const [name, j] of Object.entries(release.jobs)) {
+    for (const key of Object.keys(j)) assert.ok(keys.includes(key), `release.yml ${name}: key not allowed: ${key}`);
+    assert.match(j["timeout-minutes"], /^\d+$/, `release.yml ${name}: timeout-minutes`);
+    if (name !== "publish") assert.equal(j.environment, undefined, `release.yml ${name}: environment`);
+    for (const s of steps(j)) assert.equal(s["continue-on-error"], undefined, `release.yml ${name}`);
+  }
+  assert.doesNotMatch(workflows.get("release.yml").text, /continue-on-error/);
+});
+
+const needsOf = (j) => (j.needs === undefined ? [] : Array.isArray(j.needs) ? j.needs : [j.needs]);
+
+test("TB-094 AC19: release.yml runs on a v*.*.* tag push and by hand with a required tag and a dry_run that defaults to true", () => {
+  assert.deepEqual(release.on, {
+    push: { tags: ["v*.*.*"] },
+    workflow_dispatch: {
+      inputs: {
+        tag: { description: "Release tag, for example v0.1.0-rc.8", required: "true", type: "string" },
+        dry_run: { description: "Build only and publish nothing", type: "boolean", default: "true" },
+      },
+    },
+  });
+});
+
+test("TB-094 AC20-22: preflight is the only job without needs, every other job waits for it, and it runs the release check", () => {
+  const jobs = release.jobs;
+  assert.deepEqual(Object.keys(jobs), ["preflight", "check", "mac", "publish"]);
+  assert.deepEqual(Object.keys(jobs).filter((n) => needsOf(jobs[n]).length === 0), ["preflight"]);
+  const reaches = (name, seen = new Set()) => name === "preflight" || needsOf(jobs[name]).some((n) => !seen.has(n) && reaches(n, seen.add(n)));
+  for (const name of Object.keys(jobs)) assert.ok(reaches(name), `${name} does not wait for preflight`);
+  const pre = job(release, "preflight");
+  const [checkout, safe, last] = steps(pre);
+  assert.equal(checkout.with["fetch-depth"], "0", "preflight reads origin/main and the tags");
+  assert.equal(safe.run, SAFE_DIRECTORY);
+  assert.deepEqual(last, {
+    id: "preflight",
+    env: { TAG: "${{ inputs.tag || github.ref_name }}", DRY_RUN: "${{ inputs.dry_run }}" },
+    run: 'node scripts/desktop-release.mjs preflight --tag "$TAG"',
+  });
+  assert.deepEqual(pre.outputs, Object.fromEntries(["tag", "label", "sha", "dry_run"].map((k) => [k, `\${{ steps.preflight.outputs.${k} }}`])));
+  // Every later job checks out the commit preflight decided, never a ref name from input.
+  for (const name of ["check", "mac", "publish"]) {
+    assert.equal(steps(job(release, name))[0].with.ref, "${{ needs.preflight.outputs.sha }}", name);
+  }
+});
+
+test("TB-094 AC23: release check runs the steps of ci.yml check, and mac needs it", () => {
+  assert.deepEqual(runsOf(job(release, "check")), runsOf(job(ci, "check")));
+  assert.ok(needsOf(job(release, "mac")).includes("check"));
+});
+
+test("TB-094 AC24: mac runs on the pinned arm64 label with the check container's Node, and runs no pnpm check, notices or secret", () => {
+  const mac = job(release, "mac");
+  assert.equal(mac["runs-on"], MAC_RUNNER);
+  assert.match(mac["timeout-minutes"], /^\d+$/);
+  const setup = steps(mac).filter((s) => s.uses?.startsWith("actions/setup-node@"));
+  assert.equal(setup.length, 1);
+  assert.equal(setup[0].with["node-version"], ciNodeVersion());
+  assert.equal(setup[0].with.cache, undefined);
+  assert.equal(setup[0].with["package-manager-cache"], "false");
+  for (const s of steps(mac)) assert.doesNotMatch(JSON.stringify(s), /pnpm check|notices|secrets\./);
+  // The runner smoke check comes before anything is installed or built.
+  const smoke = runsOf(mac).findIndex((r) => /uname -m.*arm64/.test(r) && r.includes("codesign") && r.includes("hdiutil info"));
+  assert.ok(smoke >= 0, "no smoke step");
+  assert.ok(smoke < runsOf(mac).indexOf("pnpm install --frozen-lockfile --ignore-scripts"), "smoke after install");
+});
+
+test("TB-094 AC25: the mac build is the darwin-arm64 installer with the GitHub release source and no Apple identity", () => {
+  const build = steps(job(release, "mac")).find((s) => s.run?.includes("desktop-package.mjs"));
+  assert.equal(build.run, 'node scripts/desktop-package.mjs --installer --target darwin-arm64 --label "$LABEL" --release-source https://api.github.com/repos/hakienit/test-bench-releases');
+  assert.deepEqual(build.env, { LABEL: "${{ needs.preflight.outputs.label }}" });
+  assert.doesNotMatch(JSON.stringify(build), /CSC_|APPLE|identity|secrets\./);
+});
+
+test("TB-094 AC27, AC29, AC30: mac checks the sums, keeps release/ 14 days, and a dry run ends with the would-publish step", () => {
+  const mac = steps(job(release, "mac"));
+  assert.ok(runsOf(job(release, "mac")).includes("cd release && shasum -a 256 -c SHA256SUMS"));
+  const upload = mac.find((s) => s.uses?.startsWith("actions/upload-artifact@"));
+  assert.deepEqual(upload.with, { name: "release", path: "release/", "retention-days": "14", "if-no-files-found": "error" });
+  assert.deepEqual(mac.at(-1), {
+    if: "needs.preflight.outputs.dry_run == 'true'",
+    env: { TAG: "${{ needs.preflight.outputs.tag }}" },
+    run: 'node scripts/release-publish.mjs publish --tag "$TAG" --dir release --dry-run',
+  });
+  assert.match(job(release, "publish").if, /needs\.preflight\.outputs\.dry_run == 'false'/);
+});
+
+test("TB-094 AC38: every release job runs only in hakienit/test-bench", () => {
+  for (const [name, j] of Object.entries(release.jobs)) assert.ok(j.if?.startsWith("github.repository == 'hakienit/test-bench'"), `${name}: ${j.if}`);
+});
+
+test("TB-094 AC39: release runs of one tag never overlap and never cancel each other", () => {
+  assert.match(release.concurrency.group, /inputs\.tag/);
+  assert.match(release.concurrency.group, /github\.ref_name/);
+  assert.equal(release.concurrency["cancel-in-progress"], "false");
 });
 
 test("TB-039 AC4: desktop-e2e installs without dependency scripts and runs only Electron's own install script", () => {

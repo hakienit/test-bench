@@ -1,9 +1,13 @@
-// Desktop release helpers (ADR 0019 formats and version rule; ADR 0079 for where releases are published).
-//   check --tag <tag>   versions of the desktop app, the server and CHANGELOG.md match the tag
-// The other functions are pure and are used by `pnpm release` (release-mac.mjs) and, from TB-094b, by the release
-// workflow: parseTag, checkVersions, parseSums, formatSums, releaseBody, bumpVersion. One plain stderr line and exit 1
-// on refusal. This file makes no network request and reads no token.
-import { readFileSync } from "node:fs";
+// Desktop release helpers (ADR 0019 formats and version rule; ADR 0079 and 0082 for where releases are published).
+//   check --tag <tag>       versions of the desktop app, the server and CHANGELOG.md match the tag (local build)
+//   preflight --tag <tag>   first job of .github/workflows/release.yml: tag form, mode (GITHUB_EVENT_NAME, DRY_RUN), the
+//                           tag's commit on origin/main, versions at that commit; writes tag, label, sha and dry_run to
+//                           GITHUB_OUTPUT only after every check passed. A dry run of a tag not made yet builds origin/main.
+// The other functions are pure and are used by `pnpm release` (release-mac.mjs) and the publish script
+// (release-publish.mjs): parseTag, checkVersions, parseSums, formatSums, releaseBody, bumpVersion. One plain stderr line
+// and exit 1 on refusal. This file makes no network request and reads no token; preflight runs read-only git commands.
+import { spawnSync } from "node:child_process";
+import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -94,26 +98,72 @@ export function bumpVersion({ tag, desktopJson, mainTs, changelog, date, subject
   return { desktopJson: desktop, mainTs: server, changelog: log, changed: desktop !== desktopJson || server !== mainTs || log !== changelog };
 }
 
-function readVersions(root, tag) {
-  const main = readFileSync(join(root, "apps", "server", "src", "main.ts"), "utf8");
+// `read(path)` gives the file text, or null when it is missing (then it shows up as a mismatch).
+function readVersions(tag, read) {
+  let desktopVersion;
+  try {
+    desktopVersion = JSON.parse(read("apps/desktop/package.json") ?? "{}").version;
+  } catch {
+    desktopVersion = undefined;
+  }
   return checkVersions({
     tag,
-    desktopVersion: JSON.parse(readFileSync(join(root, "apps", "desktop", "package.json"), "utf8")).version,
-    serverVersion: SERVER_VERSION_LINE.exec(main)?.[2],
-    changelog: readFileSync(join(root, "CHANGELOG.md"), "utf8"),
+    desktopVersion,
+    serverVersion: SERVER_VERSION_LINE.exec(read("apps/server/src/main.ts") ?? "")?.[2],
+    changelog: read("CHANGELOG.md") ?? "",
   });
+}
+
+const readFrom = (root) => (rel) => readFileSync(join(root, rel), "utf8");
+
+// The release workflow's first job (criteria 20-22). `git(args)` gives the trimmed stdout, or null on a non-zero exit.
+// Each refusal is one thrown line, and nothing after it runs.
+export function preflight({ tag, event, dryRunInput, git, log }) {
+  const { label } = parseTag(tag);
+  let dryRun;
+  if (event === "push") dryRun = false; // a tag push always publishes
+  else if (event === "workflow_dispatch") dryRun = dryRunInput !== "false";
+  else throw new Error(`Not a release event: ${event}.`);
+  const main = git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"]);
+  if (!main) throw new Error("origin/main is missing; the checkout needs fetch-depth 0.");
+  let sha = git(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`]);
+  if (!sha) {
+    if (!dryRun) throw new Error(`Tag ${tag} does not exist.`);
+    sha = main;
+    log(`dry run: tag ${tag} does not exist yet; building origin/main ${sha.slice(0, 7)} as ${label}`);
+  } else if (git(["merge-base", "--is-ancestor", sha, main]) === null) {
+    throw new Error(`Tag ${tag} is not on main: ${sha.slice(0, 7)} is not an ancestor of origin/main. Nothing was built.`);
+  }
+  readVersions(tag, (rel) => git(["show", `${sha}:${rel}`]));
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`Not a commit id: ${sha}.`);
+  return { tag, label, sha, dryRun };
+}
+
+function runGit(args, cwd) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  if (result.error) throw new Error(`Cannot run git: ${result.error.message}`);
+  return result.status === 0 ? result.stdout.trim() : null;
 }
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-// The seam for tests: the checkout folder and the log are injected.
+// The seam for tests: the checkout folder, the environment and the log are injected.
 export async function run(argv, deps = {}) {
-  const ctx = { root: ROOT, log: console.log, ...deps };
+  const ctx = { root: ROOT, env: process.env, log: console.log, ...deps };
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { tag: { type: "string" } } });
   const [command, ...rest] = positionals;
-  if (rest.length > 0 || !values.tag) throw new Error("Usage: desktop-release.mjs check --tag <tag>");
-  if (command === "check") ctx.log(`Release check passed: ${readVersions(ctx.root, values.tag)}`);
-  else throw new Error(`Unknown command: ${command ?? "none"} (check).`);
+  if (rest.length > 0 || !values.tag) throw new Error("Usage: desktop-release.mjs check|preflight --tag <tag>");
+  if (command === "check") ctx.log(`Release check passed: ${readVersions(values.tag, readFrom(ctx.root))}`);
+  else if (command === "preflight") {
+    const out = preflight({
+      tag: values.tag, event: ctx.env.GITHUB_EVENT_NAME, dryRunInput: ctx.env.DRY_RUN,
+      git: (args) => runGit(args, ctx.root), log: ctx.log,
+    });
+    if (ctx.env.GITHUB_OUTPUT) {
+      appendFileSync(ctx.env.GITHUB_OUTPUT, `tag=${out.tag}\nlabel=${out.label}\nsha=${out.sha}\ndry_run=${out.dryRun}\n`);
+    }
+    ctx.log(`Release check passed: ${out.label} at ${out.sha} (${out.dryRun ? "dry run" : "publish"})`);
+  } else throw new Error(`Unknown command: ${command ?? "none"} (check, preflight).`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

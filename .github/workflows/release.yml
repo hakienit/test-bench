@@ -1,0 +1,137 @@
+# Desktop release (ADR 0082): a tag push `vX.Y.Z` or `vX.Y.Z-rc.N` builds the macOS dmg and publishes it to
+# hakienit/test-bench-releases; a run by hand is a dry run unless `dry_run` is unticked. Runbook: deploy/README.md
+# section 9. scripts/ci-config.test.mjs reads this file with a small reader: keep `with:` and `env:` in block style,
+# and never put `${{ }}` inside a `run:` (the tag and every job output reach a shell only through `env:`).
+# - The releases token is set only on the last step of `publish`, so no earlier step and no action sees it. A dry run
+#   never starts `publish`, so it never loads the token or the `release` environment.
+# - Every job checks the repository, so a tag pushed to a fork builds and publishes nothing.
+# - `preflight` pins the tag to main (its commit must be on origin/main) and checks the versions; every later job
+#   checks out the commit it decided, never a ref name from input.
+# - Container jobs run as root on a checkout the runner user owns, so git needs the workspace as a safe directory;
+#   `--init` reaps killed processes, as in ci.yml.
+# Every action is from `actions/`, pinned to the commit of the release named in its comment.
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, for example v0.1.0-rc.8
+        required: true
+        type: string
+      dry_run:
+        description: Build only and publish nothing
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.repository == 'hakienit/test-bench'
+    runs-on: ubuntu-24.04
+    container:
+      image: node:24.22.1
+      options: --init
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.preflight.outputs.tag }}
+      label: ${{ steps.preflight.outputs.label }}
+      sha: ${{ steps.preflight.outputs.sha }}
+      dry_run: ${{ steps.preflight.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - id: preflight
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: node scripts/desktop-release.mjs preflight --tag "$TAG"
+  check:
+    needs: preflight
+    if: github.repository == 'hakienit/test-bench'
+    runs-on: ubuntu-24.04
+    container:
+      image: node:24.22.1
+      options: --init
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: apt-get update -qq && apt-get install -y -qq eatmydata > /dev/null
+      - run: eatmydata pnpm check
+  # macos-26 is GitHub's standard arm64 label (macos-14 was retired on 2026-11-02); never a -latest or -large label.
+  # Recheck github.com/actions/runner-images in Q2 2027 and move the label before GitHub retires it.
+  # No container on macOS: setup-node pins the same Node as the `check` container, and corepack reads the pinned pnpm
+  # from packageManager. setup-node caches only for npm projects; this one is pnpm, so nothing is cached.
+  mac:
+    needs: [preflight, check]
+    if: github.repository == 'hakienit/test-bench'
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      # The runner is Apple silicon and has the signing and disk image tools the build calls.
+      - run: test "$(uname -m)" = arm64 && sw_vers && command -v codesign && hdiutil info
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - env:
+          LABEL: ${{ needs.preflight.outputs.label }}
+        run: node scripts/desktop-package.mjs --installer --target darwin-arm64 --label "$LABEL" --release-source https://api.github.com/repos/hakienit/test-bench-releases
+      - env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: node scripts/release-publish.mjs assemble --tag "$TAG" --out release
+      - run: cd release && shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release
+          path: release/
+          retention-days: 14
+          if-no-files-found: error
+      - if: needs.preflight.outputs.dry_run == 'true'
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: node scripts/release-publish.mjs publish --tag "$TAG" --dir release --dry-run
+  # Runs no pnpm and no dependency code: the checkout gives the publish script, which uses Node built-ins only.
+  publish:
+    needs: [preflight, mac]
+    if: github.repository == 'hakienit/test-bench' && needs.preflight.outputs.dry_run == 'false'
+    runs-on: ubuntu-24.04
+    # Pinned by digest because this job holds the releases token: the multi-arch index digest of docker.io/library/node:24.22.1
+    # (resolved from the registry; refresh it with the tag in the same change as the other jobs' node image).
+    container:
+      image: node:24.22.1@sha256:d862bb5d082c5ae0210ac07e8c0344cb8cf7bef6d78e9b8c50c179da923108ea
+      options: --init
+    environment: release
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release
+          path: release
+      - env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: node scripts/release-publish.mjs publish --tag "$TAG" --dir release

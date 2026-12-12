@@ -181,11 +181,12 @@ function sandbox(t) {
     chmodSync(join(box.stubs, name), 0o755);
   }
   writeFileSync(box.log, "");
-  const info = (version, bundleId = "dev.testbench.desktop") => `CFBundleIdentifier=${bundleId}\nCFBundleShortVersionString=${version}\n`;
-  const writeApp = (parent, version, bundleId, marker) => {
+  const info = (version, bundleId = "dev.testbench.desktop", label) =>
+    `CFBundleIdentifier=${bundleId}\nCFBundleShortVersionString=${version}\n${label === undefined ? "" : `TestBenchVersionLabel=${label}\n`}`;
+  const writeApp = (parent, version, bundleId, marker, label) => {
     const app = join(parent, "Test Bench.app");
     mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
-    writeFileSync(join(app, "Contents/Info.fake"), info(version, bundleId));
+    writeFileSync(join(app, "Contents/Info.fake"), info(version, bundleId, label));
     writeFileSync(join(app, "Contents/MacOS/test-bench"), `binary ${marker}\n`);
   };
   /** Publish `version` (as written after TB_VERSION or `v`): dmg, SHA256SUMS (`sums`: good, bad, missing, noline, suffix, star, upper) and the app the fake dmg holds. */
@@ -208,7 +209,7 @@ function sandbox(t) {
     if (lines) writeFileSync(join(tag, "SHA256SUMS"), `${lines.join("\n")}\n`);
     return dmg;
   };
-  box.install = (version, marker = `old ${version}`) => writeApp(box.dir, version, undefined, marker);
+  box.install = (version, marker = `old ${version}`, label) => writeApp(box.dir, version, undefined, marker, label);
   box.installedApp = () => join(box.dir, "Test Bench.app");
   box.data = () => {
     const folder = join(box.home, "Library/Application Support/TestBench");
@@ -392,6 +393,43 @@ test("TB-093 AC40: the latest version already installed prints already up to dat
   assert.deepEqual(box.leftovers(), []);
   assert.equal(box.called("curl").length, 1, "only the address lookup");
   for (const name of ["hdiutil", "ditto", "mv", "codesign", "xattr", "shasum"]) assert.deepEqual(box.called(name), [], name);
+  assert.deepEqual(box.called("defaults").map((line) => line.split(" ").at(-1)), ["CFBundleShortVersionString", "TestBenchVersionLabel"]);
+});
+
+// TB-094 AC26b: an rc and its final share X.Y.Z; the installed app's TestBenchVersionLabel tells them apart.
+test("TB-094 AC26b: an installed X.Y.Z-rc.N upgrades to its final X.Y.Z when TB_VERSION is not set", (t) => {
+  const box = sandbox(t);
+  box.install("0.2.0", "rc build", "0.2.0-rc.7");
+  box.release("0.2.0");
+  const result = box.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.last, `Test Bench 0.2.0 installed in ${box.installedApp()}`);
+  assert.equal(readFileSync(join(box.installedApp(), "Contents/MacOS/test-bench"), "utf8"), "binary new 0.2.0\n");
+  assert.ok(box.called("defaults").some((line) => line.endsWith(" TestBenchVersionLabel")), "the label is read");
+  assert.deepEqual(box.leftovers(), []);
+});
+
+test("TB-094 AC26b: an installed final, a label of another form or no label key is up to date", (t) => {
+  for (const label of ["0.2.0", "0.1.0-rc.7", "0.2.0-rc.", "0.2.0-rc.7x", "0.2.0-rc.7-1", "0.2.0-beta.1", "0.2.00-rc.7", "", undefined]) {
+    const box = sandbox(t);
+    box.install("0.2.0", "installed", label);
+    box.release("0.2.0");
+    const before = snapshot(box.dir);
+    const result = box.run();
+    assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+    assert.equal(result.last, "Test Bench is already up to date (0.2.0).", String(label));
+    assert.deepEqual(snapshot(box.dir), before, `${label}: the app folder is byte-identical`);
+    assert.equal(box.called("curl").length, 1, `${label}: only the address lookup`);
+  }
+});
+
+test("TB-094 AC26b: TB_VERSION set skips the label, and an installed rc is not touched by an older final", (t) => {
+  const box = sandbox(t);
+  box.install("0.2.0", "rc build", "0.2.0-rc.7");
+  box.release("0.1.0");
+  const result = box.run({ TB_VERSION: "0.1.0" });
+  assertAborts(result, older("0.2.0", "0.1.0"));
+  assert.deepEqual(box.called("defaults").filter((line) => line.endsWith(" TestBenchVersionLabel")), [], "the label is read only on the latest path");
 });
 
 test("TB-093 AC40: TB_VERSION of the installed version reinstalls it", (t) => {

@@ -94,6 +94,13 @@ export function installerArgs(target) {
   return [...INSTALLERS[target].args];
 }
 
+// The label goes into the macOS Info.plist as TestBenchVersionLabel, so install-mac.sh can tell an rc from its final
+// (they share CFBundleShortVersionString). The label is checked by installerFileName. H6: `plutil -p` on a real build.
+export function labelArgs(target, label) {
+  installerFileName(target, label);
+  return target === "darwin-arm64" ? [`-c.mac.extendInfo.TestBenchVersionLabel=${label}`] : [];
+}
+
 export function nodeRuntime(key) {
   const runtime = RUNTIMES[key];
   if (!runtime) throw new Error(`No desktop build for ${key}. Supported: ${PLATFORMS.join(", ")}.`);
@@ -329,6 +336,7 @@ export async function main(argv = process.argv.slice(2)) {
   const args = values.installer ? installerArgs(target) : ["--dir", ...installerArgs(target).filter((arg) => arg.startsWith("--"))];
   // A .deb needs a homepage; the releases repository's page, never a value in tracked files.
   if (values["release-source"] !== undefined) electron.push(`-c.extraMetadata.homepage=${releaseHomepage(values["release-source"])}`);
+  electron.push(...labelArgs(target, label));
   const out = join(desktop, "dist", "app");
   const installer = join(out, fileName);
   if (values.installer) rmSync(installer, { force: true }); // "produced" means by this run

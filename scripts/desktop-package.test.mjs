@@ -6,7 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   NODE_VERSION, PLATFORMS, checkReleaseSource, checkTarget, electronChecksums, findLinks, includeInStage, installerArgs, installerFileName,
-  nodeRuntime, releaseFile, releaseHomepage, removeWorkspaceLinks,
+  labelArgs, nodeRuntime, releaseFile, releaseHomepage, removeWorkspaceLinks,
 } from "./desktop-package.mjs";
 
 const read = (name) => readFile(fileURLToPath(new URL(`../${name}`, import.meta.url)), "utf8");
@@ -140,6 +140,23 @@ test("TB-093 AC31-34: release.json holds the source and the build's label; the h
   assert.ok(releaseFile(source, "0.1.0").endsWith("}\n"));
   assert.equal(releaseHomepage(source), "https://github.com/hakienit/test-bench-releases");
   assert.throws(() => releaseFile("https://gitlab.example.test/api/v4/projects/42", "0.1.0"), /^Error: Not a release source/);
+});
+
+// TB-094 AC26: the label reaches Info.plist in its own key; CFBundleShortVersionString stays X.Y.Z (H6 proves the plist).
+test("TB-094 AC26: the macOS build writes the label into TestBenchVersionLabel, other targets get no such argument", () => {
+  assert.deepEqual(labelArgs("darwin-arm64", "0.1.0-rc.8"), ["-c.mac.extendInfo.TestBenchVersionLabel=0.1.0-rc.8"]);
+  assert.deepEqual(labelArgs("darwin-arm64", "0.1.0"), ["-c.mac.extendInfo.TestBenchVersionLabel=0.1.0"]);
+  assert.deepEqual(labelArgs("win32-x64", "0.1.0-rc.8"), []);
+  assert.deepEqual(labelArgs("linux-x64", "0.1.0"), []);
+  for (const bad of ["v0.1.0", "0.1", "0.1.0-beta.1", "0.1.0 -c.mac.hardenedRuntime=true", "0.1.0\n"]) {
+    assert.throws(() => labelArgs("darwin-arm64", bad), /Not a release label/, bad);
+  }
+});
+
+test("TB-094 AC26: main passes labelArgs to electron-builder and the version key is not set from the label", async () => {
+  const script = await read("scripts/desktop-package.mjs");
+  assert.ok(script.includes("electron.push(...labelArgs(target, label));"));
+  assert.ok(!/CFBundleShortVersionString|CFBundleVersion|extraMetadata\.version/.test(script.replace(/^\s*\/\/.*$/gm, "")));
 });
 
 test("AC1: a target builds on itself, Windows also on Linux x64, macOS only on a Mac", () => {

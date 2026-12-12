@@ -116,7 +116,7 @@ loopback release host, with `shell.openPath` stubbed. The macOS banner and in-ap
 `e2e/tb093b-banner.spec.ts` on the unpackaged shell with stub tools in place of `hdiutil`, `ditto`, `codesign` and `open`, the helper script in
 `src/tb093b-helper.test.ts`, the staging checks in `src/tb093b-stage.test.ts`, the source rules in `src/tb093b-source.test.ts`. What no automated test can show, because it needs a packaged build, a real
 installer, a real release host over https, or the OS itself, is below. Run it on each platform with a packaged, unsigned build that carries a
-release source (`desktop-package --release-source https://api.github.com/repos/hakienit/test-bench-releases`), a published newer release
+release source (`desktop-package --release-source https://api.github.com/repos/hakienit/test-bench-releases`; every build of the release workflow carries it; a `pnpm release --local` build does not), a published newer release
 for this OS in the public releases repository (installer and `SHA256SUMS` as assets of the release; a throwaway public repository with the
 same source form does for a rehearsal; `docs/install.md` says how a tester installs), and a clean user.
 

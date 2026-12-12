@@ -1054,10 +1054,165 @@ pass 5 GB of bandwidth.
 
 ## 9. Desktop release
 
-Publishing moves to a GitHub Actions workflow with TB-094b (ADR 0079); until then only `pnpm release --local` works. `pnpm release` without `--local` refuses with one line before it runs any git command, and nothing is published.
+A release is built and published by the `release` workflow (`.github/workflows/release.yml`), not by a person's
+laptop (ADR 0082). A tag `vX.Y.Z` or `vX.Y.Z-rc.N` that reaches `hakienit/test-bench` starts it. It builds the macOS
+(Apple silicon) dmg on a GitHub runner and publishes it to the public repository `hakienit/test-bench-releases`. The
+build is ad-hoc signed and not notarized. Windows and Linux are not built.
 
-On the PM's Mac (Apple silicon), from any checkout of this repository (it may be dirty or on another branch; it is
-never changed):
+The workflow has four jobs. Each one waits for the one before it, so a red job stops everything after it:
+
+1. `preflight` checks the tag, picks the commit and decides if the run is a dry run. The tag must be on `main`, and
+   the versions in the three version files must match it.
+2. `check` runs `pnpm check` on that commit in a Linux container.
+3. `mac` runs on the runner `macos-26` (the label `macos-14` is retired). It builds the dmg and writes `SHA256SUMS` and
+   the release notes. It keeps all three as the `release` artifact for 14 days. In a dry run it stops there and prints
+   the "would publish" line.
+4. `publish` runs only in a real run, in the environment `release`. It is the only job that holds the token.
+
+### Before the first release
+
+Do these steps once, in this order. The first three are clicks on GitHub, by the person who owns the account `hakienit`.
+Steps 1 to 3 are needed before step 6, so do them first and step 6 is not blocked. The releases repository itself
+(public, with the install script) already exists; confirm it.
+
+1. **Releases repository.** Open `hakienit/test-bench-releases`, Settings, Actions, General, Actions permissions, and
+   choose Disable actions (nothing runs there; the build runs in `hakienit/test-bench`). Then Settings, General:
+   the default branch is `main`.
+2. **Release token.** Avatar, Settings, Developer settings (at the bottom of the left list), Personal access tokens,
+   Fine-grained tokens, Generate new token.
+   - Name: `test-bench-release-publish`.
+   - Resource owner: `hakienit`.
+   - Expiration: 1 year (custom date).
+   - Repository access: Only select repositories, then choose `hakienit/test-bench-releases` only.
+   - Repository permissions: Contents, Read and write. GitHub adds Metadata, read-only, by itself. Add nothing else.
+   - Select Generate token and copy it. GitHub shows it once. Paste it only into step 3.
+   - Put the expiry date in your calendar 2 weeks earlier (see "Release token").
+3. **Environment and secret.** `hakienit/test-bench`, Settings, Environments, New environment, name `release`,
+   Configure environment.
+   - Deployment branches and tags: Selected branches and tags, then Add deployment branch or tag rule: Branch `main`,
+     then Add rule again: Tag `v*`.
+   - Environment secrets, Add environment secret: Name `RELEASES_REPO_TOKEN`, Value the token, Add secret.
+   - Do not add required reviewers.
+4. **Push.** The engineering manager pushes the release workflow to `main` and waits for `ci` to be green. Nothing
+   in this runbook can be tried before that, because the workflow is not on GitHub.
+5. **Dry run.** Follow "Dry run" with the tag `v0.1.0-rc.8` (it does not exist yet; the dry run builds `origin/main`).
+   Expect green and a `release` artifact. Then check the dmg of that artifact on a Mac:
+   - `lipo -archs` gives `arm64`;
+   - `codesign -dv` gives `Signature=adhoc`;
+   - `plutil -p` on the app's `Info.plist` shows `"CFBundleShortVersionString" => "0.1.0"` and
+     `"TestBenchVersionLabel" => "0.1.0-rc.8"`.
+
+   Do not go to step 6 unless both keys show: the first published rc must carry its label.
+6. **First real publish.** On the Mac, in a checkout of `hakienit/test-bench`, run `pnpm release 0.1.0-rc.8`. Write the
+   version out. Without it, the command guesses the next rc from the tags on GitHub, and it can guess wrong while
+   the old tags are not on that origin. The command asks once, then pushes `main` and the tag. The workflow
+   publishes. Then check as a stranger would:
+   - `curl -L -o /tmp/x.dmg https://github.com/hakienit/test-bench-releases/releases/download/v0.1.0-rc.8/test-bench-0.1.0-rc.8-macos-arm64.dmg`,
+     then `shasum -a 256 /tmp/x.dmg`: the hash equals the line in `SHA256SUMS`;
+   - the release lists only the dmg and `SHA256SUMS` (`curl -s https://api.github.com/repos/hakienit/test-bench-releases/releases/tags/v0.1.0-rc.8`, the `assets` list; GitHub's "Source code" archives are not assets);
+   - write down the host that the dmg redirect points to;
+   - `curl -fsSL https://raw.githubusercontent.com/hakienit/test-bench-releases/main/install.sh` and the same file
+     under `.../v0.1.0-rc.8/install.sh` both equal `scripts/install-mac.sh` byte for byte (`cmp`).
+7. **Optional hardening: protect the release tags.** In `hakienit/test-bench`, Settings, Rules, Rulesets, New ruleset,
+   New tag ruleset. Name it `release-tags`, Enforcement status Active, and add the Bypass list entry Repository admin.
+   Target: Add target, Include by pattern, `refs/tags/v*`. Rules: tick Restrict creations, Restrict updates and
+   Restrict deletions, then Create. Reason: without it, anyone with write access could push a `v*` tag on a commit
+   that changes `release.yml`, and that run would reach the `release` environment and its token. Best done before
+   step 6; it is safe to skip, but then the environment rules above are the only guard.
+
+### Release token
+
+The workflow publishes with one secret, `RELEASES_REPO_TOKEN`.
+
+- **What it is.** A fine-grained personal access token for `hakienit/test-bench-releases` only, with Contents Read and
+  write and nothing else, valid for one year.
+- **Where it is.** An environment secret of the environment `release` in `hakienit/test-bench`, nowhere else. Only the
+  last step of the `publish` job reads it. A dry run never starts that job, so it never loads the token. The tag and
+  `main` rules of the environment stop any other branch from reaching it.
+- **Rotate it before it expires.** Make a new token with the same settings (step 2 above). Replace the secret:
+  `hakienit/test-bench`, Settings, Environments, `release`, `RELEASES_REPO_TOKEN`, update the value. Then delete the old
+  token under Developer settings. Do the steps in that order, so no release is left without a working token.
+- **If it leaks.** Delete the token on GitHub at once (Developer settings, Personal access tokens, Fine-grained
+  tokens, Delete). Then make a new one and replace the secret. Look at the releases repository for a release or commit
+  that you did not make.
+- **What E1 means.** The publish step stops with
+  `RELEASES_REPO_TOKEN is missing or was rejected; see deploy/README.md section 9, "Release token".` It means one of:
+  the secret is not set in the environment `release`; the token expired or was deleted; or the token does not cover
+  `hakienit/test-bench-releases` with Contents Read and write. Make a new token or fix the secret as above, then run
+  the failed job again. If the message ends with "stays a draft", also delete that draft (see "Delete a bad release").
+
+### Publish a release
+
+On the PM's Mac (Apple silicon), in a checkout of `hakienit/test-bench` with `corepack enable` done once:
+
+```sh
+pnpm release                  # the next version, proposed from the tags; asks before it pushes
+pnpm release --rc             # the next release candidate
+pnpm release 0.1.0-rc.8       # an explicit version
+```
+
+- `pnpm release` builds nothing. It checks that `origin` is `hakienit/test-bench`, fetches the tags, bumps the version
+  files and the changelog on top of `origin/main`, and makes the tag. It then asks `Push <sha7> to main and the tag <tag>
+  to origin? ... [y/N]`. After a `y` it pushes `main` and the tag in one step and prints the link to the workflow.
+  An answer other than `y` deletes the local tag and pushes nothing. `--yes` skips the question.
+- The tag push starts `release.yml`: `preflight`, `check`, `mac`, `publish`. Follow it on the Actions tab of
+  `hakienit/test-bench`.
+- An rc tag (`vX.Y.Z-rc.N`) is published as a pre-release. A final tag (`vX.Y.Z`) is published as the latest release.
+- `publish` refuses a final whose `X.Y.Z` is lower than the newest published final in the releases repository, before
+  it writes anything; an rc is never refused by this rule.
+- `publish` also commits `scripts/install-mac.sh` as `install.sh` to `main` of the releases repository when it
+  differs. This happens on every release, so the script of an rc becomes the public script at once.
+- The release is created as a draft, both files are uploaded and downloaded again, and only then is it made public.
+  A hash that does not match stops it before it is public.
+- Edit the release notes on GitHub afterwards: add each hand check of `apps/desktop/e2e/RELEASE-CHECKLIST.md` that was
+  not run or failed, to the "Not verified" list.
+
+### Dry run
+
+A dry run builds and checks everything and publishes nothing. It uses no token, and it does not touch the releases
+repository.
+
+1. `hakienit/test-bench`, Actions tab, `release` in the left list, Run workflow.
+2. Branch: `main`. `tag`: the tag to rehearse, for example `v0.1.0-rc.8`. `dry_run`: ticked (it is ticked by default).
+3. Run workflow.
+
+- A tag that does not exist yet builds the `origin/main` commit under that name. The versions in the files must
+  already match the tag.
+- The run ends green after the line `dry run: would publish <tag> to hakienit/test-bench-releases with <dmg name>, SHA256SUMS`.
+- Download the `release` artifact from the run page (kept 14 days) to check the dmg by hand.
+- A run started from this page with `dry_run` unticked is a real run. It needs a tag that exists on `main`.
+
+### Delete a bad release
+
+Nothing is ever replaced or deleted by the workflow. If a release is wrong, or a run stopped halfway, you delete by
+hand in `hakienit/test-bench-releases`:
+
+1. Releases, open the release (a draft shows under Releases too), Delete. Then Tags, delete the tag. Do both: a run for
+   the same tag stops at either one (`release <tag> already exists ...` or `tag <tag> already exists ...`).
+2. Delete the tag in `hakienit/test-bench` as well only if you want to build the same version again from a new commit
+   (`git push origin :refs/tags/<tag>` and `git tag -d <tag>`). Otherwise pick the next version.
+
+When a run fails halfway:
+
+- `preflight`, `check` or `mac` red: nothing was published. Read the red step, fix it on `main`, and release again with
+  a new tag. Re-running the failed jobs from the run page also works when the cause was the runner and not the code.
+- `publish` red with a message that ends `Release <tag> was not published.`, or with E1 alone (before the draft E1 has
+  no ending): nothing was created. Fix the cause (for example the token, for E1) and run the failed job again from
+  the run page.
+- `publish` red with `Release <tag> stays a draft ...`: the release exists as a draft and is not public. Delete the
+  draft first (step 1), then run the failed job again. A run with the draft still there stops at once.
+- `install.sh` may already be committed by then. That is harmless: it is the same file as the tag's script, and a
+  rerun reports `install.sh: unchanged`.
+
+To withdraw a bad `install.sh`, commit the previous version of the file to `main` of the releases repository. The
+download links of the released dmg files are not affected.
+
+### Local build (fallback)
+
+When the workflow cannot be used, build on the PM's Mac (Apple silicon) with `pnpm release --local`, from any
+checkout of this repository (it may be dirty or on another branch; it is never changed). Nothing is pushed or
+published, and no token is needed. `pnpm release` without `--local` refuses, and pushes nothing, when `origin` is not
+`hakienit/test-bench`.
 
 ```sh
 corepack enable                 # once, if pnpm is missing
@@ -1065,10 +1220,10 @@ pnpm release --local 0.1.0      # the dmg of an existing tag v0.1.0
 pnpm release --local            # the dmg of origin/main, before any tag exists (ADR 0078)
 ```
 
-`pnpm release --local <version>` needs no token, asks nothing and uploads nothing. In a worktree of the tag
-`v<version>` it runs `pnpm install --frozen-lockfile --ignore-scripts`, then
-`desktop-package.mjs --installer --target darwin-arm64` with no release source (so the built app does not check for
-updates), copies the dmg to `~/Downloads` and prints its path and SHA-256.
+`pnpm release --local <version>` asks nothing and uploads nothing. In a worktree of the tag `v<version>` it runs
+`pnpm install --frozen-lockfile --ignore-scripts`, then `desktop-package.mjs --installer --target darwin-arm64` with no
+release source (so the built app does not check for updates), copies the dmg to `~/Downloads` and prints its path and
+SHA-256.
 
 `pnpm release --local` with no version builds the `origin/main` commit at the version in its
 `apps/desktop/package.json`, with the same steps. It pushes nothing. It writes the dmg and a one-line `SHA256SUMS`

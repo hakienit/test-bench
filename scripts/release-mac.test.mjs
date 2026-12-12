@@ -12,16 +12,15 @@ import { parseSums } from "./desktop-release.mjs";
 // Token-shaped values are built from parts at run time, so no tracked file holds one (scripts/secret-fixtures.test.mjs).
 const TOKEN = ["glpat", "SECRET-0123456789"].join("-");
 const RCS = ["v0.1.0-rc.1", "v0.1.0-rc.2", "v0.1.0-rc.7", "v0.1.0-rc.3"];
-const NO_PUBLISH = "pnpm release publishes through GitHub Actions from TB-094b on; until then use pnpm release --local <version> for an existing tag, or pnpm release --local for origin/main.";
 
 test("parseRelease: the version is optional; flags combine as documented; bad input is refused", () => {
-  const base = { version: undefined, tag: undefined, local: false, rc: false, minor: false, major: false, yes: false, notes: undefined };
+  const base = { version: undefined, tag: undefined, local: false, rc: false, minor: false, major: false, yes: false };
   assert.deepEqual(parseRelease([]), base);
   assert.deepEqual(parseRelease(["0.1.0-rc.2"]), { ...base, version: "0.1.0-rc.2", tag: "v0.1.0-rc.2" });
   assert.deepEqual(parseRelease(["--local", "1.2.3"]), { ...base, version: "1.2.3", tag: "v1.2.3", local: true });
   assert.deepEqual(parseRelease(["--local"]), { ...base, local: true });
-  assert.deepEqual(parseRelease(["--rc", "--minor", "--yes", "--notes", "n.md"]), { ...base, rc: true, minor: true, yes: true, notes: "n.md" });
-  const bad = [["1.2.3", "1.2.4"], ["v1.2.3"], ["1.2"], ["1.2.3-beta.1"], ["1.2.3-rc"], ["1.2.3/../x"], ["--remote"], ["1.2.3", "--rc"], ["--minor", "--major"], ["--local", "--rc"], ["--local", "--minor"], ["--local", "--major"]];
+  assert.deepEqual(parseRelease(["--rc", "--minor", "--yes"]), { ...base, rc: true, minor: true, yes: true });
+  const bad = [["1.2.3", "1.2.4"], ["v1.2.3"], ["1.2"], ["1.2.3-beta.1"], ["1.2.3-rc"], ["1.2.3/../x"], ["--remote"], ["1.2.3", "--rc"], ["--minor", "--major"], ["--local", "--rc"], ["--local", "--minor"], ["--local", "--major"], ["--notes", "n.md"]];
   for (const args of bad) assert.throws(() => parseRelease(args), Error, JSON.stringify(args));
 });
 
@@ -106,18 +105,40 @@ const FILES = {
   "CHANGELOG.md": "# Changelog\n\n## 0.1.0 (unreleased)\n\nFirst.\n",
 };
 
+const RELEASE_COMMIT = "fedcba9876543210fedcba9876543210fedcba98";
+
 // git answers from `state`; exec records every call; the folders are real temp folders.
 function harness(overrides = {}) {
   const base = mkdtempSync(join(tmpdir(), "tb-release-"));
   const state = { tags: {}, main: "m1", files: FILES, platform: "darwin-arm64", env: {}, ...overrides };
-  const calls = { git: [], exec: [], log: [], dirs: [] };
+  const calls = { git: [], exec: [], log: [], dirs: [], all: [], prompts: [], commits: [] };
   let dirCount = 0;
   const git = (args, cwd) => {
     calls.git.push({ args, cwd });
     const line = args.join(" ");
+    calls.all.push(`git ${line}`);
     if (line === "rev-parse --verify --quiet refs/remotes/origin/main^{commit}") return state.main;
+    if (line === "remote get-url origin") return state.origin ?? "https://github.com/hakienit/test-bench.git";
+    if (line === "remote get-url --push --all origin") return state.pushUrls ?? state.origin ?? "https://github.com/hakienit/test-bench.git";
+    if (line === "rev-parse HEAD") return RELEASE_COMMIT;
     if (args[0] === "show") return state.files["apps/desktop/package.json"];
     if (args[0] === "rev-parse" && args[3]?.startsWith("refs/tags/")) return state.tags[args[3].slice(10, -9)] ?? null;
+    if (args[0] === "tag" && args[1] === "--merged") return Object.keys(state.tags).join("\n");
+    if (args[0] === "tag" && args[1] === "-a") {
+      state.tags[args[2]] = args[5];
+      return "";
+    }
+    if (args[0] === "tag" && args[1] === "-d") {
+      delete state.tags[args[2]];
+      return "";
+    }
+    if (args[0] === "log") return state.log ?? "";
+    if (args[0] === "commit") {
+      // What the commit would hold: the files of the worktree at this moment.
+      calls.commits.push({ cwd, files: Object.fromEntries(Object.keys(FILES).map((path) => [path, readFileSync(join(cwd, path), "utf8")])) });
+      return state.failCommit ? null : "";
+    }
+    if (args[0] === "push") return state.failPush ? null : "";
     if (args[0] === "worktree" && args[1] === "add") {
       for (const [path, text] of Object.entries(state.files)) {
         mkdirSync(join(args[3], path, ".."), { recursive: true });
@@ -129,6 +150,8 @@ function harness(overrides = {}) {
   };
   const exec = async (command, args, options) => {
     calls.exec.push({ command, args, options });
+    calls.all.push(`exec ${args[0]}`);
+    if (args[0] === "scripts/coupling-guard.mjs" && state.guardHit) throw new Error("Coupling guard failed (exit 1). Last lines:\ncoupling: CHANGELOG.md:7");
     if (command === "pnpm") return "9.15.9";
     return "";
   };
@@ -141,6 +164,12 @@ function harness(overrides = {}) {
       return dir;
     },
     log: (line) => calls.log.push(line),
+    confirm: async (question) => {
+      calls.prompts.push(question);
+      return state.answer ?? "y";
+    },
+    denylist: () => state.denylist ?? "private-name\n",
+    now: () => new Date("2026-12-12T23:59:00Z"),
   };
   return { deps, calls, state, base };
 }
@@ -149,15 +178,235 @@ const gitLines = (h) => h.calls.git.map(({ args }) => args.join(" "));
 const done = (h) => rmSync(h.base, { recursive: true, force: true });
 const nothingLeft = (h) => assert.ok(h.calls.dirs.every((dir) => !existsSync(dir)), "a temp folder was left behind");
 
-test("without --local it refuses with one line, before any git call or child process", async () => {
-  for (const args of [[], ["0.1.0"], ["0.1.0", "--yes"], ["--rc"], ["--minor", "--yes"], ["0.1.0-rc.1", "--notes", "n.md"]]) {
-    const h = harness({ env: { MY_TOKEN: TOKEN } });
-    await assert.rejects(run(args, h.deps), { message: NO_PUBLISH }, JSON.stringify(args));
-    assert.deepEqual(h.calls.git, [], JSON.stringify(args));
-    assert.deepEqual(h.calls.exec, [], JSON.stringify(args));
-    assert.deepEqual(h.calls.dirs, []);
+// ---- pnpm release (no --local): bump, tag, one atomic push ----
+
+const ORIGIN_MAIN = "0123456789abcdef0123456789abcdef01234567";
+const WORKFLOW = "Release workflow: https://github.com/hakienit/test-bench/actions/workflows/release.yml";
+const PUSH_LINE = (tag, commit = RELEASE_COMMIT) => `push --atomic --no-verify origin ${commit}:refs/heads/main refs/tags/${tag}`;
+const OLD_TAGS = Object.fromEntries(RCS.map((tag) => [tag, "t1"]));
+
+function releaseHarness(overrides = {}) {
+  return harness({ main: ORIGIN_MAIN, platform: "linux-x64", tags: { ...OLD_TAGS }, log: "feat(ui): a thing\nfix: another\nchore(release): v0.1.0-rc.7\nMerge x\n", ...overrides });
+}
+
+// Criterion 48: a release makes no HTTP request, so every call of the global fetch fails the test.
+async function noHttp(fn) {
+  const real = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = () => {
+    calls++;
+    throw new Error("an HTTP request was made");
+  };
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = real;
+    assert.equal(calls, 0);
+  }
+}
+const release = (h, args) => noHttp(() => run(args, h.deps));
+const pushes = (h) => gitLines(h).filter((line) => line.startsWith("push"));
+
+test("TB-094 AC48: pnpm release bumps on a worktree of origin/main, guards, commits, tags and pushes main and the tag once", async () => {
+  const h = releaseHarness({ env: { MY_TOKEN: TOKEN } });
+  await release(h, ["0.2.0-rc.1"]);
+  const dir = h.calls.dirs[0];
+  assert.equal(h.calls.dirs.length, 1);
+  // The platform is linux and no pnpm runs: nothing is built, only the guard.
+  assert.deepEqual(h.calls.exec.map((call) => call.args[0]), ["scripts/coupling-guard.mjs"]);
+  assert.ok(gitLines(h).includes(`worktree add --detach ${dir} ${ORIGIN_MAIN}`));
+  assert.ok(gitLines(h).includes(`log --no-merges --format=%s v0.1.0-rc.7..${ORIGIN_MAIN}`));
+  // The bump: the three files, the commit message, the commit made in the worktree.
+  assert.equal(h.calls.commits.length, 1);
+  const [commit] = h.calls.commits;
+  assert.equal(commit.cwd, dir);
+  assert.equal(JSON.parse(commit.files["apps/desktop/package.json"]).version, "0.2.0");
+  assert.equal(commit.files["apps/server/src/main.ts"], 'export const VERSION = "0.2.0";\n');
+  assert.match(commit.files["CHANGELOG.md"], /^## 0\.2\.0 \(2026-12-12\)\n\n- feat\(ui\): a thing\n- fix: another\n\n## 0\.1\.0 \(unreleased\)/m);
+  const commitCall = h.calls.git.find(({ args }) => args[0] === "commit");
+  assert.deepEqual(commitCall.args, ["commit", "--no-verify", "-m", "chore(release): v0.2.0-rc.1", "--", "apps/desktop/package.json", "apps/server/src/main.ts", "CHANGELOG.md"]);
+  // The guard runs on the worktree with the private list, and the child gets no token-like variable.
+  const guard = h.calls.exec[0];
+  assert.equal(guard.command, process.execPath);
+  assert.deepEqual(guard.args, ["scripts/coupling-guard.mjs"]);
+  assert.equal(guard.options.cwd, dir);
+  assert.equal(guard.options.env.TEST_BENCH_DENYLIST, "private-name\n");
+  assert.equal(guard.options.env.MY_TOKEN, undefined);
+  // Order, then exactly one push of the two named refs, never forced.
+  const order = h.calls.all.filter((line) => /^(exec |git (commit|tag -a|push))/.test(line)).map((line) => line.split(" ").slice(0, 3).join(" "));
+  assert.deepEqual(order, ["exec scripts/coupling-guard.mjs", "git commit --no-verify", "git tag -a", "git push --atomic"]);
+  assert.ok(gitLines(h).includes(`tag -a v0.2.0-rc.1 -m v0.2.0-rc.1 ${RELEASE_COMMIT}`));
+  assert.deepEqual(pushes(h), [PUSH_LINE("v0.2.0-rc.1")]);
+  assert.ok(pushes(h).every((line) => !/--force|--force-with-lease| \+/.test(line)));
+  assert.equal(h.calls.prompts.length, 1);
+  assert.equal(h.calls.prompts[0], `Push fedcba9 to main and the tag v0.2.0-rc.1 to origin? The release workflow then builds and publishes it to hakienit/test-bench-releases. [y/N] `);
+  assert.ok(gitLines(h).includes(`worktree remove --force ${dir}`));
+  nothingLeft(h);
+  done(h);
+});
+
+test("TB-094 AC49: the last line names the Actions page of release.yml, after the line that says what was pushed", async () => {
+  const h = releaseHarness();
+  await release(h, ["--rc", "--yes"]);
+  // The bundle version stays X.Y.Z: only the unreleased heading is dated.
+  assert.equal(JSON.parse(h.calls.commits[0].files["apps/desktop/package.json"]).version, "0.1.0");
+  assert.match(h.calls.commits[0].files["CHANGELOG.md"], /^## 0\.1\.0 \(2026-12-12\)$/m);
+  assert.deepEqual(h.calls.log.slice(-2), ["Pushed v0.1.0-rc.8 (fedcba9) and main.", WORKFLOW]);
+  done(h);
+});
+
+test("pnpm release with no version and --yes: the next version, no prompt; a commit that changes nothing is origin/main itself", async () => {
+  const files = {
+    "apps/desktop/package.json": '{\n  "version": "0.1.0"\n}\n',
+    "apps/server/src/main.ts": 'export const VERSION = "0.1.0";\n',
+    "CHANGELOG.md": "# Changelog\n\n## 0.1.0 (2026-01-01)\n\nFirst.\n",
+  };
+  const h = releaseHarness({ files, tags: {} });
+  await release(h, ["--yes"]);
+  assert.equal(h.calls.prompts.length, 0);
+  assert.equal(h.calls.commits.length, 0);
+  assert.deepEqual(h.calls.exec, []);
+  assert.ok(gitLines(h).includes(`tag -a v0.1.0 -m v0.1.0 ${ORIGIN_MAIN}`));
+  assert.deepEqual(pushes(h), [PUSH_LINE("v0.1.0", ORIGIN_MAIN)]);
+  assert.equal(h.calls.log.at(-1), WORKFLOW);
+  nothingLeft(h);
+  done(h);
+});
+
+test("pnpm release with no private list runs the guard with generic checks only and says so", async () => {
+  const h = releaseHarness({ denylist: "" });
+  await release(h, ["0.1.0-rc.8", "--yes"]);
+  assert.equal("TEST_BENCH_DENYLIST" in h.calls.exec[0].options.env, false);
+  assert.ok(h.calls.log.some((line) => /no private denylist found/.test(line)));
+  assert.deepEqual(pushes(h), [PUSH_LINE("v0.1.0-rc.8")]);
+  done(h);
+});
+
+test("pnpm release refuses an origin that is not github.com/hakienit/test-bench, and never prints the URL", async () => {
+  const bad = [
+    "https://user:pw-0123@github.com/hakienit/test-bench.git", "https://gitlab.example/hakienit/test-bench.git", "git@github.com:other/test-bench.git",
+    "https://github.com/hakienit/test-bench-releases.git", "https://github.com/hakienit/test-bench.git/extra", "",
+  ];
+  for (const origin of bad) {
+    const h = releaseHarness({ origin });
+    await assert.rejects(release(h, ["--yes"]), { message: "origin is not github.com/hakienit/test-bench; nothing was pushed." }, origin);
+    assert.deepEqual(gitLines(h), ["remote get-url origin"], origin);
+    assert.deepEqual(h.calls.exec, []);
+    assert.equal(h.calls.log.join("\n").includes("pw-0123"), false);
     done(h);
   }
+  for (const origin of ["https://github.com/hakienit/test-bench", "git@github.com:hakienit/test-bench.git", "ssh://git@github.com/hakienit/test-bench.git"]) {
+    const h = releaseHarness({ origin });
+    await release(h, ["0.1.0-rc.8", "--yes"]);
+    assert.equal(pushes(h).length, 1, origin);
+    done(h);
+  }
+});
+
+test("pnpm release refuses a push URL that is not github.com/hakienit/test-bench (pushurl or pushInsteadOf), and never prints it", async () => {
+  const good = "https://github.com/hakienit/test-bench.git";
+  const bad = [
+    "https://user:pw-0123@github.com/other/elsewhere.git", `${good}\nhttps://user:pw-0123@gitlab.example/hakienit/test-bench.git`,
+    `https://user:pw-0123@gitlab.example/x.git\n${good}`, "",
+  ];
+  for (const pushUrls of bad) {
+    const h = releaseHarness({ pushUrls });
+    await assert.rejects(release(h, ["--yes"]), { message: "origin is not github.com/hakienit/test-bench; nothing was pushed." });
+    assert.deepEqual(gitLines(h), ["remote get-url origin", "remote get-url --push --all origin"]);
+    assert.deepEqual(h.calls.exec, []);
+    assert.equal(h.calls.log.join("\n").includes("pw-0123"), false);
+    done(h);
+  }
+  const h = releaseHarness({ pushUrls: `${good}\ngit@github.com:hakienit/test-bench.git` });
+  await release(h, ["0.1.0-rc.8", "--yes"]);
+  assert.equal(pushes(h).length, 1);
+  done(h);
+});
+
+test("pnpm release stops on an existing tag before any worktree, and on an explicit version that is not higher than a final", async () => {
+  const h = releaseHarness();
+  await assert.rejects(release(h, ["0.1.0-rc.7", "--yes"]), { message: "Tag v0.1.0-rc.7 already exists; pick another version." });
+  assert.equal(h.calls.dirs.length, 0);
+  assert.deepEqual(pushes(h), []);
+  const final = releaseHarness({ tags: { ...OLD_TAGS, "v0.1.0": "t9" } });
+  await assert.rejects(release(final, ["0.0.9", "--yes"]), /not higher than the released v0\.1\.0/);
+  assert.equal(final.calls.dirs.length, 0);
+  assert.deepEqual(pushes(final), []);
+  for (const x of [h, final]) done(x);
+});
+
+test("pnpm release: any answer but y or yes deletes the tag and pushes nothing", async () => {
+  for (const answer of ["", "n", "no", "yep", "y es", "Nope"]) {
+    const h = releaseHarness({ answer });
+    await assert.rejects(release(h, ["0.1.0-rc.8"]), { message: "Cancelled; nothing was pushed." }, JSON.stringify(answer));
+    assert.deepEqual(pushes(h), [], JSON.stringify(answer));
+    assert.ok(gitLines(h).includes("tag -d v0.1.0-rc.8"));
+    assert.equal(h.state.tags["v0.1.0-rc.8"], undefined);
+    assert.ok(gitLines(h).includes(`worktree remove --force ${h.calls.dirs[0]}`));
+    nothingLeft(h);
+    done(h);
+  }
+  for (const answer of ["y", "yes", " YES \n"]) {
+    const h = releaseHarness({ answer });
+    await release(h, ["0.1.0-rc.8"]);
+    assert.equal(pushes(h).length, 1, JSON.stringify(answer));
+    done(h);
+  }
+});
+
+test("pnpm release: a refused push deletes the tag and says to run it again", async () => {
+  const h = releaseHarness({ failPush: true });
+  await assert.rejects(release(h, ["0.1.0-rc.8", "--yes"]), { message: "The push was refused (origin/main may have moved); nothing was pushed. Run pnpm release again." });
+  assert.deepEqual(pushes(h), [PUSH_LINE("v0.1.0-rc.8")]);
+  assert.ok(gitLines(h).includes("tag -d v0.1.0-rc.8"));
+  assert.equal(h.state.tags["v0.1.0-rc.8"], undefined);
+  assert.ok(!h.calls.log.includes(WORKFLOW));
+  nothingLeft(h);
+  done(h);
+});
+
+test("pnpm release: a guard hit stops before the commit, the tag and the push, and prints no name", async () => {
+  const h = releaseHarness({ guardHit: true });
+  await assert.rejects(release(h, ["0.1.0-rc.8", "--yes"]), /Coupling guard failed.*coupling: CHANGELOG\.md:7/s);
+  assert.equal(h.calls.commits.length, 0);
+  assert.ok(gitLines(h).every((line) => !line.startsWith("tag -a") && !line.startsWith("push") && !line.startsWith("commit")));
+  assert.ok(gitLines(h).includes(`worktree remove --force ${h.calls.dirs[0]}`));
+  nothingLeft(h);
+  done(h);
+});
+
+test("pnpm release: a failed commit pushes nothing and leaves no tag", async () => {
+  const h = releaseHarness({ failCommit: true });
+  await assert.rejects(release(h, ["0.1.0-rc.8", "--yes"]), /Cannot commit the version bump.*nothing was pushed/);
+  assert.ok(gitLines(h).every((line) => !line.startsWith("tag -a") && !line.startsWith("push")));
+  nothingLeft(h);
+  done(h);
+});
+
+test("pnpm release: a signal while it asks removes the worktree and the tag, and exits with the signal's code", async () => {
+  const h = releaseHarness();
+  const realExit = process.exit;
+  const exits = [];
+  h.deps.confirm = async () => {
+    process.exit = (code) => exits.push(code);
+    try {
+      process.emit("SIGTERM");
+    } finally {
+      process.exit = realExit;
+    }
+    return "n";
+  };
+  await assert.rejects(release(h, ["0.1.0-rc.8"]), /Cancelled/);
+  assert.deepEqual(exits, [143]);
+  assert.ok(gitLines(h).includes("tag -d v0.1.0-rc.8"));
+  assert.deepEqual(pushes(h), []);
+  nothingLeft(h);
+  done(h);
+});
+
+test("pnpm release holds no GitLab or HTTP code of its own and never reads a token", () => {
+  const text = readFileSync(new URL("release-mac.mjs", import.meta.url), "utf8");
+  for (const word of ["fetch(", "https.request", "http.request", "process.env.GH_TOKEN", "process.env.GITHUB_TOKEN", "Authorization"]) assert.ok(!text.includes(word), word);
 });
 
 test("--local with a tag: no push, no token; the dmg of an existing tag is copied to Downloads with its SHA-256", async () => {
@@ -346,7 +595,7 @@ test("--local refuses a tag that does not exist", async () => {
   done(h);
 });
 
-test("refusals are one clear line each: not a Mac, no pnpm", async () => {
+test("--local refusals are one clear line each: not a Mac, no pnpm", async () => {
   const mac = harness({ platform: "linux-x64" });
   await assert.rejects(run(["--local", "0.1.0"], mac.deps), /Apple silicon Mac/);
   assert.equal(mac.calls.git.length, 0);

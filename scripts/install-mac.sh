@@ -133,8 +133,18 @@ main() {
         die "Test Bench $I is installed. $V is older, and the data of a newer version may not open in it. Nothing was installed."
       fi
       if [ -z "$wanted" ] && [ "$order" = 0 ]; then
-        printf '%s\n' "Test Bench is already up to date ($V)."
-        exit 0
+        # An rc and its final share X.Y.Z, so the build's label tells them apart: an installed X.Y.Z-rc.N upgrades to
+        # X.Y.Z. A missing key (a build from before the label) or any other value is up to date.
+        label=$(defaults read "$app/Contents/Info" TestBenchVersionLabel 2>/dev/null) || label=""
+        rc=${label#"$I"-rc.}
+        upgrade=""
+        if [ "$rc" != "$label" ]; then
+          case $rc in "" | *[!0-9]*) ;; *) upgrade=1 ;; esac
+        fi
+        if [ -z "$upgrade" ]; then
+          printf '%s\n' "Test Bench is already up to date ($V)."
+          exit 0
+        fi
       fi
     fi
   fi

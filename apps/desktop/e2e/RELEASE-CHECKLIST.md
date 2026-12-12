@@ -1,6 +1,7 @@
 # Release checklist: desktop installers (TB-031)
 
-Run before a release is created, on each OS, with the file that is to be published. It is the proof for what no
+Run on each OS, with the file that is to be published: on the rc's published pre-release, or on the `release` artifact
+of a dry run, before the final tag is pushed. The final is built from the same commit only if `origin/main` has not moved: push the final only while it is still the commit of the rc you tested, and run a new rc first if `main` moved. It is the proof for what no
 automated test can show: the install, the first open, the upgrade and the uninstall of the packaged, unsigned build.
 Platform checks of the app itself (keystore, sandbox, Dock and taskbar) are in [MANUAL.md](MANUAL.md); the guide the
 tester follows is [docs/install.md](../../../docs/install.md).
@@ -9,7 +10,8 @@ tester follows is [docs/install.md](../../../docs/install.md).
 
 - This file is a template. Results are filled in the ticket log, not in the repository: copy a block there and fill it.
 - Each step has a result (`pass`, `fail` or `not run`), the date, the OS version used, the installer file name and its SHA-256.
-- A block with a step not run or failed goes to the release notes as "not verified", or the release is not created.
+- A block with a step not run or failed goes to the release notes as "not verified" (edit the release notes on GitHub,
+  under `### Not verified`), or the release is not created.
 - No block is marked passed without a result for every step.
 - Use a clean user that has no Node, no pnpm and no Test Bench data. Install the way docs/install.md says, nothing else.
 - Stop on a failure and write down what was on screen. Do not retry until it passes.
@@ -19,7 +21,7 @@ tester follows is [docs/install.md](../../../docs/install.md).
 Steps (the same for each OS; the proof path of acceptance criteria 6, 8, 10 to 12, 19, 21 and 22 of TB-031):
 
 1. Checksum matched: download the installer and `SHA256SUMS` from the release page of the public releases repository
-   (`https://github.com/hakienit/test-bench-releases/releases`, the draft before it is published) and run the check from docs/install.md
+   (`https://github.com/hakienit/test-bench-releases/releases`, the rc pre-release, or the `release` artifact of a dry run) and run the check from docs/install.md
    (`shasum -a 256 -c` on macOS, `Get-FileHash` on Windows, `sha256sum -c` on Linux). Result: OK for this file.
 2. Checksum mismatch shown: on a copy of the installer with one byte changed, the same check reports `FAILED`
    (macOS, Linux) or `MISMATCH` (Windows), as the guide shows.
@@ -39,7 +41,7 @@ automated (`e2e/updates.spec.ts`); this block proves the part that needs the rea
 OS. The steps are written out in [MANUAL.md](MANUAL.md) (U1 to U10).
 
 Setup: the older build (the previous release, or a build of this release's code under an earlier `--label`) installed
-for a clean user, carrying the release source (`desktop-package --release-source https://api.github.com/repos/hakienit/test-bench-releases`; pass it by hand until TB-094 builds with it), and a newer release published with its installers and `SHA256SUMS` as assets (a throwaway public repository on GitHub, with the same source form,
+for a clean user, carrying the release source (`desktop-package --release-source https://api.github.com/repos/hakienit/test-bench-releases`; every build of the release workflow carries it; a `pnpm release --local` build does not), and a newer release published with its installers and `SHA256SUMS` as assets (a throwaway public repository on GitHub, with the same source form,
 does for a rehearsal). An installed rc build is offered the next rc of the same `X.Y.Z` (with Include pre-release versions on) and its final
 (TB-093 criteria 31-32); a final build is offered only a higher `X.Y.Z`. While no second release exists, say "not run: no
 previous release" in the ticket log.

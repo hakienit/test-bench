@@ -474,14 +474,17 @@ test("TB-093 D8: keyboard order is the order on screen, every button is reached,
 });
 
 test("TB-093 D8: the card fits 280 to 420 px with no sideways scroll in every state, light and dark; the body is transparent and the card is not", async () => {
-  for (const size of ["280x120", "420x120"]) {
+  // 600 px tall: no state is taller, so a classic (non-overlay) vertical scrollbar, 15 px wide on Linux and Windows, never narrows the page.
+  for (const size of ["280x600", "420x600"]) {
     await openBanner(size);
     for (const scheme of ["light", "dark"] as const) {
       await h.theme(scheme);
       const bad: string[] = [];
       for (const [name, value] of bannerStates()) {
         await h.push(value);
-        const scroll = await h.win.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
+        const scroll = await h.win.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth, window.innerWidth, document.documentElement.scrollHeight, window.innerHeight]);
+        // The probe: the viewport is as wide as the window (no scrollbar took width) and tall enough for the card.
+        if (scroll[1]! !== scroll[2]! || scroll[3]! > scroll[4]!) bad.push(`${name}: a scrollbar took width or the card is taller than the window: ${scroll}`);
         if (scroll[0]! > scroll[1]!) bad.push(`${name}: ${scroll}`);
       }
       expect(bad, `states that scroll sideways at ${size} (${scheme})`).toEqual([]);

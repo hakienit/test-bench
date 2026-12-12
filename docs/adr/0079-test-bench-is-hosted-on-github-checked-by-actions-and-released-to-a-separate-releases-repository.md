@@ -1,6 +1,6 @@
 # 0079: Test Bench is hosted on GitHub, checked by GitHub Actions and released to a separate releases repository
 
-Status: accepted
+Status: accepted; superseded in part by 0083 (the `RELEASES_REPO_TOKEN` credential and its `release` environment: releases are published from the maintainer's Mac with the `gh` login); the rest stands
 Ticket: TB-094
 
 ## Context

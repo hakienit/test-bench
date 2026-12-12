@@ -1,9 +1,15 @@
 // One command for the PM's Mac: `pnpm release [X.Y.Z or X.Y.Z-rc.N] [--rc] [--minor|--major] [--yes] [--local]`
-// (deploy/README.md section 9; `pnpm release:mac` is the same command). It starts a release; GitHub Actions builds and
-// publishes it (ADR 0082, .github/workflows/release.yml). It makes no HTTP request and reads no token.
-//   no flag  bumps the version and CHANGELOG.md on a temporary worktree of origin/main, runs the coupling guard there with the
-//            private denylist, commits, tags, asks once, then pushes the commit to main and the tag in one atomic,
-//            non-forced push. It never pushes the local main. The last line names the Actions page of release.yml.
+// (deploy/README.md section 9; `pnpm release:mac` is the same command). It builds the dmg on this Mac and publishes it
+// with the gh login (ADR 0083); GitHub Actions only builds a copy for comparison and publishes nothing.
+//   no flag  first checks, changing nothing: Apple silicon, the tools, the gh login (hakienit, push right on both
+//            repositories), a green ci run of origin/main, scripts/ equal to origin/main's, no release or tag of the version
+//            in the releases repository. Then, on one temporary worktree of origin/main: bumps the version and CHANGELOG.md,
+//            runs the coupling guard with the private denylist, commits, tags, builds the dmg, mounts it read-only to check
+//            the version, label, arm64 and the ad-hoc signature, checks that the tree is still the release commit,
+//            assembles, asks once, pushes the commit to main and the tag in one atomic, non-forced push, proves that origin
+//            holds them, and only then reads the token of the gh login into memory and publishes with release-publish.mjs
+//            (its requests are the only HTTP of this command). Answering n is the rehearsal: everything has run, nothing is
+//            pushed or published. It never pushes the local main.
 //   --local <version>  builds the dmg of an existing tag and copies it to ~/Downloads (no token, no upload)
 //   --local with no version  for hand checks before any tag (ADR 0078): builds the origin/main commit at the version in its
 //            apps/desktop/package.json, writes the dmg and SHA256SUMS to ~/Downloads/test-bench-<version>-<commit 7>/ and
@@ -15,20 +21,23 @@
 // so the app it makes does not check for updates. The children get no token-like variable (see cleanEnv).
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { installerFileName } from "./desktop-package.mjs";
-import { bumpVersion, formatSums } from "./desktop-release.mjs";
+import { bumpVersion, formatSums, parseSums } from "./desktop-release.mjs";
+import { checkReleaseList, hasTagRef, REPO as RELEASES, run as publishRun } from "./release-publish.mjs";
 
 const VERSION = /^\d+\.\d+\.\d+(-rc\.\d+)?$/;
 const USAGE = "Usage: pnpm release [X.Y.Z or X.Y.Z-rc.N] [--rc] [--minor | --major] [--yes] [--local]";
 const MAIN = "refs/remotes/origin/main";
 const ORIGIN = /^(https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)hakienit\/test-bench(\.git)?$/;
-const WORKFLOW = "https://github.com/hakienit/test-bench/actions/workflows/release.yml";
+const SOURCE_REPO = "hakienit/test-bench";
+const LOGIN = "hakienit";
+export const RELEASE_SOURCE = "https://api.github.com/repos/hakienit/test-bench-releases";
 const BUMPED = ["apps/desktop/package.json", "apps/server/src/main.ts", "CHANGELOG.md"];
 
 export function parseRelease(argv) {
@@ -54,6 +63,82 @@ export function parseRelease(argv) {
 
 export function checkPlatform(platform) {
   if (platform !== "darwin-arm64") throw new Error(`This builds the Mac installer and runs only on an Apple silicon Mac (this is ${platform}).`);
+}
+
+// The tools a release needs, checked in this order before anything changes.
+export const TOOLS = [
+  ["gh", "gh not found; install the GitHub CLI (brew install gh), then run gh auth login as hakienit."],
+  ["pnpm", "pnpm not found; run `corepack enable` once, then run this again."],
+  ["hdiutil", "hdiutil not found; it is part of macOS, so check that /usr/bin is on PATH."],
+  ["codesign", "codesign not found; it is part of macOS, so check that /usr/bin is on PATH."],
+  ["plutil", "plutil not found; it is part of macOS, so check that /usr/bin is on PATH."],
+  ["lipo", "lipo not found; install the Xcode Command Line Tools with xcode-select --install."],
+];
+
+// null when the newest ci run of the commit passed; else what stops the release: missing, its status or its conclusion.
+export function ciState(json) {
+  const latest = json?.workflow_runs?.[0];
+  if (!latest) return "missing";
+  if (latest.status !== "completed") return String(latest.status);
+  return latest.conclusion === "success" ? null : String(latest.conclusion);
+}
+
+// The shas origin reports for its main and for the commit the tag points to (`^{}`, the peeled annotated tag).
+export function remoteHolds({ lsRemote, tag }) {
+  const lines = (lsRemote ?? "").split("\n").map((line) => line.trim().split(/\s+/));
+  const sha = (ref) => lines.find(([, name]) => name === ref)?.[0];
+  return { main: sha("refs/heads/main"), peeled: sha(`refs/tags/${tag}^{}`) };
+}
+
+export const formatSize = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
+
+// Mounts the built dmg read-only (no Finder window, no auto-open) and checks what the release must be: the version and
+// label in Info.plist, an arm64 executable and the ad-hoc signature. The dmg is always detached, and the mount point is
+// removed only when empty (never recursively: it may still be a volume).
+export async function selfCheck({ dmg, version, label, exec, makeDir, env }) {
+  const options = { env, what: "Self-check", quiet: true };
+  const mnt = makeDir();
+  try {
+    await exec("hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mnt, dmg], options);
+    const apps = readdirSync(mnt).filter((entry) => entry.endsWith(".app"));
+    if (apps.length !== 1) throw new Error("The built dmg holds no app; nothing was pushed.");
+    const app = join(mnt, apps[0]);
+    const read = async (key) => {
+      try {
+        return (await exec("plutil", ["-extract", key, "raw", "-o", "-", join(app, "Contents", "Info.plist")], options)).trim();
+      } catch {
+        return "none";
+      }
+    };
+    const [short, labelRead] = [await read("CFBundleShortVersionString"), await read("TestBenchVersionLabel")];
+    if (short !== version || labelRead !== label) {
+      throw new Error(`The built app says ${short} and ${labelRead}; expected ${version} and ${label}; nothing was pushed.`);
+    }
+    const executable = await read("CFBundleExecutable");
+    const arch = executable === "none" ? "none" : (await exec("lipo", ["-archs", join(app, "Contents", "MacOS", executable)], options)).trim();
+    let signature;
+    try {
+      signature = /^Signature=adhoc$/m.test(await exec("codesign", ["-dv", app], options)) ? "adhoc" : "signed";
+    } catch {
+      signature = "unsigned";
+    }
+    if (arch !== "arm64" || signature !== "adhoc") throw new Error(`The built app is ${arch}, ${signature}; expected arm64, adhoc; nothing was pushed.`);
+  } finally {
+    try {
+      await exec("hdiutil", ["detach", mnt], options);
+    } catch {
+      try {
+        await exec("hdiutil", ["detach", "-force", mnt], options);
+      } catch {
+        // still mounted: the rmdir below fails too and the folder stays; `hdiutil detach` by hand
+      }
+    }
+    try {
+      rmdirSync(mnt);
+    } catch {
+      // not empty or still a volume
+    }
+  }
 }
 
 const compare = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
@@ -110,15 +195,17 @@ export function releaseSubjects(log) {
     .filter((line) => /^[a-z]+(\([^)]+\))?!?: \S/.test(line) && !line.startsWith("chore(release):"));
 }
 
-// What the children see: no token-like variable (any name with TOKEN, SECRET, PASSWORD or PASSPHRASE), no npm_* of the
-// `pnpm run` that started us (they describe the PM's checkout), except npm_execpath, which the build uses to find the same pnpm.
+// What the children see: no token-like variable (any name with TOKEN, SECRET, PASSWORD or PASSPHRASE), nothing of gh or
+// GitHub (GH_*, GITHUB_*), no npm_* of the `pnpm run` that started us (they describe the PM's checkout), except npm_execpath,
+// which the build uses to find the same pnpm.
 export function cleanEnv(env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) =>
-    !/(TOKEN|SECRET|PASSWORD|PASSPHRASE)/i.test(key) && key !== "INIT_CWD" && (!key.toLowerCase().startsWith("npm_") || key === "npm_execpath")));
+    !/(TOKEN|SECRET|PASSWORD|PASSPHRASE)/i.test(key) && !/^(GH|GITHUB)_/i.test(key) && key !== "INIT_CWD"
+    && (!key.toLowerCase().startsWith("npm_") || key === "npm_execpath")));
 }
 
-// The steps inside the worktree (local builds only). `source` may be undefined: then the app is built with no release
-// source (no update check).
+// The steps inside the worktree; a release and the origin/main build skip "Version check" (no tag yet when they build).
+// `source` may be undefined: then the app is built with no release source (no update check).
 export function steps({ tag, version, source }) {
   return [
     { what: "Version check", args: ["scripts/desktop-release.mjs", "check", "--tag", tag] },
@@ -174,6 +261,55 @@ function runGit(args, cwd = ROOT) {
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
+// What the build, guard and self-check children see: cleanEnv without the SSH agent, which only git needs for the push.
+export function buildEnv(env) {
+  const { SSH_AUTH_SOCK: _agent, ...rest } = cleanEnv(env);
+  return rest;
+}
+
+// The URL is never printed: it may carry credentials. The push URLs count too: a stale pushurl or a pushInsteadOf
+// rewrite would send the push elsewhere (`--push` applies both; the fetch URL is the answer when none is set).
+function checkOrigin(git) {
+  const refuse = () => { throw new Error("origin is not github.com/hakienit/test-bench; nothing was pushed."); };
+  if (!ORIGIN.test(git(["remote", "get-url", "origin"]) ?? "")) refuse();
+  if (!(git(["remote", "get-url", "--push", "--all", "origin"]) ?? "").split("\n").every((url) => ORIGIN.test(url))) refuse();
+}
+
+// gh with the PM's own environment (a GH_TOKEN of the shell applies). Its stderr is dropped and its stdout is never logged
+// or put in a message; a gh that cannot start answers 127.
+function runGh(args, env) {
+  const result = spawnSync("gh", args, { cwd: ROOT, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+  return { status: result.error ? 127 : (result.status ?? 1), stdout: result.stdout ?? "" };
+}
+
+// An executable file of that name in a folder of PATH.
+function onPath(tool, env) {
+  return (env.PATH ?? "").split(delimiter).filter(Boolean).some((folder) => {
+    try {
+      accessSync(join(folder, tool), constants.X_OK);
+      return statSync(join(folder, tool)).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+// One read-only `gh api` call, its stdout trimmed; `valid` checks a JSON answer when given. The path is named without its query.
+function ghApi(gh, path, { jq, valid } = {}) {
+  const { status, stdout } = gh(["api", path, ...(jq ? ["--jq", jq] : [])]);
+  const failed = (why) => new Error(`gh api ${path.split("?")[0]} failed (${why}); check the network and gh auth status; nothing was changed.`);
+  if (status !== 0) throw failed(`exit ${status}`);
+  if (!valid) return stdout.trim();
+  let data;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    throw failed("no JSON answer");
+  }
+  if (!valid(data)) throw failed("unexpected answer");
+  return data;
+}
+
 // One answer line from the terminal; the caller decides what it means (anything but y or yes is no). End of input is an empty answer.
 async function confirm(question) {
   if (!process.stdin.isTTY) throw new Error("No terminal to confirm on; pass --yes to run without asking.");
@@ -196,28 +332,34 @@ function readDenylist() {
   }
 }
 
-// The seam for tests: platform, environment, git, children, folders, the prompt, the clock and the log are injected.
+// The seam for tests: platform, environment, git, gh, the tool lookup, children, folders, the prompt, the clock, fetch (passed
+// to release-publish.mjs only) and the log are injected.
 export async function run(argv, deps = {}) {
   const ctx = {
     env: process.env, platform: `${process.platform}-${process.arch}`, git: runGit, exec, confirm, denylist: readDenylist,
-    now: () => new Date(), log: console.log, home: homedir(), makeDir: () => mkdtempSync(join(tmpdir(), "test-bench-release-")), ...deps,
+    now: () => new Date(), log: console.log, home: homedir(), makeDir: () => mkdtempSync(join(tmpdir(), "test-bench-release-")),
+    fetch: globalThis.fetch, ...deps,
   };
+  ctx.gh ??= (args) => runGh(args, ctx.env);
+  ctx.has ??= (tool) => onPath(tool, ctx.env);
   const opts = parseRelease(argv);
-  const env = cleanEnv(ctx.env);
+  const env = buildEnv(ctx.env);
+  checkPlatform(ctx.platform);
   if (opts.local) {
-    // Only the local build runs pnpm and builds a Mac app; the release push builds nothing.
-    checkPlatform(ctx.platform);
     try {
       await ctx.exec("pnpm", ["--version"], { env, what: "pnpm", quiet: true });
     } catch {
       throw new Error("pnpm not found; run `corepack enable` once, then run this again.");
     }
   } else {
-    // The URL is never printed: it may carry credentials. The push URLs count too: a stale pushurl or a pushInsteadOf
-    // rewrite would send the push elsewhere (`--push` applies both; the fetch URL is the answer when none is set).
-    const refuse = () => { throw new Error("origin is not github.com/hakienit/test-bench; nothing was pushed."); };
-    if (!ORIGIN.test(ctx.git(["remote", "get-url", "origin"]) ?? "")) refuse();
-    if (!(ctx.git(["remote", "get-url", "--push", "--all", "origin"]) ?? "").split("\n").every((url) => ORIGIN.test(url))) refuse();
+    for (const [tool, message] of TOOLS) if (!ctx.has(tool)) throw new Error(message);
+    checkOrigin(ctx.git);
+    if (ctx.gh(["auth", "status", "--hostname", "github.com"]).status !== 0) throw new Error(`gh is not logged in; run gh auth login as ${LOGIN}.`);
+    const login = ghApi(ctx.gh, "user", { jq: ".login" });
+    if (login !== LOGIN) throw new Error(`gh is logged in as ${login}, not ${LOGIN}; run gh auth switch -u ${LOGIN}.`);
+    for (const repo of [SOURCE_REPO, RELEASES]) {
+      if (ghApi(ctx.gh, `repos/${repo}`, { jq: ".permissions.push" }) !== "true") throw new Error(`The gh login ${login} cannot push to ${repo}; nothing was changed.`);
+    }
   }
   if (ctx.git(["fetch", "--tags", "origin"]) === null) throw new Error("Cannot fetch tags from origin (see the git message above).");
   const mainCommit = ctx.git(["rev-parse", "--verify", "--quiet", `${MAIN}^{commit}`]);
@@ -225,6 +367,7 @@ export async function run(argv, deps = {}) {
 
   const made = new Set(); // worktree folders
   let localTag = null; // a tag made here and not pushed yet
+  let left = null; // after the push: what a stop leaves on GitHub
   const drop = (dir) => {
     ctx.git(["worktree", "remove", "--force", dir]);
     rmSync(dir, { recursive: true, force: true });
@@ -249,12 +392,13 @@ export async function run(argv, deps = {}) {
   const onSignals = { SIGINT: 130, SIGHUP: 129, SIGTERM: 143 };
   const handlers = Object.entries(onSignals).map(([signal, code]) => [signal, () => {
     stopChildren();
+    if (left) ctx.log(`Stopped after the push. ${left()}`);
     cleanup();
     process.exit(code);
   }]);
   for (const [signal, handler] of handlers) process.on(signal, handler);
   try {
-    if (!opts.local) await release({ ctx, opts, env, tree, mainCommit, setTag: (tag) => { localTag = tag; } });
+    if (!opts.local) await release({ ctx, opts, env, tree, mainCommit, setTag: (tag) => { localTag = tag; }, setLeft: (note) => { left = note; } });
     else await local({ ctx, opts, env, tree, mainCommit });
   } finally {
     for (const [signal, handler] of handlers) process.off(signal, handler);
@@ -284,8 +428,19 @@ async function local({ ctx, opts, env, tree, mainCommit }) {
   else await buildLocal({ ctx, env, tree, tag, version, tagCommit, source });
 }
 
-// Bump on a worktree of origin/main, check, commit, tag, ask, push main and the tag atomically (ADR 0082, C4).
-async function release({ ctx, opts, env, tree, mainCommit, setTag }) {
+// After the gh checks: ci and scripts/ checks, the version, the releases repository checks, then on one worktree of origin/main:
+// bump, guard, commit, tag, build, self-check, assemble, ask, push main and the tag atomically, prove the push, publish (ADR 0083).
+async function release({ ctx, opts, env, tree, mainCommit, setTag, setLeft }) {
+  const runsPath = `repos/${SOURCE_REPO}/actions/workflows/ci.yml/runs?head_sha=${mainCommit}&branch=main&event=push&per_page=1`;
+  const ci = ciState(ghApi(ctx.gh, runsPath, { valid: (data) => typeof data === "object" && data !== null }));
+  if (ci !== null) throw new Error(`ci has not passed on origin/main ${mainCommit.slice(0, 7)} (${ci}); nothing was changed.`);
+  // The code that runs is the reviewed code: scripts/ here (tracked changes, staged or not, and untracked files) is origin/main's,
+  // and no file there is hidden from the diff by assume-unchanged (lowercase tag in ls-files -v) or skip-worktree (S).
+  const hidden = (ctx.git(["ls-files", "-v", "--", "scripts/"]) ?? "x").split("\n").some((line) => /^[a-zS]/.test(line));
+  if (ctx.git(["diff", "--name-only", MAIN, "--", "scripts/"]) !== "" || ctx.git(["ls-files", "--others", "--exclude-standard", "--", "scripts/"]) !== "" || hidden) {
+    throw new Error("scripts/ in this checkout differs from origin/main; run git pull and try again; nothing was changed.");
+  }
+
   const tags = (ctx.git(["tag", "--merged", MAIN, "--list", "v[0-9]*"]) ?? "").split("\n").filter(Boolean);
   const package_ = ctx.git(["show", `${MAIN}:apps/desktop/package.json`]);
   const version = opts.version ?? nextVersion({ tags, mainVersion: package_ ? JSON.parse(package_).version : undefined, ...opts });
@@ -294,40 +449,85 @@ async function release({ ctx, opts, env, tree, mainCommit, setTag }) {
   if (opts.version) checkExplicit({ version, tags });
   ctx.log(`Newest release tag on main: ${parseTags(tags).newestTag ?? "none"}`);
   ctx.log(`Release ${version} (tag ${tag}).`);
+  const list = ghApi(ctx.gh, `repos/${RELEASES}/releases?per_page=100`, { valid: Array.isArray });
+  checkReleaseList({ list, tag, suffix: ` Release ${tag} was not published.` });
+  if (hasTagRef(ghApi(ctx.gh, `repos/${RELEASES}/git/matching-refs/tags/${tag}`, { valid: Array.isArray }), tag)) {
+    throw new Error(`tag ${tag} already exists in ${RELEASES}; nothing was changed`);
+  }
 
-  const commit = await tree(mainCommit, async (dir) => {
+  // One worktree to the end: what is built, checked, assembled and published is the release commit, never the PM's checkout.
+  await tree(mainCommit, async (dir) => {
     const read = (path) => readFileSync(join(dir, path), "utf8");
     const previous = parseTags(tags).newestTag;
     const subjects = releaseSubjects(ctx.git(["log", "--no-merges", "--format=%s", previous ? `${previous}..${mainCommit}` : mainCommit]) ?? "");
     const bumped = bumpVersion({
       tag, desktopJson: read(BUMPED[0]), mainTs: read(BUMPED[1]), changelog: read(BUMPED[2]), date: ctx.now().toISOString().slice(0, 10), subjects,
     });
-    if (!bumped.changed) return mainCommit;
-    for (const [path, text] of [[BUMPED[0], bumped.desktopJson], [BUMPED[1], bumped.mainTs], [BUMPED[2], bumped.changelog]]) writeFileSync(join(dir, path), text);
-    // The commit subjects land in a tracked file and the guard is the only full name check, so it runs here with the private list.
-    // The hooks do not run in this worktree (no node_modules); CI checks the pushed commit.
-    const denylist = ctx.denylist();
-    if (!denylist) ctx.log("Notice: no private denylist found; the coupling guard runs its generic checks only.");
-    await ctx.exec(process.execPath, ["scripts/coupling-guard.mjs"], { cwd: dir, env: denylist ? { ...env, TEST_BENCH_DENYLIST: denylist } : env, what: "Coupling guard" });
-    ctx.log(`Setting version ${version} on main (${BUMPED.join(", ")}).`);
-    if (ctx.git(["commit", "--no-verify", "-m", `chore(release): ${tag}`, "--", ...BUMPED], dir) === null) {
-      throw new Error("Cannot commit the version bump (see the git message above); nothing was pushed.");
+    let commit = mainCommit; // already at the version (a run again after a failure past the push): no second commit
+    if (bumped.changed) {
+      for (const [path, text] of [[BUMPED[0], bumped.desktopJson], [BUMPED[1], bumped.mainTs], [BUMPED[2], bumped.changelog]]) writeFileSync(join(dir, path), text);
+      // The commit subjects land in a tracked file and the guard is the only full name check, so it runs here with the private list.
+      // The hooks do not run in this worktree (no node_modules); CI checks the pushed commit.
+      const denylist = ctx.denylist();
+      if (!denylist) ctx.log("Notice: no private denylist found; the coupling guard runs its generic checks only.");
+      await ctx.exec(process.execPath, ["scripts/coupling-guard.mjs"], { cwd: dir, env: denylist ? { ...env, TEST_BENCH_DENYLIST: denylist } : env, what: "Coupling guard" });
+      ctx.log(`Setting version ${version} on main (${BUMPED.join(", ")}).`);
+      if (ctx.git(["commit", "--no-verify", "-m", `chore(release): ${tag}`, "--", ...BUMPED], dir) === null) {
+        throw new Error("Cannot commit the version bump (see the git message above); nothing was pushed.");
+      }
+      commit = ctx.git(["rev-parse", "HEAD"], dir);
     }
-    return ctx.git(["rev-parse", "HEAD"], dir);
+    if (!/^[0-9a-f]{40}$/.test(commit ?? "")) throw new Error("Cannot read the release commit; nothing was pushed.");
+    if (ctx.git(["tag", "-a", tag, "-m", tag, commit]) === null) throw new Error(`Cannot create the tag ${tag} (see the git message above); nothing was pushed.`);
+    setTag(tag); // removed again on every way out until the push succeeds
+    const short = commit.slice(0, 7);
+
+    for (const step of steps({ version, source: RELEASE_SOURCE }).filter((step) => step.what !== "Version check")) {
+      const [command, args] = step.pnpm ? ["pnpm", step.pnpm] : [process.execPath, step.args];
+      await ctx.exec(command, args, { cwd: dir, env, what: step.what });
+    }
+    const name = installerFileName("darwin-arm64", version);
+    await selfCheck({ dmg: join(dir, "apps", "desktop", "dist", "app", name), version: version.split("-")[0], label: version, exec: ctx.exec, makeDir: ctx.makeDir, env });
+    if (ctx.git(["rev-parse", "HEAD"], dir) !== commit || ctx.git(["status", "--porcelain", "--untracked-files=no"], dir) !== "") {
+      throw new Error(`The build tree is not the release commit ${short}; nothing was pushed.`);
+    }
+    const out = join(dir, "release");
+    await publishRun(["assemble", "--tag", tag, "--out", out, "--commit", commit], { root: dir, log: ctx.log });
+    const size = formatSize(statSync(join(out, name)).size);
+    const [{ sha256 }] = parseSums(readFileSync(join(out, "SHA256SUMS"), "utf8"));
+
+    if (!opts.yes) {
+      const answer = (await ctx.confirm(`Push ${short} to main and the tag ${tag} to origin, then publish ${name} (${size}, SHA-256 ${sha256}) to ${RELEASES}? [y/N] `)).trim();
+      if (!/^y(es)?$/i.test(answer)) throw new Error("Cancelled; nothing was pushed or published.");
+    }
+    checkOrigin(ctx.git); // again: the build ran for minutes, and the remote must still be the one checked first
+    if (ctx.git(["push", "--atomic", "--no-verify", "origin", `${commit}:refs/heads/main`, `refs/tags/${tag}`]) === null) {
+      throw new Error("The push was refused (origin/main may have moved); nothing was pushed or published. Run pnpm release again.");
+    }
+    setTag(null);
+    const progress = {};
+    const leftNote = () => `Left: the tag ${tag} and commit ${short} on ${SOURCE_REPO}`
+      + (progress.installCommit ? `, install.sh committed as ${progress.installCommit.slice(0, 7)} to ${RELEASES} main` : "")
+      + (progress.draft ? `, a draft of ${tag} in ${RELEASES}` : "")
+      + `. Delete the draft and the tag, then run pnpm release ${version} again; see deploy/README.md section 9, "Delete a bad release".`;
+    setLeft(leftNote);
+    ctx.log(`Pushed ${tag} (${short}) and main.`);
+    // The third pattern makes the peeled line of the annotated tag appear whatever the pattern rules are.
+    const held = remoteHolds({ lsRemote: ctx.git(["ls-remote", "origin", "refs/heads/main", `refs/tags/${tag}`, `refs/tags/${tag}^{}`]), tag });
+    const onMain = () => held.main === commit
+      || (ctx.git(["fetch", "origin", "main"]) !== null && ctx.git(["merge-base", "--is-ancestor", commit, MAIN]) !== null);
+    if (held.peeled !== commit || !onMain()) throw new Error(`origin does not hold ${short} as ${tag}; nothing was published. ${leftNote()}`);
+
+    // The token is read here, once, after every build step; it stays in memory and release-publish.mjs redacts it.
+    try {
+      const { status, stdout } = ctx.gh(["auth", "token", "--hostname", "github.com"]);
+      const token = status === 0 ? stdout.trim() : "";
+      if (!token) throw new Error("gh auth token gave no token; run gh auth status.");
+      await publishRun(["publish", "--tag", tag, "--dir", out], { root: dir, token, fetch: ctx.fetch, log: ctx.log, progress });
+    } catch (error) {
+      throw new Error(`${error?.message ?? error} ${leftNote()}`);
+    }
   });
-  if (!/^[0-9a-f]{40}$/.test(commit ?? "")) throw new Error("Cannot read the release commit; nothing was pushed.");
-  if (ctx.git(["tag", "-a", tag, "-m", tag, commit]) === null) throw new Error(`Cannot create the tag ${tag} (see the git message above); nothing was pushed.`);
-  setTag(tag); // removed again on every way out until the push succeeds
-  if (!opts.yes) {
-    const answer = (await ctx.confirm(`Push ${commit.slice(0, 7)} to main and the tag ${tag} to origin? The release workflow then builds and publishes it to hakienit/test-bench-releases. [y/N] `)).trim();
-    if (!/^y(es)?$/i.test(answer)) throw new Error("Cancelled; nothing was pushed.");
-  }
-  if (ctx.git(["push", "--atomic", "--no-verify", "origin", `${commit}:refs/heads/main`, `refs/tags/${tag}`]) === null) {
-    throw new Error("The push was refused (origin/main may have moved); nothing was pushed. Run pnpm release again.");
-  }
-  setTag(null);
-  ctx.log(`Pushed ${tag} (${commit.slice(0, 7)}) and main.`);
-  ctx.log(`Release workflow: ${WORKFLOW}`);
 }
 
 async function buildLocal({ ctx, env, tree, tag, version, tagCommit, source }) {

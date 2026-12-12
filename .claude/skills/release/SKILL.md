@@ -10,7 +10,7 @@ Used by the EM and devops-engineer. Anything touching production needs the PM's 
 
 **Interim note.** The hosted pipeline is not defined in this repository; the last commit that held it is `03060ff`.
 The steps below describe that pipeline and apply only where one is restored from that commit (ADR 0079). The desktop
-release is a tag workflow on GitHub; its runbook is `deploy/README.md` section 9 (ADR 0082).
+release is `pnpm release` on the maintainer's Mac, which builds the dmg and publishes it with the `gh` login; its runbook is `deploy/README.md` section 9 (ADR 0083).
 
 1. **Pre-flight.** Work is accepted (Gate 2), merged to the default branch, and the `check` and
    `build-image` jobs are green for the commit. `build-image` pushes `$ACR_LOGIN_SERVER/test-bench:<short-sha>`

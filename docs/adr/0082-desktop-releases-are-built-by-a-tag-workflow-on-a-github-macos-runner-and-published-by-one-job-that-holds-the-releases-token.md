@@ -1,6 +1,6 @@
 # 0082: Desktop releases are built by a tag workflow on a GitHub macOS runner and published by one job that holds the releases token
 
-Status: accepted
+Status: accepted; superseded in part by 0083 (the `check` and `publish` jobs, the `dry_run` input, the releases token, the `release` environment and the prompt-then-push-only `pnpm release`: the maintainer's Mac now builds and publishes with the `gh` login); the tag build of `preflight` and `mac`, the publish script's order and the version label stand
 Ticket: TB-094
 
 ## Context

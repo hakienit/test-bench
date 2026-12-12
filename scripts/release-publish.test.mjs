@@ -8,9 +8,12 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { formatSums, parseSums } from "./desktop-release.mjs";
 import { API, gitBlobSha, NOT_VERIFIED, notesFor, REPO, run, UPLOADS } from "./release-publish.mjs";
+import * as pub from "./release-publish.mjs";
 
-// TB-094 criteria 27-29, 31-37 and 40, from contract C3 of private/specs/TB-094b-plan.md. The script is a black box: `run`
-// gets a temporary root, a fake `fetch` that records every call, and a log. No test touches the network or a real token.
+// TB-094 criteria 27-28, 31-37 and 40 (token and dry run changed by TB-094c, criteria 22-27, from contract C1 of
+// private/specs/TB-094c-plan.md). The script is a black box: `run` gets a temporary root, the token, a fake `fetch` that records
+// every call, and a log. No test touches the network or a real token. New exports are read through `pub`, so a missing one fails
+// its own test and not the whole file.
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(scriptsDir, "release-publish.mjs");
 // Built from parts at run time (CLAUDE.md, Repository rules; scripts/secret-fixtures.test.mjs).
@@ -33,7 +36,12 @@ const COMMIT = "1234567890abcdef1234567890abcdef12345678";
 const HEAD = "fedcba0987654321fedcba0987654321fedcba09";
 const CHANGELOG = "# Changelog\n\n## 0.10.0 (2026-12-13)\n\n- Ten.\n\n## 0.1.0 (2026-12-12)\n\n- First release.\n- Second line.\n\n## 0.0.9 (2026-01-01)\n\n- Old.\n";
 const SECTION = "- First release.\n- Second line.";
-const E1 = 'RELEASES_REPO_TOKEN is missing or was rejected; see deploy/README.md section 9, "Release token".';
+// Typed here, not imported: a change of the message must fail a test.
+const E1 = 'GitHub rejected the gh login; run gh auth status, or gh auth login as hakienit; see deploy/README.md section 9, "GitHub login".';
+const USAGE = "Usage: release-publish.mjs assemble --tag <tag> --out <dir> [--commit <sha>] | publish --tag <tag> --dir <dir>";
+const NV1 = "- This release was built on the maintainer's Mac with pnpm release and published with the gh login. The hand checks of apps/desktop/e2e/RELEASE-CHECKLIST.md are recorded with the release, and a step not run or failed is added here.";
+const NV2 = "- Only the macOS (Apple silicon) installer is published; Windows and Linux are not built.";
+const REMOVED_TOKEN = ["RELEASES_REPO", "TOKEN"].join("_");
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 /** A repository root with a fake dmg for `tag`, the changelog, and install-mac.sh when `install` is given. */
@@ -120,12 +128,12 @@ function fakeApi({ releases = [], tagRef = false, contents = { status: 404 }, re
   return { fetch, calls, assets, state };
 }
 
-/** Run the script, return what a CI step would see: `ok` or the error message, plus every log line. */
-async function runPublish(ws, api, { argv, env = { RELEASES_REPO_TOKEN: TOKEN }, tag = ws.tag } = {}) {
+/** Run the script with the injected token, return `error` (or undefined) and every log line. */
+async function runPublish(ws, api, { argv, token = TOKEN, progress, tag = ws.tag } = {}) {
   const logs = [];
   const args = argv ?? ["publish", "--tag", tag, "--dir", ws.out];
   try {
-    await run(args, { root: ws.root, env, fetch: api.fetch, log: (line) => logs.push(String(line)) });
+    await run(args, { root: ws.root, token, fetch: api.fetch, log: (line) => logs.push(String(line)), ...(progress ? { progress } : {}) });
     return { error: undefined, logs };
   } catch (error) {
     return { error, logs };
@@ -143,7 +151,7 @@ test("TB-094 AC27: assemble writes the dmg, one SHA256SUMS line that shasum acce
   mkdirSync(ws.out, { recursive: true });
   writeFileSync(join(ws.out, "stale.txt"), "left from an earlier run");
   const logs = [];
-  await run(["assemble", "--tag", RC, "--out", ws.out], { root: ws.root, env: {}, fetch: () => assert.fail("assemble must make no request"), log: (l) => logs.push(l) });
+  await run(["assemble", "--tag", RC, "--out", ws.out], { root: ws.root, fetch: () => assert.fail("assemble must make no request"), log: (l) => logs.push(l) });
   assert.deepEqual(readdirSync(ws.out).sort(), ["SHA256SUMS", "notes.md", ws.name].sort(), "the folder is removed and made again");
   assert.deepEqual(readFileSync(join(ws.out, ws.name)), DMG, "a copy of the dmg");
   const sums = readFileSync(join(ws.out, "SHA256SUMS"), "utf8");
@@ -158,7 +166,7 @@ test("TB-094 AC27: assemble writes the dmg, one SHA256SUMS line that shasum acce
 test("TB-094 AC27: assemble without the dmg refuses and says to build it first", async (t) => {
   const ws = workspace(t);
   rmSync(join(ws.root, "apps", "desktop", "dist", "app", ws.name));
-  await assert.rejects(run(["assemble", "--tag", RC, "--out", ws.out], { root: ws.root, env: {}, fetch: () => assert.fail("no request"), log() {} }), (error) => {
+  await assert.rejects(run(["assemble", "--tag", RC, "--out", ws.out], { root: ws.root, fetch: () => assert.fail("no request"), log() {} }), (error) => {
     assert.match(error.message, /is missing; build it with desktop-package\.mjs first\.$/);
     assert.ok(error.message.includes(ws.name), error.message);
     return true;
@@ -167,7 +175,7 @@ test("TB-094 AC27: assemble without the dmg refuses and says to build it first",
 
 test("TB-094 AC28: the notes of a final are the changelog section, then ### Not verified, then the fixed text", async (t) => {
   const ws = workspace(t, { tag: FINAL });
-  await run(["assemble", "--tag", FINAL, "--out", ws.out], { root: ws.root, env: {}, fetch: () => assert.fail("no request"), log() {} });
+  await run(["assemble", "--tag", FINAL, "--out", ws.out], { root: ws.root, fetch: () => assert.fail("no request"), log() {} });
   const notes = readFileSync(join(ws.out, "notes.md"), "utf8");
   assert.equal(notes, `${SECTION}\n\n### Not verified\n\n${NOT_VERIFIED.trim()}\n`);
   assert.equal(notesFor({ changelog: CHANGELOG, tag: FINAL }), notes);
@@ -176,7 +184,7 @@ test("TB-094 AC28: the notes of a final are the changelog section, then ### Not 
 
 test("TB-094 AC28: the notes of an rc start with Pre-release for testing., and the fixed text is the same for every release", async (t) => {
   const ws = workspace(t);
-  await run(["assemble", "--tag", RC, "--out", ws.out], { root: ws.root, env: {}, fetch: () => assert.fail("no request"), log() {} });
+  await run(["assemble", "--tag", RC, "--out", ws.out], { root: ws.root, fetch: () => assert.fail("no request"), log() {} });
   const notes = readFileSync(join(ws.out, "notes.md"), "utf8");
   assert.ok(notes.startsWith("Pre-release for testing."), notes);
   assert.ok(notes.endsWith(`### Not verified\n\n${NOT_VERIFIED.trim()}\n`), notes);
@@ -186,44 +194,67 @@ test("TB-094 AC28: the notes of an rc start with Pre-release for testing., and t
   assert.ok(NOT_VERIFIED.includes("Only the macOS (Apple silicon) installer is published; Windows and Linux are not built."));
 });
 
+test("TB-094c AC27: the first Not verified line says the Mac built it and the gh login published it, the second is unchanged", () => {
+  assert.equal(NOT_VERIFIED, `${NV1}\n${NV2}`);
+  assert.ok(!NOT_VERIFIED.includes("workflow"), "no workflow publishes any more");
+});
+
+test("TB-094c AC27: notesFor with a 40-hex commit appends the Mac line; without it the notes are as before", () => {
+  const plain = notesFor({ changelog: CHANGELOG, tag: FINAL });
+  assert.equal(notesFor({ changelog: CHANGELOG, tag: FINAL, commit: COMMIT }), `${plain}\nBuilt on the maintainer's Mac from commit ${COMMIT}.\n`);
+  assert.equal(notesFor({ changelog: CHANGELOG, tag: RC, commit: COMMIT }), `${notesFor({ changelog: CHANGELOG, tag: RC })}\nBuilt on the maintainer's Mac from commit ${COMMIT}.\n`);
+  assert.ok(plain.endsWith(`${NV2}\n`));
+  assert.ok(!plain.includes("Built on the maintainer's Mac from commit"));
+});
+
 test("TB-094 AC28: a tag with no changelog section is refused before anything is written", async (t) => {
   const ws = workspace(t);
   writeFileSync(join(ws.root, "CHANGELOG.md"), "# Changelog\n\n## 0.0.9 (2026-01-01)\n\n- Old.\n");
-  await assert.rejects(run(["assemble", "--tag", RC, "--out", ws.out], { root: ws.root, env: {}, fetch: () => assert.fail("no request"), log() {} }), /CHANGELOG\.md has no "## 0\.1\.0" heading/);
+  await assert.rejects(run(["assemble", "--tag", RC, "--out", ws.out], { root: ws.root, fetch: () => assert.fail("no request"), log() {} }), /CHANGELOG\.md has no "## 0\.1\.0" heading/);
 });
 
-// ---------------------------------------------------------------- 29: dry run
+// ---------------------------------------------------------------- the CLI: no dry run, --commit
 
-test("TB-094 AC29: a dry run makes no request, never reads the token, and logs the exact would-publish line", async (t) => {
+test("TB-094c C1: --dry-run is removed: assemble and publish refuse it before any request or write", async (t) => {
   const ws = stage(workspace(t));
-  const logs = [];
-  await run(["publish", "--tag", RC, "--dir", ws.out, "--dry-run"], {
-    root: ws.root,
-    env: { get RELEASES_REPO_TOKEN() { return assert.fail("a dry run must not read the token"); } },
-    fetch: () => assert.fail("a dry run must not call fetch"),
-    log: (l) => logs.push(l),
-  });
-  assert.deepEqual(logs, [`dry run: would publish ${RC} to hakienit/test-bench-releases with ${ws.name}, SHA256SUMS`]);
+  for (const argv of [["publish", "--tag", RC, "--dir", ws.out, "--dry-run"], ["assemble", "--tag", RC, "--out", join(dirname(ws.root), "other"), "--dry-run"]]) {
+    const api = fakeApi();
+    const { error } = await runPublish(ws, api, { argv });
+    assert.ok(error, `${argv.join(" ")} must be refused`);
+    assert.equal(api.calls.length, 0);
+  }
+  assert.equal(existsSync(join(dirname(ws.root), "other")), false, "nothing was assembled");
 });
 
-test("TB-094 AC29: a dry run with no token set also succeeds with zero requests", async (t) => {
+test("TB-094c C1: the usage line names --commit, has no --dry-run, and every other shape of arguments gets it", async (t) => {
   const ws = stage(workspace(t));
-  const api = fakeApi();
-  const { error, logs } = await runPublish(ws, api, { argv: ["publish", "--tag", RC, "--dir", ws.out, "--dry-run"], env: {} });
-  assert.equal(error, undefined);
-  assert.equal(api.calls.length, 0);
-  assert.equal(logs.length, 1);
+  const shapes = [[], ["assemble"], ["assemble", "--tag", RC], ["publish", "--tag", RC], ["publish", "--dir", ws.out], ["publish", "--tag", RC, "--dir", ws.out, "--out", "x"], ["publish", "--tag", RC, "--dir", ws.out, "--commit", COMMIT], ["assemble", "--tag", RC, "--out", "x", "--dir", ws.out], ["nothing", "--tag", RC]];
+  for (const argv of shapes) {
+    const api = fakeApi();
+    const { error } = await runPublish(ws, api, { argv });
+    assert.equal(error?.message, USAGE, JSON.stringify(argv));
+    assert.equal(api.calls.length, 0);
+  }
+  assert.ok(!USAGE.includes("dry-run"));
 });
 
-test("TB-094 AC29: a dry run still refuses a folder with an extra file and a SHA256SUMS that does not match", async (t) => {
-  const extra = stage(workspace(t), { extra: "stray.txt" });
-  const dry = (ws, api) => runPublish(ws, api, { argv: ["publish", "--tag", RC, "--dir", ws.out, "--dry-run"], env: {} });
-  const a = fakeApi();
-  assert.equal((await dry(extra, a)).error?.message, `${extra.out} must hold exactly ${extra.name}, SHA256SUMS and notes.md.`);
-  const bad = stage(workspace(t), { sums: formatSums([{ sha256: sha256("other"), name: NAME[RC] }]) });
-  const b = fakeApi();
-  assert.equal((await dry(bad, b)).error?.message, `SHA256SUMS does not match ${bad.name}; nothing was published.`);
-  assert.equal(a.calls.length + b.calls.length, 0);
+test("TB-094c C1: --commit that is not 40 lowercase hex is the usage error, and nothing is written", async (t) => {
+  const ws = workspace(t);
+  for (const commit of ["", COMMIT.slice(0, 39), `${COMMIT}0`, COMMIT.toUpperCase(), `${COMMIT.slice(0, 39)}g`, "HEAD", ` ${COMMIT}`]) {
+    const api = fakeApi();
+    const { error } = await runPublish(ws, api, { argv: ["assemble", "--tag", RC, "--out", ws.out, "--commit", commit] });
+    assert.equal(error?.message, USAGE, JSON.stringify(commit));
+  }
+  assert.equal(existsSync(ws.out), false, "a refused run writes nothing");
+});
+
+test("TB-094c AC27: assemble --commit writes notes that end with the Mac line and the 40-hex commit; with no --commit the notes end as before", async (t) => {
+  const ws = workspace(t, { tag: FINAL });
+  await run(["assemble", "--tag", FINAL, "--out", ws.out, "--commit", COMMIT], { root: ws.root, fetch: () => assert.fail("no request"), log() {} });
+  const notes = readFileSync(join(ws.out, "notes.md"), "utf8");
+  assert.equal(notes, `${SECTION}\n\n### Not verified\n\n${NV1}\n${NV2}\n\nBuilt on the maintainer's Mac from commit ${COMMIT}.\n`);
+  await run(["assemble", "--tag", FINAL, "--out", ws.out], { root: ws.root, fetch: () => assert.fail("no request"), log() {} });
+  assert.equal(readFileSync(join(ws.out, "notes.md"), "utf8"), `${SECTION}\n\n### Not verified\n\n${NV1}\n${NV2}\n`);
 });
 
 // ---------------------------------------------------------------- local refusals
@@ -451,7 +482,7 @@ const SCENARIOS = [
 ];
 
 for (const [label, options] of SCENARIOS) {
-  test(`TB-094 AC36: the token value is in no log line, no error message and no recorded URL (${label})`, async (t) => {
+  test(`TB-094c AC24: the token value is in no log line, no error message and no recorded URL (${label})`, async (t) => {
     const ws = stage(workspace(t, { install: INSTALL }));
     const api = fakeApi(options);
     const { error, logs } = await runPublish(ws, api);
@@ -468,7 +499,7 @@ for (const [label, options] of SCENARIOS) {
   });
 }
 
-test("TB-094 AC36: a network error that echoes the token is reported as cannot reach GitHub with the token replaced by ***", async (t) => {
+test("TB-094c AC24: a network error that echoes the token is reported as cannot reach GitHub with the token replaced by ***", async (t) => {
   const ws = stage(workspace(t));
   const api = fakeApi({ respond: (c) => { if (c.n === 1) throw new Error(`down: ${TOKEN}`); } });
   const { error } = await runPublish(ws, api);
@@ -477,26 +508,56 @@ test("TB-094 AC36: a network error that echoes the token is reported as cannot r
   assert.ok(error.message.endsWith(` Release ${RC} was not published.`), error.message);
 });
 
-test("TB-094 AC36: with no token the CLI prints exactly E1 on stderr, nothing on stdout, and exits 1", (t) => {
+test("TB-094c AC25: from a shell the CLI has no token: it prints exactly E1 on stderr, nothing on stdout, makes no request, and exits 1", (t) => {
   const ws = stage(workspace(t));
-  const result = spawnSync(process.execPath, [SCRIPT, "publish", "--tag", RC, "--dir", ws.out], { env: { PATH: process.env.PATH }, encoding: "utf8", timeout: 30_000 });
+  // A token in any variable is not read: the injected value is the only source. A shell has none, so E1 comes before any request.
+  const env = { PATH: process.env.PATH, [REMOVED_TOKEN]: TOKEN, GH_TOKEN: TOKEN, GITHUB_TOKEN: TOKEN };
+  const result = spawnSync(process.execPath, [SCRIPT, "publish", "--tag", RC, "--dir", ws.out], { env, encoding: "utf8", timeout: 30_000 });
   assert.equal(result.stderr, `${E1}\n`);
   assert.equal(result.stdout, "");
   assert.equal(result.status, 1);
 });
 
-for (const [label, env] of [["no token", {}], ["an empty token", { RELEASES_REPO_TOKEN: "" }], ["a token of spaces", { RELEASES_REPO_TOKEN: "  \t " }]]) {
-  test(`TB-094 AC37: ${label} fails with E1 and makes no request`, async (t) => {
+test("TB-094c AC22: a token in the environment is not read: only deps.token counts", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi();
+  const before = { a: process.env[REMOVED_TOKEN], b: process.env.GH_TOKEN, c: process.env.GITHUB_TOKEN };
+  process.env[REMOVED_TOKEN] = process.env.GH_TOKEN = process.env.GITHUB_TOKEN = TOKEN;
+  try {
+    const { error } = await runPublish(ws, api, { token: "" });
+    assert.equal(error?.message, E1);
+    assert.equal(api.calls.length, 0);
+  } finally {
+    for (const [key, value] of [[REMOVED_TOKEN, before.a], ["GH_TOKEN", before.b], ["GITHUB_TOKEN", before.c]]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("TB-094c AC22: every request to api.github.com and uploads.github.com carries Bearer and the injected token, trimmed", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const api = fakeApi();
+  assert.equal((await runPublish(ws, api, { token: `  ${TOKEN}\n` })).error, undefined);
+  const hosts = new Set(api.calls.map((c) => c.host));
+  assert.ok(hosts.has("api.github.com") && hosts.has("uploads.github.com"), [...hosts].join(","));
+  for (const call of api.calls.filter((c) => c.host === "api.github.com" || c.host === "uploads.github.com")) {
+    assert.equal(call.headers.authorization, `Bearer ${TOKEN}`, `call ${call.n} ${call.method} ${call.path}`);
+  }
+});
+
+for (const [label, token] of [["no token", ""], ["spaces and a tab", "  \t "], ["a newline", "\n"]]) {
+  test(`TB-094c AC25: ${label} fails with E1 and makes no request`, async (t) => {
     const ws = stage(workspace(t));
     const api = fakeApi();
-    const { error } = await runPublish(ws, api, { env });
+    const { error } = await runPublish(ws, api, { token });
     assert.equal(error?.message, E1);
     assert.equal(api.calls.length, 0);
   });
 }
 
 for (const code of [401, 403, 404]) {
-  test(`TB-094 AC37: ${code} on the first call fails with E1 after one call and writes nothing`, async (t) => {
+  test(`TB-094c AC25: ${code} on the first call fails with E1 after one call and writes nothing`, async (t) => {
     const ws = stage(workspace(t, { install: INSTALL }));
     const api = fakeApi({ respond: (c) => (c.n === 1 ? status(code) : undefined) });
     const { error } = await runPublish(ws, api);
@@ -506,15 +567,17 @@ for (const code of [401, 403, 404]) {
   });
 }
 
-test("TB-094 AC37/C3: E1 after the draft exists says the release stays a draft; a 404 from the asset host is not E1", async (t) => {
+test("TB-094c AC25: E1 after the draft exists says the release stays a draft (401 and 403); a 404 from the asset host is not E1", async (t) => {
   const ws = stage(workspace(t));
-  const rejected = fakeApi({ respond: (c) => (c.host === "uploads.github.com" ? status(401) : undefined) });
-  const a = await runPublish(ws, rejected);
-  assert.ok(a.error.message.startsWith(E1), a.error.message);
-  assert.ok(a.error.message.endsWith(` Release ${RC} stays a draft in hakienit/test-bench-releases; delete it there before running again.`), a.error.message);
+  for (const code of [401, 403]) {
+    const rejected = fakeApi({ respond: (c) => (c.host === "uploads.github.com" ? status(code) : undefined) });
+    const a = await runPublish(ws, rejected);
+    assert.equal(a.error.message, `${E1} Release ${RC} stays a draft in hakienit/test-bench-releases; delete it there before running again.`);
+    assert.equal(rejected.calls.some((c) => c.method === "PATCH"), false);
+  }
   const hop = fakeApi({ respond: (c) => (c.host === HOP_HOST ? status(404) : undefined) });
   const b = await runPublish(ws, hop);
-  assert.ok(!b.error.message.startsWith("RELEASES_REPO_TOKEN"), b.error.message);
+  assert.ok(!b.error.message.startsWith("GitHub rejected the gh login"), b.error.message);
   assert.match(b.error.message, /^GitHub answered 404 to GET /);
   assert.equal(hop.calls.some((c) => c.method === "PATCH"), false);
 });
@@ -633,7 +696,7 @@ test("TB-094 AC35: the import closure of release-publish.mjs is node: modules an
   assert.ok([...seen].every((file) => file.startsWith(scriptsDir)), "every file is in scripts/");
 });
 
-test("TB-094 AC35: the files of the closure run a dry run alone in a folder with no node_modules, as the publish job has none", (t) => {
+test("TB-094c AC35: the files of the closure run assemble and publish alone in a folder with no node_modules, as a clean runner has none", (t) => {
   const seenFiles = new Set();
   const collect = (file) => {
     if (seenFiles.has(file)) return;
@@ -641,13 +704,109 @@ test("TB-094 AC35: the files of the closure run a dry run alone in a folder with
     for (const specifier of importsOf(file)) if (specifier.startsWith(".")) collect(resolve(dirname(file), specifier));
   };
   collect(SCRIPT);
-  const ws = stage(workspace(t));
-  const lone = join(dirname(ws.root), "lone");
+  const ws = workspace(t);
+  const lone = ws.root;
   mkdirSync(join(lone, "scripts"), { recursive: true });
   for (const file of seenFiles) copyFileSync(file, join(lone, "scripts", file.slice(scriptsDir.length + 1)));
-  const result = spawnSync(process.execPath, [join(lone, "scripts", "release-publish.mjs"), "publish", "--tag", RC, "--dir", ws.out, "--dry-run"], { cwd: lone, env: { PATH: process.env.PATH }, encoding: "utf8", timeout: 30_000 });
-  assert.equal(result.stderr, "");
-  assert.equal(result.stdout, `dry run: would publish ${RC} to hakienit/test-bench-releases with ${ws.name}, SHA256SUMS\n`);
-  assert.equal(result.status, 0);
+  const lonely = (...args) => spawnSync(process.execPath, [join(lone, "scripts", "release-publish.mjs"), ...args], { cwd: lone, env: { PATH: process.env.PATH }, encoding: "utf8", timeout: 30_000 });
+  const assembled = lonely("assemble", "--tag", RC, "--out", "release", "--commit", COMMIT);
+  assert.equal(assembled.stderr, "");
+  assert.equal(assembled.stdout, `assembled release: ${ws.name}, SHA256SUMS, notes.md\n`);
+  assert.equal(assembled.status, 0);
+  assert.ok(readFileSync(join(lone, "release", "notes.md"), "utf8").endsWith(`Built on the maintainer's Mac from commit ${COMMIT}.\n`));
+  // A shell has no token, so publish ends at E1 without a request (accepted in the plan: publish runs in-process only).
+  const published = lonely("publish", "--tag", RC, "--dir", "release");
+  assert.equal(published.stderr, `${E1}\n`);
+  assert.equal(published.status, 1);
   assert.equal(existsSync(join(lone, "node_modules")), false);
+});
+
+// ---------------------------------------------------------------- TB-094c: checkReleaseList, hasTagRef, progress, root
+
+const LOWER_NEWEST = (tag, newest, suffix = "") => `${tag} is lower than ${newest}, the newest published final in hakienit/test-bench-releases; publish a higher version.${suffix}`;
+
+test("TB-094c AC7: checkReleaseList refuses a published release and a draft of the tag, with the exact text", () => {
+  assert.equal(typeof pub.checkReleaseList, "function");
+  const E2 = `release ${RC} already exists in hakienit/test-bench-releases; nothing was changed`;
+  for (const item of [{ tag_name: RC, draft: false }, { tag_name: RC, draft: true }]) {
+    assert.throws(() => pub.checkReleaseList({ list: [{ tag_name: "v0.0.9", draft: false }, item], tag: RC }), { message: E2 });
+  }
+  assert.throws(() => pub.checkReleaseList({ list: [{ tag_name: RC, draft: true }], tag: RC, suffix: " Release x was not published." }), { message: E2 }, "the suffix is only for the lower-than text");
+  pub.checkReleaseList({ list: [], tag: RC });
+  pub.checkReleaseList({ list: [{ tag_name: "v0.1.0-rc.80", draft: false }, { tag_name: "v0.1.0-rc.7", draft: true }, null, {}], tag: RC });
+});
+
+test("TB-094c AC8: checkReleaseList refuses a final below the newest published final (numeric order, suffix appended), and nothing else", () => {
+  const list = [{ tag_name: "v0.9.0", draft: false }, { tag_name: "v0.10.0", draft: false }, { tag_name: "v0.2.0", draft: false }, { tag_name: "v9.0.0", draft: true }, { tag_name: "v8.0.0-rc.1", draft: false }];
+  assert.throws(() => pub.checkReleaseList({ list, tag: "v0.1.0" }), { message: LOWER_NEWEST("v0.1.0", "v0.10.0") });
+  assert.throws(() => pub.checkReleaseList({ list, tag: "v0.9.9", suffix: " Release v0.9.9 was not published." }), { message: LOWER_NEWEST("v0.9.9", "v0.10.0", " Release v0.9.9 was not published.") });
+  pub.checkReleaseList({ list, tag: "v0.10.0-rc.1" }); // an rc is never refused by this rule
+  pub.checkReleaseList({ list, tag: "v0.0.1-rc.1" });
+  pub.checkReleaseList({ list, tag: "v0.10.1" });
+  pub.checkReleaseList({ list: [{ tag_name: "v0.9.0", draft: false }], tag: "v0.10.0" });
+});
+
+test("TB-094c AC7: hasTagRef is true only for the exact tag ref", () => {
+  assert.equal(typeof pub.hasTagRef, "function");
+  const ref = (name) => [{ ref: name }];
+  assert.equal(pub.hasTagRef(ref(`refs/tags/${RC}`), RC), true);
+  assert.equal(pub.hasTagRef([{ ref: "refs/tags/v0.1.0-rc.7" }, { ref: `refs/tags/${RC}` }], RC), true);
+  for (const refs of [[], ref("refs/tags/v0.1.0-rc.80"), ref(`refs/tags/${RC}^{}`), ref(`refs/heads/${RC}`), ref(RC), [null, {}, { ref: 8 }]]) {
+    assert.equal(pub.hasTagRef(refs, RC), false, JSON.stringify(refs));
+  }
+});
+
+test("TB-094c AC29: progress holds the install.sh commit right after the PUT and the draft right after the draft POST", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const progress = {};
+  const seen = {};
+  const api = fakeApi({
+    contents: { status: 200, sha: "a".repeat(40) },
+    respond: (c) => {
+      if (c.method === "PUT") seen.beforePutAnswer = { ...progress };
+      if (c.method === "POST" && c.path === `${R}/releases`) seen.atDraftPost = { ...progress };
+      if (c.host === "uploads.github.com" && seen.atFirstUpload === undefined) seen.atFirstUpload = { ...progress };
+    },
+  });
+  assert.equal((await runPublish(ws, api, { progress })).error, undefined);
+  assert.deepEqual(seen.beforePutAnswer, {}, "nothing is recorded before the PUT answers");
+  assert.deepEqual(seen.atDraftPost, { installCommit: COMMIT }, "the commit is recorded, the draft is not yet");
+  assert.deepEqual(seen.atFirstUpload, { installCommit: COMMIT, draft: true });
+  assert.deepEqual(progress, { installCommit: COMMIT, draft: true });
+});
+
+test("TB-094c AC29: progress stays empty when the run stops before the PUT, and holds only the commit when the draft POST fails", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const early = {};
+  await runPublish(ws, fakeApi({ respond: (c) => (c.n === 1 ? status(500) : undefined) }), { progress: early });
+  assert.deepEqual(early, {});
+  const putFails = {};
+  const a = await runPublish(ws, fakeApi({ respond: (c) => (c.method === "PUT" ? status(500) : undefined) }), { progress: putFails });
+  assert.ok(a.error);
+  assert.ok(!putFails.installCommit && !putFails.draft, JSON.stringify(putFails));
+  const draftFails = {};
+  const b = await runPublish(ws, fakeApi({ respond: (c) => (c.method === "POST" && c.path === `${R}/releases` ? status(500) : undefined) }), { progress: draftFails });
+  assert.ok(b.error);
+  assert.equal(draftFails.installCommit, COMMIT);
+  assert.ok(!draftFails.draft, "no draft exists: the POST failed");
+});
+
+test("TB-094c AC29: with install.sh unchanged there is no install commit, only the draft", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const progress = {};
+  const api = fakeApi({ contents: { status: 200, sha: gitBlobSha(INSTALL) } });
+  assert.equal((await runPublish(ws, api, { progress })).error, undefined);
+  assert.ok(!progress.installCommit);
+  assert.equal(progress.draft, true);
+});
+
+test("TB-094c AC26: publish reads install.sh and the notes from its root only, never from the checkout it lives in", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const own = readFileSync(join(scriptsDir, "install-mac.sh"));
+  assert.notDeepEqual(own, INSTALL, "the fixture must differ from this repository's install-mac.sh");
+  const api = fakeApi({ contents: { status: 404 } });
+  assert.equal((await runPublish(ws, api)).error, undefined);
+  assert.deepEqual(Buffer.from(api.calls.find((c) => c.method === "PUT").json().content, "base64"), INSTALL);
+  assert.equal(api.state.release.body, readFileSync(join(ws.out, "notes.md"), "utf8"));
+  assert.ok(api.state.release.body.includes(SECTION));
 });

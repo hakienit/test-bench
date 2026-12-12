@@ -1765,9 +1765,11 @@ CI is GitHub Actions, in `.github/workflows/` ([ADR 0079](adr/0079-test-bench-is
   [ADR 0001](adr/0001-post-deploy-smoke-job.md), [ADR 0003](adr/0003-ci-secrets-scoped-to-the-jobs-that-use-them.md),
   [ADR 0004](adr/0004-deploy-by-registry-digest.md), [ADR 0006](adr/0006-image-build-reaches-dind-over-tls.md) and
   [ADR 0079](adr/0079-test-bench-is-hosted-on-github-checked-by-actions-and-released-to-a-separate-releases-repository.md).
-- Desktop installers: `release.yml` builds the macOS arm64 dmg on a tag and publishes it to the releases repository
-  ([ADR 0082](adr/0082-desktop-releases-are-built-by-a-tag-workflow-on-a-github-macos-runner-and-published-by-one-job-that-holds-the-releases-token.md)); `pnpm release` makes the tag, and `deploy/README.md` section 9 is the runbook.
-  `pnpm release --local` stays as the fallback and builds on the releaser's Mac.
+- Desktop installers: `pnpm release` on the maintainer's Apple silicon Mac makes the tag, builds the macOS arm64 dmg and
+  publishes it to the releases repository with the `gh` login
+  ([ADR 0083](adr/0083-desktop-releases-are-built-and-published-from-the-maintainers-mac-with-the-gh-login-and-the-workflow-only-builds.md));
+  `deploy/README.md` section 9 is the runbook. `release.yml` builds the same dmg on a clean runner for comparison, with
+  no secret, and publishes nothing. `pnpm release --local` stays as the fallback build that publishes nothing.
 
 ### 9.7 Release, rollback and migrations
 
@@ -1775,8 +1777,10 @@ The hosted steps below describe the pipeline that section 9.6 says is not define
 
 - Release: merge to the default branch (dev updates itself), tag `vX.Y.Z-rc.1` and deploy staging,
   accept, tag `vX.Y.Z` on the same commit, deploy staging again in that pipeline, then production.
-- Desktop release (0.1.0 and later): `pnpm release` tags `main`, and `release.yml` builds the macOS file and publishes it
-  ([ADR 0082](adr/0082-desktop-releases-are-built-by-a-tag-workflow-on-a-github-macos-runner-and-published-by-one-job-that-holds-the-releases-token.md)); `pnpm release --local` is the fallback (`deploy/README.md` section 9).
+- Desktop release (0.1.0 and later): `pnpm release` on the maintainer's Mac tags `main`, builds the macOS file and
+  publishes it with the `gh` login
+  ([ADR 0083](adr/0083-desktop-releases-are-built-and-published-from-the-maintainers-mac-with-the-gh-login-and-the-workflow-only-builds.md));
+  `pnpm release --local` is the fallback (`deploy/README.md` section 9).
 - Migrations run when the new container starts. The server first copies the database to
   `backups/bench.db.v<old>-<time>.bak`, then applies each step in its own transaction. A newer database
   than the code knows is refused.

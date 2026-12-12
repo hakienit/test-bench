@@ -1,11 +1,13 @@
-// Desktop release publish (ADR 0082), run by the release workflow (.github/workflows/release.yml).
-//   assemble --tag <tag> --out <dir>             copy the built dmg, write SHA256SUMS and notes.md (mac job)
-//   publish --tag <tag> --dir <dir> [--dry-run]  publish them to hakienit/test-bench-releases (publish job)
+// Desktop release publish (ADR 0083). `pnpm release` (release-mac.mjs) runs both commands in-process on the maintainer's
+// Mac, with the token of the gh login; .github/workflows/release.yml runs only `assemble`.
+//   assemble --tag <tag> --out <dir> [--commit <sha>]  copy the built dmg, write SHA256SUMS and notes.md (the notes name
+//                                                      the commit when given)
+//   publish --tag <tag> --dir <dir>                    publish them to hakienit/test-bench-releases
 // publish refuses a tag that already has a release (a draft included) or a tag ref there, commits install.sh when
 // its bytes differ, creates a draft at that commit, uploads both assets, downloads them back and checks them, and
 // only then makes the release public. Nothing is retried, deleted or replaced: a failure after the draft leaves a
-// draft. The token comes from RELEASES_REPO_TOKEN (real runs only); every message and log line passes `redact`, and
-// no response body or header is printed. Asset redirects are followed with no header, so the token stays on GitHub's
+// draft. The token is injected by the caller (`deps.token`; a run from a shell has none and stops at E1); every message
+// and log line passes `redact`, and no response body or header is printed. Asset redirects are followed with no header, so the token stays on GitHub's
 // API hosts. Node built-ins only; no child process.
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -19,20 +21,35 @@ export const REPO = "hakienit/test-bench-releases";
 export const API = "https://api.github.com";
 export const UPLOADS = "https://uploads.github.com";
 export const NOT_VERIFIED = [
-  "- This release was built and published by the release workflow. The hand checks of apps/desktop/e2e/RELEASE-CHECKLIST.md are recorded with the release, and a step not run or failed is added here.",
+  "- This release was built on the maintainer's Mac with pnpm release and published with the gh login. The hand checks of apps/desktop/e2e/RELEASE-CHECKLIST.md are recorded with the release, and a step not run or failed is added here.",
   "- Only the macOS (Apple silicon) installer is published; Windows and Linux are not built.",
 ].join("\n");
 
 const SUMS = "SHA256SUMS";
 const NOTES = "notes.md";
 const R = `/repos/${REPO}`;
-const E1 = 'RELEASES_REPO_TOKEN is missing or was rejected; see deploy/README.md section 9, "Release token".';
+export const E1 = 'GitHub rejected the gh login; run gh auth status, or gh auth login as hakienit; see deploy/README.md section 9, "GitHub login".';
+const USAGE = "Usage: release-publish.mjs assemble --tag <tag> --out <dir> [--commit <sha>] | publish --tag <tag> --dir <dir>";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-export function notesFor({ changelog, tag }) {
+export function notesFor({ changelog, tag, commit }) {
   const { version, prerelease } = parseTag(tag);
-  return releaseBody({ changelog, version, prerelease, notes: NOT_VERIFIED });
+  const body = releaseBody({ changelog, version, prerelease, notes: NOT_VERIFIED });
+  return commit ? `${body}\nBuilt on the maintainer's Mac from commit ${commit}.\n` : body;
 }
+
+// The refusals read from the list of releases (drafts included): the tag has a release, or a final would go below the
+// newest published final (a release candidate is never refused here; a draft is not published).
+export function checkReleaseList({ list, tag, suffix = "" }) {
+  if (list.some((item) => item?.tag_name === tag)) throw new Error(`release ${tag} already exists in ${REPO}; nothing was changed`);
+  if (parseTag(tag).prerelease) return;
+  const order = (a, b) => { const [x, y] = [a, b].map((name) => name.slice(1).split(".").map(Number)); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
+  const newest = list.filter((item) => item?.draft === false && /^v\d+\.\d+\.\d+$/.test(item.tag_name ?? "")).map((item) => item.tag_name).sort(order).at(-1);
+  if (newest && order(tag, newest) < 0) throw new Error(`${tag} is lower than ${newest}, the newest published final in ${REPO}; publish a higher version.${suffix}`);
+}
+
+// The answer of git/matching-refs/tags/<tag> holds that exact tag (a longer tag with the same prefix does not count).
+export const hasTagRef = (refs, tag) => Array.isArray(refs) && refs.some((item) => item?.ref === `refs/tags/${tag}`);
 
 // The sha GitHub reports for a file in a repository: sha1 of `blob <length>\0` followed by the bytes.
 export function gitBlobSha(bytes) {
@@ -41,14 +58,14 @@ export function gitBlobSha(bytes) {
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-function assemble({ root, tag, out, log }) {
+function assemble({ root, tag, out, commit, log }) {
   const { label } = parseTag(tag);
   const name = installerFileName("darwin-arm64", label);
   const dmg = join(root, "apps", "desktop", "dist", "app", name);
   if (!existsSync(dmg)) throw new Error(`${dmg} is missing; build it with desktop-package.mjs first.`);
   // Read everything before <out> is removed, so a refusal deletes nothing.
   const sums = formatSums([{ sha256: sha256(readFileSync(dmg)), name }]);
-  const notes = notesFor({ changelog: readFileSync(join(root, "CHANGELOG.md"), "utf8"), tag });
+  const notes = notesFor({ changelog: readFileSync(join(root, "CHANGELOG.md"), "utf8"), tag, commit });
   const dir = resolve(root, out);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
@@ -81,12 +98,11 @@ function readRelease({ root, tag, dir: given }) {
   return { label, prerelease, name, dmg, sumsBytes, notes: readFileSync(join(dir, NOTES), "utf8") };
 }
 
-async function publish({ root, env, fetch, log, tag, dir, state }) {
+async function publish({ root, fetch, log, tag, dir, state, progress }) {
   const release = readRelease({ root, tag, dir });
   const { label, prerelease, name } = release;
-  const token = (env.RELEASES_REPO_TOKEN ?? "").trim();
+  const { token } = state;
   if (!token) throw new Error(E1);
-  state.token = token;
 
   const suffix = () => state.draft
     ? ` Release ${tag} stays a draft in ${REPO}; delete it there before running again.`
@@ -135,14 +151,7 @@ async function publish({ root, env, fetch, log, tag, dir, state }) {
   // older than the 100 newest is not seen. Page through `link` headers if the repository ever holds that many.
   const listPath = `${R}/releases?per_page=100`;
   const list = await json(await call("GET", API, listPath, { expect: [200], e1On404: true }), "GET", listPath, Array.isArray);
-  if (list.some((item) => item?.tag_name === tag)) throw new Error(`release ${tag} already exists in ${REPO}; nothing was changed`);
-
-  // A final never goes below the newest published final (a release candidate is never refused here). A draft is not published.
-  if (!prerelease) {
-    const order = (a, b) => { const [x, y] = [a, b].map((name) => name.slice(1).split(".").map(Number)); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
-    const newest = list.filter((item) => item?.draft === false && /^v\d+\.\d+\.\d+$/.test(item.tag_name ?? "")).map((item) => item.tag_name).sort(order).at(-1);
-    if (newest && order(tag, newest) < 0) throw new Error(`${tag} is lower than ${newest}, the newest published final in ${REPO}; publish a higher version.${suffix()}`);
-  }
+  checkReleaseList({ list, tag, suffix: suffix() });
 
   // 2. No tag ref: target_commitish is ignored for an existing tag.
   const refRes = await call("GET", API, `${R}/git/ref/tags/${tag}`, { expect: [200, 404] });
@@ -165,6 +174,7 @@ async function publish({ root, env, fetch, log, tag, dir, state }) {
         ...(remoteSha ? { sha: remoteSha } : {}),
       }, [200, 201]);
       target = (await json(put, "PUT", contentsPath, (data) => isSha(data?.commit?.sha))).commit.sha;
+      progress.installCommit = target;
       log(`install.sh: committed ${target.slice(0, 7)} to ${REPO} main`);
     } else log("install.sh: unchanged");
   } else log("install.sh: scripts/install-mac.sh is not in this tag; skipped");
@@ -179,6 +189,7 @@ async function publish({ root, env, fetch, log, tag, dir, state }) {
     tag_name: tag, target_commitish: target, name: `Test Bench ${label}`, body: release.notes, draft: true, prerelease,
   }, [201]);
   state.draft = true;
+  progress.draft = true;
   const { id } = await json(created, "POST", releasesPath, (data) => Number.isInteger(data?.id) && data.id > 0);
 
   // 6 and 7. The assets.
@@ -230,10 +241,11 @@ async function publish({ root, env, fetch, log, tag, dir, state }) {
   log(`published ${tag}: https://github.com/${REPO}/releases/tag/${tag}`);
 }
 
-// The seam for tests: the checkout folder, the environment, fetch and the log are injected.
+// The seam for tests and for release-mac.mjs: the checkout folder, the token, fetch, the log and the progress record
+// (install.sh commit, draft made; read by the caller after a failure) are injected.
 export async function run(argv, deps = {}) {
-  const { root = ROOT, env = process.env, fetch = globalThis.fetch, log = console.log } = deps;
-  const state = { token: "", draft: false };
+  const { root = ROOT, token = "", fetch = globalThis.fetch, log = console.log, progress = {} } = deps;
+  const state = { token: String(token).trim(), draft: false };
   // The token is replaced before newlines are folded, so a token with a line break inside is still matched.
   const redact = (text) => (state.token ? String(text).replaceAll(state.token, "***") : String(text)).replace(/\s*\n\s*/g, " ");
   const say = (line) => log(redact(line));
@@ -241,18 +253,16 @@ export async function run(argv, deps = {}) {
     const { positionals, values } = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { tag: { type: "string" }, out: { type: "string" }, dir: { type: "string" }, "dry-run": { type: "boolean" } },
+      options: { tag: { type: "string" }, out: { type: "string" }, dir: { type: "string" }, commit: { type: "string" } },
     });
     const [command, ...rest] = positionals;
-    if (command === "assemble" && rest.length === 0 && values.tag && values.out && !values.dir && !values["dry-run"]) {
-      assemble({ root, tag: values.tag, out: values.out, log: say });
-    } else if (command === "publish" && rest.length === 0 && values.tag && values.dir && !values.out) {
-      if (values["dry-run"]) {
-        const { name } = readRelease({ root, tag: values.tag, dir: values.dir });
-        say(`dry run: would publish ${values.tag} to ${REPO} with ${name}, ${SUMS}`);
-      } else await publish({ root, env, fetch, log: say, tag: values.tag, dir: values.dir, state });
+    const commit = values.commit;
+    if (command === "assemble" && rest.length === 0 && values.tag && values.out && !values.dir && (commit === undefined || /^[0-9a-f]{40}$/.test(commit))) {
+      assemble({ root, tag: values.tag, out: values.out, commit, log: say });
+    } else if (command === "publish" && rest.length === 0 && values.tag && values.dir && !values.out && commit === undefined) {
+      await publish({ root, fetch, log: say, tag: values.tag, dir: values.dir, state, progress });
     } else {
-      throw new Error("Usage: release-publish.mjs assemble --tag <tag> --out <dir> | publish --tag <tag> --dir <dir> [--dry-run]");
+      throw new Error(USAGE);
     }
   } catch (error) {
     throw new Error(redact(error?.message ?? error));

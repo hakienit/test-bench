@@ -4,8 +4,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-// TB-094b: the text criteria of the release workflow, read as files. Criterion 54 (the runbook, section 9 of deploy/README.md,
-// subsections from contract C6 of private/specs/TB-094b-plan.md) and the removal of the interim pointers that said
+// TB-094b: the text criteria of the release workflow, read as files. Criterion 54 (the runbook, section 9 of deploy/README.md;
+// its subsections changed in TB-094c, criterion 35) and the removal of the interim pointers that said
 // publishing "comes with TB-094b". The workflow structure is proved by scripts/ci-config.test.mjs, the publish script by
 // scripts/release-publish.test.mjs.
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -35,52 +35,42 @@ const BANNED = new Map([
   ["merge request", /merge request/i],
 ]);
 
-test("TB-094 AC54: section 9 of deploy/README.md has the six subsections of the runbook, in order", () => {
+// TB-094c criterion 35 replaced the token and dry-run subsections (private/specs/TB-094c-plan.md, C4). The E1 text is typed here,
+// not imported, so a change of the script's message that skips the runbook fails.
+const E1 = 'GitHub rejected the gh login; run gh auth status, or gh auth login as hakienit; see deploy/README.md section 9, "GitHub login".';
+
+// Built from parts: the name of the removed token must appear in no tracked file but the ADRs that record it.
+const REMOVED = [["RELEASES_REPO", "TOKEN"].join("_"), "release-tags", "Environments", "dry_run"];
+
+test("TB-094c AC35: section 9 of deploy/README.md has the six subsections of the runbook, in order", () => {
   const headings = runbook().split("\n").filter((line) => line.startsWith("### "));
   assert.deepEqual(headings, [
     "### Before the first release",
-    "### Release token",
+    "### GitHub login",
     "### Publish a release",
-    "### Dry run",
+    "### Clean-runner build",
     "### Delete a bad release",
     "### Local build (fallback)",
   ]);
 });
 
-test("TB-094 AC54: section 9 names the workflow, the dry run input, the token, the environment, the tag pattern, the fallback and the token section", () => {
-  const text = collapse(runbook());
-  for (const name of ["release.yml", "dry_run", "RELEASES_REPO_TOKEN", "release", "v*", "--local", "Release token"]) {
-    assert.ok(text.includes(name), `deploy/README.md section 9 must contain: ${name}`);
-  }
-});
-
-test("TB-094 AC54: each subsection says what the criterion asks of it", () => {
+test("TB-094c AC35: each subsection says what the criterion asks of it", () => {
   const body = runbook();
   const part = (heading) => collapse(section(body, heading));
-  assert.match(part("### Release token"), /rotat/i, "token rotation");
-  assert.match(part("### Release token"), /if it leaks.{0,40}(revoke|delete)[^.]*\bat once|(revoke|delete)[^.]*\bat once.{0,200}leak/i, "revoke (delete) a leaked token at once");
-  assert.match(part("### Release token"), /hakienit\/test-bench-releases/, "the token reaches one repository");
-  assert.ok(part("### Release token").includes("missing or was rejected"), "what E1 means");
-  assert.match(part("### Publish a release"), /pnpm release/);
-  assert.match(part("### Publish a release"), /pre-release/i, "an rc is a pre-release");
-  assert.ok(part("### Publish a release").includes("install.sh"), "install.sh is committed on every release");
-  assert.match(part("### Publish a release"), /release notes on GitHub.*Not verified/, "the notes are edited on GitHub, under Not verified");
-  assert.ok(part("### Dry run").includes("dry_run"));
-  assert.match(part("### Dry run"), /14 days/);
-  assert.match(part("### Dry run"), /origin\/main/, "a tag not made yet builds origin/main");
-  assert.match(part("### Delete a bad release"), /delete/i);
-  assert.match(part("### Delete a bad release"), /tag/i, "the tag goes with the release");
-  assert.match(part("### Delete a bad release"), /draft/i, "a rerun after a failed publish deletes the draft");
-  assert.match(part("### Local build (fallback)"), /pnpm release --local/);
-  assert.match(part("### Before the first release"), /environment/i);
-  assert.ok(part("### Before the first release").includes("v*"), "the environment admits v* tags");
+  for (const word of ["gh auth login", "gh auth status", "gh auth logout"]) assert.ok(part("### GitHub login").includes(word), `GitHub login: ${word}`);
+  assert.ok(part("### GitHub login").includes(E1), "GitHub login holds the E1 text");
+  assert.ok(part("### Before the first release").includes("gh auth login"));
+  assert.ok(part("### Publish a release").includes("pnpm release"));
+  assert.ok(part("### Publish a release").includes("An answer of n is the rehearsal: everything has run, and nothing is pushed or published."), "n is the rehearsal");
+  for (const word of ["release.yml", "14 days", "origin/main", "publishes nothing"]) assert.ok(part("### Clean-runner build").includes(word), `Clean-runner build: ${word}`);
+  for (const word of ["draft", "tag", "pnpm release <version>"]) assert.ok(part("### Delete a bad release").includes(word), `Delete a bad release: ${word}`);
+  assert.ok(part("### Local build (fallback)").includes("pnpm release --local"));
 });
 
-test("TB-094 AC54: section 9 holds none of the three old strings and none of the banned process terms", () => {
+test("TB-094c AC35: section 9 holds none of the removed token, ruleset, environment and dry-run words, and none of the old process terms", () => {
   const text = collapse(runbook());
-  for (const old of ["Packages and registries", "Duplicate packages", "Reporter"]) {
-    assert.ok(!text.includes(old), `deploy/README.md section 9 still holds: ${old}`);
-  }
+  for (const old of [...REMOVED, "Packages and registries", "Duplicate packages", "Reporter"]) assert.ok(!text.includes(old), `deploy/README.md section 9 still holds: ${old}`);
+  assert.doesNotMatch(text, /dry run/i, "a dry run is gone: the rehearsal is answering n");
   assert.deepEqual([...BANNED].filter(([, pattern]) => pattern.test(text)).map(([name]) => name), [], "banned terms in section 9");
 });
 
@@ -95,17 +85,17 @@ test("TB-094 AC54: the interim pointers to the removed section 9 flow are gone",
   assert.ok(!collapse(runbook()).includes("until then only"), "section 9 still says only --local works");
 });
 
-test("TB-094 AC54: the checklist runs on the rc pre-release or the dry run artifact, and the release-source sentence is current", () => {
+test("TB-094c AC39: the checklist runs on the rc pre-release or a local build, and the release-source sentence is current", () => {
   const checklist = collapse(read("apps/desktop/e2e/RELEASE-CHECKLIST.md"));
   for (const text of [
-    "on the rc's published pre-release, or on the `release` artifact of a dry run, before the final tag is pushed",
+    "on the rc's published pre-release, or on a `pnpm release --local` build of the same commit, before the final tag is pushed",
     "The final is built from the same commit",
     "edit the release notes on GitHub, under `### Not verified`",
-    "the rc pre-release, or the `release` artifact of a dry run",
-    "every build of the release workflow carries it; a `pnpm release --local` build does not",
+    "the rc pre-release, or a `pnpm release --local` build",
+    "every build of `pnpm release` carries it; a `pnpm release --local` build does not",
   ]) assert.ok(checklist.includes(text), `RELEASE-CHECKLIST.md must contain: ${text}`);
   const manual = collapse(read("apps/desktop/e2e/MANUAL.md"));
-  assert.ok(manual.includes("every build of the release workflow carries it; a `pnpm release --local` build does not"), "MANUAL.md release-source sentence");
+  assert.ok(manual.includes("every build of `pnpm release` carries it; a `pnpm release --local` build does not"), "MANUAL.md release-source sentence");
 });
 
 test("TB-094 AC54: the checklist keeps the strings that release-docs reads", () => {

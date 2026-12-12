@@ -80,6 +80,7 @@ It installs only a final release, never a release candidate, and refuses to inst
 - The app is ad-hoc signed only: it has no Apple Developer ID and is not notarized. Apple has not scanned it.
 - The command removes the download mark that makes macOS run its first-open check. So you get no warning, and no
   Apple check of the app. That is intended, and it is also a loss of a safety net.
+- The installer is built and published on the maintainer's own Mac, so your trust also rests on that computer.
 - Your trust rests on three things: the `hakienit` GitHub account and its two repositories, GitHub's HTTPS, and
   `SHA256SUMS`. You trust the GitHub account that publishes the release. `SHA256SUMS` and the installer come from the
   same host, so the checksum finds a damaged or swapped file but gives no protection if the release repository

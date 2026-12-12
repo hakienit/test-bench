@@ -1,4 +1,4 @@
-// TB-045 B6, B7: the static pages (launcher, Updates) have no build step, so two rules are checked here on their files:
+// TB-045 B6, B7 (and TB-093 for the banner page): the static pages (launcher, Updates, banner) have no build step, so two rules are checked here on their files:
 // their colours are the design tokens of packages/ui (no drift), and nothing in them needs an inline style or a data: URL
 // (their CSP is `default-src 'self'`, which also refuses both).
 import assert from "node:assert/strict";
@@ -21,7 +21,7 @@ const uiDark = tokens(ui, /^:root\.dark \{/m);
 // The static pages name a token `--border` where packages/ui names it `--tb-border`.
 const uiName = (name: string) => "--tb-" + name.slice(2);
 
-for (const file of ["launcher.css", "updates.css"]) {
+for (const file of ["launcher.css", "updates.css", "banner.css"]) {
   const css = read("../static/" + file);
   const light = tokens(css, /^:root \{/m);
   const dark = tokens(css, /^\s+:root \{/m);
@@ -68,7 +68,7 @@ test("TB-045 B7 (guard of the guard): a changed token would be caught", () => {
   assert.equal(tokens(css, /^:root \{/m).get("--border"), "#dce5ed");
 });
 
-for (const file of ["launcher.html", "updates.html"]) {
+for (const file of ["launcher.html", "updates.html", "banner.html"]) {
   const html = read("../static/" + file);
 
   test(`TB-045 B6: ${file} keeps its CSP and has no inline style, <style>, data: URL, inline script or event attribute`, () => {
@@ -84,7 +84,7 @@ for (const file of ["launcher.html", "updates.html"]) {
   });
 }
 
-for (const file of ["launcher.css", "updates.css", "launcher.js", "updates.js"]) {
+for (const file of ["launcher.css", "updates.css", "banner.css", "launcher.js", "updates.js", "banner.js"]) {
   test(`TB-045 B6: ${file} loads no data: URL and no remote file, and sets no style attribute`, () => {
     const source = read("../static/" + file);
     assert.doesNotMatch(source, /data:[a-z]+\//i, "a data: URL");
@@ -103,6 +103,7 @@ const bridgeNames = (source: string, bridge: string) => {
 for (const [name, real, stub, bridge] of [
   ["launcher", "../preload.cjs", "../e2e/fixtures/harness/launcher-preload.cjs", "testBench"],
   ["Updates", "../updates-preload.cjs", "../e2e/fixtures/harness/updates-preload.cjs", "testBenchUpdates"],
+  ["banner", "../banner-preload.cjs", "../e2e/fixtures/harness/banner-preload.cjs", "testBenchBanner"],
 ] as const) {
   test(`TB-045 B7: the ${name} harness stub has the methods of the real preload`, () => {
     const names = bridgeNames(read(real), bridge);
@@ -110,3 +111,7 @@ for (const [name, real, stub, bridge] of [
     assert.deepEqual(bridgeNames(read(stub), bridge), names);
   });
 }
+
+test("TB-093 AC53: the banner bridge has exactly the methods of the contract, sorted", () => {
+  assert.deepEqual(bridgeNames(read("../banner-preload.cjs"), "testBenchBanner"), ["cancel", "copyCommand", "fit", "later", "onState", "skip", "update"]);
+});

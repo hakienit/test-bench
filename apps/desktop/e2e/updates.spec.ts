@@ -32,6 +32,7 @@ import {
   type Options,
   type Session,
 } from "./fixtures/launch";
+import { makeSelfInstall } from "./fixtures/self-install";
 import { checksumOf, downloadPath, HAS_INSTALLER, installerName, MB, minorAbove, OS_NAME, PAGE, ReleaseHost, type Release } from "./fixtures/release-host";
 
 // TB-033 acceptance (ADR 0020) and TB-093a (ADR 0080: the GitHub feed, no token, the failure notice) on the unpackaged shell with a
@@ -76,6 +77,8 @@ interface StartOptions extends Options {
   source?: string | null;
   /** A file that records every message box (`dialogsIn` reads it, also after the app has exited). */
   dialogFile?: string;
+  /** Dev arguments added after the release source (TB-093b: `--update-target` and `--update-tools`, the self-install seam). */
+  extraArgs?: string[];
 }
 
 /** Starts the app with the release source argument and the quit/install confirmations answered "keep running". */
@@ -83,6 +86,7 @@ async function start(options: StartOptions = {}): Promise<Session> {
   const args = appArgs(scratch, options);
   const source = options.source === undefined ? host.source : options.source;
   if (source !== null) args.push("--release-source", source);
+  args.push(...(options.extraArgs ?? []));
   const app = await electron.launch({ executablePath: ELECTRON, args, env: appEnv(options.env) });
   const output = { text: "" };
   for (const stream of [app.process().stdout, app.process().stderr]) stream?.on("data", (chunk) => (output.text += chunk));
@@ -1090,6 +1094,29 @@ test("AC38: `Ready to install` says what happens on this OS and that the app is 
   expect(text, "no advice to switch protection off").not.toMatch(/turn(ing)? off|switch(ing)? off|disabl|bypass|allow anyway|ignore the warning/i);
 });
 
+test("TB-093 AC54 and AC38: in self-install mode `Ready to install` says `Install and restart` and what the install does, and keeps the unsigned-app warning", async () => {
+  needInstaller();
+  newRelease();
+  const si = makeSelfInstall(scratch, INSTALLED, NEW);
+  const session = await start({ extraArgs: si.args() });
+  await dashboard(session.app);
+  // The banner replaces the automatic window in this mode: the window opens from the menu.
+  const win = await manualCheck(session.app);
+  await expectHeading(win, "Update available");
+  await button(win, "Download").click();
+  await expectHeading(win, "Ready to install");
+  await expect(install(win)).toHaveText("Install and restart");
+  await expect(win.locator("#ready-text")).toHaveText(
+    "Install closes Test Bench, replaces it in its folder with the new version and opens it again. Your data stays. The app is not signed by Apple and macOS shows no warning for it; the install guide explains what this means.",
+  );
+  const text = await win.locator("main").innerText();
+  expect(text).toMatch(/not signed/i);
+  expect(text).toMatch(/warning/i);
+  expect(text).toMatch(/install guide/i);
+  expect(text, "no advice to switch protection off").not.toMatch(/turn(ing)? off|switch(ing)? off|disabl|bypass|allow anyway|ignore the warning/i);
+  expect(si.lines(), "nothing ran before Install").toEqual([]);
+});
+
 test("AC43-AC46: Install with nothing active opens the installer file with the system, asks nothing, and then exits (Windows, macOS) or shows the command (Linux)", async () => {
   needInstaller();
   const { session, win } = await toReady();
@@ -1156,7 +1183,9 @@ test("AC42: when the server's status cannot be read, Install still asks, naming 
   needInstaller();
   test.skip(WINDOWS, "a stopped server needs SIGSTOP, which Windows has no equivalent of in a test");
   test.setTimeout(240_000);
-  const { session, win } = await toReady();
+  // The boxes go to a file: after the last Install the app exits on macOS and Windows, and a read from the app would race that exit.
+  const dialogFile = join(scratch, "ac42-boxes.log");
+  const { session, win } = await toReady({ dialogFile });
   const opener = await stubOpenPath(session);
   const [server] = await serverProcesses(session.dataDir);
   expect(server, "the server process").toBeDefined();
@@ -1175,7 +1204,7 @@ test("AC42: when the server's status cannot be read, Install still asks, naming 
   // Readable again and nothing active: no question.
   await install(win).click();
   await expect.poll(() => opener.opened().length, { timeout: 60_000 }).toBe(1);
-  expect((await dialogs(session.app)).length).toBe(1);
+  expect((await dialogsIn(dialogFile)).length, "still the one question").toBe(1);
 });
 
 test("AC43: when the system cannot open the installer, an error box says the app will close, and the app exits (Linux: the apt command is shown)", async () => {

@@ -112,7 +112,9 @@ On the computer with the repository install and Node 24.15+. The app must be clo
 
 The check, the download, the checksum, the confirmations and the window are automated in `e2e/updates.spec.ts` (criteria 1-3, 5-10,
 12-34, 35-42, 47, 49-56; pure rules, including 4, 11, 15, 17, 45, 51 and 52, in `src/acceptance.test.ts`). They run on the unpackaged shell against a
-loopback release host, with `shell.openPath` stubbed. What no automated test can show, because it needs a packaged build, a real
+loopback release host, with `shell.openPath` stubbed. The macOS banner and in-app install (TB-093b, criteria 50-63) are automated the same way: the flow in
+`e2e/tb093b-banner.spec.ts` on the unpackaged shell with stub tools in place of `hdiutil`, `ditto`, `codesign` and `open`, the helper script in
+`src/tb093b-helper.test.ts`, the staging checks in `src/tb093b-stage.test.ts`, the source rules in `src/tb093b-source.test.ts`. What no automated test can show, because it needs a packaged build, a real
 installer, a real release host over https, or the OS itself, is below. Run it on each platform with a packaged, unsigned build that carries a
 release source (`desktop-package --release-source https://api.github.com/repos/hakienit/test-bench-releases`), a published newer release
 for this OS in the public releases repository (installer and `SHA256SUMS` as assets of the release; a throwaway public repository with the
@@ -121,7 +123,7 @@ same source form does for a rehearsal; `docs/install.md` says how a tester insta
 Build and file under test: record the installed build and the offered file (name and SHA-256) in the results table with each step.
 
 ### U1. Packaged build checks by itself (criteria 1, 7, 52)
-1. Install the older packaged build. Open it: the dashboard shows at once; within a few seconds the Updates window opens with `Update available`, the installed and the new version, notes, Download, Later, Skip this version.
+1. Install the older packaged build. Open it: the dashboard shows at once. Windows and Linux: within a few seconds the Updates window opens with `Update available`, the installed and the new version, notes, Download, Later, Skip this version. macOS: no window opens; a banner at the bottom right of the dashboard reads `Test Bench <version> is available` with Update, Later and Skip this version.
 2. Quit and open again within 24 hours: no window, no request (watch the release host's access log, or the Updates menu item: it still reads `Update available: <version>` only after Later).
 3. Open the app with `TEST_BENCH_RELEASE_SOURCE=http://127.0.0.1:1/repos/hakienit/test-bench-releases` and the argument `--release-source http://127.0.0.1:1/repos/hakienit/test-bench-releases` set: the packaged app ignores both (the release host's log still shows only the address built into the app).
 
@@ -137,11 +139,15 @@ Build and file under test: record the installed build and the offered file (name
 4. The elevation prompt, if any, comes from the setup (a per-machine install); Test Bench itself asked for no administrator rights before that.
 5. Finish the setup, open Test Bench: About shows the new version.
 
-### U4. macOS: Install opens the disk image (criteria 44, 46)
-1. Apple Silicon. `Ready to install` says: drag Test Bench to Applications, choose Replace, open it again.
-2. Click Install. Test Bench closes and the `.dmg` opens in Finder. Drag Test Bench to Applications and choose Replace. Open it again.
-3. Before Install, run `xattr -p com.apple.quarantine <userData>/updates/<name>.dmg` (the folder is `~/Library/Application Support/Test Bench/updates`). It must print `0081;<hex epoch>;Test Bench;`: the app added the mark. Record the value. Gatekeeper must show its first-open warning on the update installer and on the replaced app: record the wording of each (F6). The app must neither remove the mark nor add a second one (criterion 46).
-4. If the Mac has a running Test Bench from the earlier version open while the image is dragged in, the Replace prompt names a running app: this is why the app exits first.
+### U4. macOS: the banner updates the app in place (criteria 50-63, 65)
+Hand checks c3, c5 and c12 of the ticket log run this step; their result rows are added by TB-093c (step 15 of the release checklist). Apple Silicon, a packaged ad-hoc build in `/Applications`, an older version installed, a newer release published.
+1. The banner shows `Test Bench <version> is available`. Click Update: the banner shows the percent and Cancel, then `Checking the download…`, then `Installing Test Bench <version>. Test Bench will close and open again.` Test Bench closes and opens again on its own with no further click and no dialog from macOS. Settings shows the new version, and the project, case, run and secret made before are present.
+2. There is no download mark and no Gatekeeper warning. Run `xattr -p com.apple.quarantine "/Applications/Test Bench.app"`: it must report `No such xattr`. If the downloaded `.dmg` is still in `<userData>/updates` (the folder is `~/Library/Application Support/Test Bench/updates`), run the same command on it: the same answer. Run `codesign --verify --deep --strict "/Applications/Test Bench.app"` (no output) and `codesign -dv "/Applications/Test Bench.app"` (`Signature=adhoc`). `spctl -a` saying `rejected` is expected for an ad-hoc app. Record each output.
+3. `/Applications` holds only `Test Bench.app` (no `.test-bench-update-*` folder, no old copy).
+4. A run is active: Update ends with the box `Update Test Bench?` after the download and the copy, with `Stop and update` and `Keep running`. Keep running changes nothing; Stop and update ends the run as `cancelled`, then the app closes and opens again.
+5. Not replaceable (c12): run the app from the mounted dmg, then from `/Applications` as a standard user, then from `~/Applications`. The first two show the install command in the banner and no Update button; `~/Applications` updates.
+6. Keychain (c5): after the update macOS may ask for access to `Test Bench Safe Storage` and the vault key. Record each prompt and its wording. Allow and Always Allow leave secrets usable. Deny must open the app with a plain message and no data loss: record what it shows.
+7. A failed swap (c8, with the other hand check): `chflags -R uchg "/Applications/Test Bench.app/Contents/Resources"`, click Update. The old app stays or opens again and the banner reads `Update failed: the app could not be replaced. You are still on <version>.` Then `chflags -R nouchg` the same folder. Record any "prevented from modifying apps" notice from macOS App Management.
 
 ### U5. Ubuntu: Install opens the package, the command works (criterion 45)
 1. Ubuntu LTS x64, desktop session. `Ready to install` says the package opens in the system's installer and Test Bench stays open.
@@ -151,8 +157,8 @@ Build and file under test: record the installed build and the offered file (name
 
 ### U6. No marks removed, no other program run (criterion 46)
 1. On each OS, watch process creation during Install with the OS tool (Windows: Process Monitor or `Get-WinEvent` process creation; macOS: `sudo eslogger exec` or Activity Monitor; Linux: `ps` or `auditd`).
-2. The app starts no process other than the mark and what `shell.openPath` hands to the OS (the installer file or its default handler). The mark: macOS only, one `/usr/bin/xattr -w com.apple.quarantine "0081;...;Test Bench;" <file>` before Install; Windows writes the `Zone.Identifier` stream as a file write, so no process; Linux none. Nothing else: no shell script, no other `xattr` call, no `sudo`, no PowerShell, no `Unblock-File`.
-3. Record what each OS warns for the unsigned file the app marked, and whether the install guide's steps are still the right ones (F6).
+2. Windows and Linux: the app starts no process other than what `shell.openPath` hands to the OS (the installer file or its default handler). Windows marks the file with a `Zone.Identifier` stream as a file write, so no process; Linux marks nothing. macOS: there is no mark on the disk image or on the updated app, and the only processes are `hdiutil`, `ditto` and `codesign` from the app (before it closes), and `sleep`, `mv`, `rm` and `open` from the helper script `update-helper.sh` (a `/bin/bash` child that outlives the app). No `xattr`, no `sudo`, no `osascript`, no PowerShell, no `Unblock-File`. Each tool names only paths the app built.
+3. Record what each OS warns for the unsigned file the app marked (Windows only now), and whether the install guide's steps are still the right ones (F6).
 
 ### U7. Data kept across the update (criterion 48)
 1. With the older packaged build (0.1.0 or the earlier release) create a project, one case, one run (the sample suite) and one secret.
@@ -163,7 +169,7 @@ Build and file under test: record the installed build and the offered file (name
 ### U8. Real release host and the keychain after an update (criteria 15, 16)
 1. With the packaged build, check and download from the real releases repository. Record the hosts the app contacts (`nettop -m tcp -p <pid>` or `lsof -i -a -p <pid>`): only `api.github.com`, `github.com` and the download host GitHub redirects to.
 2. Record the host name the download is redirected to. It must be in the app's allowed host list; if it is not, the download fails by design and this is a finding for the ticket log (a one-line change to the list), not a pass.
-3. macOS: after the first update the keychain may ask once about the stored key (record its wording and whether "Always Allow" sticks). A refusal must leave the app working with the same data, and no second `test-bench` keychain item exists.
+3. macOS: after the in-app update the keychain may ask once about the stored key (record its wording and whether "Always Allow" sticks; step 6 of U4 records the same prompts). A refusal must leave the app working with the same data, and no second `test-bench` keychain item exists.
 4. The window shows no field for a token and `settings.json` in the Electron profile (`%APPDATA%\Test Bench`, `~/Library/Application Support/Test Bench`, `~/.config/Test Bench`) holds no `token` key.
 
 ### U9. Failures that need the real machine (criteria 29, 42)
@@ -274,8 +280,8 @@ opt-in run on a Mac.
 
 - Real OS keystore: manual step 12, 15, 16
 - Dock icon and taskbar: manual step 22
-- Gatekeeper quarantine: manual step U4
-- Installing from the dmg: manual step U4
+- Gatekeeper: no warning and no download mark after an in-app update: manual step U4
+- The in-app install from the dmg with the real `hdiutil`, `ditto`, `codesign` and `open`, and the App Management check on the swap: manual step U4
 - Keychain prompt: manual step U8
 - `launch.ts` macOS-only branches (`realpath-tmpdir.mjs`, `environmentOf` and `executableOf` through `ps`): `pnpm test:e2e:desktop` on a Mac
 - `release-host.ts` macOS installer name and `HAS_INSTALLER` on darwin-arm64: `pnpm test:e2e:desktop` on a Mac

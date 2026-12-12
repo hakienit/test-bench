@@ -282,6 +282,14 @@ svg {
   border-color: var(--danger-fg);
 }
 
+#not-replaceable > div {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
 .callout:empty {
   display: none;
 }

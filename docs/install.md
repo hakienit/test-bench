@@ -100,6 +100,9 @@ later release changes nothing for you.
 curl -fsSL https://raw.githubusercontent.com/hakienit/test-bench-releases/v0.1.0/install.sh | TB_VERSION=0.1.0 bash
 ```
 
+The update inside the app works the same way: it never adds the download mark, so an update shows no Gatekeeper
+warning and gets no Apple check either.
+
 The first time, the keychain may ask whether Test Bench may use its stored key. Choose Always Allow or Allow.
 
 ### Install from a browser download
@@ -174,13 +177,24 @@ with its progress (percent, size, speed, time left) and a **Cancel** button, the
 published `SHA256SUMS`; a file that does not match is deleted. **Install** asks first when a run or AI job is
 active, stops them as Quit does, and opens the installer:
 
-- macOS and Windows: Test Bench marks the file as downloaded from the internet, closes, and the installer opens.
-  The system checks it as it does any download, so the first-open warning shows again; follow the steps above.
+- Windows: Test Bench marks the file as downloaded from the internet, closes, and the installer opens. The system
+  checks it as it does any download, so the first-open warning shows again; follow the steps above.
+- macOS: see the banner below. The Updates window shows the same steps, with **Install and restart**.
 - Linux: the window shows the `sudo apt install` command for the downloaded file; run it in a terminal.
 
 **Later** hides the notice until the next start, **Skip this version** until a newer one comes out. In the
 Updates window you can turn off **Check for updates automatically**, or turn on **Include pre-release versions**
 (off by default).
+
+On macOS a banner in the main window shows the new version with **Update**, **Later** and **Skip this version**.
+**Update** downloads the installer, checks it against `SHA256SUMS`, replaces the app in its folder and restarts it, with
+no further click. Test Bench asks first when a run or AI job is active, and stops it as Quit does. A failed update
+leaves the old version in place and says `Update failed`; it names the reason and you stay on the version you had.
+The update never adds the download mark, so macOS shows no first-open warning and Apple does not check the new
+app. If Test Bench cannot replace itself (it runs from a disk image, its folder is not writable, or `/Applications`
+for a standard user), the banner shows the install command instead. The keychain may ask again after an update, because every build has a new signature; approve it only right after an
+update you started yourself, and choose Always Allow or Allow (if you deny it, your saved secrets stay unreadable until
+you allow it).
 
 The check asks GitHub: `api.github.com` for the list, then `github.com` and GitHub's download host for the files. It
 needs no account and nothing to paste. GitHub allows 60 such requests an hour for each network address, so a shared office
@@ -256,9 +270,10 @@ install.
 
 Then check the new file as described in Download and check, and install over the old one. Your data stays.
 
-- macOS: run the install command again. It replaces the app, keeps your data and refuses to install an older
-  version than the one installed. Or drag the new Test Bench from a browser download into Applications and choose
-  Replace; the first-open warning may show again for that file.
+- macOS: click **Update** in the banner; it replaces the app and restarts it. That is the normal path. The manual path is to run the install command again:
+  it replaces the app, keeps your data and refuses to install an older version than the one installed. Or drag the
+  new Test Bench from a browser download into Applications and choose Replace; the first-open warning may show
+  again for that file.
 - Windows: run the new installer. It replaces the old version. The SmartScreen steps apply again.
 - Linux: run `sudo apt install ./test-bench-<new version>-linux-x64.deb`. A release candidate and its final release
   have the same version for apt; to go from one to the other, run `sudo apt install --reinstall ./<file>.deb`.
@@ -300,5 +315,4 @@ There is no installer, and no support, for these. Do not try a file built for an
 - Windows on ARM.
 - Linux arm64, and Linux distributions other than Ubuntu LTS.
 - Windows 10 and earlier, macOS 13 and earlier (not tested).
-- Silent updates: the app tells you about a new version and downloads it, but you start each install yourself.
 - The hosted team instance. It is not part of 0.1.0; this guide is for the desktop app only.

@@ -3,7 +3,7 @@ import { _electron as electron, type ElectronApplication, type Page } from "@pla
 import { appEnv, DESKTOP, ELECTRON, newScratch } from "./launch";
 import { rm } from "node:fs/promises";
 
-// TB-045: the static pages (launcher, Updates) in a bare Electron window with a stub bridge, so that every state can be pushed
+// TB-045: the static pages (launcher, Updates, banner) in a bare Electron window with a stub bridge, so that every state can be pushed
 // and looked at without a server. `fixtures/harness/` holds the app; the pages are the real files of `static/` (TB_STATIC_DIR
 // names another folder with the same files, to run these tests against an earlier version of the pages).
 export interface Harness {
@@ -18,9 +18,9 @@ export interface Harness {
   close(): Promise<void>;
 }
 
-export const SIZES = { launcher: "520x420", updates: "560x540" } as const;
+export const SIZES = { launcher: "520x420", updates: "560x540", banner: "420x120" } as const;
 
-export async function openHarness(page: "launcher" | "updates", size: string = SIZES[page]): Promise<Harness> {
+export async function openHarness(page: "launcher" | "updates" | "banner", size: string = SIZES[page]): Promise<Harness> {
   const scratch = await newScratch();
   const args = [join(DESKTOP, "e2e", "fixtures", "harness"), `--user-data-dir=${join(scratch, "user-data")}`];
   if (process.env.TB_E2E_NO_SANDBOX) args.push("--no-sandbox");

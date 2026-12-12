@@ -1,6 +1,6 @@
 # 0020: The desktop update check is a hand-built check of the GitLab release in the shell
 
-Status: superseded by 0080 (release source, requests, redirects, token and settings); the in-app install part stands until TB-093b
+Status: superseded by 0080 (release source, requests, redirects, token and settings) and 0081 (the macOS install: no quarantine mark, the app replaces itself, the banner); the Windows and Linux install part stands
 Ticket: TB-033
 
 ## Context

@@ -1,0 +1,213 @@
+/* Colours copied from the design tokens of packages/ui (light and dark); this page has no build step. */
+:root {
+  color-scheme: light dark;
+  --canvas: #f3f7fa;
+  --surface: #ffffff;
+  --surface-muted: #edf2f6;
+  --border: #dce5ed;
+  --border-strong: #7d90a6;
+  --fg: #122744;
+  --fg-muted: #52637a;
+  --heading: #123456;
+  --accent: #087f83;
+  --accent-hover: #066b70;
+  --accent-fg: #066b70;
+  --accent-subtle: #e5f5f3;
+  --on-accent: #ffffff;
+  --focus: #087f83;
+  --success-fg: #15734e;
+  --success-subtle: #e5f5ed;
+  --warning-fg: #8a4f08;
+  --warning-subtle: #fff3df;
+  --danger: #b03a40;
+  --danger-hover: #962f35;
+  --danger-fg: #b03a40;
+  --danger-subtle: #fff0ef;
+  --info-subtle: #eaf2fb;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #0d1520;
+    --surface: #152030;
+    --surface-muted: #1b293b;
+    --border: #2b3a4c;
+    --border-strong: #6b7f96;
+    --fg: #e3ebf4;
+    --fg-muted: #a3b1c2;
+    --heading: #d7e6f6;
+    --accent-fg: #6fd6d1;
+    --accent-subtle: #12363a;
+    --focus: #5fd3ce;
+    --success-fg: #6fd8a3;
+    --success-subtle: #133524;
+    --warning-fg: #f2b766;
+    --warning-subtle: #3a2a12;
+    --danger-fg: #ff9aa0;
+    --danger-subtle: #3d1d21;
+    --info-subtle: #172b42;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+
+/* The page is a card in a transparent view over the dashboard; the shell sizes the view to the card (fit). */
+html,
+body {
+  background: transparent;
+}
+
+body {
+  margin: 0;
+  color: var(--fg);
+  font: 13px/1.5 "Avenir Next", Avenir, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 280px;
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+}
+
+.card p,
+.card h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+h1 {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--heading);
+}
+
+.notice {
+  font-weight: 600;
+}
+
+.notice:empty {
+  display: none;
+}
+
+code {
+  display: block;
+  padding: 0.5rem 0.75rem;
+  overflow-wrap: anywhere;
+  user-select: all;
+  font: 12px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.bar {
+  height: 8px;
+  overflow: hidden;
+  background: var(--surface-muted);
+  border-radius: 999px;
+}
+
+.bar-fill {
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+/* No total known: a bar that moves, or a striped one at rest. */
+.bar.indeterminate .bar-fill {
+  width: 40%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bar-fill {
+    transition: width 0.3s linear;
+  }
+
+  .bar.indeterminate .bar-fill {
+    animation: slide 1.4s ease-in-out infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar.indeterminate .bar-fill {
+    width: 100%;
+    background: repeating-linear-gradient(90deg, var(--accent) 0 12px, var(--accent-subtle) 12px 24px);
+  }
+}
+
+@keyframes slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+button {
+  min-height: 32px;
+  padding: 0 1rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+button:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+button.secondary {
+  color: var(--fg);
+  background: transparent;
+  border-color: var(--border-strong);
+}
+
+button.secondary:hover {
+  background: var(--surface-muted);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .card,
+  code,
+  .bar {
+    border: 1px solid CanvasText;
+  }
+
+  button {
+    border: 2px solid ButtonText;
+  }
+
+  .bar-fill {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}

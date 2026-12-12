@@ -1,14 +1,12 @@
 // Requests to the release host and the files of the update (TB-033, ADR 0020, ADR 0080). No Electron: fetch, the
 // clock and the folders are passed in, so that tests run it against a local host and temporary folders.
 // Plain GETs with no added header. Errors carry a reason code only: never an address or a text the host sent.
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { promisify } from "node:util";
 import { type CheckReason, downloadUrl, Meter, pickRelease, sumsLine, type Progress, type Version } from "./updates.ts";
 
 export type { CheckReason } from "./updates.ts";
@@ -225,17 +223,14 @@ export async function download(host: Host, options: DownloadOptions): Promise<st
   }
 }
 
-type Run = (command: string, args: string[]) => Promise<unknown>;
-const run: Run = (command, args) => promisify(execFile)(command, args);
-
 /**
- * Marks the installer as downloaded from the internet, as a browser would (TB-034): the Windows Zone.Identifier
- * stream with the release origin only, the macOS quarantine attribute, nothing on Linux. The content and its hash
- * do not change. Rejects when the mark cannot be written.
+ * Marks the installer as downloaded from the internet, as a browser would (TB-034): on Windows only, the
+ * Zone.Identifier stream with the release origin only. macOS gets no mark: the app replaces itself there and the
+ * checksum stands in for Gatekeeper (ADR 0081); Linux gets none either. The content and its hash do not change.
+ * Rejects when the mark cannot be written.
  */
-export async function markDownloaded(file: string, from: string, platform: NodeJS.Platform = process.platform, exec: Run = run, now = Date.now) {
+export async function markDownloaded(file: string, from: string, platform: NodeJS.Platform = process.platform) {
   if (platform === "win32") await writeFile(`${file}:Zone.Identifier`, `[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=${new URL(from).origin}\r\n`);
-  else if (platform === "darwin") await exec("/usr/bin/xattr", ["-w", "com.apple.quarantine", `0081;${Math.floor(now() / 1000).toString(16)};Test Bench;`, file]);
 }
 
 /** The lower-case SHA-256 of a file, read as a stream; undefined when it cannot be read. */

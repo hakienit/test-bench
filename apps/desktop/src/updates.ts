@@ -81,6 +81,15 @@ export function downloadUrl(source: string, label: string, file: string): string
   return `${base}${parsed.pathname.slice("/repos".length)}/releases/download/v${encodeURIComponent(label)}/${encodeURIComponent(file)}`;
 }
 
+/**
+ * The install command of docs/install.md for the source's repository (ADR 0080), built from the source only: the
+ * manual way when the app cannot replace itself (ADR 0081). The loopback test source names its repository the same way.
+ */
+export function installCommand(source: string): string {
+  const [, , owner, repo] = new URL(source).pathname.split("/");
+  return `curl -fsSL https://raw.githubusercontent.com/${owner}/${repo}/main/install.sh | bash`;
+}
+
 /** The release page, only when https on exactly `github.com` with no port or credentials. */
 export function releasePage(page: unknown): string | undefined {
   if (typeof page !== "string" || !URL.canParse(page)) return undefined;
@@ -196,6 +205,20 @@ export interface UpdatesState {
   os: "windows" | "macos" | "linux";
   options: { autoCheck: boolean; includePrerelease: boolean };
   view: View;
+  /** The shell replaces itself (macOS, ADR 0081) instead of opening the installer. */
+  selfInstall: boolean;
+  /** This user can write the app and its folder, so Update may run; computed at each send. */
+  replaceable: boolean;
+  /** `installCommand(source)`, or "" without a source. */
+  installCommand: string;
+}
+
+/** What the update banner in the dashboard window shows (static/banner.html, ADR 0081). */
+export interface BannerState {
+  installed: string;
+  replaceable: boolean;
+  installCommand: string;
+  view: View;
 }
 
 export type View =
@@ -209,11 +232,14 @@ export type View =
   | { screen: "verifying"; version: string }
   | { screen: "ready"; version: string }
   | { screen: "installer-opened"; version: string; command: string }
+  | { screen: "installing"; version: string }
   | {
       screen: "failed";
-      step: "check" | "download" | "verify";
+      step: "check" | "download" | "verify" | "install";
       version?: string;
-      reason: "offline" | "timeout" | "rate-limited" | "unexpected" | "interrupted" | "stalled" | "disk-full" | "not-writable" | "mismatch" | "unchecked";
+      reason:
+        | "offline" | "timeout" | "rate-limited" | "unexpected" | "interrupted" | "stalled" | "disk-full" | "not-writable" | "mismatch" | "unchecked"
+        | "mount" | "copy" | "check" | "swap" | "launch" | "stuck" | "helper";
     };
 
 export interface Progress {

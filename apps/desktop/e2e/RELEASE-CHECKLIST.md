@@ -45,14 +45,18 @@ does for a rehearsal). An installed rc build is offered the next rc of the same 
 previous release" in the ticket log.
 
 10. The old build announces the newer one once, with notes, and Download shows percent, size, speed, time left; the file
-    lands in the app's `updates` folder, `Checking the file` and `Ready to install` follow (U1).
+    lands in the app's `updates` folder, `Checking the file` and `Ready to install` follow (U1). On macOS the banner announces it
+    and Update does the download, the check and the install in one click.
 11. The `Ready to install` text names this OS's steps and says the app is unsigned; Install starts the installer (Windows:
-    setup starts, app closes, no prompt from the app; macOS: image opens, app closes; Ubuntu: the package opens, app stays,
-    `sudo apt install '<path>'` works after Quit) (U3 to U5).
-12. The app added the download mark and nothing else: Windows `Get-Content -Stream Zone.Identifier <file>` shows `ZoneId=3` and
-    only the release origin as `HostUrl`; macOS `xattr -p com.apple.quarantine <file>` shows `0081;<hex epoch>;Test Bench;` before
-    Install; Linux has none. No mark was removed, and no script or `sudo` ran. Record what SmartScreen and Gatekeeper showed for
-    the marked installer (finding F6) (U3, U4, U6).
+    setup starts, app closes, no prompt from the app; Ubuntu: the package opens, app stays, `sudo apt install '<path>'`
+    works after Quit) (U3, U5). macOS: the banner's Update closes the app, replaces it in its folder and opens the new
+    version with no dialog from macOS (U4).
+12. The marks and the processes. Windows: the app added the download mark, `Get-Content -Stream Zone.Identifier <file>` shows
+    `ZoneId=3` and only the release origin as `HostUrl`; Linux has none. macOS: there is no mark on the disk image or on the
+    updated app (`xattr -p com.apple.quarantine` reports `No such xattr`) and the app started only `hdiutil`, `ditto`,
+    `codesign`, and through its helper script `sleep`, `mv`, `rm` and `open`. On every OS no mark was removed, and no
+    `xattr`, no script of another kind and no `sudo` ran. Record what SmartScreen showed for the marked Windows installer
+    (finding F6) (U3, U4, U6).
 13. After the install: About and Settings show the new version, and the project, the case, the run and the secret from
     before are present (criterion 48, U7).
 14. Release host: the checks and downloads reach only `api.github.com`, `github.com` and the download host GitHub redirects to; record that
@@ -62,6 +66,8 @@ previous release" in the ticket log.
     is left in `updates/`, and Try again works after space is freed (U9.1).
 
 Steps 15 and later, and the rehearsal rows (the install command on a clean user, the update from one release to the next), are added by TB-093c.
+The macOS hand checks c3 (the update in place, no mark, ad-hoc signature), c5 (every keychain prompt and what Deny does) and c12 (a disk image, a
+folder the user cannot write, `~/Applications`) of the TB-093 ticket log are the placeholders for U4. Their result rows are step 15 of TB-093c; none is written here.
 
 Result per OS, in the ticket log: steps 10 to 14a, each `pass`, `fail` or `not run`, with the date, OS version, the old
 and the new file name and SHA-256.

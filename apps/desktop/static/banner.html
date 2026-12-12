@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Update - Test Bench</title>
+    <link rel="stylesheet" href="banner.css" />
+  </head>
+  <body>
+    <section id="card" class="card" role="region" aria-label="Test Bench update" hidden>
+      <div id="live" role="status" aria-live="polite">
+        <h1 id="title" hidden></h1>
+        <p id="text"></p>
+        <p id="cancelled" class="notice" hidden>Download cancelled.</p>
+        <p id="copied" class="notice"></p>
+      </div>
+      <div id="manual" hidden>
+        <p>Test Bench cannot replace itself in this folder. Quit Test Bench, then run this command in Terminal:</p>
+        <code id="command"></code>
+      </div>
+      <div id="progress" class="bar" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" hidden>
+        <div id="bar-fill" class="bar-fill"></div>
+      </div>
+      <div class="actions">
+        <button type="button" id="update" data-action="update">Update</button>
+        <button type="button" id="copy" data-action="copy" hidden>Copy</button>
+        <button type="button" id="cancel" class="secondary" data-action="cancel" hidden>Cancel</button>
+        <button type="button" id="later" class="secondary" data-action="later">Later</button>
+        <button type="button" id="skip" class="secondary" data-action="skip">Skip this version</button>
+      </div>
+    </section>
+    <script src="banner.js"></script>
+  </body>
+</html>

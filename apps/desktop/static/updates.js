@@ -3,7 +3,7 @@
 const api = window.testBenchUpdates;
 const $ = (id) => document.getElementById(id);
 
-const SECTIONS = ["checking", "not-configured", "up-to-date", "available", "no-installer", "progress", "installer-opened", "failed"];
+const SECTIONS = ["checking", "not-configured", "up-to-date", "available", "no-installer", "progress", "installing", "installer-opened", "failed"];
 const MB = 1024 * 1024;
 
 // The primary button of the ready screen says what happens on this system.
@@ -17,7 +17,30 @@ const READY_TEXT = {
     "Install opens the package in your system's installer. Test Bench stays open. The next screen shows one command to finish the install in a terminal.",
 };
 
+// Self-install mode (macOS): the ready screen says what the install does.
+const SELF_INSTALL_LABEL = "Install and restart";
+const SELF_INSTALL_TEXT =
+  "Install closes Test Bench, replaces it in its folder with the new version and opens it again. Your data stays. The app is not signed by Apple and macOS shows no warning for it; the install guide explains what this means.";
+
+// After "Update failed: " and before ". You are still on <installed>." (no full stop at the end).
+const REASON_TEXT = {
+  mount: "the disk image could not be opened",
+  copy: "the new version could not be copied next to the app",
+  check: "the new version did not pass its checks",
+  swap: "the app could not be replaced",
+  launch: "the new version could not be started",
+  stuck: "Test Bench did not close in time",
+  helper: "the update could not start",
+};
+
 const FAILED_TEXT = {
+  mount: "The disk image could not be opened.",
+  copy: "The new version could not be copied next to the app.",
+  check: "The new version did not pass its checks.",
+  swap: "The app could not be replaced.",
+  launch: "The new version could not be started.",
+  stuck: "Test Bench did not close in time.",
+  helper: "The update could not start.",
   offline: "Test Bench cannot reach the release page. Check your network connection and try again.",
   timeout: "Test Bench cannot reach the release page: it did not answer within 10 seconds. Try again later.",
   "rate-limited": "GitHub is limiting requests from this network. Try again in a few minutes.",
@@ -70,9 +93,12 @@ function describe(state) {
       return ["progress", "Checking the file"];
     case "ready":
       return ["progress", "Ready to install"];
+    case "installing":
+      return ["installing", "Installing the update"];
     case "installer-opened":
       return ["installer-opened", "Finish the install in a terminal"];
     case "failed":
+      if (view.step === "install") return ["failed", "The update could not be installed"];
       if (view.step === "check") return ["failed", "Could not check for updates"];
       if (view.step === "download") return ["failed", "Download interrupted"];
       return [
@@ -91,7 +117,12 @@ function renderAvailable(state) {
   $("available-cancelled").textContent = view.notice === "cancelled" ? "Download cancelled" : "";
   $("notes").textContent = view.notes || "No release notes.";
   $("notes-cut").hidden = !view.notesCut;
-  $("download").hidden = !view.installable;
+  // Self-install mode, folder not writable: no download, the page shows the command to run instead.
+  const manual = state.selfInstall && !state.replaceable;
+  $("download").hidden = !view.installable || manual;
+  $("not-replaceable").hidden = !manual;
+  $("available-command").textContent = manual ? state.installCommand : "";
+  $("available-command").hidden = !state.installCommand;
   $("available-no-installer").hidden = view.installable;
   $("available-page").hidden = !view.releasePage;
 }
@@ -132,8 +163,10 @@ function renderProgress(state) {
   $("verify-block").hidden = view.screen !== "verifying";
   $("ready-block").hidden = view.screen !== "ready";
   if (view.screen === "ready") {
-    $("ready-text").textContent = READY_TEXT[state.os] ?? READY_TEXT.linux;
-    $("install").textContent = INSTALL_LABEL[state.os] ?? INSTALL_LABEL.linux;
+    $("ready-text").textContent = state.selfInstall ? SELF_INSTALL_TEXT : (READY_TEXT[state.os] ?? READY_TEXT.linux);
+    $("install").textContent = state.selfInstall ? SELF_INSTALL_LABEL : (INSTALL_LABEL[state.os] ?? INSTALL_LABEL.linux);
+    // The self-install text already says what the missing signature means.
+    $("ready-callout").hidden = state.selfInstall;
   }
   watchStall(view.screen === "downloading", view.received);
   if (view.screen !== "downloading") return;
@@ -185,15 +218,23 @@ function render(state) {
   else if (view.screen === "no-installer") $("no-installer-page").hidden = !view.releasePage;
   else if (view.screen === "installer-opened") {
     $("command").textContent = view.command;
-    if (current !== key) $("copied").textContent = "";
+  } else if (view.screen === "installing") {
+    $("installing-text").textContent = `Installing Test Bench ${view.version}. Test Bench will close and open again.`;
   } else if (view.screen === "failed") {
     failedStep = view.step;
-    $("failed-text").textContent = FAILED_TEXT[view.reason] ?? FAILED_TEXT.unexpected;
+    $("failed-text").textContent =
+      view.step === "install"
+        ? `Update failed: ${REASON_TEXT[view.reason] ?? REASON_TEXT.helper}. You are still on ${state.installed}.`
+        : (FAILED_TEXT[view.reason] ?? FAILED_TEXT.unexpected);
   }
   renderSettings(state);
 
   // Move focus only on a screen change (heading text or step), not on every progress update.
-  if (current !== key) heading.focus();
+  if (current !== key) {
+    $("copied").textContent = "";
+    $("available-copied").textContent = "";
+    heading.focus();
+  }
   current = key;
 }
 
@@ -207,9 +248,12 @@ const ACTIONS = {
   "release-page": () => api.openReleasePage(),
   copy: () => {
     api.copyCommand();
+    // Only one of the two copy buttons is on screen; the other message is cleared on a screen change.
     $("copied").textContent = "Command copied";
+    $("available-copied").textContent = "Command copied";
   },
-  retry: () => (failedStep === "check" ? api.check() : api.download()),
+  // A failed install may not offer the file any more: it checks again, as the contract says.
+  retry: () => (failedStep === "check" || failedStep === "install" ? api.check() : api.download()),
 };
 
 for (const button of document.querySelectorAll("[data-action]")) {

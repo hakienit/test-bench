@@ -294,3 +294,265 @@ test("TB-045 B1: each screen change moves the focus to its heading, and a progre
   await h.push(state({ ...downloading, received: 6 * MB }));
   await expect(win.getByRole("button", { name: "Cancel", exact: true }), "a progress update keeps the focus").toBeFocused();
 });
+
+// =====================================================================================================================
+// TB-093b (ADR 0081, contract D8): the banner page and the new screens of the Updates window, with a stub bridge. The shell's
+// texts are written here as literals, not imported, so a wrong word in the page or in the contract shows as a failure.
+// =====================================================================================================================
+
+const COMMAND = "curl -fsSL https://raw.githubusercontent.com/hakienit/test-bench-releases/main/install.sh | bash";
+const NOT_REPLACEABLE = "Test Bench cannot replace itself in this folder. Quit Test Bench, then run this command in Terminal:";
+/** D8 REASON_TEXT, the part after `Update failed: `. */
+const REASON_TEXT: Record<string, string> = {
+  offline: "Test Bench cannot reach the release page",
+  timeout: "the release page did not answer within 10 seconds",
+  "rate-limited": "GitHub is limiting requests from this network",
+  unexpected: "the release page gave an unexpected answer",
+  interrupted: "the download was interrupted",
+  stalled: "no data arrived for 30 seconds",
+  "disk-full": "the disk is full",
+  "not-writable": "Test Bench cannot write to its updates folder",
+  mismatch: "the download does not match the published checksum",
+  unchecked: "the published checksum could not be read",
+  mount: "the disk image could not be opened",
+  copy: "the new version could not be copied next to the app",
+  check: "the new version did not pass its checks",
+  swap: "the app could not be replaced",
+  launch: "the new version could not be started",
+  stuck: "Test Bench did not close in time",
+  helper: "the update could not start",
+};
+const INSTALL_REASONS = ["mount", "copy", "check", "swap", "launch", "stuck", "helper"];
+const STEP_OF: Record<string, string> = { mismatch: "verify", unchecked: "verify", interrupted: "download", stalled: "download", "disk-full": "download", "not-writable": "download" };
+const stepOf = (reason: string) => (INSTALL_REASONS.includes(reason) ? "install" : (STEP_OF[reason] ?? "check"));
+
+const banner = (view: View, extra: Record<string, unknown> = {}) => ({ installed: "0.1.0", replaceable: true, installCommand: COMMAND, view, ...extra });
+const region = (h: Harness) => h.win.getByRole("region", { name: "Test Bench update" });
+const buttons = (h: Harness) => region(h).getByRole("button");
+const BANNER_AVAILABLE = { screen: "available", version: "0.2.0", prerelease: false, notes: "", notesCut: false, releasePage: true, installable: true };
+
+const bannerStates = (): Array<[string, ReturnType<typeof banner>]> => [
+  ["available", banner(BANNER_AVAILABLE)],
+  ["available, pre-release", banner({ ...BANNER_AVAILABLE, prerelease: true })],
+  ["available, not replaceable", banner(BANNER_AVAILABLE, { replaceable: false })],
+  ["available, cancelled notice", banner({ ...BANNER_AVAILABLE, notice: "cancelled" })],
+  ["checking", banner({ screen: "checking" })],
+  ["downloading", banner(downloading)],
+  ["downloading, size unknown", banner({ ...downloading, total: null, secondsLeft: null })],
+  ["verifying", banner({ screen: "verifying", version: "0.2.0" })],
+  ["ready", banner({ screen: "ready", version: "0.2.0" })],
+  ["installing", banner({ screen: "installing", version: "0.2.0" })],
+  ...Object.keys(REASON_TEXT).map((reason): [string, ReturnType<typeof banner>] => [`failed ${reason}`, banner({ screen: "failed", step: stepOf(reason), version: "0.2.0", reason })]),
+];
+
+async function openBanner(size?: string) {
+  await h.close();
+  h = await openHarness("banner", size);
+}
+
+test("TB-093 AC51: the banner card reads `Test Bench <version> is available` with Update, Later and Skip this version; a pre-release says so", async () => {
+  await openBanner();
+  await h.push(banner(BANNER_AVAILABLE));
+  await expect(region(h).getByRole("heading")).toHaveText("Test Bench 0.2.0 is available");
+  await expect(buttons(h)).toHaveText(["Update", "Later", "Skip this version"]);
+  await h.push(banner({ ...BANNER_AVAILABLE, prerelease: true }));
+  await expect(region(h).getByRole("heading")).toHaveText(/^Test Bench 0\.2\.0 is available\s*\(pre-release\)$/);
+});
+
+test("TB-093 AC56: a banner that cannot replace the app shows the message, the command in code, and Copy, Later and Skip this version", async () => {
+  await openBanner();
+  await h.push(banner(BANNER_AVAILABLE, { replaceable: false }));
+  await expect(region(h)).toContainText(NOT_REPLACEABLE);
+  await expect(region(h).locator("code")).toHaveText(COMMAND);
+  await expect(buttons(h)).toHaveText(["Copy", "Later", "Skip this version"]);
+  await expect(h.win.getByRole("button", { name: "Update", exact: true })).toHaveCount(0);
+  await h.win.getByRole("button", { name: "Copy", exact: true }).click();
+  expect((await h.calls()).filter((call) => call[0] !== "fit")).toEqual([["copyCommand"]]);
+});
+
+test("TB-093 AC53: the banner while downloading names the version and the percent, has a progressbar and only Cancel; without a total it shows megabytes", async () => {
+  await openBanner();
+  await h.push(banner(downloading));
+  await expect(region(h)).toContainText("Downloading Test Bench 0.2.0: 25%");
+  const bar = region(h).getByRole("progressbar");
+  await expect(bar).toHaveCount(1);
+  await expect(bar).toHaveAttribute("aria-valuemin", "0");
+  await expect(bar).toHaveAttribute("aria-valuemax", "100");
+  await expect(bar, "a screen reader hears steps of 10").toHaveAttribute("aria-valuenow", "20");
+  await expect(buttons(h)).toHaveText(["Cancel"]);
+  await h.push(banner({ ...downloading, total: null, secondsLeft: null }));
+  await expect(region(h)).toContainText(/Downloading Test Bench 0\.2\.0: \d+(\.\d+)? MB/);
+  await expect(region(h)).not.toContainText("%");
+  await h.push(banner({ ...BANNER_AVAILABLE, notice: "cancelled" }));
+  await expect(region(h)).toContainText("Download cancelled.");
+  await expect(buttons(h)).toHaveText(["Update", "Later", "Skip this version"]);
+});
+
+test("TB-093 D8: every other banner screen shows its text and its buttons", async () => {
+  await openBanner();
+  const rows: Array<[View, string, string[]]> = [
+    [{ screen: "checking" }, "Checking for updates…", []],
+    [{ screen: "verifying", version: "0.2.0" }, "Checking the download…", []],
+    [{ screen: "ready", version: "0.2.0" }, "Test Bench 0.2.0 is downloaded and checked.", ["Update", "Later"]],
+    [{ screen: "installing", version: "0.2.0" }, "Installing Test Bench 0.2.0. Test Bench will close and open again.", []],
+  ];
+  for (const [view, text, names] of rows) {
+    await h.push(banner(view));
+    await expect(region(h), String(view.screen)).toContainText(text);
+    if (names.length) await expect(buttons(h), String(view.screen)).toHaveText(names);
+    else await expect(buttons(h), String(view.screen)).toHaveCount(0);
+  }
+});
+
+test("TB-093 AC60: a failed banner says `Update failed: <reason>. You are still on <installed>.` for every reason, and offers Update again and Later", async () => {
+  await openBanner();
+  const texts = new Set<string>();
+  for (const reason of Object.keys(REASON_TEXT)) {
+    await h.push(banner({ screen: "failed", step: stepOf(reason), version: "0.2.0", reason }));
+    await expect(region(h), reason).toContainText(`Update failed: ${REASON_TEXT[reason]}. You are still on 0.1.0.`);
+    await expect(buttons(h), reason).toHaveText(["Update again", "Later"]);
+    texts.add((await region(h).textContent())!);
+  }
+  expect(texts.size, "one text for each reason").toBe(Object.keys(REASON_TEXT).length);
+  // A failure that was read at start has no version.
+  await h.push(banner({ screen: "failed", step: "install", reason: "launch" }));
+  await expect(region(h)).toContainText("Update failed: the new version could not be started. You are still on 0.1.0.");
+});
+
+test("TB-093 D6: each banner button calls its own bridge method, once", async () => {
+  await openBanner();
+  const click = async (name: string) => h.win.getByRole("button", { name, exact: true }).click();
+  await h.push(banner(BANNER_AVAILABLE));
+  await click("Update");
+  await click("Later");
+  await click("Skip this version");
+  await h.push(banner(downloading));
+  await click("Cancel");
+  await h.push(banner({ screen: "failed", step: "install", version: "0.2.0", reason: "swap" }));
+  await click("Update again");
+  await h.push(banner({ screen: "ready", version: "0.2.0" }));
+  await click("Update");
+  expect((await h.calls()).filter((call) => call[0] !== "fit")).toEqual([["update"], ["later"], ["skip"], ["cancel"], ["update"], ["update"]]);
+});
+
+test("TB-093 D6: after each render the page calls fit with a number that is the height of the body", async () => {
+  // documentElement.scrollHeight never drops below the viewport, so the page sends the body's (EM decision on D8).
+  await openBanner("420x40");
+  for (const [name, value] of bannerStates()) {
+    const before = (await h.calls()).filter((call) => call[0] === "fit").length;
+    await h.push(value);
+    await expect.poll(async () => (await h.calls()).filter((call) => call[0] === "fit").length, { message: `${name}: fit is called after the render`, timeout: 10_000 }).toBeGreaterThan(before);
+    const fits = async () => (await h.calls()).filter((call) => call[0] === "fit");
+    for (const [, height] of await fits()) expect(typeof height, name).toBe("number");
+    // The last call is the height the body has once it has settled (fonts and wrapping can move it by a pixel after the first one).
+    await expect
+      .poll(async () => (await fits()).at(-1)![1] === (await h.win.evaluate(() => document.body.scrollHeight)), { message: `${name}: the last fit is the body height`, timeout: 5_000 })
+      .toBe(true);
+    expect((await fits()).at(-1)![1] as number, `${name}: a height a card can have`).toBeGreaterThan(0);
+  }
+});
+
+test("TB-093 D8: keyboard order is the order on screen, every button is reached, and the banner takes no focus when it appears", async () => {
+  await openBanner();
+  const order = async (count: number) => {
+    const names: string[] = [];
+    for (let i = 0; i < count; i++) {
+      await h.win.keyboard.press("Tab");
+      names.push(await h.win.evaluate(() => (document.activeElement as HTMLElement).textContent?.trim() ?? ""));
+    }
+    return names;
+  };
+  await h.push(banner(BANNER_AVAILABLE));
+  expect(await h.win.evaluate(() => document.activeElement === document.body || document.activeElement === null), "nothing is focused when it appears").toBe(true);
+  expect(await order(3)).toEqual(["Update", "Later", "Skip this version"]);
+  await h.push(banner(BANNER_AVAILABLE, { replaceable: false }));
+  await h.win.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await order(3)).toEqual(["Copy", "Later", "Skip this version"]);
+  await h.push(banner({ screen: "failed", step: "install", version: "0.2.0", reason: "swap" }));
+  await h.win.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await order(2)).toEqual(["Update again", "Later"]);
+});
+
+test("TB-093 D8: the card fits 280 to 420 px with no sideways scroll in every state, light and dark; the body is transparent and the card is not", async () => {
+  for (const size of ["280x120", "420x120"]) {
+    await openBanner(size);
+    for (const scheme of ["light", "dark"] as const) {
+      await h.theme(scheme);
+      const bad: string[] = [];
+      for (const [name, value] of bannerStates()) {
+        await h.push(value);
+        const scroll = await h.win.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
+        if (scroll[0]! > scroll[1]!) bad.push(`${name}: ${scroll}`);
+      }
+      expect(bad, `states that scroll sideways at ${size} (${scheme})`).toEqual([]);
+    }
+  }
+  await h.push(banner(BANNER_AVAILABLE));
+  await expect(h.win.locator("body")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(region(h)).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+});
+
+test("TB-093 D8: the banner page has no inline style except the progress fill, no CSP violation, and names no token", async () => {
+  await openBanner();
+  await h.win.evaluate(() => {
+    (window as unknown as { violations: string[] }).violations = [];
+    document.addEventListener("securitypolicyviolation", (event) => (window as unknown as { violations: string[] }).violations.push(`${event.violatedDirective} ${event.blockedURI}`));
+  });
+  for (const [name, value] of bannerStates()) {
+    await h.push(value);
+    expect(await h.win.locator("[style]:not([role=progressbar] *, [role=progressbar])").count(), `${name}: an element has a style attribute`).toBe(0);
+    expect(await h.win.evaluate(() => document.body.textContent ?? ""), name).not.toMatch(/token|\bsign[ -]?in\b/i);
+  }
+  expect(await h.win.evaluate(() => (window as unknown as { violations: string[] }).violations)).toEqual([]);
+});
+
+test("TB-093 D8: the Updates window in self-install mode says Install and restart, and what the install does", async () => {
+  const { win } = h;
+  await h.push(state({ screen: "ready", version: "0.2.0" }, { os: "macos", selfInstall: true, replaceable: true, installCommand: COMMAND }));
+  await expect(win.locator("#install")).toHaveText("Install and restart");
+  await expect(win.locator("#ready-text")).toHaveText(
+    "Install closes Test Bench, replaces it in its folder with the new version and opens it again. Your data stays. The app is not signed by Apple and macOS shows no warning for it; the install guide explains what this means.",
+  );
+  await win.locator("#install").click();
+  expect(await h.calls()).toEqual([["install"]]);
+  // Outside the mode the label and text are today's.
+  await h.push(state({ screen: "ready", version: "0.2.0" }, { os: "macos", selfInstall: false }));
+  await expect(win.locator("#install")).toHaveText("Open disk image");
+});
+
+test("TB-093 D8: the Updates window shows the installing screen, with the banner's text", async () => {
+  const { win } = h;
+  await h.push(state({ screen: "installing", version: "0.2.0" }, { os: "macos", selfInstall: true, replaceable: true, installCommand: COMMAND }));
+  await expect(heading(h)).toHaveText("Installing the update");
+  await expect(win.locator("main")).toContainText("Installing Test Bench 0.2.0. Test Bench will close and open again.");
+  await expect(win.getByRole("button", { name: "Download", exact: true })).toBeHidden();
+  await expect(win.locator("#install:visible")).toHaveCount(0);
+});
+
+test("TB-093 D8: a failed install shows its heading, the reason text as an alert and Try again, for each of the seven reasons", async () => {
+  const { win } = h;
+  for (const reason of INSTALL_REASONS) {
+    await h.push(state({ screen: "failed", step: "install", version: "0.2.0", reason }, { os: "macos", selfInstall: true, replaceable: true, installCommand: COMMAND }));
+    await expect(heading(h), reason).toHaveText("The update could not be installed");
+    await expect(win.locator("#failed-text"), reason).toHaveAttribute("role", "alert");
+    await expect(win.locator("#failed-text"), reason).toContainText(`Update failed: ${REASON_TEXT[reason]}. You are still on 0.1.0.`);
+    await expect(win.locator("#retry"), reason).toHaveText("Try again");
+  }
+  await win.locator("#retry").click();
+  expect(await h.calls()).toEqual([["check"]]);
+});
+
+test("TB-093 AC56: the Updates window that cannot replace the app hides Download and shows the message, the command and Copy", async () => {
+  const { win } = h;
+  await h.push(state({ ...available, notes: "", notesCut: false }, { os: "macos", selfInstall: true, replaceable: false, installCommand: COMMAND }));
+  await expect(heading(h)).toHaveText("Update available");
+  await expect(win.locator("#download")).toBeHidden();
+  await expect(win.getByRole("button", { name: "Download", exact: true })).toHaveCount(0);
+  await expect(win.locator("main")).toContainText(NOT_REPLACEABLE);
+  await expect(win.locator("main code:visible")).toHaveText(COMMAND);
+  await win.getByRole("button", { name: "Copy", exact: true }).click();
+  expect(await h.calls()).toEqual([["copyCommand"]]);
+  // Replaceable again: Download is back.
+  await h.push(state({ ...available, notes: "", notesCut: false }, { os: "macos", selfInstall: true, replaceable: true, installCommand: COMMAND }));
+  await expect(win.getByRole("button", { name: "Download", exact: true })).toBeVisible();
+});

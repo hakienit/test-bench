@@ -1,8 +1,8 @@
 // Main process of the desktop app (ADR 0016): starts the server, shows the launcher page and then the dashboard,
 // and stops the server on quit. It imports no @test-bench package; the server runs in its own process.
-import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { lstat } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstat, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join } from "node:path";
@@ -18,14 +18,15 @@ import {
 } from "./logic.ts";
 import { badgeText, Burst, CHECKS_FAILING_BOX, OS_TEXT, overlayBitmap, parseNotifications, shouldShow, UPDATE_TEXT } from "./notices.ts";
 import { IDLE, Server, type Ready } from "./server.ts";
+import { bundleOf, HELPER_FILE, InstallError, readResult, replaceable, RESULT_FILE, type RunTool, stage, sweepStages } from "./selfupdate.ts";
 import { serveTrace } from "./trace.ts";
 import {
   check, type CheckReason, type CheckResult, clearFolder, download, fetchSums, holdsToken, loadSettings, markDownloaded, saveSettings, type Settings, sha256,
   UpdateError, verify,
 } from "./updater.ts";
 import {
-  aptCommand, downloadUrl, due, installedVersion, installerSuffix, nextFailureState, percent, type UpdatesState, validateReleaseSource, type Version,
-  type View,
+  aptCommand, type BannerState, downloadUrl, due, installCommand, installedVersion, installerSuffix, nextFailureState, percent, type UpdatesState,
+  validateReleaseSource, type Version, type View,
 } from "./updates.ts";
 
 // First, before any request: the update check uses Node's fetch, which obeys this variable (TB-034).
@@ -108,6 +109,18 @@ function bringForward(window: BrowserWindow) {
   window.focus();
 }
 
+/** F6 in the dashboard window: the dashboard, then the manual browser, then the update banner, each when visible. */
+function focusNext(event: Electron.Event, input: Electron.Input, from: Electron.WebContents) {
+  if (input.type !== "keyDown" || input.key !== "F6" || !dashboard || dashboard.isDestroyed()) return;
+  const view = browsing?.view;
+  const order = [dashboard.webContents, ...(view?.getVisible() ? [view.webContents] : []), ...(banner?.getVisible() ? [banner.webContents] : [])];
+  const at = order.indexOf(from);
+  // Alone, the dashboard keeps its own F6; a hidden view that still has the focus hands it to the dashboard.
+  if (at === 0 && order.length < 2) return;
+  event.preventDefault();
+  order[(at + 1) % order.length]!.focus();
+}
+
 const fromLauncher = (sender: Electron.WebContents) => launcher !== undefined && !launcher.isDestroyed() && sender === launcher.webContents;
 
 function show(next: LauncherState) {
@@ -125,8 +138,8 @@ function closeQuits(window: BrowserWindow) {
   });
 }
 
-/** A window the page cannot steer: no new windows, no navigation away from `inside`; an http(s) target goes to the system browser unless `external` is false. */
-function lock(window: BrowserWindow, inside: (url: string) => boolean, external = true) {
+/** A window or view the page cannot steer: no new windows, no navigation away from `inside`; an http(s) target goes to the system browser unless `external` is false. */
+function lock(window: { webContents: Electron.WebContents }, inside: (url: string) => boolean, external = true) {
   const contents = window.webContents;
   const outside = (url: string) => {
     const target = external ? externalUrl(url) : null;
@@ -171,12 +184,8 @@ function showDashboard(info: Ready) {
   // navigation that never commits.
   window.webContents.on("did-navigate", () => void endBrowser(true));
   window.on("closed", () => void endBrowser(true));
-  window.webContents.on("before-input-event", (event, input) => {
-    const view = browsing?.view;
-    if (input.type !== "keyDown" || input.key !== "F6" || !view?.getVisible()) return;
-    event.preventDefault();
-    view.webContents.focus();
-  });
+  window.webContents.on("before-input-event", (event, input) => focusNext(event, input, window.webContents));
+  if (SELF_INSTALL) addBanner(window);
   window.once("ready-to-show", () => {
     window.show();
     // The launcher goes only now, so the app never has no window. destroy: its close would quit the app.
@@ -342,15 +351,13 @@ function openBrowser(id: string, environment: BrowserEnvironment) {
   contents.on("console-message", (details) => {
     if (details.level === "error" && live()) b.buffers.addConsole(details.message, details.sourceId, details.lineNumber);
   });
-  contents.on("before-input-event", (event, input) => {
-    if (input.type !== "keyDown" || input.key !== "F6" || !dashboard || dashboard.isDestroyed()) return;
-    event.preventDefault();
-    dashboard.webContents.focus();
-  });
+  contents.on("before-input-event", (event, input) => focusNext(event, input, contents));
 
   // Hidden until the page sends its rectangle.
   view.setVisible(false);
   window.contentView.addChildView(view);
+  // Added again, the update banner moves back on top (ADR 0081).
+  if (banner) window.contentView.addChildView(banner);
   navigateBrowser(b, environment.baseUrl);
 }
 
@@ -700,13 +707,16 @@ function showBadge() {
 function beforeQuit(event: Electron.Event) {
   if (quitting) return;
   event.preventDefault();
-  if (asking || leaving) return;
+  // holdQuit: staging ends within the tools' time limit, and from the helper's start the install quits by itself.
+  if (asking || leaving || holdQuit) return;
   asking = true;
   void (async () => {
     try {
       if (!(await confirmStop("quit"))) return;
       // After the stop is confirmed (a refusal must keep the dashboard) and before anything is torn down: Stay cancels the whole quit.
       if (!(await leaveDashboard())) return;
+      // A staged update that this quit overtook (at its question) goes; the install then stops by itself.
+      await dropStage();
       // A running download ends with the app and its partial file is deleted; nothing asks for it (AC32).
       if (view.screen === "downloading") {
         downloading?.controller.abort();
@@ -758,11 +768,11 @@ async function leaveDashboard(): Promise<boolean> {
   }
 }
 
-/** Asks before a quit or an install stops the server: when work is active or the status cannot be read. */
-async function confirmStop(action: "quit" | "install"): Promise<boolean> {
+/** Asks before a quit, an install or a self-update stops the server: when work is active or the status cannot be read. */
+async function confirmStop(action: "quit" | "install" | "update"): Promise<boolean> {
   const ask = stopConfirmation(server ? await server.status() : IDLE, action);
   if (!ask) return true;
-  const parent = (action === "install" ? [updatesWindow, dashboard] : [dashboard, launcher, updatesWindow]).find((window) => window && !window.isDestroyed());
+  const parent = (action === "quit" ? [dashboard, launcher, updatesWindow] : [updatesWindow, dashboard]).find((window) => window && !window.isDestroyed());
   const { response } = parent ? await dialog.showMessageBox(parent, ask) : await dialog.showMessageBox(ask);
   return response === 0;
 }
@@ -797,6 +807,42 @@ let scheduled = false;
 let menuLabel = CHECK_LABEL;
 let updatesWindow: BrowserWindow | undefined;
 
+// Self-install (ADR 0081): the shell stages the new app and a helper outside the bundle swaps it in after the quit.
+/** A packaged app on macOS; an unpackaged shell only with both dev arguments (tests), so it never touches Electron's own app. */
+const SELF_INSTALL = app.isPackaged ? process.platform === "darwin" : dev.updateTarget !== undefined;
+/** The bundle the self-install replaces; undefined when the app does not run from an `.app`. */
+const selfBundle = !SELF_INSTALL ? undefined : app.isPackaged ? bundleOf(process.execPath) : dev.updateTarget;
+/** The PATH of the update tools and of the helper: the system folders, or the test's stub folder. */
+const PATH = app.isPackaged ? "/usr/bin:/bin:/usr/sbin:/sbin" : (dev.updateTools ?? "");
+/** The banner in the dashboard window (self-install mode) and whether it shows (contract D6); its height is the page's. */
+let banner: WebContentsView | undefined;
+let bannerOpen = false;
+let bannerHeight = 96;
+/** The stage folder from the end of staging until the helper owns it; a quit meanwhile removes it. */
+let stageDir: string | undefined;
+/** Staging runs, or the windows are gone and the helper is being started: a quit request is ignored. */
+let holdQuit = false;
+
+const writable = (path: string) => {
+  try {
+    accessSync(path, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** This user can replace the bundle in its folder (criterion 56); read again at each use, the folder may change. */
+const canReplace = () => replaceable(selfBundle, writable);
+
+/** A staging tool by fixed path: no shell, the fixed PATH only, at most 5 minutes (contract D5). */
+const runTool: RunTool = (tool, args) =>
+  new Promise((done, fail) => {
+    const file = app.isPackaged ? join("/usr/bin", tool) : join(PATH, tool);
+    const child = execFile(file, args, { env: { PATH }, timeout: 300_000, killSignal: "SIGKILL" }, (error) => (error ? fail(error) : done()));
+    // Nothing answers a prompt (a licence in an image): the tool ends instead of waiting.
+    child.stdin?.end();
+  });
+
 /**
  * Only a packaged app's build file names the release host and the build's label; an unpackaged shell takes its dev
  * argument and has no label (AC52, ADR 0080).
@@ -820,22 +866,30 @@ function setupUpdates() {
   const userData = app.getPath("userData");
   settingsFile = join(userData, "settings.json");
   updatesDir = join(userData, "updates");
+  // The helper's reason when the last update failed after the app closed, read before the folder is emptied (ADR 0081).
+  const failedInstall = SELF_INSTALL ? readResult(updatesDir) : undefined;
   try {
+    // Gone even when the folder cannot be emptied, so the failure shows once.
+    rmSync(join(updatesDir, RESULT_FILE), { force: true });
     clearFolder(updatesDir);
   } catch {
     // A file held open by another program: the next start empties the folder; a download then fails with its cause.
   }
+  if (selfBundle) sweepStages(selfBundle);
   settings = loadSettings(settingsFile);
   // A token kept by an older version is never read; this save removes it from the file now (ADR 0080).
   if (holdsToken(settingsFile)) save();
-  view = source ? { screen: "idle" } : { screen: "not-configured" };
+  view = failedInstall ? { screen: "failed", step: "install", reason: failedInstall } : source ? { screen: "idle" } : { screen: "not-configured" };
+  bannerOpen = failedInstall !== undefined;
 
   const on = (name: string, handle: (value: unknown) => unknown) =>
     ipcMain.on(name, (event, value: unknown) => void (fromUpdates(event.sender) && handle(value)));
+  const cancel = () => view.screen === "downloading" && downloading?.controller.abort();
   on("updates:ready", sendState);
   on("updates:check", () => void manualCheck());
-  on("updates:download", startDownload);
-  on("updates:cancel", () => view.screen === "downloading" && downloading?.controller.abort());
+  // No value passes: only the banner's Update installs with no further click (criterion 54).
+  on("updates:download", () => startDownload());
+  on("updates:cancel", cancel);
   on("updates:later", () => updatesWindow?.close());
   on("updates:skip", skip);
   on("updates:install", () => void install());
@@ -851,10 +905,32 @@ function setupUpdates() {
     const target = releasePage && externalUrl(releasePage);
     if (target) void shell.openExternal(target);
   });
-  on("updates:copy-command", () => view.screen === "installer-opened" && clipboard.writeText(view.command));
+  on("updates:copy-command", copyCommand);
+
+  const onBanner = (name: string, handle: (value: unknown) => unknown) =>
+    ipcMain.on(name, (event, value: unknown) => void (fromBanner(event.sender) && handle(value)));
+  onBanner("banner:ready", sendBanner);
+  onBanner("banner:update", () => void bannerUpdate());
+  onBanner("banner:cancel", cancel);
+  onBanner("banner:later", later);
+  onBanner("banner:skip", skip);
+  onBanner("banner:copy-command", copyCommand);
+  onBanner("banner:fit", (value) => {
+    if (typeof value !== "number" || !Number.isFinite(value)) return;
+    bannerHeight = Math.min(240, Math.max(56, Math.round(value)));
+    placeBanner();
+  });
 }
 
 const fromUpdates = (sender: Electron.WebContents) => updatesWindow !== undefined && !updatesWindow.isDestroyed() && sender === updatesWindow.webContents;
+const fromBanner = (sender: Electron.WebContents) => banner !== undefined && !banner.webContents.isDestroyed() && sender === banner.webContents;
+
+/** Copy: the install command when this app cannot replace itself (criterion 56), else the Linux command as before. */
+function copyCommand() {
+  if (SELF_INSTALL && !canReplace()) {
+    if (source) clipboard.writeText(installCommand(source));
+  } else if (view.screen === "installer-opened") clipboard.writeText(view.command);
+}
 
 function save() {
   try {
@@ -874,15 +950,96 @@ function sendState() {
     os: OS,
     options: { autoCheck: settings.autoCheck, includePrerelease: settings.includePrerelease },
     view,
+    selfInstall: SELF_INSTALL,
+    replaceable: canReplace(),
+    installCommand: source ? installCommand(source) : "",
   };
   updatesWindow.webContents.send("updates:state", state);
 }
 
+function sendBanner() {
+  if (!banner || banner.webContents.isDestroyed()) return;
+  const state: BannerState = { installed: installedText, replaceable: canReplace(), installCommand: source ? installCommand(source) : "", view };
+  banner.webContents.send("banner:state", state);
+}
+
 function setView(next: View) {
+  // The banner opens for a failure to name and closes when there is nothing to offer (contract D6).
+  if (next.screen === "idle" || next.screen === "up-to-date" || next.screen === "no-installer") bannerOpen = false;
+  else if (next.screen === "failed" && next.step !== "check") bannerOpen = true;
   view = next;
+  refresh();
+}
+
+/** Sends the view to the Updates window and the banner, places the banner, and renames the menu item when it changed. */
+function refresh() {
   sendState();
+  sendBanner();
+  placeBanner();
   const label = updatesLabel();
   if (label !== menuLabel) Menu.setApplicationMenu(Menu.buildFromTemplate(menu()));
+}
+
+/**
+ * The update banner (contract D7): a view of its own in the dashboard window, with its own bridge, at the bottom right
+ * and above the manual browser. The dashboard page still has no bridge. It goes with the window.
+ */
+function addBanner(window: BrowserWindow) {
+  const view = new WebContentsView({ webPreferences: { ...webPreferences, preload: join(root, "banner-preload.cjs"), devTools: !app.isPackaged, spellcheck: false } });
+  banner = view;
+  view.setBackgroundColor("#00000000");
+  lock(view, () => false);
+  view.webContents.on("before-input-event", (event, input) => focusNext(event, input, view.webContents));
+  view.setVisible(false);
+  window.contentView.addChildView(view);
+  window.on("resize", placeBanner);
+  window.on("closed", () => {
+    if (banner === view) banner = undefined;
+    if (!view.webContents.isDestroyed()) view.webContents.close();
+  });
+  void view.webContents.loadFile(join(root, "static", "banner.html"));
+  // A failure read at start shows as soon as the dashboard does.
+  placeBanner();
+}
+
+/** Shown only while open; never focused when it appears (F6 reaches it). */
+function placeBanner() {
+  const window = dashboard;
+  const view = banner;
+  if (!view || view.webContents.isDestroyed() || !window || window.isDestroyed()) return;
+  if (!bannerOpen) {
+    // Later or Skip was pressed in it: the focus goes back to the dashboard, not to a hidden view.
+    if (view.getVisible() && view.webContents.isFocused()) window.webContents.focus();
+    return view.setVisible(false);
+  }
+  const [contentWidth = 0, contentHeight = 0] = window.getContentSize();
+  const width = Math.max(0, Math.min(420, contentWidth - 32));
+  const height = Math.max(0, Math.min(bannerHeight, contentHeight - 32));
+  view.setBounds({ x: contentWidth - 16 - width, y: contentHeight - 16 - height, width, height });
+  view.setVisible(true);
+}
+
+/** Later: the banner hides for this start and the menu names the version (criterion 52). */
+function later() {
+  const version = "version" in view ? view.version : undefined;
+  if (version) {
+    held = version;
+    announced.add(version);
+  }
+  bannerOpen = false;
+  refresh();
+}
+
+/** The banner's Update (contract D5): download (then install with no further click), install, or check first. */
+async function bannerUpdate() {
+  if (view.screen === "ready") return void install();
+  if (view.screen === "available") return startDownload(true);
+  if (view.screen !== "failed") return;
+  if (offer && view.step !== "check") return startDownload(true);
+  // A failure read at start (no offer in this start) or a failed check: check now, then download what it finds.
+  await manualCheck();
+  // The check changed the view (TypeScript keeps the narrowing across the await).
+  if ((view as View).screen === "available") startDownload(true);
 }
 
 function updatesLabel() {
@@ -938,7 +1095,7 @@ function scheduleUpdates() {
 }
 
 /** The download, check and install steps own the window; no check interrupts them. */
-const busy = () => installing || downloading !== undefined || view.screen === "ready" || view.screen === "installer-opened";
+const busy = () => installing || downloading !== undefined || view.screen === "ready" || view.screen === "installer-opened" || view.screen === "installing";
 
 /** Records the attempt (success or failure counts, AC3, 23) and asks the release host. */
 async function runCheck(): Promise<CheckResult> {
@@ -993,6 +1150,12 @@ async function automaticCheck() {
     if (found.kind !== "found" || found.label === settings.skipped || announced.has(found.label) || busy()) return;
     offer = found;
     releasePage = found.releasePage;
+    if (SELF_INSTALL) {
+      // The banner, also while work is active; the Updates window does not open (criterion 51).
+      updateNotice();
+      bannerOpen = true;
+      return setView(availableView(found));
+    }
     const status = server ? await server.status() : IDLE;
     if (busy() || offer !== found) return;
     if (!status || status.runs.length > 0 || status.jobs.length > 0) {
@@ -1029,6 +1192,8 @@ async function manualCheck() {
     releasePage = found.kind === "up-to-date" ? undefined : found.releasePage;
     if (found.kind === "found") {
       offer = found;
+      // The banner opens unless the version was skipped, or put off in this start (contract D6).
+      if (settings.skipped !== found.label && !announced.has(found.label)) bannerOpen = true;
       if (settings.skipped === found.label) {
         delete settings.skipped;
         save();
@@ -1056,11 +1221,16 @@ function skip() {
   updatesWindow?.close();
 }
 
-/** One download at a time (AC30), then the check of the file against a fresh SHA256SUMS (AC34-36). */
-function startDownload() {
+/**
+ * One download at a time (AC30), then the check of the file against a fresh SHA256SUMS (AC34-36). `auto`: started by
+ * the banner's Update, so a checked file goes on to install with no further click (criterion 54).
+ */
+function startDownload(auto = false) {
   const current = offer;
   if (!current?.name || downloading || installing) return;
   if (view.screen !== "available" && !(view.screen === "failed" && view.step !== "check")) return;
+  // An app that cannot replace itself downloads nothing; the banner and the window show the command (criterion 56).
+  if (SELF_INSTALL && !canReplace()) return;
   const { label: version, name } = current;
   const controller = new AbortController();
   held = undefined;
@@ -1077,6 +1247,7 @@ function startDownload() {
       const result = await verify(file, name, sums);
       if (result.ok) verified = { file, hash: result.hash };
       setView(result.ok ? { screen: "ready", version } : { screen: "failed", step: "verify", version, reason: result.reason });
+      if (result.ok && auto) void install();
     } catch (error) {
       const reason = error instanceof UpdateError ? error.reason : "interrupted";
       if (reason === "cancelled") setView({ ...availableView(current), notice: "cancelled" });
@@ -1089,12 +1260,14 @@ function startDownload() {
 }
 
 /**
- * Contract G: the file is hashed again, active or unknown work is confirmed, the pages and the server end as on
- * quit, the file is marked as downloaded from the internet (TB-034), and only then the OS opens the installer. macOS and
- * Windows quit; Linux stays to show the apt command. Nothing else is run, no mark is removed and no elevation is asked (AC43).
+ * Contract G: the file is hashed again; in self-install mode the app then replaces itself (selfInstall). Otherwise
+ * active or unknown work is confirmed, the pages and the server end as on quit, the file is marked as downloaded from
+ * the internet on Windows (TB-034), and only then the OS opens the installer. Windows and an unpackaged Mac quit;
+ * Linux stays to show the apt command. Nothing else is run, no mark is removed and no elevation is asked (AC43).
  */
 async function install() {
-  if (view.screen !== "ready" || !verified || installing) return;
+  // A quit in progress is never overtaken by an install.
+  if (view.screen !== "ready" || !verified || installing || asking || leaving) return;
   const version = view.version;
   const { file, hash } = verified;
   installing = true;
@@ -1104,6 +1277,8 @@ async function install() {
       verified = undefined;
       return setView({ screen: "failed", step: "verify", version, reason: "mismatch" });
     }
+    // The image is not read again after staging, so this one hash covers it.
+    if (SELF_INSTALL) return await selfInstall(version, file);
     if (!(await confirmStop("install"))) return;
     if (!(await leaveDashboard())) return;
     replacing = true;
@@ -1134,4 +1309,79 @@ async function install() {
   } finally {
     installing = false;
   }
+}
+
+/**
+ * The macOS install (contract D5, ADR 0081). While the app still runs: stage and check the new app beside the bundle;
+ * a failure shows on the banner and nothing closes. Then ask about active work, close the pages and the server as a
+ * quit does, start the helper outside the bundle and quit; the helper swaps the bundles once this process has ended.
+ */
+async function selfInstall(version: string, dmg: string) {
+  const bundle = selfBundle;
+  if (!bundle) return;
+  setView({ screen: "installing", version });
+  let staged: string;
+  holdQuit = true;
+  try {
+    staged = await stage({ dmg, bundle, updatesDir, version: version.replace(/-.*$/, ""), run: runTool });
+  } catch (error) {
+    return setView({ screen: "failed", step: "install", version, reason: error instanceof InstallError ? error.reason : "copy" });
+  } finally {
+    holdQuit = false;
+  }
+  stageDir = staged;
+  // Asked only now, so a run started during staging is asked about too (criterion 55). A quit that started meanwhile
+  // wins: the stage goes and this install stops, so a quit never turns into an update. Its own question may still keep
+  // the app open, so the view goes back to ready.
+  // A quit removes the stage once it is confirmed; `asking` is set while its own question is open.
+  const quitStarted = () => asking || stageDir !== staged;
+  const confirmed = await confirmStop("update");
+  // `leaving` here is a quit's; after this install's own leaveDashboard it stays set for one tick, so it is not read again.
+  const left = confirmed && !quitStarted() && !leaving && (await leaveDashboard());
+  if (!left || quitStarted()) {
+    // A no-op when the quit already removed the stage.
+    await dropStage();
+    return setView({ screen: "ready", version });
+  }
+  stageDir = undefined;
+  holdQuit = true;
+  replacing = true;
+  const result = join(updatesDir, RESULT_FILE);
+  try {
+    await endBrowser(false);
+    for (const window of [dashboard, launcher, updatesWindow, ...traceWindows]) if (window && !window.isDestroyed()) window.destroy();
+    dashboard = launcher = undefined;
+    await server?.stop();
+    // A fresh copy in the private updates folder, outside the bundle it replaces (criterion 61).
+    const helper = join(updatesDir, HELPER_FILE);
+    rmSync(helper, { force: true });
+    writeFileSync(helper, readFileSync(join(root, "update-helper.sh")), { mode: 0o700, flag: "wx" });
+    // Arguments the app computed, and no variable of this process: no credential and no NODE_OPTIONS reach it.
+    const child = spawn("/bin/bash", [helper, String(process.pid), bundle, staged, result], {
+      detached: true, stdio: "ignore", cwd: "/", env: { PATH, HOME: homedir() },
+    });
+    await new Promise<void>((done, fail) => {
+      child.once("spawn", done);
+      child.once("error", fail);
+    });
+    child.unref();
+  } catch {
+    await rm(staged, { recursive: true, force: true }).catch(() => undefined);
+    try {
+      writeFileSync(result, "helper\n");
+    } catch {
+      // The box below names it now.
+    }
+    const box = { type: "error" as const, title: "Update Test Bench", message: "Update failed: the update could not start.", detail: "Test Bench will close. Open it again to go on.", buttons: ["OK"] };
+    await dialog.showMessageBox(box).catch(() => undefined);
+  }
+  quitting = true;
+  app.quit();
+}
+
+/** Removes the stage of an install that did not go on (Keep running, Stay, or a quit at the question). */
+async function dropStage() {
+  const dir = stageDir;
+  stageDir = undefined;
+  if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
 }

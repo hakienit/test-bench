@@ -18,6 +18,10 @@ export interface DevArgs {
   passphrase: boolean;
   /** The release host of the update check (a packaged app reads only dist/main/release.json, ADR 0020). */
   releaseSource?: string;
+  /** The `.app` the self-install replaces, instead of the running bundle (ADR 0081); set only together with `updateTools`. */
+  updateTarget?: string;
+  /** The folder of the update tools and the helper's only PATH, instead of /usr/bin; set only together with `updateTarget`. */
+  updateTools?: string;
 }
 
 export function devArgs(argv: string[], packaged: boolean): DevArgs {
@@ -25,12 +29,21 @@ export function devArgs(argv: string[], packaged: boolean): DevArgs {
   const from = argv.indexOf("--");
   if (packaged || from < 0) return result;
   const rest = argv.slice(from + 1);
+  let target: string | undefined;
+  let tools: string | undefined;
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === "--data-dir") result.dataDir = rest[++i];
     else if (rest[i] === "--insecure-agent-scripts") result.agentScripts = rest[++i];
     else if (rest[i] === "--insecure-memory-key") result.memoryKey = true;
     else if (rest[i] === "--passphrase") result.passphrase = true;
     else if (rest[i] === "--release-source") result.releaseSource = rest[++i];
+    else if (rest[i] === "--update-target") target = rest[++i];
+    else if (rest[i] === "--update-tools") tools = rest[++i];
+  }
+  // Both or neither: one alone would run real tools on a fake app, or stub tools on the real one.
+  if (target && tools && isAbsolute(target) && target.endsWith(".app") && isAbsolute(tools)) {
+    result.updateTarget = target;
+    result.updateTools = tools;
   }
   return result;
 }
@@ -145,19 +158,24 @@ export function activeWork(status: { runs: string[]; jobs: string[]; localGit?: 
 }
 
 /**
- * The dialog before a quit or an install stops the server, or null when nothing is active. A status that could not
- * be read (undefined) asks too: it is never taken as "nothing active" (TB-030 F5, TB-033 AC42).
+ * The dialog before a quit, an install (Windows, Linux) or a self-update (macOS, ADR 0081) stops the server, or null
+ * when nothing is active. A status that could not be read (undefined) asks too: it is never taken as "nothing active"
+ * (TB-030 F5, TB-033 AC42).
  */
-export function stopConfirmation(status: { runs: string[]; jobs: string[]; localGit?: number } | undefined, action: "quit" | "install") {
+export function stopConfirmation(status: { runs: string[]; jobs: string[]; localGit?: number } | undefined, action: "quit" | "install" | "update") {
   const work = status ? activeWork(status) : "";
   if (status && !work) return null;
-  const verb = action === "quit" ? "quit" : "install now";
+  const words = {
+    quit: { title: "Quit Test Bench?", verb: "quit", button: "Stop and quit" },
+    install: { title: "Install the update?", verb: "install now", button: "Stop and install" },
+    update: { title: "Update Test Bench?", verb: "update now", button: "Stop and update" },
+  }[action];
   return {
     type: "warning" as const,
-    title: action === "quit" ? "Quit Test Bench?" : "Install the update?",
+    title: words.title,
     message: status ? "Test Bench is still working." : "Test Bench could not check for active work.",
-    detail: (work || "Test Bench could not check whether a test run or AI job is active.") + `\n\nIf you ${verb}, this work is stopped and recorded as cancelled.`,
-    buttons: [action === "quit" ? "Stop and quit" : "Stop and install", "Keep running"],
+    detail: (work || "Test Bench could not check whether a test run or AI job is active.") + `\n\nIf you ${words.verb}, this work is stopped and recorded as cancelled.`,
+    buttons: [words.button, "Keep running"],
     defaultId: 1,
     cancelId: 1,
   };

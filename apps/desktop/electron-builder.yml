@@ -11,6 +11,8 @@ files:
   - static/**
   - preload.cjs
   - updates-preload.cjs
+  - banner-preload.cjs
+  - update-helper.sh
   - package.json
 # resources/node and resources/server. One entry from dist/stage: electron-builder never copies a node_modules
 # folder at the root of a `from` folder, so a `from` of dist/stage/server would lose the server's dependencies.
@@ -32,7 +34,8 @@ electronFuses:
   enableCookieEncryption: true
   onlyLoadAppFromAsar: true
   enableEmbeddedAsarIntegrityValidation: true
-# electron-builder publishes nothing and has no updater; the app has its own hand-built update check (ADR 0020).
+# electron-builder publishes nothing and has no updater; the app has its own hand-built update check and, on macOS,
+# its own self-install (ADR 0020, ADR 0081).
 publish: null
 # Ad-hoc signed, not notarized (no paid certificate): an unsigned modified arm64 app is reported "damaged" with
 # no Open Anyway, an ad-hoc one gets the normal first-open steps. Hardened runtime off: ad-hoc with it on needs an

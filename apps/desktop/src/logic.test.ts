@@ -11,6 +11,22 @@ test("dev switches are read after the first --, and never from a packaged app", 
   assert.deepEqual(devArgs(["electron", "app"], false), { memoryKey: false, passphrase: false });
 });
 
+test("TB-093b D1: the self-install seam needs both dev arguments, absolute, the target an .app, and never from a packaged app", () => {
+  const seam = (...rest: string[]) => {
+    const { updateTarget, updateTools } = devArgs(["electron", "app", "--", ...rest], false);
+    return { updateTarget, updateTools };
+  };
+  const both = ["--update-target", "/s/Applications/Test Bench.app", "--update-tools", "/s/tools"];
+  assert.deepEqual(seam(...both), { updateTarget: "/s/Applications/Test Bench.app", updateTools: "/s/tools" });
+  assert.deepEqual(devArgs(["electron", "app", "--", ...both], true), { memoryKey: false, passphrase: false }, "packaged: ignored");
+  const none = { updateTarget: undefined, updateTools: undefined };
+  assert.deepEqual(seam("--update-target", "/s/Applications/Test Bench.app"), none, "target alone");
+  assert.deepEqual(seam("--update-tools", "/s/tools"), none, "tools alone");
+  assert.deepEqual(seam("--update-target", "Test Bench.app", "--update-tools", "/s/tools"), none, "relative target");
+  assert.deepEqual(seam("--update-target", "/s/Applications/Test Bench", "--update-tools", "/s/tools"), none, "target not an .app");
+  assert.deepEqual(seam("--update-target", "/s/Applications/Test Bench.app", "--update-tools", "tools"), none, "relative tools");
+});
+
 test("a DevTools endpoint is asked for by a Chromium switch or an argument, in any of its spellings", () => {
   const none = () => false;
   assert.equal(debugRequested(["app"], (name) => name === "remote-debugging-port"), true);
@@ -152,4 +168,16 @@ test("quit and install ask when work is active or the status could not be read, 
   assert.equal(quit?.detail, "Test Bench could not check whether a test run or AI job is active.\n\nIf you quit, this work is stopped and recorded as cancelled.");
   assert.deepEqual(quit?.buttons, ["Stop and quit", "Keep running"]);
   assert.equal(stopConfirmation(undefined, "install")?.message, "Test Bench could not check for active work.");
+});
+
+test("TB-093 AC55: the self-update asks with its own words, only when work is active or unknown", () => {
+  assert.equal(stopConfirmation({ runs: [], jobs: [] }, "update"), null);
+  assert.deepEqual(stopConfirmation({ runs: [], jobs: ["Draft cases"] }, "update"), {
+    type: "warning", title: "Update Test Bench?", message: "Test Bench is still working.",
+    detail: "AI job: Draft cases\n\nIf you update now, this work is stopped and recorded as cancelled.",
+    buttons: ["Stop and update", "Keep running"], defaultId: 1, cancelId: 1,
+  });
+  const unknown = stopConfirmation(undefined, "update");
+  assert.equal(unknown?.message, "Test Bench could not check for active work.");
+  assert.ok(unknown?.detail.endsWith("If you update now, this work is stopped and recorded as cancelled."));
 });

@@ -270,21 +270,22 @@ test("more bytes than the cap or the stated length fail the download and leave n
   assert.deepEqual(readdirSync(other), []);
 });
 
-test("the installer is marked as downloaded from the internet without changing its content", async () => {
+test("the installer is marked as downloaded from the internet on Windows only, without changing its content", async () => {
   const dir = folder();
   const file = join(dir, NAME);
   writeFileSync(file, BODY);
-  const calls: string[][] = [];
-  const exec = async (command: string, args: string[]) => void calls.push([command, ...args]);
-  await markDownloaded(file, `https://github.com/o/r/releases/download/v0.2.0/${NAME}?x=1`, "win32", exec);
+  await markDownloaded(file, `https://github.com/o/r/releases/download/v0.2.0/${NAME}?x=1`, "win32");
   assert.equal(readFileSync(`${file}:Zone.Identifier`, "utf8"), "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://github.com\r\n");
   if (process.platform === "win32") assert.deepEqual(readdirSync(dir), [NAME], "an NTFS stream, not another file");
   assert.equal(await sha256(file), HASH, "the stream is not part of the content the hash reads");
-  await markDownloaded(file, "https://github.com/o/r", "darwin", exec, () => 0x6a000000 * 1000 + 999);
-  await markDownloaded(file, "https://github.com/o/r", "linux", exec);
-  assert.deepEqual(calls, [["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;6a000000;Test Bench;", file]], "macOS only; Linux gets no mark");
-  await assert.rejects(markDownloaded(join(dir, "missing", NAME), "https://github.com", "win32", exec));
-  await assert.rejects(markDownloaded(file, "https://github.com", "darwin", () => Promise.reject(new Error("xattr failed"))));
+  await assert.rejects(markDownloaded(join(dir, "missing", NAME), "https://github.com", "win32"));
+  // TB-093 AC50: macOS and Linux get no mark; nothing is written beside the file.
+  const other = folder();
+  const plain = join(other, NAME);
+  writeFileSync(plain, BODY);
+  for (const platform of ["darwin", "linux"] as const) await markDownloaded(plain, "https://github.com/o/r", platform);
+  assert.deepEqual(readdirSync(other), [NAME]);
+  assert.equal(await sha256(plain), HASH);
 });
 
 test("a file that does not match, or has no SUMS line, is deleted", async () => {

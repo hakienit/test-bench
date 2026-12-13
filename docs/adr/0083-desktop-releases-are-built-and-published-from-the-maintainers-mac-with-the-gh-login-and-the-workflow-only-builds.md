@@ -1,6 +1,6 @@
 # 0083: Desktop releases are built and published from the maintainer's Mac with the gh login, and the workflow only builds
 
-Status: accepted
+Status: accepted; superseded in part by 0084 (publish retries a transient failure and deletes only its own partial asset)
 Ticket: TB-094c
 
 ## Context

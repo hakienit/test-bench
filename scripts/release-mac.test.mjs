@@ -302,6 +302,9 @@ function githubFake(state, calls) {
       state.release = call.json();
       return json({ id: 4242 }, 201);
     }
+    if (method === "GET" && url.host === "api.github.com" && url.pathname === `${R}/releases/4242/assets`) {
+      return json([...assets].map(([id, bytes]) => ({ id, name: names.get(id), state: "uploaded", size: bytes.length })));
+    }
     if (url.pathname === `${R}/releases/4242/assets` && url.host === "uploads.github.com") {
       const id = 501 + assets.size;
       assets.set(id, raw);
@@ -309,6 +312,11 @@ function githubFake(state, calls) {
       return json({ id }, 201);
     }
     const asset = new RegExp(`^${R}/releases/assets/(\\d+)$`).exec(url.pathname);
+    if (asset && method === "DELETE" && url.host === "api.github.com") {
+      assets.delete(Number(asset[1]));
+      names.delete(Number(asset[1]));
+      return new Response(null, { status: 204 });
+    }
     if (asset && url.host === "api.github.com") return new Response(null, { status: 302, headers: { location: `https://${HOP_HOST}/${asset[1]}` } });
     if (url.host === HOP_HOST) return new Response(assets.get(Number(url.pathname.slice(1))), { status: 200 });
     if (url.pathname === `${R}/releases/4242` && method === "PATCH") return json({ id: 4242 });
@@ -325,7 +333,9 @@ function macHarness(overrides = {}) {
     log: "feat(ui): a thing\nfix: another\nchore(release): v0.1.0-rc.7\nMerge x\n", ...overrides,
   });
   const { state, calls, deps } = h;
-  Object.assign(calls, { gh: [], has: [], fetch: [], mounts: [], detaches: [] });
+  Object.assign(calls, { gh: [], has: [], fetch: [], mounts: [], detaches: [], sleeps: [] });
+  // The publish step waits between attempts through this: no test waits (TB-094d).
+  deps.sleep = async (ms) => { calls.sleeps.push(ms); };
   const ghState = { logged: 0, login: "hakienit\n", push: { [SRC]: "true\n", [REL]: "true\n" }, runs: { workflow_runs: [{ status: "completed", conclusion: "success" }] }, releases: [], refs: [], token: `${GH_TOKEN}\n`, failApi: {}, ...state.gh };
   state.gh = ghState;
   deps.has = (tool) => {
@@ -927,9 +937,9 @@ function assertLeft(message, parts) {
 test("TB-094c AC29: a publish that fails after the push names the tag and commit, the install.sh commit and the draft only when they exist", async () => {
   const same = { contents: { status: 200, sha: gitBlobSha(Buffer.from(WORKTREE_INSTALL)) } };
   const cases = [
-    ["the first call fails", { respond: (c) => (c.n === 1 ? status(500) : undefined) }, {}, /^GitHub answered 500 to GET /],
+    ["the first call fails", { respond: (c) => (c.path === `${R}/releases?per_page=100` ? status(500) : undefined) }, {}, /^GitHub answered 500 to GET /],
     ["the install.sh commit fails", { respond: (c) => (c.method === "PUT" ? status(500) : undefined) }, {}, /^GitHub answered 500 to PUT /],
-    ["the draft cannot be made after install.sh is committed", { respond: (c) => (c.method === "POST" && c.path === `${R}/releases` ? status(500) : undefined) }, { install: true }, /^GitHub answered 500 to POST /],
+    ["the draft cannot be made after install.sh is committed", { respond: (c) => (c.method === "POST" && c.path === `${R}/releases` ? status(500) : undefined) }, { install: true, draft: true }, /^GitHub answered 500 to POST /],
     ["an upload fails after install.sh and the draft", { respond: (c) => (c.host === "uploads.github.com" ? status(500) : undefined) }, { install: true, draft: true }, /^GitHub answered 500 to POST /],
     ["an upload fails with install.sh unchanged", { ...same, respond: (c) => (c.host === "uploads.github.com" ? status(500) : undefined) }, { draft: true }, /^GitHub answered 500 to POST /],
     ["the patch that publishes fails", { respond: (c) => (c.method === "PATCH" ? status(422) : undefined) }, { install: true, draft: true }, /^GitHub answered 422 to PATCH /],
@@ -945,6 +955,44 @@ test("TB-094c AC29: a publish that fails after the push names the tag and commit
     nothingLeft(h);
     done(h);
   }
+});
+
+test("TB-094d AC32: release-mac passes its sleep to publish: a call that answers 503 once is retried after a wait of 2000 ms and the release ends published", async () => {
+  const seen = [];
+  const h = macHarness({ respond: (c) => {
+    if (c.method !== "GET" || c.path !== `${R}/git/ref/tags/${TAG}`) return undefined;
+    seen.push(c.n);
+    return seen.length === 1 ? status(503) : undefined;
+  } });
+  await release(h, [VER, "--yes"]);
+  assert.equal(seen.length, 2, "the call was sent twice");
+  assert.deepEqual(h.calls.sleeps, [2000], "the injected sleep is the one publish waited with");
+  assert.ok(h.calls.log.includes(`Retrying GET ${R}/git/ref/tags/${TAG} (attempt 2 of 3) in 2s: 503.`), h.calls.log.join("\n"));
+  assert.equal(h.calls.log.at(-1), `published ${TAG}: https://github.com/hakienit/test-bench-releases/releases/tag/${TAG}`);
+  done(h);
+});
+
+test("TB-094d AC30: a later failure after an install.sh PUT whose answer was lost names the head of main as the install.sh commit in the Left note", async () => {
+  const contents = { status: 200, sha: "a".repeat(40) };
+  const lostPut = (c) => {
+    if (c.method !== "PUT" || c.path !== `${R}/contents/install.sh`) return undefined;
+    contents.sha = gitBlobSha(Buffer.from(WORKTREE_INSTALL));
+    return status(503);
+  };
+  const h = macHarness({ contents, respond: (c) => lostPut(c) ?? (c.method === "PATCH" ? status(422) : undefined) });
+  const error = await release(h, [VER, "--yes"]).then(() => assert.fail("it must fail"), (e) => e);
+  assert.ok(h.calls.log.includes("install.sh: unchanged"));
+  assert.match(error.message, /^GitHub answered 422 to PATCH /);
+  assert.ok(error.message.includes(` Left: the tag ${TAG} and commit fedcba9 on hakienit/test-bench, install.sh committed as ${"9".repeat(7)} to ${REL} main, a draft of ${TAG} in ${REL}. Delete the draft and the tag`), error.message);
+  done(h);
+});
+
+test("TB-094d AC32: with no deps, release-mac uses the real fetch and no sleep of its own, so publish waits with its exported constants", () => {
+  const source = readFileSync(new URL("./release-mac.mjs", import.meta.url), "utf8");
+  assert.match(source, /fetch: globalThis\.fetch, \.\.\.deps/, "fetch is the real one unless a test injects one");
+  assert.match(source, /sleep: ctx\.sleep/, "ctx.sleep is passed to publish");
+  assert.doesNotMatch(source, /\bsleep\s*[:=]\s*(async\s*)?(\(|[A-Za-z_$]+\s*=>)/, "no default sleep in release-mac.mjs: undefined lets publish use its own");
+  assert.doesNotMatch(source, /\bRETRY_WAITS\b|\bsetTimeout\b/, "the waits live in release-publish.mjs only");
 });
 
 test("TB-094c AC29: a gh that gives no token, or an empty one, fails with the same Left sentence and no request", async () => {

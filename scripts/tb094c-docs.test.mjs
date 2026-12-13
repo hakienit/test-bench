@@ -50,7 +50,8 @@ test("TB-094c AC36: the removed token name is in no tracked file except ADR 0079
 test("TB-094c AC37: ADR 0083 is accepted, belongs to TB-094c and records the Mac publish with the gh login and its risks", () => {
   const adr = read(adrByPrefix("0083"));
   const lines = adr.split("\n");
-  assert.equal(lines[2], "Status: accepted");
+  // TB-094d: line 3 now also says that ADR 0084 supersedes the "nothing is retried or deleted" part.
+  assert.ok(lines[2] === "Status: accepted" || lines[2].startsWith("Status: accepted; superseded in part by 0084 ("), lines[2]);
   assert.equal(lines[3], "Ticket: TB-094c");
   const text = unticked(adr);
   assert.ok(text.includes("gh login"), "the gh login");
@@ -120,4 +121,55 @@ test("TB-094c AC39: architecture 9.6 and 9.7 say the Mac builds and publishes, a
   assert.ok(part.includes("publishes it to the releases repository with the gh login"));
   assert.match(part, /release\.yml builds the same dmg on a clean runner for comparison, with no secret, and publishes nothing/);
   assert.doesNotMatch(part, /workflow publishes|release workflow/i);
+});
+
+test("TB-094d AC35: ADR 0083 says it is superseded in part by 0084 and names the part", () => {
+  const line = read(adrByPrefix("0083")).split("\n")[2];
+  assert.ok(line.startsWith("Status: accepted; superseded in part by 0084 ("), line);
+  assert.ok(line.endsWith(")"), line);
+  assert.match(line, /retr/);
+  assert.match(line, /delete/);
+});
+
+test("TB-094d AC35: ADR 0084 is accepted, belongs to TB-094d and records the retry rule, the one delete, no resume and the unchanged token rules", () => {
+  const adr = read(adrByPrefix("0084"));
+  const lines = adr.split("\n");
+  assert.equal(lines[2], "Status: accepted");
+  assert.equal(lines[3], "Ticket: TB-094d");
+  const text = unticked(adr);
+  assert.match(text, /3 times/, "three attempts");
+  assert.match(text, /2 s and 5 s/, "the waits");
+  for (const status of ["408", "429", "5xx", "401", "403"]) assert.ok(text.includes(status), `the retry rule names ${status}`);
+  assert.match(text, /SHA-256 mismatch/, "a hash mismatch is not retried");
+  assert.ok(text.includes("DELETE"), "the delete rule");
+  assert.ok(text.includes("/repos/hakienit/test-bench-releases/releases/assets/<id>"), "the only delete route");
+  assert.match(text, /resume mode/i, "no resume is recorded");
+  assert.match(text, /token rules/i, "the token rules");
+  assert.match(text, /do not change/i, "the token rules are unchanged");
+  assert.ok(text.includes("redirect: \"manual\""), "the token never follows a redirect");
+});
+
+test("TB-094d AC35: architecture 9.6 cites ADR 0084 for the retry and the delete rule", () => {
+  const md = read("docs/architecture.md");
+  const from = md.indexOf("### 9.6 CI/CD");
+  const to = md.indexOf("### 9.8 ");
+  assert.ok(from > 0 && to > from, "sections 9.6 and 9.7 not found");
+  assert.ok(unticked(md.slice(from, to)).includes("ADR 0084"));
+});
+
+test("TB-094d AC36: no line under docs/ or in the release skill says that publish never retries or never deletes", () => {
+  const files = [".claude/skills/release/SKILL.md"];
+  const walk = (dir) => {
+    for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+      const path = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith(".md") && !path.startsWith("docs/adr/0084-")) files.push(path); // ADR 0084 states the retry rule, so it names what is not retried
+    }
+  };
+  walk("docs");
+  assert.ok(files.length > 50, `read ${files.length} files`);
+  const pattern = /never retr|not retried|nothing is retried|never delete.*(draft|asset|release)/i;
+  const hits = [];
+  for (const file of files) for (const line of read(file).split("\n")) if (pattern.test(line)) hits.push(`${file}: ${line.trim().slice(0, 100)}`);
+  assert.deepEqual(hits, []);
 });

@@ -332,8 +332,8 @@ function readDenylist() {
   }
 }
 
-// The seam for tests: platform, environment, git, gh, the tool lookup, children, folders, the prompt, the clock, fetch (passed
-// to release-publish.mjs only) and the log are injected.
+// The seam for tests: platform, environment, git, gh, the tool lookup, children, folders, the prompt, the clock, fetch and sleep
+// (passed to release-publish.mjs only) and the log are injected.
 export async function run(argv, deps = {}) {
   const ctx = {
     env: process.env, platform: `${process.platform}-${process.arch}`, git: runGit, exec, confirm, denylist: readDenylist,
@@ -523,7 +523,7 @@ async function release({ ctx, opts, env, tree, mainCommit, setTag, setLeft }) {
       const { status, stdout } = ctx.gh(["auth", "token", "--hostname", "github.com"]);
       const token = status === 0 ? stdout.trim() : "";
       if (!token) throw new Error("gh auth token gave no token; run gh auth status.");
-      await publishRun(["publish", "--tag", tag, "--dir", out], { root: dir, token, fetch: ctx.fetch, log: ctx.log, progress });
+      await publishRun(["publish", "--tag", tag, "--dir", out], { root: dir, token, fetch: ctx.fetch, sleep: ctx.sleep, log: ctx.log, progress });
     } catch (error) {
       throw new Error(`${error?.message ?? error} ${leftNote()}`);
     }

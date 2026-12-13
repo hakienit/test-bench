@@ -104,3 +104,27 @@ test("TB-094 AC54: the checklist keeps the strings that release-docs reads", () 
     assert.ok(checklist.includes(text), `RELEASE-CHECKLIST.md must contain: ${text}`);
   }
 });
+
+test("TB-094d AC34: section 9 says the command retries a failed GitHub call up to 3 times and deletes only its own incomplete upload", () => {
+  const body = runbook();
+  const part = (heading) => collapse(section(body, heading));
+  const publish = part("### Publish a release");
+  assert.match(publish, /sent up to 3 times in all/);
+  assert.ok(publish.includes("2 s and 5 s apart"), "the waits");
+  assert.ok(publish.includes("`Retrying ...`"), "the log line");
+  for (const code of ["408", "429", "5xx"]) assert.ok(publish.includes(code), `the retry bullet names ${code}`);
+  assert.match(publish, /deletes only its own incomplete (upload|asset) in the draft it made/);
+  assert.match(publish, /nothing else is replaced or deleted/);
+  const bad = part("### Delete a bad release");
+  assert.match(bad, /never deletes a release or a tag/);
+  assert.ok(bad.includes("`Left: ...`"), "the Left note is still named");
+  assert.match(bad, /still means you delete the draft and the tag by hand/);
+  assert.ok(bad.includes("after its retries are used up") || bad.includes("After its retries are used up"), "the Left note follows the retries");
+});
+
+test("TB-094d AC34: the sentence that nothing is ever replaced or deleted by the command is gone from section 9 and the runbook", () => {
+  for (const text of [collapse(runbook()), collapse(read("deploy/README.md"))]) {
+    assert.ok(!text.includes("Nothing is ever replaced or deleted by the command"));
+    assert.doesNotMatch(text, /nothing is (ever )?(replaced or deleted|retried)/i);
+  }
+});

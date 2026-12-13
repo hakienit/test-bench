@@ -1768,7 +1768,10 @@ CI is GitHub Actions, in `.github/workflows/` ([ADR 0079](adr/0079-test-bench-is
 - Desktop installers: `pnpm release` on the maintainer's Apple silicon Mac makes the tag, builds the macOS arm64 dmg and
   publishes it to the releases repository with the `gh` login
   ([ADR 0083](adr/0083-desktop-releases-are-built-and-published-from-the-maintainers-mac-with-the-gh-login-and-the-workflow-only-builds.md));
-  `deploy/README.md` section 9 is the runbook. `release.yml` builds the same dmg on a clean runner for comparison, with
+  `deploy/README.md` section 9 is the runbook. Publish sends a call that fails with a transient GitHub error up to 3 times in all and deletes
+  only its own partial asset in its own draft
+  ([ADR 0084](adr/0084-release-publish-retries-transient-github-failures-three-times-and-deletes-only-its-own-partial-asset.md)).
+  `release.yml` builds the same dmg on a clean runner for comparison, with
   no secret, and publishes nothing. `pnpm release --local` stays as the fallback build that publishes nothing.
 
 ### 9.7 Release, rollback and migrations

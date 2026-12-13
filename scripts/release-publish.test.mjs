@@ -20,6 +20,8 @@ const SCRIPT = join(scriptsDir, "release-publish.mjs");
 const TOKEN = ["gh", "p", "_", "Q".repeat(36)].join("");
 const R = "/repos/hakienit/test-bench-releases";
 const HOP_HOST = "release-assets.example.test";
+// The recorded calls of every fakeApi of this file; the last test reads them (TB-094d AC21).
+const ALL_CALLS = [];
 const RC = "v0.1.0-rc.8";
 const FINAL = "v0.1.0";
 const RC9 = "v0.1.0-rc.9";
@@ -72,11 +74,15 @@ function stage(ws, { sums = formatSums([{ sha256: sha256(DMG), name: ws.name }])
 /**
  * A fake of the two GitHub hosts. It records every call and answers like the real API for a healthy releases repository.
  * `respond(call)` may return a Response (or throw) to replace the default answer of one call; return undefined to keep it.
+ * `lose(call)` runs after an upload is stored and may return a Response (or throw): the answer is lost, the asset stays.
+ * The asset list of the draft and the asset DELETE answer from the stored assets, as the real API does (TB-094d).
  */
-function fakeApi({ releases = [], tagRef = false, contents = { status: 404 }, respond = () => undefined, corrupt = {} } = {}) {
+function fakeApi({ releases = [], tagRef = false, contents = { status: 404 }, respond = () => undefined, lose = () => undefined, corrupt = {} } = {}) {
   const calls = [];
+  ALL_CALLS.push(calls);
   const assets = new Map();
   const names = new Map();
+  let nextAsset = 501;
   const state = { release: undefined };
   const fetch = async (input, init = {}) => {
     const url = new URL(String(input));
@@ -111,10 +117,19 @@ function fakeApi({ releases = [], tagRef = false, contents = { status: 404 }, re
     }
     const upload = /^\/repos\/hakienit\/test-bench-releases\/releases\/4242\/assets$/.exec(url.pathname);
     if (upload && url.host === "uploads.github.com") {
-      const id = 501 + assets.size;
+      const id = nextAsset++;
       assets.set(id, raw);
       names.set(id, url.searchParams.get("name"));
-      return json({ id }, 201);
+      return lose(call) ?? json({ id }, 201);
+    }
+    if (method === "GET" && url.host === "api.github.com" && url.pathname === `${R}/releases/4242/assets`) {
+      return json([...assets].map(([id, bytes]) => ({ id, name: names.get(id), state: "uploaded", size: bytes.length })));
+    }
+    const doomed = /^\/repos\/hakienit\/test-bench-releases\/releases\/assets\/(\d+)$/.exec(url.pathname);
+    if (method === "DELETE" && doomed && url.host === "api.github.com") {
+      assets.delete(Number(doomed[1]));
+      names.delete(Number(doomed[1]));
+      return new Response(null, { status: 204 });
     }
     const asset = /^\/repos\/hakienit\/test-bench-releases\/releases\/assets\/(\d+)$/.exec(url.pathname);
     if (asset && url.host === "api.github.com") return new Response(null, { status: 302, headers: { location: `https://${HOP_HOST}/${asset[1]}` } });
@@ -128,15 +143,16 @@ function fakeApi({ releases = [], tagRef = false, contents = { status: 404 }, re
   return { fetch, calls, assets, state };
 }
 
-/** Run the script with the injected token, return `error` (or undefined) and every log line. */
+/** Run the script with the injected token and a recording fake `sleep` (no test waits); return `error` (or undefined), every log line and the waits asked for. */
 async function runPublish(ws, api, { argv, token = TOKEN, progress, tag = ws.tag } = {}) {
   const logs = [];
+  const sleeps = [];
   const args = argv ?? ["publish", "--tag", tag, "--dir", ws.out];
   try {
-    await run(args, { root: ws.root, token, fetch: api.fetch, log: (line) => logs.push(String(line)), ...(progress ? { progress } : {}) });
-    return { error: undefined, logs };
+    await run(args, { root: ws.root, token, fetch: api.fetch, sleep: async (ms) => { sleeps.push(ms); }, log: (line) => logs.push(String(line)), ...(progress ? { progress } : {}) });
+    return { error: undefined, logs, sleeps };
   } catch (error) {
-    return { error, logs };
+    return { error, logs, sleeps };
   }
 }
 
@@ -477,7 +493,7 @@ const SCENARIOS = [
   ["401 on the upload", { respond: (c) => (c.host === "uploads.github.com" ? status(401) : undefined) }],
   ["403 on the PATCH", { respond: (c) => (c.method === "PATCH" ? status(403) : undefined) }],
   ["500 on the draft", { respond: (c) => (c.method === "POST" && c.path === `${R}/releases` ? status(500) : undefined) }],
-  ["a thrown network error that echoes the headers", { respond: (c) => { if (c.n === 1) throw new Error(`connect failed, sent ${c.headers.authorization} to ${c.url}`); } }],
+  ["a thrown network error that echoes the headers", { respond: (c) => { if (c.path === `${R}/releases?per_page=100`) throw new Error(`connect failed, sent ${c.headers.authorization} to ${c.url}`); } }],
   ["a thrown network error after the draft", { respond: (c) => { if (c.host === "uploads.github.com") throw new Error(`socket closed; token ${TOKEN}`); } }],
 ];
 
@@ -501,7 +517,7 @@ for (const [label, options] of SCENARIOS) {
 
 test("TB-094c AC24: a network error that echoes the token is reported as cannot reach GitHub with the token replaced by ***", async (t) => {
   const ws = stage(workspace(t));
-  const api = fakeApi({ respond: (c) => { if (c.n === 1) throw new Error(`down: ${TOKEN}`); } });
+  const api = fakeApi({ respond: (c) => { if (c.path === `${R}/releases?per_page=100`) throw new Error(`down: ${TOKEN}`); } });
   const { error } = await runPublish(ws, api);
   assert.match(error.message, /^cannot reach GitHub \(GET /);
   assert.ok(error.message.includes("***") && !error.message.includes(TOKEN), error.message);
@@ -584,7 +600,7 @@ test("TB-094c AC25: E1 after the draft exists says the release stays a draft (40
 
 test("TB-094 C3: any other status fails with GitHub answered <status>, and the suffix tells whether a draft was left", async (t) => {
   const ws = stage(workspace(t));
-  const before = fakeApi({ respond: (c) => (c.n === 2 ? status(500) : undefined) });
+  const before = fakeApi({ respond: (c) => (c.path === `${R}/git/ref/tags/${RC}` ? status(500) : undefined) });
   const a = await runPublish(ws, before);
   assert.match(a.error.message, /^GitHub answered 500 to GET /);
   assert.ok(a.error.message.endsWith(` Release ${RC} was not published.`), a.error.message);
@@ -778,7 +794,7 @@ test("TB-094c AC29: progress holds the install.sh commit right after the PUT and
 test("TB-094c AC29: progress stays empty when the run stops before the PUT, and holds only the commit when the draft POST fails", async (t) => {
   const ws = stage(workspace(t, { install: INSTALL }));
   const early = {};
-  await runPublish(ws, fakeApi({ respond: (c) => (c.n === 1 ? status(500) : undefined) }), { progress: early });
+  await runPublish(ws, fakeApi({ respond: (c) => (c.path === `${R}/releases?per_page=100` ? status(500) : undefined) }), { progress: early });
   assert.deepEqual(early, {});
   const putFails = {};
   const a = await runPublish(ws, fakeApi({ respond: (c) => (c.method === "PUT" ? status(500) : undefined) }), { progress: putFails });
@@ -788,7 +804,22 @@ test("TB-094c AC29: progress stays empty when the run stops before the PUT, and 
   const b = await runPublish(ws, fakeApi({ respond: (c) => (c.method === "POST" && c.path === `${R}/releases` ? status(500) : undefined) }), { progress: draftFails });
   assert.ok(b.error);
   assert.equal(draftFails.installCommit, COMMIT);
-  assert.ok(!draftFails.draft, "no draft exists: the POST failed");
+  assert.equal(draftFails.draft, true, "the draft POST failed with a 500 on every attempt: a draft may exist, so the Left note names it");
+});
+
+test("TB-094d C1: progress.draft is true after a draft POST that ended in a thrown fetch, 408, 429 or 5xx, and not after 401, 403 or 422", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const fails = [["a thrown fetch", () => { throw new Error("socket closed"); }, true], ["408", () => status(408), true], ["429", () => status(429), true], ["500", () => status(500), true], ["503", () => status(503), true],
+    ["401", () => status(401), false], ["403", () => status(403), false], ["422", () => status(422), false]];
+  for (const [label, fail, expected] of fails) {
+    const progress = {};
+    const api = fakeApi({ respond: (c) => (isDraftPost(c) ? fail() : undefined) });
+    const { error } = await runPublish(ws, api, { progress });
+    assert.ok(error, label);
+    assert.equal(count(api, isDraftPost), expected ? 3 : 1, `${label}: sends`);
+    assert.equal(progress.draft === true, expected, `${label}: ${JSON.stringify(progress)}`);
+    assert.equal(progress.installCommit, COMMIT, label);
+  }
 });
 
 test("TB-094c AC29: with install.sh unchanged there is no install commit, only the draft", async (t) => {
@@ -809,4 +840,528 @@ test("TB-094c AC26: publish reads install.sh and the notes from its root only, n
   assert.deepEqual(Buffer.from(api.calls.find((c) => c.method === "PUT").json().content, "base64"), INSTALL);
   assert.equal(api.state.release.body, readFileSync(join(ws.out, "notes.md"), "utf8"));
   assert.ok(api.state.release.body.includes(SECTION));
+});
+
+// ---------------------------------------------------------------- TB-094d: retries, re-checked writes, the one delete
+// Every test runs `publish` with a fake fetch and a recording fake `sleep`: nothing waits, nothing touches the network. A failure that
+// must be absorbed is injected once; a failure that must stop the run is injected on every attempt (the plan, T2).
+
+const STAYS = ` Release ${RC} stays a draft in hakienit/test-bench-releases; delete it there before running again.`;
+const NOT_PUBLISHED = ` Release ${RC} was not published.`;
+const LIST = `${R}/releases?per_page=100`;
+const TAG_REF = `${R}/git/ref/tags/${RC}`;
+const ASSETS = `${R}/releases/4242/assets?per_page=100`;
+const isList = (c) => c.method === "GET" && c.path === LIST;
+const isTagRef = (c) => c.method === "GET" && c.path === TAG_REF;
+const isAssetList = (c) => c.method === "GET" && c.path === ASSETS;
+const isDraftPost = (c) => c.method === "POST" && c.path === `${R}/releases`;
+const isPatch = (c) => c.method === "PATCH" && c.path === `${R}/releases/4242`;
+const isPut = (c) => c.method === "PUT" && c.path === `${R}/contents/install.sh`;
+const isUpload = (name) => (c) => c.host === "uploads.github.com" && c.path === `${R}/releases/4242/assets?name=${name}`;
+const isDelete = (c) => c.method === "DELETE";
+const count = (api, match) => api.calls.filter(match).length;
+/** `answer` for the first call that `match` selects, undefined for every other call (and for the same call again). */
+const first = (match, answer) => {
+  let used = false;
+  return (c) => {
+    if (used || !match(c)) return undefined;
+    used = true;
+    return answer(c);
+  };
+};
+const retrying = (logs) => logs.filter((line) => line.startsWith("Retrying "));
+const PUBLISHED_LINE = (tag) => `published ${tag}: https://github.com/hakienit/test-bench-releases/releases/tag/${tag}`;
+
+test("TB-094d AC1: a SHA256SUMS upload that answers 408 once is sent again and the run ends published (the rc.8 case)", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: first(isUpload("SHA256SUMS"), () => status(408)) });
+  const { error, logs } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  assert.equal(count(api, isUpload("SHA256SUMS")), 2);
+  assert.equal(count(api, isUpload(ws.name)), 1, "the dmg that went through is not sent again");
+  assert.equal(logs.at(-1), PUBLISHED_LINE(RC));
+  assert.equal(api.calls.at(-1).method, "PATCH");
+});
+
+for (const code of [408, 429, 500, 502, 503, 504]) {
+  test(`TB-094d AC2: a GET that answers ${code} once is sent twice and the run ends published`, async (t) => {
+    const ws = stage(workspace(t));
+    const api = fakeApi({ respond: first(isList, () => status(code)) });
+    const { error, logs, sleeps } = await runPublish(ws, api);
+    assert.equal(error, undefined);
+    assert.equal(count(api, isList), 2);
+    assert.deepEqual(sleeps, [2000]);
+    assert.ok(logs.includes(`Retrying GET ${LIST} (attempt 2 of 3) in 2s: ${code}.`), logs.join("\n"));
+    assert.equal(logs.at(-1), PUBLISHED_LINE(RC));
+  });
+}
+
+test("TB-094d AC3: a fetch that throws once on a call sends that call twice and the run ends published", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: first(isTagRef, () => { throw new Error("socket hang up"); }) });
+  const { error, logs } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  assert.equal(count(api, isTagRef), 2);
+  assert.equal(logs.at(-1), PUBLISHED_LINE(RC));
+});
+
+test("TB-094d AC3: a rejection that is not an Error is the reason as written, and the call is sent again", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: first(isTagRef, () => { throw "reset by peer"; }) });
+  const { error, logs } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  assert.ok(logs.includes(`Retrying GET ${TAG_REF} (attempt 2 of 3) in 2s: reset by peer.`), logs.join("\n"));
+});
+
+const always503 = (match) => (c) => (match(c) ? status(503) : undefined);
+
+test("TB-094d AC4: a call that answers 503 every time is sent exactly 3 times", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: always503(isTagRef) });
+  const { error } = await runPublish(ws, api);
+  assert.ok(error);
+  assert.equal(count(api, isTagRef), 3);
+  assert.deepEqual(writes(api), [], "nothing was written");
+});
+
+test("TB-094d AC4: an error that came out of an inner retry loop is not retried by an outer one (install.sh: GET 3 times, no PUT)", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const api = fakeApi({ contents: { status: 200, sha: "a".repeat(40) }, respond: (c) => (c.method === "GET" && c.path === `${R}/contents/install.sh?ref=main` ? status(503) : undefined) });
+  const { error } = await runPublish(ws, api);
+  assert.ok(error?.message.startsWith(`GitHub answered 503 to GET ${R}/contents/install.sh?ref=main.`), error?.message);
+  assert.equal(count(api, (c) => c.path.startsWith(`${R}/contents/install.sh`)), 3, "3 sends in all, not 9");
+  assert.deepEqual(writes(api), []);
+});
+
+test("TB-094d AC5: the waits are 2000 and then 5000 ms, and nothing else", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: always503(isTagRef) });
+  const { sleeps, logs } = await runPublish(ws, api);
+  assert.deepEqual(sleeps, [2000, 5000]);
+  assert.deepEqual(retrying(logs), [
+    `Retrying GET ${TAG_REF} (attempt 2 of 3) in 2s: 503.`,
+    `Retrying GET ${TAG_REF} (attempt 3 of 3) in 5s: 503.`,
+  ]);
+});
+
+test("TB-094d AC5: a run with no failure never calls sleep", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const { error, sleeps } = await runPublish(ws, fakeApi());
+  assert.equal(error, undefined);
+  assert.deepEqual(sleeps, []);
+});
+
+test("TB-094d AC6: a call that answers 503 every time after the draft ends with the exact text and the draft suffix", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: always503(isPatch) });
+  const { error } = await runPublish(ws, api);
+  assert.equal(error?.message, `GitHub answered 503 to PATCH ${R}/releases/4242.${STAYS}`);
+  assert.equal(count(api, isPatch), 3);
+});
+
+test("TB-094d AC7: a call that answers 503 every time before the draft ends with was not published", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: always503(isTagRef) });
+  const { error } = await runPublish(ws, api);
+  assert.equal(error?.message, `GitHub answered 503 to GET ${TAG_REF}.${NOT_PUBLISHED}`);
+});
+
+for (const code of [401, 403]) {
+  test(`TB-094d AC8: ${code} on the first call is sent once and is E1; ${code} on the PATCH is sent once and is E1 with the draft suffix`, async (t) => {
+    const ws = stage(workspace(t));
+    const early = fakeApi({ respond: (c) => (c.n === 1 ? status(code) : undefined) });
+    const a = await runPublish(ws, early);
+    assert.equal(a.error?.message, E1);
+    assert.equal(early.calls.length, 1);
+    assert.deepEqual(a.sleeps, []);
+    const late = fakeApi({ respond: (c) => (isPatch(c) ? status(code) : undefined) });
+    const b = await runPublish(ws, late);
+    assert.equal(b.error?.message, `${E1}${STAYS}`);
+    assert.equal(count(late, isPatch), 1);
+    assert.deepEqual(b.sleeps, []);
+    assert.deepEqual(retrying(b.logs), []);
+  });
+}
+
+test("TB-094d AC9: 404 on the head of main, and 409 and 422 on the install.sh PUT, are sent once and are GitHub answered <status>", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const head = fakeApi({ contents: { status: 200, sha: gitBlobSha(INSTALL) }, respond: (c) => (c.path === `${R}/git/ref/heads/main` ? status(404) : undefined) });
+  const a = await runPublish(ws, head);
+  assert.equal(a.error?.message, `GitHub answered 404 to GET ${R}/git/ref/heads/main.${NOT_PUBLISHED}`);
+  assert.equal(count(head, (c) => c.path === `${R}/git/ref/heads/main`), 1);
+  for (const code of [409, 422]) {
+    const api = fakeApi({ contents: { status: 200, sha: "a".repeat(40) }, respond: (c) => (isPut(c) ? status(code) : undefined) });
+    const { error, sleeps } = await runPublish(ws, api);
+    assert.equal(error?.message, `GitHub answered ${code} to PUT ${R}/contents/install.sh.${NOT_PUBLISHED}`);
+    assert.equal(count(api, isPut), 1, `${code}`);
+    assert.deepEqual(sleeps, []);
+  }
+});
+
+test("TB-094d AC10: one retry logs one line with the method, the API path, attempt 2 of 3, 2s and the status or the error message", async (t) => {
+  const ws = stage(workspace(t));
+  const status503 = await runPublish(ws, fakeApi({ respond: first(isTagRef, () => status(503)) }));
+  assert.deepEqual(retrying(status503.logs), [`Retrying GET ${TAG_REF} (attempt 2 of 3) in 2s: 503.`]);
+  const thrown = await runPublish(ws, fakeApi({ respond: first(isTagRef, () => { throw new Error("ECONNRESET"); }) }));
+  assert.deepEqual(retrying(thrown.logs), [`Retrying GET ${TAG_REF} (attempt 2 of 3) in 2s: ECONNRESET.`]);
+  assert.ok(status503.logs.indexOf(`Retrying GET ${TAG_REF} (attempt 2 of 3) in 2s: 503.`) < status503.logs.indexOf(PUBLISHED_LINE(RC)));
+});
+
+test("TB-094d AC11: the token inside a thrown error is in no log line, no error message and no recorded URL, through a retry and after the last one", async (t) => {
+  const ws = stage(workspace(t));
+  const once = fakeApi({ respond: first(isUpload(ws.name), (c) => { throw new Error(`socket closed; token ${TOKEN}\nsent ${c.headers.authorization}`); }) });
+  const a = await runPublish(ws, once);
+  assert.equal(a.error, undefined);
+  assert.equal(count(once, isUpload(ws.name)), 2);
+  const line = retrying(a.logs).find((l) => l.startsWith("Retrying POST "));
+  assert.ok(line?.includes("***"), `the reason keeps its text with the token replaced: ${line}`);
+  const every = fakeApi({ respond: (c) => { if (isUpload(ws.name)(c)) throw new Error(`socket closed; token ${TOKEN}`); } });
+  const b = await runPublish(ws, every);
+  assert.ok(b.error?.message.startsWith(`cannot reach GitHub (POST ${R}/releases/4242/assets?name=${ws.name}): socket closed; token ***`), b.error?.message);
+  for (const [api, { error, logs }] of [[once, a], [every, b]]) {
+    assert.ok(logs.every((l) => !l.includes(TOKEN)), "a log line holds the token");
+    assert.ok(!error || (!error.message.includes(TOKEN) && !String(error.stack ?? "").includes(TOKEN)), "the error holds the token");
+    assert.ok(api.calls.every((c) => !c.url.includes(TOKEN) && !c.raw.includes(TOKEN)), "a URL or body holds the token");
+  }
+});
+
+test("TB-094d AC12: every request to api.github.com and uploads.github.com, retries included, carries Bearer <token> and redirect manual", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  // One failure of each family: a read, an upload, the download and the publish call.
+  const failures = [first(isTagRef, () => status(503)), first(isUpload("SHA256SUMS"), () => status(500)), first((c) => c.host === HOP_HOST, () => status(502)), first(isPatch, () => status(504))];
+  const many = fakeApi({ contents: { status: 200, sha: "a".repeat(40) }, respond: (c) => failures.map((f) => f(c)).find(Boolean) });
+  const { error, logs } = await runPublish(ws, many);
+  assert.equal(error, undefined);
+  assert.equal(retrying(logs).length, 4);
+  assert.equal(count(many, isTagRef), 2);
+  assert.equal(count(many, isPatch), 2);
+  for (const call of many.calls.filter((c) => c.host === "api.github.com" || c.host === "uploads.github.com")) {
+    assert.equal(call.headers.authorization, `Bearer ${TOKEN}`, `call ${call.n} ${call.method} ${call.path}`);
+    assert.equal(call.redirect, "manual", `call ${call.n} ${call.method} ${call.path}`);
+  }
+  for (const call of many.calls.filter((c) => c.host === HOP_HOST)) assert.equal(call.redirect, "manual");
+});
+
+test("TB-094d AC13: an asset-host request that answers 503 once is sent again with no header, the Retrying line names the API path, and the run ends published", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: first((c) => c.host === HOP_HOST, () => status(503)) });
+  const { error, logs } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  const hops = api.calls.filter((c) => c.host === HOP_HOST);
+  assert.ok(hops.length >= 3, "the dmg hop twice, the sums hop once");
+  for (const hop of hops) assert.deepEqual(hop.headers, {}, `hop ${hop.n} carries no header`);
+  assert.deepEqual(retrying(logs), [`Retrying GET ${R}/releases/assets/501 (attempt 2 of 3) in 2s: 503.`]);
+  assert.ok(logs.every((line) => !line.includes(HOP_HOST)), "the redirect URL is never printed");
+  assert.equal(logs.at(-1), PUBLISHED_LINE(RC));
+});
+
+test("TB-094d AC14: a download body that cannot be read once makes the download be requested again, and the run ends published", async (t) => {
+  const ws = stage(workspace(t));
+  const broken = () => new Response(new ReadableStream({ start: (controller) => controller.error(new Error("terminated")) }), { status: 200 });
+  const api = fakeApi({ respond: first((c) => c.host === HOP_HOST, broken) });
+  const { error, logs } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  assert.equal(count(api, (c) => c.host === "api.github.com" && c.path === `${R}/releases/assets/501`), 2);
+  assert.deepEqual(retrying(logs), [`Retrying GET ${R}/releases/assets/501 (attempt 2 of 3) in 2s: terminated.`]);
+  assert.equal(logs.at(-1), PUBLISHED_LINE(RC));
+});
+
+test("TB-094d AC15: a downloaded asset whose hash differs is requested once and ends with the E3 text, with no retry and no PATCH", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ corrupt: { [ws.name]: Buffer.concat([DMG, Buffer.from("!")]) } });
+  const { error, logs, sleeps } = await runPublish(ws, api);
+  assert.equal(error?.message, `uploaded ${ws.name} does not match SHA256SUMS; release ${RC} stays a draft in hakienit/test-bench-releases`);
+  assert.equal(count(api, (c) => c.host === HOP_HOST && c.path === "/501"), 1);
+  assert.equal(count(api, (c) => c.path === `${R}/releases/assets/501`), 1);
+  assert.deepEqual(sleeps, []);
+  assert.deepEqual(retrying(logs), []);
+  assert.equal(count(api, isPatch), 0);
+});
+
+// ---- B. assets
+
+/** An upload of the dmg that fails once without storing anything, then the list answers `listed`. */
+const partial = (name, listed, extra = () => undefined) => {
+  const upload = first(isUpload(name), () => { throw new Error("socket closed"); });
+  return (c) => {
+    const early = upload(c);
+    if (early) return early;
+    return extra(c) ?? (isAssetList(c) ? Response.json(listed) : undefined);
+  };
+};
+
+test("TB-094d AC16: an upload whose answer is lost but whose asset is complete is not uploaded again", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ lose: first(isUpload(ws.name), () => { throw new Error("socket closed"); }) });
+  const { error, logs } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  assert.equal(count(api, isUpload(ws.name)), 1, "one upload POST of that name");
+  assert.equal(count(api, isUpload("SHA256SUMS")), 1);
+  assert.equal(count(api, isAssetList), 1);
+  assert.equal(count(api, isDelete), 0);
+  assert.equal(logs.at(-1), PUBLISHED_LINE(RC));
+});
+
+test("TB-094d AC17: the download check reads the asset by the id of the list, and the run ends published", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ lose: first(isUpload(ws.name), () => { throw new Error("socket closed"); }) });
+  const { error } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  const stored = [...api.assets].find(([, bytes]) => bytes.equals(DMG))[0];
+  assert.ok(sequence(api).includes(`GET api.github.com${R}/releases/assets/${stored}`), "the dmg is read by the stored id");
+  assert.equal(api.assets.size, 2, "exactly the dmg and SHA256SUMS exist");
+  // The list names an id that the lost answer could not have: the check follows the list.
+  const listed = fakeApi({
+    respond: (c) => (isAssetList(c) ? Response.json([{ id: 777, name: ws.name, state: "uploaded", size: DMG.length }]) : undefined),
+    lose: first(isUpload(ws.name), () => { throw new Error("socket closed"); }),
+  });
+  await runPublish(ws, listed);
+  assert.ok(sequence(listed).includes(`GET api.github.com${R}/releases/assets/777`), sequence(listed).join("\n"));
+});
+
+test("TB-094d AC18: a listed asset of the name whose state is not uploaded is deleted before the next upload of that name", async (t) => {
+  const ws = stage(workspace(t));
+  for (const state of ["starter", "open"]) {
+    const api = fakeApi({ respond: partial(ws.name, [{ id: 900, name: ws.name, state, size: 10 }]) });
+    const { error } = await runPublish(ws, api);
+    assert.equal(error, undefined, state);
+    const del = api.calls.findIndex(isDelete);
+    assert.ok(del >= 0, `${state}: a DELETE is sent`);
+    assert.equal(api.calls[del].path, `${R}/releases/assets/900`);
+    const uploads = api.calls.map((c, i) => (isUpload(ws.name)(c) ? i : -1)).filter((i) => i >= 0);
+    assert.equal(uploads.length, 2);
+    assert.ok(del > uploads[0] && del < uploads[1], `${state}: the DELETE comes after the failed upload and before the next one`);
+  }
+});
+
+test("TB-094d AC19: a listed asset that is uploaded with a different size is deleted and the file is uploaded again", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: partial(ws.name, [{ id: 900, name: ws.name, state: "uploaded", size: DMG.length - 1 }]) });
+  const { error } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  assert.equal(count(api, isDelete), 1);
+  assert.equal(api.calls.find(isDelete).path, `${R}/releases/assets/900`);
+  assert.equal(count(api, isUpload(ws.name)), 2);
+  assert.ok(api.calls.findIndex(isDelete) < api.calls.findLastIndex(isUpload(ws.name)));
+});
+
+test("TB-094d AC20: an asset of another name in the list is never deleted; only the one of the file's own name is", async (t) => {
+  const ws = stage(workspace(t));
+  const other = { id: 901, name: "other.dmg", state: "starter", size: 3 };
+  const alone = fakeApi({ respond: partial(ws.name, [other]) });
+  assert.equal((await runPublish(ws, alone)).error, undefined);
+  assert.equal(count(alone, isDelete), 0, "no DELETE at all");
+  assert.equal(count(alone, isUpload(ws.name)), 2);
+  const both = fakeApi({ respond: partial(ws.name, [other, { id: 900, name: ws.name, state: "starter", size: 3 }, { id: 902, name: "SHA256SUMS", state: "uploaded", size: 1 }]) });
+  assert.equal((await runPublish(ws, both)).error, undefined);
+  assert.deepEqual(both.calls.filter(isDelete).map((c) => c.path), [`${R}/releases/assets/900`]);
+});
+
+test("TB-094d AC22: a DELETE that answers 404 does not stop the run: the file is uploaded", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: partial(ws.name, [{ id: 900, name: ws.name, state: "starter", size: 3 }], (c) => (isDelete(c) ? status(404) : undefined)) });
+  const { error, logs } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  assert.equal(count(api, isDelete), 1, "404 is not retried");
+  assert.equal(count(api, isUpload(ws.name)), 2);
+  assert.equal(logs.at(-1), PUBLISHED_LINE(RC));
+});
+
+test("TB-094d AC23: a DELETE that answers 403 is E1 with the draft suffix, and no upload follows it", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: partial(ws.name, [{ id: 900, name: ws.name, state: "starter", size: 3 }], (c) => (isDelete(c) ? status(403) : undefined)) });
+  const { error } = await runPublish(ws, api);
+  assert.equal(error?.message, `${E1}${STAYS}`);
+  const del = api.calls.findIndex(isDelete);
+  assert.ok(del >= 0);
+  assert.equal(count(api, isDelete), 1);
+  assert.ok(api.calls.slice(del + 1).every((c) => c.host !== "uploads.github.com"), "no upload after the DELETE");
+  assert.equal(count(api, isPatch), 0);
+});
+
+test("TB-094d AC24: an asset list that answers 503 every time ends with GitHub answered 503 to the list path and the draft suffix", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: partial(ws.name, [], (c) => (isAssetList(c) ? status(503) : undefined)) });
+  const { error } = await runPublish(ws, api);
+  assert.equal(error?.message, `GitHub answered 503 to GET ${ASSETS}.${STAYS}`);
+  assert.equal(count(api, isAssetList), 3, "3 sends, not 9: the error of the inner loop is not retried again");
+  assert.equal(count(api, isUpload(ws.name)), 1, "no upload after a list that could not be read");
+});
+
+test("TB-094d AC25: an upload that succeeds at the first attempt asks for no asset list, sends the TB-094c requests, and logs no Retrying line", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const api = fakeApi({ releases: [{ tag_name: "v0.0.9", draft: false }], contents: { status: 200, sha: "0".repeat(40) } });
+  const { error, logs, sleeps } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  assert.equal(api.calls.some((c) => c.path.includes("/assets?per_page")), false);
+  assert.deepEqual(sequence(api), [
+    `GET api.github.com${R}/releases?per_page=100`,
+    `GET api.github.com${R}/git/ref/tags/${RC}`,
+    `GET api.github.com${R}/contents/install.sh?ref=main`,
+    `PUT api.github.com${R}/contents/install.sh`,
+    `POST api.github.com${R}/releases`,
+    `POST uploads.github.com${R}/releases/4242/assets?name=${ws.name}`,
+    `POST uploads.github.com${R}/releases/4242/assets?name=SHA256SUMS`,
+    `GET api.github.com${R}/releases/assets/501`,
+    `GET ${HOP_HOST}/501`,
+    `GET api.github.com${R}/releases/assets/502`,
+    `GET ${HOP_HOST}/502`,
+    `PATCH api.github.com${R}/releases/4242`,
+  ]);
+  assert.deepEqual(retrying(logs), []);
+  assert.deepEqual(sleeps, []);
+});
+
+// ---- C. writes that may have landed
+
+/** POST /releases fails once (`fail`) after the draft landed: the list from then on holds it. */
+const draftLanded = (releases, fail) => first(isDraftPost, () => {
+  releases.push({ tag_name: RC, draft: true, id: 4242 });
+  return fail();
+});
+
+for (const [label, fail] of [["a 503", () => status(503)], ["a network error", () => { throw new Error("socket closed"); }]]) {
+  test(`TB-094d AC26 and AC27: POST /releases that ends in ${label} while the draft landed is not sent again; the assets go to that draft`, async (t) => {
+    const ws = stage(workspace(t));
+    const releases = [];
+    const progress = {};
+    const api = fakeApi({ releases, respond: draftLanded(releases, fail) });
+    const { error, logs } = await runPublish(ws, api, { progress });
+    assert.equal(error, undefined);
+    assert.equal(count(api, isDraftPost), 1, "one POST /releases");
+    assert.equal(count(api, isList), 2, "the list is read again before the retry");
+    assert.equal(count(api, isUpload(ws.name)) + count(api, isUpload("SHA256SUMS")), 2, "both assets uploaded to 4242");
+    assert.equal(progress.draft, true, "the adopted draft is recorded for the Left note");
+    assert.equal(logs.at(-1), PUBLISHED_LINE(RC));
+    // A later failure names the adopted draft.
+    const releases2 = [];
+    const later = fakeApi({ releases: releases2, respond: (c) => draftLanded(releases2, fail)(c) ?? (isPatch(c) ? status(422) : undefined) });
+    const b = await runPublish(ws, later);
+    assert.equal(b.error?.message, `GitHub answered 422 to PATCH ${R}/releases/4242.${STAYS}`);
+  });
+}
+
+test("TB-094d AC27: after an adopted draft, a refused upload says the draft stays", async (t) => {
+  const ws = stage(workspace(t));
+  const releases = [];
+  const landed = draftLanded(releases, () => status(503));
+  const api = fakeApi({ releases, respond: (c) => landed(c) ?? (c.host === "uploads.github.com" ? status(401) : undefined) });
+  const { error } = await runPublish(ws, api);
+  assert.equal(error?.message, `${E1}${STAYS}`);
+});
+
+test("TB-094d AC28: POST /releases that ends in a 503 while the list holds no release of the tag is sent again and the run ends published", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: first(isDraftPost, () => status(503)) });
+  const { error, logs } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  assert.equal(count(api, isDraftPost), 2);
+  assert.equal(count(api, isList), 2);
+  assert.equal(logs.at(-1), PUBLISHED_LINE(RC));
+});
+
+test("TB-094d AC29: POST /releases that ends in a 503 while the list holds a published release of the tag stops with the already-exists text", async (t) => {
+  const ws = stage(workspace(t));
+  const releases = [];
+  const api = fakeApi({ releases, respond: first(isDraftPost, () => { releases.push({ tag_name: RC, draft: false, id: 4242 }); return status(503); }) });
+  const progress = {};
+  const { error } = await runPublish(ws, api, { progress });
+  assert.equal(error?.message, `release ${RC} already exists in hakienit/test-bench-releases and is not a draft this run can use; a draft of this run may also be there.${STAYS}`);
+  assert.equal(progress.draft, true, "a draft of this run may exist: the Left note names it");
+  assert.equal(count(api, isDraftPost), 1);
+  assert.equal(count(api, isUpload(ws.name)), 0);
+});
+
+test("TB-094d AC30: an install.sh PUT that ends in a 503 while the file already holds the bytes is not sent again, and the draft targets the head of main", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const contents = { status: 200, sha: "a".repeat(40) };
+  const api = fakeApi({ contents, respond: first(isPut, () => { contents.sha = gitBlobSha(INSTALL); return status(503); }) });
+  const { error, logs } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  assert.equal(count(api, isPut), 1, "one PUT");
+  assert.equal(api.state.release.target_commitish, HEAD);
+  assert.ok(logs.includes("install.sh: unchanged"), logs.join("\n"));
+  assert.ok(sequence(api).includes(`GET api.github.com${R}/git/ref/heads/main`));
+});
+
+test("TB-094d AC30: a PUT whose answer is lost reads unchanged on the retry, and progress.installCommit is the head of main", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const contents = { status: 200, sha: "a".repeat(40) };
+  const progress = {};
+  const api = fakeApi({ contents, respond: first(isPut, () => { contents.sha = gitBlobSha(INSTALL); throw new Error("socket closed"); }) });
+  const { error, logs } = await runPublish(ws, api, { progress });
+  assert.equal(error, undefined);
+  assert.ok(logs.includes("install.sh: unchanged"), logs.join("\n"));
+  assert.equal(count(api, isPut), 1);
+  assert.equal(progress.installCommit, HEAD, "the commit the lost PUT may have made is the head of main");
+  assert.equal(api.state.release.target_commitish, HEAD);
+  // Unchanged on the first attempt is no commit of this run.
+  const plain = {};
+  await runPublish(ws, fakeApi({ contents: { status: 200, sha: gitBlobSha(INSTALL) } }), { progress: plain });
+  assert.equal(plain.installCommit, undefined);
+});
+
+test("TB-094d AC31: an install.sh PUT that ends in a 503 while the file still has the old sha is sent again with that sha, and the run ends published", async (t) => {
+  const ws = stage(workspace(t, { install: INSTALL }));
+  const old = "a".repeat(40);
+  const api = fakeApi({ contents: { status: 200, sha: old }, respond: first(isPut, () => status(503)) });
+  const { error, logs } = await runPublish(ws, api);
+  assert.equal(error, undefined);
+  const puts = api.calls.filter(isPut);
+  assert.equal(puts.length, 2);
+  for (const put of puts) assert.equal(put.json().sha, old);
+  assert.equal(count(api, (c) => c.method === "GET" && c.path === `${R}/contents/install.sh?ref=main`), 2, "the step starts again from its GET");
+  assert.equal(api.state.release.target_commitish, COMMIT);
+  assert.ok(logs.includes("install.sh: committed 1234567 to hakienit/test-bench-releases main"), logs.join("\n"));
+  assert.equal(logs.at(-1), PUBLISHED_LINE(RC));
+});
+
+// ---- D. seams, header, the one delete
+
+test("TB-094d AC32: ATTEMPTS is 3 and RETRY_WAITS is [2000, 5000]", () => {
+  assert.equal(pub.ATTEMPTS, 3);
+  assert.deepEqual(pub.RETRY_WAITS, [2000, 5000]);
+});
+
+test("TB-094d AC32: with no sleep injected, run waits through setTimeout with the exported waits", async (t) => {
+  const ws = stage(workspace(t));
+  const api = fakeApi({ respond: always503(isTagRef) });
+  const delays = [];
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    delays.push(ms);
+    fn(...args);
+  });
+  const logs = [];
+  await assert.rejects(run(["publish", "--tag", RC, "--dir", ws.out], { root: ws.root, token: TOKEN, fetch: api.fetch, log: (line) => logs.push(line) }), /^Error: GitHub answered 503 to GET /);
+  assert.deepEqual(delays.filter((ms) => ms >= 2000), [2000, 5000]);
+});
+
+test("TB-094d AC33: the header comment of release-publish.mjs states the retry rule, the delete rule and ADR 0084, and no longer says nothing is retried", () => {
+  const head = readFileSync(SCRIPT, "utf8").split("\nimport ")[0];
+  assert.ok(head.startsWith("//"), "a comment first");
+  assert.ok(!/Nothing is retried, deleted or replaced/.test(head));
+  assert.ok(!/nothing is (ever )?(retried|deleted)/i.test(head));
+  assert.match(head, /ADR 0084/);
+  assert.match(head, /\b3 times\b/, "the number of attempts");
+  assert.match(head, /2 s and 5 s/, "the waits");
+  for (const word of ["408", "429", "5xx", "401", "403"]) assert.ok(head.includes(word), `the retry rule names ${word}`);
+  assert.match(head, /hash/i, "a hash mismatch is not retried");
+  assert.match(head, /delete/i, "the delete rule");
+  assert.match(head, /incomplete|partial/i, "only an incomplete asset is deleted");
+  assert.match(head, /token/i, "the token sentences stay");
+});
+
+test("TB-094d AC21: across every fake of this file, no DELETE goes anywhere but /repos/hakienit/test-bench-releases/releases/assets/<id>", () => {
+  const deletes = ALL_CALLS.flat().filter((c) => c.method === "DELETE");
+  assert.ok(deletes.length >= 5, `the asset tests above sent DELETEs: ${deletes.length}`);
+  for (const call of deletes) {
+    assert.equal(call.host, "api.github.com", call.url);
+    assert.match(call.path, /^\/repos\/hakienit\/test-bench-releases\/releases\/assets\/\d+$/, call.url);
+  }
+});
+
+test("TB-094d AC21: the script has one DELETE, on the asset route, and no other destructive call", () => {
+  const source = readFileSync(SCRIPT, "utf8");
+  assert.equal([...source.matchAll(/["'`]DELETE["'`]/g)].length, 1, "one quoted DELETE in the file");
+  assert.match(source, /"DELETE", API, `\$\{R\}\/releases\/assets\/\$\{[^}]+\}`/);
 });

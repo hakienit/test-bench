@@ -1116,6 +1116,8 @@ pnpm release 0.1.0-rc.8       # an explicit version
 - After a `y` it pushes `main` and the tag in one step, confirms that `origin` holds the commit, then publishes. The
   release is created as a draft, both files are uploaded and downloaded again, and only then is it made public. A hash
   that does not match stops it before it is public.
+- A failed GitHub call during the publish (408, 429, a 5xx, a dropped connection) is sent up to 3 times in all (the first try and two retries, 2 s and 5 s apart), with a `Retrying ...` line.
+  The command deletes only its own incomplete upload in the draft it made, and nothing else is replaced or deleted.
 - An rc tag (`vX.Y.Z-rc.N`) is published as a pre-release. A final tag (`vX.Y.Z`) is published as the latest release.
 - It refuses a final whose `X.Y.Z` is lower than the newest published final in the releases repository, before it
   writes anything; an rc is never refused by this rule.
@@ -1138,8 +1140,9 @@ pnpm release 0.1.0-rc.8       # an explicit version
 
 ### Delete a bad release
 
-Nothing is ever replaced or deleted by the command. If a release is wrong, or a run stopped halfway, you delete by hand
-in `hakienit/test-bench-releases`:
+The command never deletes a release or a tag. After its retries are used up, a message ending `Left: ...` still means you
+delete the draft and the tag by hand, as below. If a release is wrong, or a run stopped halfway, you delete by hand in
+`hakienit/test-bench-releases`:
 
 1. Releases, open the release (a draft shows under Releases too), Delete. Then Tags, delete the tag. Do both: a run for
    the same tag stops at either one (`release <tag> already exists ...` or `tag <tag> already exists ...`).

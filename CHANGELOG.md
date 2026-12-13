@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-13)
 
 First release. Test Bench is a desktop app that runs on each tester's computer (local mode): an unsigned installer for macOS arm64 (Apple silicon) only, with a `SHA256SUMS` file, on the [release page](https://github.com/hakienit/test-bench-releases/releases). A release carries no Windows or Linux installer. Install, upgrade and uninstall steps are in [docs/install.md](docs/install.md).
 

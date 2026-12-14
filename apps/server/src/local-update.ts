@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { auditClone, type Db, getRepository, getRepositoryClone, transaction, updateRepositoryClone } from "@test-bench/core";
 import { classify, FETCH_TIMEOUT_MS, gitArgs, gitEnvironment, LS_REMOTE_TIMEOUT_MS, MERGE_TIMEOUT_MS, probeSetup, run, userSshCommand } from "./local-git.ts";
+import { lockfileChanged } from "./local-setup.ts";
 import { repositoryBranch } from "./repositories.ts";
 
 // Local mode keeps a clone made by Test Bench on its default branch by fast-forward (TB-043, ADR 0022 amendment). The
@@ -21,8 +22,14 @@ const ended = (reason: string): Outcome => ({ state: SKIPPED.has(reason) ? "upda
  * not. Nothing happens for a repository without a clone that ended with a commit. An abort before the merge ends
  * `update-failed: interrupted`; the merge itself only stops at its own limit, so a checkout is never cut off half-way.
  * `merging(true)` is called when the merge starts and `merging(false)` when it ended, however it ended (TB-044).
+ * Returns the old and new commit when the merge moved HEAD, and whether a root lockfile changed between them (TB-095:
+ * the repository is then set up). The update's own git compares them before the outcome is written, so the state goes
+ * from `updating` straight to a setup; a new commit that cannot be read is compared as HEAD and still returned.
  */
-export async function localUpdateJob(input: { db: Db; repositoryId: string; sshAuthSock?: string; merging?: (on: boolean) => void }, signal: AbortSignal): Promise<void> {
+export async function localUpdateJob(
+  input: { db: Db; repositoryId: string; sshAuthSock?: string; merging?: (on: boolean) => void },
+  signal: AbortSignal,
+): Promise<{ from: string; to: string; lockfileChanged: boolean } | void> {
   const { db, repositoryId } = input;
   const clone = getRepositoryClone(db, repositoryId);
   if (!clone?.commit) return;
@@ -30,6 +37,7 @@ export async function localUpdateJob(input: { db: Db; repositoryId: string; sshA
   const location = repository.location;
   updateRepositoryClone(db, repositoryId, { state: "updating", reason: null });
   let work: string | null = null;
+  let shifted: { from: string; to: string; lockfileChanged: boolean } | null = null;
 
   const steps = async (): Promise<Outcome> => {
     // Reported, never created; a link or a `.git` file (a worktree, a `gitdir:` elsewhere) is not this clone.
@@ -95,8 +103,10 @@ export async function localUpdateJob(input: { db: Db; repositoryId: string; sshA
     // Files in the way (changed since the status, or untracked ones the new commit adds): git refuses, nothing moves.
     if (merged.exitCode !== 0) return ended(classify(merged.stderr, "update-failed"));
     const now = await run([...git, ...gitArgs.commit()], steady);
-    const moved = now.exitCode === 0 ? now.stdout[0]?.trim() : undefined;
-    return moved && COMMIT.test(moved) ? { state: "up-to-date", branch, commit: moved } : ended("update-failed");
+    const read = now.exitCode === 0 ? now.stdout[0]?.trim() : undefined;
+    const moved = read && COMMIT.test(read) ? read : null;
+    shifted = { from: commit, to: moved ?? "HEAD", lockfileChanged: await lockfileChanged(git, location, env, commit, moved ?? "HEAD", signal) };
+    return moved ? { state: "up-to-date", branch, commit: moved } : ended("update-failed");
   };
 
   let outcome: Outcome;
@@ -113,4 +123,6 @@ export async function localUpdateJob(input: { db: Db; repositoryId: string; sshA
     else updateRepositoryClone(db, repositoryId, { state: outcome.state, reason: outcome.reason });
     auditClone(db, repositoryId, outcome.state === "up-to-date" ? "up-to-date" : outcome.reason, "repository.update");
   });
+  const moved = shifted as { from: string; to: string; lockfileChanged: boolean } | null;
+  if (moved && moved.from !== moved.to) return moved;
 }

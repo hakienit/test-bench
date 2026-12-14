@@ -38,6 +38,26 @@ export interface Repository {
   git?: Git | null;
   /** Local instances only: a repository Test Bench cloned from GitLab (TB-042). */
   clone?: CloneView;
+  /** Local instances, repositories with an absolute folder: the dependency setup (TB-095). */
+  setup?: SetupView;
+}
+
+/** Local instances: installing the repository's dependencies after a clone or a lockfile change (TB-095). */
+export interface SetupView {
+  state: "none" | "setting-up" | "installed" | "failed" | "manual" | "cancelled";
+  reason: string | null;
+  /** "pnpm" or "npm" for a missing package manager; the lockfile's name for an unsupported one. */
+  detail: string | null;
+  /** Installed only: whether the dependencies' install scripts ran. */
+  scripts: boolean | null;
+  warning: "browsers-failed" | "browsers-skipped" | null;
+  /** While setting up. */
+  progress: { step: "dependencies" | "browsers"; tool: "pnpm" | "npm" | null; line: string | null } | null;
+  /** Failed or warned only: the last 50 lines, redacted. */
+  output: string[];
+  /** The switch is on and Test Bench cloned this repository: it sets itself up. */
+  automatic: boolean;
+  updatedAt: string | null;
 }
 
 /** Local instances: the state of a clone made with the user's own git and SSH key. */
@@ -224,6 +244,11 @@ export const api = {
   cloneRepository: (projectId: string, input: { name: string; url: string; parent: string; branch?: string }) =>
     request<Repository>("POST", `/projects/${projectId}/repositories/clone`, input),
   cancelClone: (id: string) => request<Repository>("POST", `/repositories/${id}/clone/cancel`),
+  /** Local only (TB-095); `scripts: true` only from the confirm dialog. */
+  setupRepository: (id: string, scripts = false) => request<Repository>("POST", `/repositories/${id}/setup`, scripts ? { scripts: true } : {}),
+  cancelSetup: (id: string) => request<Repository>("POST", `/repositories/${id}/setup/cancel`),
+  autoSetup: () => request<{ autoSetup: boolean }>("GET", "/settings/repository-setup"),
+  setAutoSetup: (autoSetup: boolean) => request<{ autoSetup: boolean }>("PUT", "/settings/repository-setup", { autoSetup }),
   /** Local only (TB-074): writes four files into a new or empty folder and records a repository and two suites. */
   createStarterTests: (environmentId: string, folder: string) => request<StarterTests>("POST", `/environments/${environmentId}/starter-tests`, { folder }),
   repositoryStates: (projectId: string) => request<RepositoryState[]>("GET", `/projects/${projectId}/repository-states`),
@@ -300,6 +325,9 @@ export const MESSAGES: Record<string, string> = {
   "unknown-field": "The request had a field Test Bench does not accept.",
   "picker-busy": "A folder dialog is already open.",
   "not-cloning": "This clone has already ended.",
+  // Local repository setup (TB-095).
+  "not-setting-up": "This setup has already ended.",
+  "not-local": "This repository is not a folder on this computer, so it cannot be set up here.",
   // Evidence (TB-059).
   "kind-invalid": "This kind of evidence cannot be uploaded.",
   "empty-file": "The file is empty.",
@@ -498,6 +526,8 @@ export interface Run {
   live?: LiveView | null;
   progress?: { completed: number; total: number | null; currentCaseId: string | null; passed: number; failed: number; flaky: number } | null;
   queuePosition?: number;
+  /** Local runs only (TB-095): the setup of the suite's repository; null without one. */
+  repositorySetup?: SetupView | null;
   code?: RunCode;
   /** TB-083c: how many CI uploads made this run; null when it has no run key (older servers leave it out). */
   uploads?: number | null;
@@ -692,7 +722,7 @@ export async function artifactText(id: string): Promise<string> {
 export const RUN_ERRORS: Record<string, string> = {
   "suite-failed": "Some cases failed.",
   "runner-failed": "The test tool stopped before running tests. Run it in a terminal to see why.",
-  "tool-not-installed": "The test tool is not installed in the repository. Run its package install first.",
+  "tool-not-installed": "The test tool is not installed in the repository. Press Set up on the project's Repositories tab to install its dependencies.",
   "working-dir-missing": "The working directory does not exist.",
   "repository-required": "The suite has no repository.",
   "repository-not-local": "The repository is not a local folder yet.",

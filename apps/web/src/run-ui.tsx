@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { Badge, type BadgeTone } from "@test-bench/ui";
-import { MESSAGES, type Project, type RunCode, type RunStatus } from "./api";
+import { MESSAGES, type Project, type RunCode, type RunStatus, type SetupView } from "./api";
 import { useProject } from "./project-context";
 
 const STATUS: Record<RunStatus, [BadgeTone, string]> = {
@@ -182,4 +182,61 @@ export function CodeWarnings({ code }: { code?: RunCode }) {
       )}
     </>
   );
+}
+
+/** Local repository setup (TB-095): one table of sentences for the Repositories tab and the run page. */
+export const SETUP_TEXTS: Record<string, string> = {
+  none: "Not set up.",
+  "none-manual": "Not set up. Press Set up to install its dependencies.",
+  "installed-plain": "Set up without install scripts.",
+  "installed-scripts": "Set up (install scripts ran).",
+  "browsers-failed": "Set up, but Playwright chromium failed to install. Press Set up again to retry.",
+  "browsers-skipped": "Dependencies installed. Playwright browsers were not installed, because their installer is the repository's own program. Press Run install scripts if this project needs them.",
+  "package-manager-not-found:pnpm": "pnpm was not found on this computer. Install pnpm (or enable corepack), then press Set up.",
+  "package-manager-not-found:npm": "npm was not found on this computer. Install Node.js, then press Set up.",
+  "install-failed": "The dependency install failed. Read the last lines below, fix the cause, then press Set up again.",
+  timeout: "The install did not finish within 10 minutes and was stopped. Press Set up again.",
+  interrupted: "Test Bench stopped during the setup. Press Set up again.",
+  "folder-missing": "The repository folder is missing.",
+  "setup-failed": "The setup failed. Press Set up again.",
+  "no-lockfile": "No pnpm-lock.yaml or package-lock.json: install the dependencies in a terminal, then press Set up again.",
+  "unsupported-lockfile": "{file} is not supported yet: install the dependencies in a terminal, then press Set up again.",
+  cancelled: "Setup cancelled. node_modules may be incomplete; press Set up again.",
+};
+
+const FAILED_KEYS = new Set(["package-manager-not-found:pnpm", "package-manager-not-found:npm", "install-failed", "timeout", "interrupted", "folder-missing", "setup-failed"]);
+
+/** The sentence for a setup state; a reason the table does not know reads as `setup-failed`. Never a raw code. */
+export function setupText(setup: SetupView): string {
+  const t = SETUP_TEXTS;
+  switch (setup.state) {
+    case "none":
+      // `automatic` is true only when the switch is on and this clone will set itself up; any other repository gets the button only.
+      return setup.automatic ? t.none! : t["none-manual"]!;
+    case "setting-up": {
+      const progress = setup.progress;
+      if (progress?.step === "browsers") return "Installing browsers";
+      return "Installing dependencies" + (progress?.tool ? " with " + progress.tool : "");
+    }
+    case "installed":
+      return setup.warning ? t[setup.warning]! : setup.scripts ? t["installed-scripts"]! : t["installed-plain"]!;
+    case "cancelled":
+      return t.cancelled!;
+    case "manual":
+      return (setup.reason === "unsupported-lockfile" ? t["unsupported-lockfile"]! : t["no-lockfile"]!).replace("{file}", setup.detail ?? "This lockfile");
+    default: {
+      const reason = setup.reason ?? "";
+      const key = reason === "package-manager-not-found" ? `${reason}:${setup.detail === "npm" ? "npm" : "pnpm"}` : reason;
+      return FAILED_KEYS.has(key) ? t[key]! : t["setup-failed"]!;
+    }
+  }
+}
+
+/** The run page's text for a run that ended `tool-not-installed` on a local instance. */
+export function toolNotInstalledText(setup: SetupView | null | undefined): string {
+  if (!setup || setup.state === "none") return "The repository is not set up. Press Set up on the project's Repositories tab.";
+  if (setup.state === "installed")
+    return "The test tool is not installed in the repository, although its setup ended. Check its dependencies on the Repositories tab.";
+  const sentence = setupText(setup);
+  return "The test tool is not installed: " + sentence + (/[.!?]$/.test(sentence) ? "" : ".") + " See the Repositories tab.";
 }

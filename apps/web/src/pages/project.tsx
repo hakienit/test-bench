@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Download, FilePlus2, GitBranch, KeyRound, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import {
   Badge,
@@ -32,6 +32,7 @@ import { Integrations } from "./integrations";
 import { readLocation } from "../router";
 import { usePolling } from "../run-ui";
 import { CloneDialog, CloneStatus } from "./local-clone";
+import { SetupStatus } from "./repository-setup";
 import { StarterTestsDialog } from "./starter-tests";
 import { TestAccountDialog } from "./test-account";
 import { Members } from "./members";
@@ -77,8 +78,24 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   const [testAccountTarget, setTestAccountTarget] = useState<Environment | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [delivery, setDelivery] = useState<Repository | null>(null);
-  // Local: a clone or an update runs on the server; read it again every 2 s until it ends.
-  usePolling(!hosted && Boolean(repositories.data?.some((repo) => repo.clone?.state === "cloning" || repo.clone?.state === "updating")), repositories.reload, 2000);
+  // Local: a clone, an update or a setup runs on the server; read it again every 2 s until it ends.
+  const working = !hosted && Boolean(repositories.data?.some((repo) => repo.clone?.state === "cloning" || repo.clone?.state === "updating" || repo.setup?.state === "setting-up"));
+  // A setup can start just after the clone or update state ends: keep reading for two more cycles (TB-095).
+  const [tail, setTail] = useState(false);
+  const wasWorking = useRef(false);
+  useEffect(() => {
+    if (working) {
+      wasWorking.current = true;
+      setTail(false);
+      return;
+    }
+    if (!wasWorking.current) return;
+    wasWorking.current = false;
+    setTail(true);
+    const timer = setTimeout(() => setTail(false), 4500);
+    return () => clearTimeout(timer);
+  }, [working]);
+  usePolling(working || tail, repositories.reload, 2000);
 
   if (project.error)
     return (
@@ -288,6 +305,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
                         <Cell className="[overflow-wrap:anywhere]">
                           {repo.location}
                           {repo.clone && <CloneStatus repository={repo} clone={repo.clone} onChange={repositories.reload} />}
+                          {repo.setup && <SetupStatus repository={repo} setup={repo.setup} onChange={repositories.reload} />}
                         </Cell>
                         <Cell>
                           <div className="flex flex-wrap gap-1">

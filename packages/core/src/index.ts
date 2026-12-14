@@ -33,6 +33,7 @@ export * from "./accounts.ts";
 export * from "./repository-git.ts";
 export * from "./share.ts";
 export * from "./repository-clone.ts";
+export * from "./repository-setup.ts";
 export * from "./artifacts.ts";
 export * from "./sample.ts";
 export * from "./notifications.ts";

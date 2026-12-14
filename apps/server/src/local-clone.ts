@@ -82,7 +82,7 @@ export async function folderIdentity(target: string): Promise<string | null> {
 }
 
 /** Waits until the process groups are gone, up to the SIGKILL deadline of runProcess (5 s) and a margin. */
-async function groupsGone(pids: number[], deadlineMs = 6000) {
+export async function groupsGone(pids: number[], deadlineMs = 6000) {
   if (process.platform === "win32") return;
   const alive = (pid: number) => {
     try {

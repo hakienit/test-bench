@@ -99,6 +99,11 @@ const EXPECTED: Record<string, string> = {
   "POST folder-picker": "user",
   "POST projects/:id/repositories/clone": "user",
   "POST repositories/:id/clone/cancel": "user",
+  // TB-095: the repository setup (install after a clone or update) is local mode only; every account reaches the handler, which answers 404 on a hosted instance.
+  "POST repositories/:id/setup": "user",
+  "POST repositories/:id/setup/cancel": "user",
+  "GET settings/repository-setup": "user",
+  "PUT settings/repository-setup": "user",
   // TB-074 AC39: starter tests are local mode only; every account reaches the handler, which answers 404 on a hosted instance.
   "POST environments/:id/starter-tests": "user",
   // TB-046: notifications are local mode only; every signed-in account reaches the handler, which answers 404 on a hosted instance.

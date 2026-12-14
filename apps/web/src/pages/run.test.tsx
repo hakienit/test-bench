@@ -160,7 +160,7 @@ describe("RunPage code (TB-004)", () => {
 describe("TB-027 run failure wording", () => {
   const CASES = [
     ["runner-failed", "The test tool stopped before running tests. Run it in a terminal to see why.", "The test tool stopped before running tests. Open the Log tab to see why."],
-    ["tool-not-installed", "The test tool is not installed in the repository. Run its package install first.", "The test tool is not installed in the repository. Check its dependencies on the project's Repositories tab."],
+    ["tool-not-installed", "The repository is not set up. Press Set up on the project's Repositories tab.", "The test tool is not installed in the repository. Check its dependencies on the project's Repositories tab."],
     ["repository-not-local", "The repository is not a local folder yet.", "The repository's code is not on the VM as a folder yet. Check its state on the project's Repositories tab."],
   ] as const;
 
@@ -171,6 +171,7 @@ describe("TB-027 run failure wording", () => {
     return screen.getByRole("alert").textContent!;
   }
 
+  // TB-095 AC35: the local text of tool-not-installed no longer says "Run its package install first"; the run here has no repositorySetup.
   it.each(CASES)("AC11: local: %s reads today's text", async (code, local) => {
     stubRun("RL-" + code, code, "error");
     renderRun("RL-" + code);

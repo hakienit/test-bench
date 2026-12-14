@@ -15,6 +15,39 @@ const VAULT_LABELS = {
   memory: "In memory (test mode, lost on exit)",
 } as const;
 
+/** Local only (TB-095): whether Test Bench sets repositories up after a clone or a lockfile change. Kept on this computer. */
+function AutoSetupSwitch() {
+  const setting = useResource(api.autoSetup, "auto-setup");
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const [saved, setSaved] = useState(false);
+  const change = async (on: boolean) => {
+    setBusy(true);
+    setFailure(undefined);
+    setSaved(false);
+    try {
+      await api.setAutoSetup(on);
+      setSaved(true);
+    } catch (error) {
+      setFailure(errorMessage(error));
+    } finally {
+      setBusy(false);
+      setting.reload();
+    }
+  };
+  return (
+    <div className="grid gap-1">
+      <Switch name="autoSetup" help={helpText("settings.autoSetup")} isSelected={setting.data?.autoSetup ?? false} isDisabled={busy || !setting.data} onChange={(on) => void change(on)}>
+        Set up repositories after cloning and updating
+      </Switch>
+      {/* One region, always mounted, for the loading, saved and failed messages. */}
+      <p role={failure || (setting.error !== undefined && !setting.data) ? "alert" : "status"} className={failure || setting.error !== undefined ? "min-h-4 text-sm text-danger-fg" : "min-h-4 text-sm text-fg-muted"}>
+        {failure ?? (setting.error !== undefined && !setting.data ? errorMessage(setting.error) : setting.loading && !setting.data ? "Loading…" : saved ? "Saved." : "")}
+      </p>
+    </div>
+  );
+}
+
 /** The name teammates see on this install's changes to shared cases. */
 function TesterPanel() {
   const tester = useResource(testApi.tester, "tester");
@@ -81,6 +114,7 @@ export function SettingsPage() {
             <dd>{health.data && VAULT_LABELS[health.data.vault]}</dd>
           </dl>
         </LoadState>
+        {!hosted && <AutoSetupSwitch />}
       </Panel>
       <HelpPanel />
       {!hosted && <TesterPanel />}

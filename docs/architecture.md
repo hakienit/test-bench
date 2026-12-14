@@ -157,7 +157,7 @@ column stays `local` and new tables do not add it ([ADR 0058](adr/0058-a-hosted-
 
 | Area | Tables |
 | ---- | ------ |
-| Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12) |
+| Projects | `projects`, `environments`, `repositories`, `repo_remotes`, `trackers`, `ingest_tokens`, `secrets`, `repository_git` (hosted GitLab connection, clone and update state, v9), `repository_folders` (owner of each hosted folder, v9), `repository_clones` (local SSH clone state, v12), `repository_setups` (local dependency setup state per repository, v43) |
 | Automation | `suites`, `runs`, `results`, `run_events` (newest 1,000 per run), `quarantine`, `gate_rules` (versions per project) and `gate_overrides` (one per run, with the evaluation it overrode; v24, both refuse UPDATE), `load_scenarios` (v33: one row per scenario of an imported load-test summary), `schedules` and `schedule_occurrences` (v34, local mode), `run_keys` (v35: one row per CI run key of a project), `accessibility_scans` (v38: one row per run and stored page URL of an imported accessibility result) |
 | Test management | `cases`, `case_versions`, `requirements`, `documents` (v20), `case_requirements`, `plans` (v25: scope, environment id and saved name, start and end day, pinned gate rule version, edit counter; v26: `revision_of`), `plan_baselines` and `plan_baseline_items` (v26, append-only), `plan_decisions` (v27, append-only), `run_metrics` (v28: one row per Lighthouse run and URL), `cycles`, `cycle_items`, `defects`, `flows`, `flow_requirements` and `case_flow_links` (v30), `a11y_results` (v39, append-only) and `a11y_evidence` (v39), with the pinned target in `projects.a11y_target` (v39) |
 | Evidence | `artifacts` (v14: one row per file a run, a capture or a tester left, its path relative to the data directory; `runs.evidence` marks a run's files registered; v29: `sha256`; v32: `baseline_path`, `accepted_at`, `accepted_by`), `artifact_defects` (v29) |
@@ -639,8 +639,9 @@ itself and that still has the recorded device, inode and birthtime (a folder the
 A branch the repository's branch rule refuses is rejected (`400 invalid-branch`); a remote default branch it
 refuses ends the clone `failed: unsupported-branch`. git runs with the user's own
 configuration, hooks, fsmonitor, LFS filters, submodules and every transport but ssh turned off on the command line,
-and `BatchMode=yes`, so no call waits for input. Nothing is installed after a clone. Deleting the repository keeps the
-folder. Audit: `repository.clone` with the outcome.
+and `BatchMode=yes`, so no call waits for input. A clone that ends `cloned` is set up next, in the same queue entry,
+while automatic setup is on (see "Repository setup (local)" below). Deleting the repository keeps the folder. Audit:
+`repository.clone` with the outcome.
 
 The clone then follows the repository's default branch by fast-forward only (TB-043, amendment of ADR 0022): at
 server start and in the turn of each run of a suite that uses it, through one queue per repository shared with the
@@ -648,17 +649,44 @@ clone. The update reads the branch and the tracked changes first and skips (`upd
 `other-branch`, `not-fast-forward`) or fails (`update-failed`: an SSH reason, `git-not-found`, `ssh-not-found`,
 `folder-missing`, `timeout`, `interrupted`, `update-failed`) without touching the folder; otherwise `git fetch` from
 the stored address and `git merge --ff-only` end `up-to-date`. The run starts on what is on disk either way and
-records the commit, branch and any reason in `runs.code` (`local`: host, branch, default branch). Nothing is installed
-after an update. Audit: `repository.update` with the outcome. Hand-made folders start no git process. The server's
-status reply to the desktop shell counts this local git work and reports a running merge: the quit dialog lists it, and
-the shell waits for a merge (up to its 5-minute limit plus 30 seconds) instead of killing it after 45 seconds (TB-044).
-An AI write job on a repository with local git work is refused `409 repository-busy`.
+records the commit, branch and any reason in `runs.code` (`local`: host, branch, default branch). A fast-forward that
+changed a root lockfile (`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`, `bun.lock`, `bun.lockb`) is followed by a
+setup in the same queue entry while automatic setup is on; in a run's turn the run shows phase `installing` meanwhile and
+goes on whatever the outcome, with a failure in `runs.code.dependenciesReason`. Audit: `repository.update` with the
+outcome. Hand-made folders start no git process. The server's status reply to the desktop shell counts this local git
+work, setups included, and reports a running merge: the quit dialog lists it, and the shell waits for a merge (up to its
+5-minute limit plus 30 seconds) instead of killing it after 45 seconds (TB-044). An AI write job on a repository with
+local git work is refused `409 repository-busy`, and a setup while an AI job of the repository runs is refused the same.
 Stop timing (TB-084): the server writes `[shutdown] <stage> <n> ms` to stderr for `begin`, `runs`, `agents`, `signin`,
 `closed` and `exit` (`n` counts milliseconds since the shutdown began; `signin` only when a sign-in check was running,
 TB-054a), and the shell writes `[stop] ended|killed <n> ms` when a
 stop ends. The shell forwards only whole `[shutdown]` lines of that exact shape and a known stage name from the server's stderr to its own, so
 a path or a stack never leaves the server's tail. `killed` is the 45-second fallback; `ended` without a
 `[shutdown] exit` line means the last lines were lost on a fast quit, not a hang. Nothing else about the stop changes.
+
+### Repository setup (local)
+Local mode only (TB-095, [ADR 0085](adr/0085-local-repositories-are-set-up-with-the-users-own-package-manager-without-install-scripts-unless-the-user-confirms.md));
+hosted instances answer 404 on its routes. Setting up a repository installs its dependencies from the root lockfile
+with pnpm (`corepack pnpm` when only corepack is found) or npm; the tool lookup and the child's PATH keep only absolute
+entries. Without the user's consent: `pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile` or
+`npm ci --git=<absolute git> --allow-git=none --node-options= --ignore-scripts`. **Run install scripts** (`scripts: true`,
+after a confirm, for that one setup) runs `pnpm install --frozen-lockfile` or `npm ci --git=<absolute git>`, then, when
+`<root>/node_modules/@playwright/test/cli.js` exists, Playwright chromium into the user's default browser cache (a
+failure is the warning `browsers-failed`). Without consent the browser step does not run and the setup ends `installed`
+with the warning `browsers-skipped`. It runs automatically only for a clone Test Bench made (after the clone; after an
+update whose diff, read while the row is still `updating`, changed a lockfile) while the `repositories.autoSetup` meta
+switch is on (Settings, "This computer"; default on); with the switch off, such an update removes the setup row so the
+state reads `none`. **Set up** works on every local repository with an absolute folder. It is an entry of the
+repository's local queue (busy, cancel, quit dialog), one process at a time without a shell, stdin closed, its own
+process group, 10 minutes each, environment `safeEnvironment()` plus six fixed variables (`CI`,
+`COREPACK_ENABLE_DOWNLOAD_PROMPT`, `COREPACK_ENV_FILE`, `NO_COLOR`, `npm_config_update_notifier`,
+`npm_config_manage_package_manager_versions`; values in ADR 0085). State lives in `repository_setups` (no row: `none`):
+`setting-up`, `installed` (with `scripts` and an optional `browsers-failed` or `browsers-skipped` warning), `failed`,
+`manual`, `cancelled`; a cancel after HEAD moved ends `cancelled` or `failed`, not `installed`. A failure or warning keeps
+the last 50 redacted output lines. A stop mid-setup ends `failed: interrupted` at the next start and does not run again
+by itself. Test Bench leaves `node_modules` to the package manager (`npm ci` empties it first, so a failed one leaves the
+repository unable to run until it is set up again; the run page says so). Residual risks are listed in ADR 0085. Audit:
+`repository.setup` with the outcome.
 
 ### Environment test account and sign-in check (local mode)
 

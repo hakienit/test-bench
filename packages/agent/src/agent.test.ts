@@ -56,6 +56,25 @@ function provider(command: string, capability: "text" | "write"): Provider {
   return { id: "script", label: "Script", agent: "script", capability, isolation: "os", available: true, version: "1", verified: true, detail: "", command: [process.execPath, command] };
 }
 
+// TB-095: a relative PATH entry (`.`, `node_modules/.bin`) names whatever folder the process works in, so a repository could plant the
+// command the server finds. Only absolute entries are searched; the absolute one after it still wins.
+test("TB-095: findCommand skips a relative PATH entry", { skip: process.platform === "win32" }, async () => {
+  const planted = join(base, "planted");
+  const real = join(base, "real-bin");
+  await mkdir(join(planted, "node_modules", ".bin"), { recursive: true });
+  await mkdir(real);
+  for (const dir of [planted, join(planted, "node_modules", ".bin"), real]) await writeFile(join(dir, "pnpm-tb095"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const before = process.cwd();
+  process.chdir(planted);
+  try {
+    assert.equal(await findCommand("pnpm-tb095", "."), null, "a lone dot finds nothing");
+    assert.equal(await findCommand("pnpm-tb095", ["node_modules/.bin", "bin", ""].join(":")), null, "relative entries find nothing");
+    assert.deepEqual(await findCommand("pnpm-tb095", [".", "node_modules/.bin", real].join(":")), [join(real, "pnpm-tb095")], "the absolute entry still wins");
+  } finally {
+    process.chdir(before);
+  }
+});
+
 test("findCommand resolves executables and npm shims; providers need a passed probe", async () => {
   const bin = join(base, "bin");
   await mkdir(bin);

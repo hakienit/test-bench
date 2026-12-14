@@ -8,7 +8,7 @@ import { basename, delimiter, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { bootstrapAdmin, createProject, createRepository, createSuite, openDb, prepareDataDir, type Db } from "@test-bench/core";
+import { bootstrapAdmin, createProject, createRepository, createSuite, openDb, prepareDataDir, setMeta, type Db } from "@test-bench/core";
 import { MemoryProvider, Vault } from "@test-bench/vault";
 import { AgentManager } from "./agent.ts";
 import { RunManager } from "./runs.ts";
@@ -350,13 +350,14 @@ class Rig {
   async start(seed?: (db: Db) => void): Promise<this> {
     if (!this.dataDir) {
       this.dataDir = await prepareDataDir(join(base, "data-" + this.label));
-      if (seed) {
-        const db = openDb(this.dataDir);
-        try {
-          seed(db);
-        } finally {
-          db.close();
-        }
+      const db = openDb(this.dataDir);
+      try {
+        // TB-095: this file proves the git side (clone, update, run). With automatic setup on (the default) a clone or an update that changes a
+        // lockfile also runs the repository's package manager, which these rigs fail on purpose (a tripwire); that behaviour is in tb095-setup.test.ts.
+        setMeta(db, "repositories.autoSetup", "false");
+        seed?.(db);
+      } finally {
+        db.close();
       }
     }
     this.port = await freePort();
@@ -1405,7 +1406,9 @@ ac("AC42: a hand-made repository is listed and added as before, and no git proce
   const pid = projects.find((p) => p.name === "Old project")!.id;
   const rows = await r.repositories(pid);
   assert.equal(rows.length, 1);
-  assert.deepEqual(Object.keys(rows[0]).sort(), ["defaultBranch", "id", "location", "name", "projectId", "protectedBranches"].sort(), "exactly the old shape, no clone key");
+  // TB-095: a local repository with an absolute folder also carries its `setup` view (state none here).
+  assert.deepEqual(Object.keys(rows[0]).sort(), ["defaultBranch", "id", "location", "name", "projectId", "protectedBranches", "setup"].sort(), "the old shape plus setup, no clone key");
+  assert.equal(rows[0].setup.state, "none");
   assert.equal(rows[0].location, hand);
   const added = await r.call("POST", `/projects/${pid}/repositories`, { name: "added", location: hand + "-2" });
   assert.equal(added.status, 201, added.text);
@@ -1976,7 +1979,7 @@ ac("TB-043 AC13: a repository that is cloning, failed or cancelled refuses a run
   await noUpdate();
 });
 
-ac("TB-043 AC14: an update that changes a lockfile and package.json runs no install command and no project script", async () => {
+ac("TB-043 AC14: with automatic setup off, an update that changes a lockfile and package.json runs no install command and no project script", async () => {
   await rm(installMarker, { force: true });
   const r = await (await rig("up-install", { restartable: true })).start();
   const remote = await remoteRepo({ runner: false });

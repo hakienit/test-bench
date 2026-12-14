@@ -1253,9 +1253,10 @@ test("AC75: local mode: the new routes answer 404, the list and POST repositorie
     const project = (await local.call(cookie, "POST", "/projects", { name: "Local" })).json.id as string;
     const created = await local.call(cookie, "POST", `/projects/${project}/repositories`, { name: "sample", location: "/srv/anywhere/sample" });
     assert.equal(created.status, 201, created.text);
+    // TB-095: a local repository with an absolute folder also carries its `setup` view; hosted keeps the old shape (the tests above).
     assert.deepEqual(Object.keys(created.json).sort(), ["defaultBranch", "id", "location", "name", "projectId", "protectedBranches"]);
     const listed = (await local.call(cookie, "GET", `/projects/${project}/repositories`)).json;
-    assert.deepEqual(Object.keys(listed[0]).sort(), ["defaultBranch", "id", "location", "name", "projectId", "protectedBranches"], "no new field in local responses");
+    assert.deepEqual(Object.keys(listed[0]).sort(), ["defaultBranch", "id", "location", "name", "projectId", "protectedBranches", "setup"], "no new field in local responses but setup (TB-095)");
     for (const [method, path, payload] of [
       ["POST", `/projects/${project}/repositories/connect`, spec()],
       ["PUT", `/repositories/${created.json.id}/git`, { token: TOKEN }],

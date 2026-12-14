@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import {
   auditGit,
+  autoSetupEnabled,
   branch as repositoryBranchName,
   cloneView,
   createRepository,
@@ -26,6 +27,7 @@ import {
   listRepositories,
   listRepositoryClones,
   listRepositoryGit,
+  listRepositorySetups,
   memberRole,
   presenceOf,
   recordFolderOwner,
@@ -33,6 +35,7 @@ import {
   repositoryStates,
   sameGitAddress,
   setDefaultBranch,
+  setupView,
   text,
   transaction,
   updateRepositoryGit,
@@ -576,12 +579,19 @@ export const listProjectRepositories: Handler = (c, [projectId]) => {
   return c.user ? hostedShape(c, projectId!, repositories) : localShape(c, projectId!, repositories);
 };
 
-/** The local repository shape: a repository Test Bench cloned (TB-042) adds its clone; every other row is as before. */
+/**
+ * The local repository shape: a repository Test Bench cloned (TB-042) adds its clone; every repository with an absolute
+ * folder adds its setup (TB-095), `automatic` when the switch is on and Test Bench cloned it.
+ */
 export function localShape(c: ApiContext, projectId: string, repositories: Repository[]) {
   const clones = listRepositoryClones(c.db, projectId);
+  const setups = listRepositorySetups(c.db, projectId);
+  const automatic = autoSetupEnabled(c.db);
   return repositories.map((repository) => {
     const clone = clones.get(repository.id);
-    return clone ? { ...repository, clone: cloneView(clone, c.runs.cloneProgress(repository.id)) } : repository;
+    const shown = clone ? { ...repository, clone: cloneView(clone, c.runs.cloneProgress(repository.id)) } : repository;
+    if (!isAbsolute(repository.location)) return shown;
+    return { ...shown, setup: setupView(setups.get(repository.id) ?? null, c.runs.setupProgress(repository.id), automatic && Boolean(clone)) };
   });
 }
 

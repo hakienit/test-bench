@@ -54,7 +54,9 @@ const DROP_RECORD =
 
 // TB-054a (ADR 0074): the test account table, the ceiling table and the void trigger (it sits on `environments`, so it goes before any
 // column of that table is dropped); nothing refers to them, so they go first of all.
-const DROP_TEST_ACCOUNTS = "DROP TRIGGER IF EXISTS environment_test_accounts_void; DROP TABLE IF EXISTS environment_test_accounts; DROP TABLE IF EXISTS project_ai_budgets; ";
+// TB-095 (ADR 0085): the repository setup table of the last step (it refers to repositories, nothing refers to it) goes first of every replay, in this
+// constant because every replay starts with it; IF EXISTS keeps a replay valid whichever steps exist.
+const DROP_TEST_ACCOUNTS = "DROP TABLE IF EXISTS repository_setups; DROP TRIGGER IF EXISTS environment_test_accounts_void; DROP TABLE IF EXISTS environment_test_accounts; DROP TABLE IF EXISTS project_ai_budgets; ";
 
 // Undoes migrations 28 (TB-077: the run metrics table and its index), 27, 26, 25, 24, 23 (TB-072: the audit guards and columns, the history columns), 22, 21 and 20 (TB-058): the version tables and columns (022), the case proposals, then the documents table and the requirement columns that point at it (the index goes first).
 // TB-046: the notifications table goes first, the way the newest step is undone first.

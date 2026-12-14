@@ -1033,7 +1033,7 @@ Preconditions:
 
 | # | Step | Expected result |
 | - | ---- | --------------- |
-| 1 | Run the suite. | The run ends in error with the code tool-not-installed and a message that says the project's own tools must be installed. |
+| 1 | Run the suite. | The run ends in error with the code tool-not-installed. On this computer the message points to the Repositories tab and its Set up button (TB-095); hosted instances keep the plain message that the project's own tools must be installed. |
 
 ### TS-RUN-19 The Add suite dialog explains Targets, Variables, Secrets, URL keys and the pinned script
 

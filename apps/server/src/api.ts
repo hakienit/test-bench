@@ -81,6 +81,7 @@ import {
 } from "./repositories.ts";
 import type { RunManager } from "./runs.ts";
 import { cancelClone, cloneRepository, gitSetup, pickFolder } from "./local-clone.ts";
+import { cancelSetup, getSetupSettings, putSetupSettings, runRepositorySetup, startSetup } from "./local-setup.ts";
 import { localOnly } from "./share.ts";
 import { checkSignIn } from "./sign-in.ts";
 import { createStarterTests } from "./starter-tests.ts";
@@ -400,6 +401,11 @@ export const routes: Route[] = [
   ["POST", /^\/api\/v1\/folder-picker$/, pickFolder],
   ["POST", new RegExp(`^/api/v1/projects/${ID}/repositories/clone$`), cloneRepository, 201],
   ["POST", new RegExp(`^/api/v1/repositories/${ID}/clone/cancel$`), cancelClone],
+  // Local repository setup (TB-095, ADR 0085); a hosted instance answers 404.
+  ["POST", new RegExp(`^/api/v1/repositories/${ID}/setup$`), startSetup],
+  ["POST", new RegExp(`^/api/v1/repositories/${ID}/setup/cancel$`), cancelSetup],
+  ["GET", /^\/api\/v1\/settings\/repository-setup$/, getSetupSettings],
+  ["PUT", /^\/api\/v1\/settings\/repository-setup$/, putSetupSettings],
   // Starter tests (TB-074, ADR 0059); a hosted instance answers 404.
   ["POST", new RegExp(`^/api/v1/environments/${ID}/starter-tests$`), createStarterTests, 201],
   // Environment test account (TB-054a, ADR 0074): the access rule runs first, then a hosted instance answers 404.
@@ -502,6 +508,8 @@ export const routes: Route[] = [
         queuePosition: c.runs.queued().indexOf(id!),
         // Step titles are the tests' raw tool calls: internal only, as the frame (ADR 0045).
         ...(c.user?.kind === "external" ? {} : { live: c.runs.live(id!) }),
+        // TB-095, local only: the run page names the setup's state when the test tool is missing.
+        ...(c.user ? {} : { repositorySetup: runRepositorySetup(c, run) }),
       };
     },
   ],

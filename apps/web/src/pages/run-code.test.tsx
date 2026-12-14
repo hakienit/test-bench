@@ -60,9 +60,11 @@ describe("a queued run", () => {
 });
 
 describe("a running run, by phase", () => {
+  // TB-095 AC38: locally the install phase has no update behind it (a setup of the repository), so the text no longer says "after the update";
+  // the hosted text stays (tb095-run.test.tsx).
   it.each([
     ["updating", "Updating code", "Updating code from GitLab."],
-    ["installing", "Installing dependencies", "Installing dependencies after the update."],
+    ["installing", "Installing dependencies", "Installing dependencies."],
   ])("AC49, AC6: phase %s shows the badge %s and the panel text", async (phase, badge, panel) => {
     stubRun("RR1", "running", { code: code({ phase, commit: null }) });
     renderRun("RR1");
@@ -76,7 +78,7 @@ describe("a running run, by phase", () => {
     renderRun("RR2");
     expect(await screen.findByText(/^Running/)).toBeTruthy();
     expect(screen.queryByText(/Updating code/)).toBeNull();
-    expect(screen.queryByText(/Installing dependencies after/)).toBeNull();
+    expect(screen.queryByText(/Installing dependencies\./)).toBeNull();
   });
 });
 

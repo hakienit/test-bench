@@ -1005,6 +1005,20 @@ export const MIGRATIONS: readonly string[] = [
     updated_at TEXT NOT NULL
   );
   `,
+  // Local repository setup (TB-095, ADR 0085): one row per repository once a setup started; no row is "none". Local mode
+  // only, no existing row changes. `output` (JSON array) holds the last 50 redacted lines of a failure or warning only.
+  `
+  CREATE TABLE repository_setups (
+    repository_id TEXT PRIMARY KEY REFERENCES repositories(id) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    reason TEXT,
+    detail TEXT,
+    scripts INTEGER,
+    warning TEXT,
+    output TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+  );
+  `,
 ];
 
 /** Read-only handles (the MCP server) skip migrations and cannot change anything. */

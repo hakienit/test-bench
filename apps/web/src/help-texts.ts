@@ -5,6 +5,7 @@
 export const HELP_TEXTS = {
   "settings.computer": "Facts about this Test Bench install: its version, the folder where it keeps its data and how stored credentials are protected.",
   "settings.instance": "Facts about this Test Bench instance: its version, the folder where it keeps its data and how stored credentials are protected.",
+  "settings.autoSetup": "When on, Test Bench installs a repository's dependencies after it clones it and after an update that changes its lockfile. Install scripts never run unless you confirm them. You can always press Set up yourself.",
   "settings.tester": "The name teammates see on cases you change in a shared folder. Set it once; new case versions use it.",
   "settings.tester.name": "The name saved with every case version you create here. Use the name your teammates know you by.",
   "settings.help": "Choose whether small (?) buttons show next to fields and titles. This choice is kept in this browser only.",

@@ -153,7 +153,7 @@ export function startFailure(code: number | null, stderr: string): Extract<Launc
 
 /** The confirmation shown when a quit would stop work: what is active, by name. */
 export function activeWork(status: { runs: string[]; jobs: string[]; localGit?: number }): string {
-  const git = status.localGit ? [`Repository clone or update: ${status.localGit}`] : [];
+  const git = status.localGit ? [`Repository clone, update or setup: ${status.localGit}`] : [];
   return [...status.runs.map((name) => `Test run: ${name}`), ...status.jobs.map((name) => `AI job: ${name}`), ...git].join("\n");
 }
 

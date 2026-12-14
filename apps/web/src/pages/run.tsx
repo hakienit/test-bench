@@ -42,7 +42,7 @@ import { LoadPanel } from "./run-load";
 import { PerformancePanel } from "./run-performance";
 import { RunRecordPanel, StepList } from "./run-record";
 import { href, navigate } from "../router";
-import { ago, CodeWarnings, duration, runTag, usePolling } from "../run-ui";
+import { ago, CodeWarnings, duration, runTag, toolNotInstalledText, usePolling } from "../run-ui";
 
 const PAGE = 50;
 type Filter = "all" | "failed" | "flaky" | "passed" | "skipped" | "queued";
@@ -226,13 +226,16 @@ export function RunPage({ runId, query }: { runId: string; query?: URLSearchPara
       )}
       {data.status === "running" && (data.code?.phase === "updating" || data.code?.phase === "installing") && (
         <Panel>
-          <EmptyState>{data.code.phase === "updating" ? "Updating code from GitLab." : "Installing dependencies after the update."}</EmptyState>
+          <EmptyState>{data.code.phase === "updating" ? "Updating code from GitLab." : hosted ? "Installing dependencies after the update." : "Installing dependencies."}</EmptyState>
         </Panel>
       )}
       <CodeWarnings code={data.code} />
       {!live && data.errorCode && data.errorCode !== "suite-failed" && (
         <div role="alert" className="rounded-xl border border-warning bg-warning-subtle px-4 py-2.5 text-xs text-warning-fg">
-          {(hosted ? HOSTED_RUN_ERRORS[data.errorCode] : undefined) ?? RUN_ERRORS[data.errorCode] ?? data.errorCode}
+          {(hosted ? HOSTED_RUN_ERRORS[data.errorCode] : undefined) ??
+            (!hosted && data.errorCode === "tool-not-installed" ? toolNotInstalledText(data.repositorySetup) : undefined) ??
+            RUN_ERRORS[data.errorCode] ??
+            data.errorCode}
         </div>
       )}
 

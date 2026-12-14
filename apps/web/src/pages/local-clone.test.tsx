@@ -300,10 +300,12 @@ describe("the clone list", () => {
     expect(await screen.findByText("main at 1a2b3c4d5e6f", {}, { timeout: 6000 })).toBeTruthy();
     expect(screen.getByText("Cloned")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Cancel clone/ })).toBeNull();
+    // TB-095: reading goes on for 4.5 s after the last busy state (a setup may follow the clone or update), then stops; wait that out first.
+    await new Promise((done) => setTimeout(done, 5200));
     const fetchCalls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.length;
     await new Promise((done) => setTimeout(done, 2600));
     expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.length, "no more reads once nothing is cloning").toBe(fetchCalls);
-  }, 20_000);
+  }, 30_000);
 
   it("AC30: cancelling shows the server's refusal when the clone has already ended", async () => {
     stubServer({ lists: [[repo(view())]], cancel: reply(409, { error: "not-cloning" }) });
@@ -403,10 +405,12 @@ describe("AC23: the update state, commit, updatedAt and reason of a cloned repos
     expect(region.isConnected, "the same region stays in the page").toBe(true);
     expect(region.textContent).toBe("Update skipped");
     expect(screen.getByText("feature at 1a2b3c4d5e6f")).toBeTruthy();
+    // TB-095: reading goes on for 4.5 s after the last busy state (a setup may follow the clone or update), then stops; wait that out first.
+    await new Promise((done) => setTimeout(done, 5200));
     const reads = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.length;
     await new Promise((done) => setTimeout(done, 2600));
     expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.length, "no more reads once nothing is updating").toBe(reads);
-  }, 20_000);
+  }, 30_000);
 });
 
 describe("AC4, AC5, AC6: why an update was skipped", () => {

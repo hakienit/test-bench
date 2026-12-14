@@ -37,7 +37,9 @@ const DROP_ACCESSIBILITY = "DROP TABLE IF EXISTS accessibility_scans; ";
 
 // TB-054a (ADR 0074): the test account table and the ceiling table; nothing refers to them. The trigger sits on `environments`, so it goes
 // before any replay drops an `environments` column; IF EXISTS keeps a replay valid whichever steps exist.
-const DROP_TEST_ACCOUNTS = "DROP TRIGGER IF EXISTS environment_test_accounts_void; DROP TABLE IF EXISTS environment_test_accounts; DROP TABLE IF EXISTS project_ai_budgets; ";
+// TB-095 (ADR 0085): the repository setup table of the last step (it refers to repositories, nothing refers to it) goes first of every replay, in this
+// constant because every replay starts with it; IF EXISTS keeps a replay valid whichever steps exist.
+const DROP_TEST_ACCOUNTS = "DROP TABLE IF EXISTS repository_setups; DROP TRIGGER IF EXISTS environment_test_accounts_void; DROP TABLE IF EXISTS environment_test_accounts; DROP TABLE IF EXISTS project_ai_budgets; ";
 
 // TB-055a: the workbook source table (it refers to projects, nothing refers to it), so it goes before everything else in every
 // replay; found by its text, never by number; IF EXISTS keeps a replay valid whichever steps exist.

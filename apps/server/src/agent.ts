@@ -190,6 +190,17 @@ export class AgentManager {
     for (const { id } of [...kept, ...lost] as Array<{ id: string }>) notifyJob(db, id);
   }
 
+  /** True while an AI job of the repository runs: a setup would change node_modules under it (TB-095). */
+  repositoryWriting(repositoryId: string): boolean {
+    return [...this.active.keys()].some((id) => {
+      try {
+        return getJob(this.db, id).repositoryId === repositoryId;
+      } catch {
+        return false;
+      }
+    });
+  }
+
   async providers(refresh = false): Promise<Provider[]> {
     if (refresh || !this.cached || Date.now() - this.cached.at > 60_000) this.cached = { at: Date.now(), providers: await this.providerSource() };
     return this.cached.providers;

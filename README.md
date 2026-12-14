@@ -143,7 +143,7 @@ Projects page to create a project from a folder a teammate set up.
 On the project's Repositories tab, **Clone from GitLab** clones a repository over SSH into a folder you choose
 (ADR 0022). Set up git, an SSH client and your GitLab SSH key first: `ssh -T git@<your GitLab host>` must work in a
 terminal without a question. Test Bench uses your own git and SSH configuration and SSH agent, never asks for,
-reads or stores a key, token or password, never pushes and never installs dependencies. Deleting the repository in
+reads or stores a key, token or password, never pushes. After a clone, and after an update that changed a lockfile, it installs the repository's dependencies with your own pnpm or npm and without running install scripts; the Repositories tab has Set up, Cancel and Run install scripts (which asks first), and Settings has a switch to turn the automatic setup off. Deleting the repository in
 Test Bench keeps the folder.
 
 Test Bench keeps the clone on its default branch up to date: at start and before each run of a suite that uses it,
@@ -299,7 +299,7 @@ To see a failing run on purpose, put `SAMPLE_FAIL=1` in the Variables of a suite
 claude mcp add test-bench -- node <repo>/packages/cli/bin/test-bench.mjs mcp
 ```
 
-The project needs its own test tools installed (`node_modules`); Test Bench never bundles them.
+The project needs its own test tools installed (`node_modules`); Test Bench never bundles them. It installs them for a repository it cloned (see the Repositories tab, Set up).
 
 ## AI workbench
 

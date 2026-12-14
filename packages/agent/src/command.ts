@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
 import { lstat, readFile, stat } from "node:fs/promises";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 
 /**
  * Finds a CLI on PATH. Node cannot spawn a Windows .cmd without a shell, so an npm shim is run
  * through its JavaScript entry instead; shim content is capped before it is read.
+ * A relative PATH entry (`.`, `node_modules/.bin`) is skipped: it names whatever folder the process works in.
  */
 export async function findCommand(name: string, path = process.env.PATH ?? ""): Promise<string[] | null> {
-  for (const directory of path.split(delimiter).filter(Boolean)) {
+  for (const directory of path.split(delimiter).filter((entry) => entry && isAbsolute(entry))) {
     if (process.platform !== "win32") {
       const candidate = join(directory, name);
       if (await stat(candidate).then((s) => s.isFile(), () => false)) return [candidate];

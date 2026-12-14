@@ -39,3 +39,26 @@ describe("repository-not-ready wording", () => {
     expect(HOSTED_RUN_ERRORS["repository-not-ready"]).toContain("Repositories tab");
   });
 });
+
+// TB-095 AC35: the table text of a run that ended tool-not-installed no longer tells a local user to run the install in a terminal, and the
+// refusals of the new setup routes read as a sentence, not as "The request failed (code)".
+
+describe("TB-095 repository setup wording", () => {
+  it("AC35: the local tool-not-installed text points to the Repositories tab and no longer says to run its package install first", () => {
+    expect(RUN_ERRORS["tool-not-installed"]).not.toContain("Run its package install first");
+    expect(RUN_ERRORS["tool-not-installed"]).toContain("Repositories tab");
+    expect(RUN_ERRORS["tool-not-installed"]).toContain("Set up");
+  });
+
+  it("AC37: the hosted tool-not-installed text is as before", () => {
+    expect(HOSTED_RUN_ERRORS["tool-not-installed"]).toBe("The test tool is not installed in the repository. Check its dependencies on the project's Repositories tab.");
+  });
+
+  it("the refusals of the setup routes read as sentences", () => {
+    for (const [status, code] of [[409, "repository-busy"], [409, "not-setting-up"], [400, "not-local"]] as const) {
+      const text = errorMessage(new ApiError(status, code));
+      expect(text, code).not.toContain("The request failed");
+      expect(text, code).not.toContain(code);
+    }
+  });
+});

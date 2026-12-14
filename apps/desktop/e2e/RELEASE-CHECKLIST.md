@@ -66,9 +66,44 @@ previous release" in the ticket log.
 14a. Full disk or unwritable `updates` folder (TB-093 criterion 22): the download ends in `Download interrupted` naming the disk, nothing
     is left in `updates/`, and Try again works after space is freed (U9.1).
 
-Steps 15 and later, and the rehearsal rows (the install command on a clean user, the update from one release to the next), are added by TB-093c.
-The macOS hand checks c3 (the update in place, no mark, ad-hoc signature), c5 (every keychain prompt and what Deny does) and c12 (a disk image, a
-folder the user cannot write, `~/Applications`) of the TB-093 ticket log are the placeholders for U4. Their result rows are step 15 of TB-093c; none is written here.
+15. macOS rehearsal of TB-093c, 2026-12-14, macOS 27.2.1, Apple silicon, on the maintainer's own account and data (not a
+    second user; the maintainer's data folder was backed up first). Releases: `0.1.0-rc.8`
+    (`test-bench-0.1.0-rc.8-macos-arm64.dmg`, SHA-256 `4fdae06f2840edbe5710b76ba681e9751161725a6e9bd7983b03ac664b627f2b`),
+    `0.1.0-rc.9` (`4bbdd5823b9f1a4e5661c2211c3d606ee55d1993b96b4348b6202d8248cbe6d6`) and `0.1.0-rc.10`
+    (`e1de807854616247165161eee77f466887ee070ff585023a5789d02d1e3c1e50`). One row per criterion of the ticket (numbers of
+    the ticket's spec). The data was the maintainer's real project, not the sample project, so rows 9 and 12 say so.
+
+    | Criterion | Result | Note |
+    | --------- | ------ | ---- |
+    | 1 Release record | pass | EM, anonymous: pre-release flag, two assets, dmg SHA-256 equals its line, label in `Info.plist`, arm64, ad-hoc, for rc.8, rc.9 and rc.10. |
+    | 2 Redirect hosts | pass | `github.com` answers 302 to `release-assets.githubusercontent.com`, on the allowed list. |
+    | 3 Plain command with only pre-releases | pass | Exits non-zero with `No release of Test Bench was found`; installs nothing. |
+    | 4 `TB_VERSION=0.1.0-rc.8` into a sandbox folder | pass | Last line `installed in`; no quarantine attribute. |
+    | 5 Rate limit | pass | 60 of 60 unauthenticated requests remained. |
+    | 6 One-line install of rc.8 into `/Applications` | pass | No quarantine attribute, `Signature=adhoc`, `codesign --verify --deep --strict` exit 0. |
+    | 7 First open | pass | No macOS dialog (reported by the maintainer; no screenshot saved). |
+    | 8 Same command over an installed rc.8 | not run | Not recorded in this session. |
+    | 9 Sample project and secret present | pass, changed | The maintainer's own project and data were used; the sample project was not created. |
+    | 10 Check for Updates shows the update | pass, differs | A manual check opens the Updates window (Download, then Install and restart), not the banner. The banner with Update shows only in the main window when the app finds the update itself. |
+    | 11 Update 1 (rc.8 to rc.9) | pass | The app closed and opened again by itself; no macOS dialog and no keychain prompt (maintainer's report). |
+    | 12 Data after the update | pass, partly | The project and its data were present; secret use by a run was not checked. |
+    | 13 State after update 1 | pass | Label `0.1.0-rc.9`, no quarantine, codesign verify exit 0, ad-hoc, a `bench.db.v11-*.bak` in `backups/`, one `test-bench` keychain item, no `.test-bench-update-*` folder. |
+    | 14 Swap in `/Applications` with no fault | pass | Lands; no "prevented from modifying apps" notice. |
+    | 15 Keychain prompts | pass, no prompt | No prompt appeared (maintainer's report; no screenshot). |
+    | 16 Network hosts | seen, not concluded | The sampling saw 185.199.110.133, 20.205.243.166, 20.205.243.168, 20.247.166.64 and 57.155.223.240 on port 443; they were not resolved to host names in this session. The check says "seen", not "only"; the redirect host of row 2 is the one the app allows. |
+    | 17 Forced swap failure a | pass | Banner `Update failed: the app could not be replaced. You are still on 0.1.0-rc.9.`; old app opens; bundle manifest equal; no stage left. |
+    | 18 Forced swap failure b | pass | Same text; manifest equal; the stage folder it left was removed by the next app start. |
+    | 19 Stop and update with an active run | not run, maintainer waived | The update was done before a run was started. |
+    | 20 Update 2 (rc.9 to rc.10) | pass | Same result as row 13; no keychain prompt after the first update. |
+    | 21 Keychain Deny after update 2 | not run: no prompt | The update asked nothing, so there was nothing to deny. |
+    | 22 Final release as target | not run | The second target was a pre-release (rc.10); no final release exists yet. |
+    | 23 Run from a disk image | not run, maintainer waived | |
+    | 24 Wi-Fi cut during download | not run, maintainer waived | |
+    | 25 Update in `~/Applications` | not run, maintainer waived | The update in `/Applications` landed, so this was optional. |
+
+    Not proven by this rehearsal: the real retry of a transient GitHub failure (no `Retrying` line appeared in rc.9 and rc.10),
+    the standard-user case, Windows and Linux updates. The maintainer's own data folder was unchanged by the checks before
+    the updates (hashes equal); the updates then migrated it as designed.
 
 Result per OS, in the ticket log: steps 10 to 14a, each `pass`, `fail` or `not run`, with the date, OS version, the old
 and the new file name and SHA-256.

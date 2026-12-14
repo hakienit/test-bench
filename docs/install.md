@@ -171,7 +171,7 @@ Needs Ubuntu LTS on x64 with a desktop session. Other distributions that use `.d
 Test Bench checks the release page for a newer version when it starts and about once a day while it is open. The
 check asks the release host for the list of releases and sends nothing about you, your projects or your data. When
 a newer version exists, the menu shows `Update available: <version>`: on macOS under Test Bench, on Windows and
-Linux under Help. **Check for Updates…** in the same place checks at once.
+Linux under Help. **Check for Updates…** in the same place checks at once and opens the Updates window.
 
 The Updates window shows the version and its release notes. **Download** fetches the installer for this computer
 with its progress (percent, size, speed, time left) and a **Cancel** button, then checks the file against the
@@ -187,13 +187,13 @@ active, stops them as Quit does, and opens the installer:
 Updates window you can turn off **Check for updates automatically**, or turn on **Include pre-release versions**
 (off by default).
 
-On macOS a banner in the main window shows the new version with **Update**, **Later** and **Skip this version**.
+On macOS, when the app finds a newer version itself, a banner in the main window shows it with **Update**, **Later** and **Skip this version**. If you started the check with **Check for Updates…**, use the Updates window instead: **Download**, then **Install and restart**; the steps after that are the same.
 **Update** downloads the installer, checks it against `SHA256SUMS`, replaces the app in its folder and restarts it, with
 no further click. Test Bench asks first when a run or AI job is active, and stops it as Quit does. A failed update
 leaves the old version in place and says `Update failed`; it names the reason and you stay on the version you had.
 The update never adds the download mark, so macOS shows no first-open warning and Apple does not check the new
 app. If Test Bench cannot replace itself (it runs from a disk image, its folder is not writable, or `/Applications`
-for a standard user), the banner shows the install command instead. The keychain may ask again after an update, because every build has a new signature; approve it only right after an
+for a standard user), the banner shows the install command instead. The keychain may ask again after an update, because every build has a new signature (on the rehearsal Mac it asked nothing across two updates); approve it only right after an
 update you started yourself, and choose Always Allow or Allow (if you deny it, your saved secrets stay unreadable until
 you allow it).
 
